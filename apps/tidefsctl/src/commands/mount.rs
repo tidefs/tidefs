@@ -289,24 +289,6 @@ pub struct PoolMountArgs {
     #[arg(long = "encryption-envelope", value_name = "PATH")]
     pub encryption_envelope: Option<PathBuf>,
 
-    /// Passphrase for unwrapping dataset encryption keys from the
-
-    /// pool's keystore. When set, the mount path verifies that the
-
-    /// passphrase (with the given salt) can unwrap at least one sealed
-
-    /// DEK in the KeyStore before proceeding.
-
-    #[arg(long = "encryption-passphrase")]
-    pub encryption_passphrase: Option<String>,
-
-    /// Salt for the encryption passphrase (hex-encoded, 32 chars).
-
-    /// Must match the salt used when sealing dataset DEKs.
-
-    #[arg(long = "encryption-salt")]
-    pub encryption_salt: Option<String>,
-
     #[command(flatten)]
     pub runtime: PoolMountRuntimeArgs,
 
@@ -595,11 +577,6 @@ fn validate_rebuild_only_mount(args: &PoolMountArgs) -> Result<(), String> {
         (args.runtime.coherency.is_some(), "--coherency"),
         (args.runtime.compress_algo.is_some(), "--compress-algo"),
         (args.encryption_envelope.is_some(), "--encryption-envelope"),
-        (
-            args.encryption_passphrase.is_some(),
-            "--encryption-passphrase",
-        ),
-        (args.encryption_salt.is_some(), "--encryption-salt"),
         (args.runtime.enable_dedup, "--enable-dedup"),
         (args.runtime.enable_reclaim, "--enable-reclaim"),
         (
@@ -653,8 +630,6 @@ fn cluster_client_uses_local_mount_inputs(args: &PoolMountArgs) -> bool {
         || args.relatime
         || args.filesystem != "root"
         || args.encryption_envelope.is_some()
-        || args.encryption_passphrase.is_some()
-        || args.encryption_salt.is_some()
         || args.runtime.fs_name != "tidefs"
         || args.runtime.writeback_cache
         || args.runtime.options.is_some()
@@ -1024,40 +999,6 @@ fn start_userspace(
     });
     let owner_pool_uuid = Some(existing_config.pool_uuid);
 
-    // --- Encryption passphrase verification ---
-
-    // When --encryption-passphrase and --encryption-salt are provided,
-
-    // verify the passphrase can unwrap at least one sealed DEK from the
-
-    // pool's KeyStore before proceeding with mount.
-
-    if let (Some(ref passphrase), Some(ref salt_hex)) =
-        (&args.encryption_passphrase, &args.encryption_salt)
-    {
-        match verify_encryption_passphrase(&backing_dir, passphrase, salt_hex) {
-            Ok(datasets_found) => {
-                if datasets_found > 0 {
-                    println!("encryption: passphrase verified ({datasets_found} dataset(s) with sealed DEKs)");
-                } else {
-                    println!(
-                        "encryption: passphrase accepted but no sealed DEKs found in keystore"
-                    );
-                }
-            }
-
-            Err(e) => {
-                eprintln!("tidefsctl {operation}: encryption passphrase verification failed: {e}");
-
-                eprintln!(
-                    "tidefsctl {operation}: refusing to mount with invalid encryption credentials"
-                );
-
-                process::exit(1);
-            }
-        }
-    }
-
     // Validate every remaining fallible operator option before acquiring a
     // Pool lease or importing the Pool, so no early-exit path can strand
     // either authority.
@@ -1375,100 +1316,6 @@ fn hex_uuid(uuid: &[u8; 16]) -> String {
         .collect::<Vec<_>>()
         .join("")
 }
-/// Verify that an encryption passphrase can unwrap at least one sealed DEK
-/// from the pool's KeyStore.
-///
-/// Opens the KeyStore at `backing_dir`, derives the PoolWrappingKey from
-/// `passphrase` + decoded `salt_hex`, and attempts to unwrap the first
-/// sealed DEK found. Returns the number of datasets found (0 if keystore
-/// is empty). Fails if the passphrase cannot unwrap any DEK.
-fn verify_encryption_passphrase(
-    backing_dir: &std::path::Path,
-
-    passphrase: &str,
-
-    salt_hex: &str,
-) -> Result<usize, String> {
-    use tidefs_encryption::key_hierarchy::{PoolWrappingKey, SALT_LEN};
-
-    use tidefs_encryption::key_manager::{KeyManager, KeyStore};
-
-    use tidefs_local_object_store::StoreOptions;
-
-    // Decode the salt from hex.
-
-    let salt = hex_decode_salt(salt_hex)?;
-
-    // Derive the wrapping key.
-
-    let wk = PoolWrappingKey::derive(passphrase, &salt)
-        .map_err(|e| format!("failed to derive wrapping key: {e}"))?;
-
-    // Open the KeyStore.
-
-    let ks = KeyStore::open_with_options(backing_dir, StoreOptions::default(), salt)
-        .map_err(|e| format!("failed to open keystore: {e}"))?;
-
-    let datasets = ks
-        .list_datasets()
-        .map_err(|e| format!("failed to list keystore datasets: {e}"))?;
-
-    if datasets.is_empty() {
-        return Ok(0);
-    }
-
-    // Verify at least the first dataset can be unwrapped.
-
-    let first = &datasets[0];
-
-    let sealed = ks
-        .load_sealed_dek(first)
-        .map_err(|e| format!("failed to load sealed DEK for '{first}': {e}"))?
-        .ok_or_else(|| format!("dataset '{first}' listed but has no sealed DEK"))?;
-
-    KeyManager::unseal_dek(&sealed, &wk).map_err(|_| {
-        format!("passphrase cannot unwrap DEK for '{first}' (wrong passphrase or salt)")
-    })?;
-
-    Ok(datasets.len())
-}
-/// Decode a hex-encoded salt string into a `[u8; SALT_LEN]`.
-fn hex_decode_salt(hex: &str) -> Result<[u8; tidefs_encryption::key_hierarchy::SALT_LEN], String> {
-    use tidefs_encryption::key_hierarchy::SALT_LEN;
-
-    let hex = hex.trim();
-
-    if hex.len() != SALT_LEN * 2 {
-        return Err(format!(
-            "expected {} hex chars ({} bytes), got {}",
-            SALT_LEN * 2,
-            SALT_LEN,
-            hex.len()
-        ));
-    }
-
-    let mut salt = [0u8; SALT_LEN];
-
-    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
-        if i >= SALT_LEN {
-            break;
-        }
-
-        if chunk.len() != 2 {
-            return Err("odd number of hex characters".to_string());
-        }
-
-        let byte_str =
-            std::str::from_utf8(chunk).map_err(|_| "invalid UTF-8 in hex string".to_string())?;
-
-        let byte = u8::from_str_radix(byte_str, 16)
-            .map_err(|e| format!("invalid hex byte at position {}: {e}", i * 2))?;
-
-        salt[i] = byte;
-    }
-
-    Ok(salt)
-}
 
 /// Read the pool GUID from the first device label file.
 ///
@@ -1591,8 +1438,6 @@ mod tests {
             relatime: false,
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             #[cfg(feature = "cluster")]
             cluster_client: false,
@@ -1685,8 +1530,6 @@ mod tests {
             relatime: false,
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             cluster_client: true,
             cluster_vfs_rpc_addr: vec!["127.0.0.1:7412".into()],
@@ -1714,8 +1557,6 @@ mod tests {
             relatime: false,
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             cluster_client: true,
             cluster_vfs_rpc_addr: vec!["127.0.0.1:7412".into()],
@@ -1870,8 +1711,6 @@ mod tests {
         let args = PoolMountArgs {
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             #[cfg(feature = "cluster")]
             cluster_client: false,
@@ -1914,8 +1753,6 @@ mod tests {
             devices: None,
             relatime: false,
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             #[cfg(feature = "cluster")]
             cluster_client: false,
@@ -1951,8 +1788,6 @@ mod tests {
             relatime: true,
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             #[cfg(feature = "cluster")]
             cluster_client: false,
@@ -1987,8 +1822,6 @@ mod tests {
             relatime: true,
             filesystem: "root".into(),
             encryption_envelope: None,
-            encryption_passphrase: None,
-            encryption_salt: None,
             runtime: PoolMountRuntimeArgs::default(),
             #[cfg(feature = "cluster")]
             cluster_client: false,
@@ -2210,177 +2043,5 @@ mod tests {
     #[test]
     fn hex_uuid_all_zeros() {
         assert_eq!(hex_uuid(&[0u8; 16]), "00000000000000000000000000000000");
-    }
-
-    // ── Encryption passphrase verification tests ───────────────────
-
-    /// Full product-path integration: seal DEK in keystore, verify passphrase,
-    /// rotate key, verify new passphrase, reject wrong passphrase.
-
-    #[test]
-
-    fn encryption_passphrase_verify_seal_then_rotate() {
-        use tidefs_encryption::key_hierarchy::{DatasetDEK, PoolWrappingKey};
-
-        use tidefs_encryption::key_manager::{KeyManager, KeyRotation, KeyStore};
-
-        use tidefs_local_object_store::StoreOptions;
-
-        let dir = tempfile::TempDir::new().unwrap();
-
-        let pool_path = dir.path();
-
-        // Phase 1: Create keystore and seal a DEK.
-
-        let old_salt = PoolWrappingKey::generate_salt();
-
-        let old_wk = PoolWrappingKey::derive("initial passphrase", &old_salt).unwrap();
-
-        let dek = DatasetDEK::generate();
-
-        let sealed = KeyManager::seal_dek(&dek, &old_wk, "mydataset", 1).unwrap();
-
-        let old_salt_hex: String = old_salt.iter().map(|b| format!("{b:02x}")).collect();
-
-        {
-            let store_opts = StoreOptions::test_fast();
-
-            let mut ks = KeyStore::open_with_options(pool_path, store_opts, old_salt).unwrap();
-
-            ks.store_sealed_dek(&sealed).unwrap();
-        }
-
-        // Phase 2: Verify passphrase pre-mount check.
-
-        let result = verify_encryption_passphrase(pool_path, "initial passphrase", &old_salt_hex);
-
-        assert!(
-            result.is_ok(),
-            "correct passphrase should verify: {:?}",
-            result.err()
-        );
-
-        assert_eq!(result.unwrap(), 1);
-
-        // Phase 3: Wrong passphrase fails pre-mount check.
-
-        let bad_result = verify_encryption_passphrase(pool_path, "wrong passphrase", &old_salt_hex);
-
-        assert!(
-            bad_result.is_err(),
-            "wrong passphrase should fail verification"
-        );
-
-        // Phase 4: Rotate the key.
-
-        let new_salt = PoolWrappingKey::generate_salt();
-
-        let new_salt_hex: String = new_salt.iter().map(|b| format!("{b:02x}")).collect();
-
-        {
-            let store_opts = StoreOptions::test_fast();
-
-            let mut ks = KeyStore::open_with_options(pool_path, store_opts, old_salt).unwrap();
-
-            KeyRotation::rekey_wrapping_key(
-                "initial passphrase",
-                "rotated passphrase",
-                &new_salt,
-                &mut ks,
-            )
-            .unwrap();
-        }
-
-        // Phase 5: Old passphrase now fails verification.
-
-        let old_result =
-            verify_encryption_passphrase(pool_path, "initial passphrase", &old_salt_hex);
-
-        assert!(
-            old_result.is_err(),
-            "old passphrase should fail after rotation"
-        );
-
-        // Phase 6: New passphrase (with new salt) passes verification.
-
-        let new_result =
-            verify_encryption_passphrase(pool_path, "rotated passphrase", &new_salt_hex);
-
-        assert!(
-            new_result.is_ok(),
-            "new passphrase should verify after rotation: {:?}",
-            new_result.err()
-        );
-
-        assert_eq!(new_result.unwrap(), 1);
-    }
-
-    /// Empty keystore: passphrase verification returns Ok(0).
-
-    #[test]
-
-    fn encryption_passphrase_verify_empty_keystore() {
-        use tidefs_encryption::key_hierarchy::PoolWrappingKey;
-
-        use tidefs_local_object_store::StoreOptions;
-
-        let dir = tempfile::TempDir::new().unwrap();
-
-        let pool_path = dir.path();
-
-        let salt = PoolWrappingKey::generate_salt();
-
-        let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-
-        // Create an empty keystore (no datasets sealed).
-
-        {
-            let store_opts = StoreOptions::test_fast();
-
-            let _ks = tidefs_encryption::key_manager::KeyStore::open_with_options(
-                pool_path, store_opts, salt,
-            )
-            .unwrap();
-        }
-
-        let result = verify_encryption_passphrase(pool_path, "any passphrase", &salt_hex);
-
-        assert!(result.is_ok());
-
-        assert_eq!(
-            result.unwrap(),
-            0,
-            "empty keystore should return 0 datasets"
-        );
-    }
-
-    /// hex_decode_salt roundtrip.
-
-    #[test]
-
-    fn hex_decode_salt_roundtrip() {
-        use tidefs_encryption::key_hierarchy::PoolWrappingKey;
-
-        let salt = PoolWrappingKey::generate_salt();
-
-        let hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-
-        let decoded = hex_decode_salt(&hex).unwrap();
-
-        assert_eq!(salt, decoded);
-    }
-
-    /// hex_decode_salt rejects bad input.
-
-    #[test]
-
-    fn hex_decode_salt_rejects_bad_input() {
-        assert!(hex_decode_salt("").is_err());
-
-        assert!(hex_decode_salt("too-short").is_err());
-
-        assert!(hex_decode_salt(&"g".repeat(32)).is_err());
-
-        assert!(hex_decode_salt(&"a".repeat(33)).is_err());
     }
 }
