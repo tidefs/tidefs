@@ -79,6 +79,8 @@ allocation receipt.
 Use `--full-cross-shared-allocation` when both spans come from one FLUSH.
 The hold targets their shared receipt. With `--check-range-fallback`, the
 damage check corrupts a byte in the allocation outside the requested range.
+Use `--short-shared-allocation` for the same check in a single 24 KiB read
+at a 4 KiB offset within one leaf.
 
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.

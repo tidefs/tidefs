@@ -38075,10 +38075,13 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read two sparse spans of one allocation in a short standalone ublk request (snajpagent).**
-Trace one sub-64 KiB read with a hole between slices of one allocation.
-Hold its receipt and check sibling sync, whole-allocation verification,
-and exact reopen. Leave distinct allocations and mounted paths unchanged.
+**Standalone ublk also verifies one allocation for two sparse spans in short reads.**
+On Linux, a sibling write synced during the held receipt of a single
+24 KiB read at a 4 KiB offset. The baseline waited. An unreadable receipt
+took the guarded path and returned exact bytes. Damage outside the returned
+slices caused the read to fail without changing the caller buffer; both
+volumes reopened byte-for-byte. Distinct allocations and mounted admission
+are unchanged.
 
 **Standalone ublk can verify one allocation for two sparse spans in a 1 MiB read.**
 On Linux, two spans stored by one FLUSH supplied a single 1 MiB read at a
