@@ -3255,9 +3255,11 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, filesystem-only block admin refusals.** Test the
-current attachment routes at the filesystem engine boundary, separate from
-retired block send/receive names and the daemon that handles attachment.
+**Block admin tests distinguish parsing from filesystem dispatch.** The
+live request parser rejects retired `block send` and `block receive` names.
+The filesystem engine returns typed refusals for the daemon-owned attachment
+commands without advancing the Pool generation or member write frontiers.
+Production dispatch and the daemon's attachment behavior are unchanged.
 
 **Mounted volume create tests verify reports and exact roots after reopen.**
 Human output uses KiB; the JSON report gives exact byte geometry and the
