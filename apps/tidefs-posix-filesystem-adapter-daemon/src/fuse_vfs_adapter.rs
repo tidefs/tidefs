@@ -935,6 +935,16 @@ impl DatasetReplacementHandle {
         self.page_cache.try_lock().ok().map(|cache| cache.sample())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn release_joined_read_caches(&self) {
+        // The owner can still hold a clone of the first root adapter.
+        // Drop its charged read projections without touching writeback.
+        self.page_cache.lock().unwrap().clear();
+        self.getattr_cache.lock().unwrap().clear();
+        self.path_lookup_cache.lock().unwrap().clear();
+        self.negative_cache.lock().unwrap().clear();
+    }
+
     const INCOMPLETE_OBSERVATIONS: &str = "snapshot rollback refused: mounted kernel invalidation history is incomplete; export the Pool, then retry with --devices";
 
     pub(crate) fn install_kernel_cache_invalidator(&self, notifier: fuser::Notifier) {

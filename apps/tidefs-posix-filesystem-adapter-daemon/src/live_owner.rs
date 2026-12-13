@@ -778,11 +778,15 @@ impl SecondaryFilesystemMount {
         let close = if let Some(read_only) = self.primary_read_only {
             let mut root = self.owner.borrow_mut();
             root.release_all_locks_for_mount();
-            if read_only {
+            let drained = if read_only {
                 Ok(())
             } else {
                 root.drain_joined_root_carrier().map_err(|error| error.to_string())
-            }
+            };
+            root.release_joined_root_inode_cache();
+            drop(root);
+            self.dataset_replacement.release_joined_read_caches();
+            drained
         } else {
             primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
         };
