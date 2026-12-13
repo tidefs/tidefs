@@ -2115,7 +2115,9 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
         rename_offline_dataset(&source, new_name, object_type, devices, live_args)
             .unwrap_or_else(|error| exit_dataset_error(command, error, false));
     } else {
-        super::live_owner::route_with_args("dataset", "rename", &source.pool, live_args);
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "dataset", "rename", &source.pool, false, live_args,
+        );
     }
 
     println!(
