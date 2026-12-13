@@ -147,10 +147,13 @@ def measure_volume(opts, power, boot, media, arm, run):
     rows = boot('write', 1500 if opts.profile == 'sustained' else 150,
                 cut_when=(marker,), **phase_requirement)
     if arm == 'ublk' and opts.profile == 'sustained':
-        epochs = [power['verify_inventory_selectors'](path, offset=PARTITION_OFFSET)[0] for path in media]
-        if epochs[0] != epochs[1]:
-            raise RuntimeError(f'mirror selected inventory generations disagree: {epochs}')
-        print('TideFS inventory generation after cut:', epochs[0], flush=True)
+        spans = [power['selected_span'](path, offset=PARTITION_OFFSET, member_bytes=MEMBER_BYTES)
+                 for path in media]
+        generation = spans[0][0]
+        if generation <= 2 or generation != spans[1][0]:
+            raise RuntimeError(f'expected matching advanced mirror span generations: {spans}')
+        print('TideFS span generation after cut:', generation,
+              'inventory bytes per member:', [size for _, _, size in spans], flush=True)
     boot('reopen', 240, expect=(f'M2:mirror-check-exact pages={PAGES}',))
     (row,) = [row for row in rows if row.startswith(marker)]
     count, elapsed, p95 = (int(value) for value in row[len(marker):].split())

@@ -83,7 +83,7 @@ Run the mounted recovery command above on a Linux host with KVM and add
 mounting FUSE, it syncs 4,096 direct overwrites and allocates a previously
 empty block after write 3,072 through the original ublk descriptor. The
 host kills QEMU while the descriptor remains open and checks that both raw
-inventory selectors have advanced. A fresh guest verifies the live bytes
+selectors name a checkpoint inventory. A fresh guest verifies the live bytes
 and guard, then rolls back the snapshot and verifies its bytes and holes.
 
 Add `--reuse-mirror-readmission` to cut a two-member mirror after one member
@@ -93,6 +93,28 @@ owner, takes one member offline and readmits it, then exports the Pool. The
 next guest checks the acknowledged bytes, guard, and holes through ublk, then
 closes cleanly. The resumed workload must reach 4,096 acknowledged writes and
 advance both inventories before the final cold verification and snapshot rollback.
+
+### Check what the raw selectors name
+
+For settled cuts, compare both full `TFRAWSEL` records on each member.
+Read `TFRAWDES` at the selected offset **relative to that member**.
+Match its generation and stored digest to the selector. A zero length at
+byte 72 means an ordinary span seal. The reuse and sustained survivor
+checks require an advanced generation and a nonempty inventory within
+the member. The cold owner must still authenticate the bytes. A selected
+inventory alone does not measure space returned.
+
+Replaying the host check on both members of each saved pair gave:
+
+| Member images | Generation | Inventory bytes per member | Inventory check |
+| --- | ---: | ---: | --- |
+| 64 MiB refused overwrite cut | 8 | 0 | Reject |
+| [160 MiB file grant after export](../local-volume-snapshot-identity/README.md#spend-a-grant-across-the-mounted-mirror-scan-limit) | 20 | 0 | Reject |
+| 16 MiB sustained cut | 41 | 12,299 | Pass |
+
+The old check accepted all three. `concurrent-refusal` still checks the
+acknowledged prefix on a fresh boot even if the last descriptor was a
+seal. Cuts between the two selector writes have separate expectations.
 
 ## Native read-only block: clean handoff after an ordinary checkpoint
 
@@ -172,7 +194,8 @@ to use two 16 MiB raw members without the singleton scrub option. At block write
 the consumer also allocates a previously empty block and checks that the
 original clone still reads zero there. QEMU is killed after the final
 acknowledgement with the file, volume and clone descriptors still open.
-The host checks that the two selector copies on each member advanced and agree. A fresh guest
+The host checks that both selector copies on each member name the same
+[inventory](#check-what-the-raw-selectors-name). A fresh guest
 verifies live bytes, the clone, and the saved file, then exports, rolls
 back the volume snapshot and verifies its bytes and hole. This checks
 reuse for a fixed working set under guest loss, not near-full replacement,

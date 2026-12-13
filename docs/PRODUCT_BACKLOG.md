@@ -1301,9 +1301,8 @@ evidence that it used combined file preparation.
      `ENOSPC` it still had 835,584 bytes reserved. Record each eligible
      turn and refusal. Check the descriptor's inventory length and actual
      space returned, not just the selector generation. Require full spend.
-     **Taken — session six:** distinguish ordinary span seals from
-     inventory descriptors in the shared power-cut host check. Preserve
-     cold recovery checks after refusal without requiring an inventory.
+     [The host check now distinguishes a seal from an inventory](../validation/power-cut/README.md#check-what-the-raw-selectors-name).
+     This fixes the test, not the missed checkpoint or the grant.
      **Taken — session six:** compare the same grant with the ublk sync
      delayed until after file conversion. Linux check only.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**

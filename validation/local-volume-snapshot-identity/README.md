@@ -318,9 +318,10 @@ member both `TFRAWSEL` copies at offsets 274,432 and 278,528 named
 generation 20. Follow the pointer at byte 16 and each `TFRAWDES`
 predecessor at byte 32. All 19 descriptors had zero inventory length
 at byte 72. [These are ordinary span seals](../../crates/tidefs-local-object-store/src/store/raw_span_wire.rs).
-The generation alone would pass `verify_inventory_selectors` in
-[`power-cut/run.py`](../power-cut/run.py) but does not prove inventory
-selection or reuse. The separate first-selector cut checks length too.
+The [host check](../power-cut/README.md#check-what-the-raw-selectors-name)
+on `71309142a` accepted both members as evidence of selection. The
+repaired check rejects both. The separate first-selector cut already
+checked the length.
 
 Walk the framed records in those spans and the final append tail. Match
 each canonical root to its prepared receipt and compare both members.

@@ -31,7 +31,11 @@ the full 64 MiB image, then starts a fresh guest and issues 12,288 direct
 The host kills QEMU after the last reply while the consumer still holds
 the device open. Another guest verifies all 16,384 pages, including the
 untouched holes and the guard at the end of the volume. TideFS must also
-show agreeing inventory selector generations on both members after the cut.
+show agreeing advanced span generations on both members after the cut.
+The host reports [inventory bytes](../power-cut/README.md#check-what-the-raw-selectors-name)
+separately. A 256 MiB partition can finish with only ordinary span seals.
+That trial measures durable writes and recovery, not checkpoint reuse.
+Older generation numbers alone do not establish that a checkpoint ran.
 
 `--profile smoke` runs only one 64-write cut per carrier. It tests the
 fixture, not performance. The sustained run reports each trial, median
