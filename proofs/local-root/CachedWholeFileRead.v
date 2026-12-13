@@ -1005,3 +1005,24 @@ Proof. intros H. apply no_matching_mount_unavailable with (cap:=cap) in H.
 Print Assumptions other_dataset_no_effect.
 Print Assumptions no_matching_mount_unavailable.
 Print Assumptions active_remount_starts_fresh.
+
+(* Local byte pressure. Credit for the entire fill is held already.
+   The two retained slots are ordered by file page, not by popularity. *)
+Definition trim_pair (a b : nat) := [Nat.min a b; Nat.max a b].
+Theorem trim_keeps_exactly_preferred a b p :
+  In p (trim_pair a b) <-> p = a \/ p = b.
+Proof. unfold trim_pair. simpl. lia. Qed.
+Theorem trim_pair_ordered a b :
+  a <> b -> Nat.min a b < Nat.max a b.
+Proof. lia. Qed.
+Theorem trim_refill_funded used limit cluster pair payload tables :
+  used <= limit -> cluster <= used -> pair <= cluster ->
+  payload + tables <= cluster - pair -> cluster - pair <= 2 * payload ->
+  let after := used - cluster + pair + payload + tables in
+  after <= used /\ after <= limit /\
+  used - after = cluster - pair - (payload + tables) /\
+  used - after <= payload.
+Proof. cbn zeta. lia. Qed.
+Print Assumptions trim_keeps_exactly_preferred.
+Print Assumptions trim_pair_ordered.
+Print Assumptions trim_refill_funded.

@@ -560,6 +560,26 @@ maximum offsets, pressure and reimport. Reject if a shifted bit aliases a
 different page, a one-pass scan earns storage, or crossing the boundary
 still loses the loop. The working set must fit in a 64-page span.
 
+At `tidefs/tidefs@e63a5904e`, two page hits could protect 256 KiB
+against a new file and cost another file its entire entry. At the local
+byte limit, check the head of the clock before looking for a victim. If
+it holds a referenced cluster, keep its two preferred page starts as a
+pair with the same generation. Spend one chance and move it to the back.
+This heuristic can lose other pages from a wider working set. Limit the
+trade to cases where the released charge covers the new file and table
+growth, but does not exceed twice the new payload. A shortage of entry
+slots still needs an eviction. Leave replacements of the same inode and
+cross-dataset admission alone.
+
+The owner copies two 4 KiB pages once on this pressure path. Verify the
+slots and obtain the new buffer before changing the old entry. Keep the
+credit until the new fill commits, then release the difference. Count a
+trim and the gross charge it freed, including the bitmap, separately
+from evictions. Test the same mounted workload before and after the
+change. Check both retained pages, a discarded page, the first whole
+file, the incoming file and exact charges. Reject a trim that loses a
+preferred page or needs fresh Pool credit.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

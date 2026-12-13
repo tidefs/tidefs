@@ -136,6 +136,9 @@ pub(crate) struct ReadCacheStats {
     // distinct third window. A history match supplies no payload.
     window_history_misses: u64,
     window_displacements: u64,
+    // Gross charge released by partial reclamation, including the bitmap.
+    window_trims: u64,
+    window_trim_bytes: u64,
 }
 
 impl ReadCacheStats {
@@ -160,6 +163,8 @@ impl ReadCacheStats {
             window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
             window_history_misses: self.window_history_misses.saturating_add(other.window_history_misses),
             window_displacements: self.window_displacements.saturating_add(other.window_displacements),
+            window_trims: self.window_trims.saturating_add(other.window_trims),
+            window_trim_bytes: self.window_trim_bytes.saturating_add(other.window_trim_bytes),
         }
     }
 }
@@ -174,7 +179,8 @@ impl fmt::Display for ReadCacheStats {
             self.window_refused_fills)?;
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
-        write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)
+        write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
+        write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)
     }
 }
 
@@ -347,7 +353,7 @@ enum CopyLayout {
     HighLow,
     MiddleHigh,
     HighMiddle,
-    // Four to eight pages with a paid presence bitmap before the payload.
+    // Four to 64 pages with a paid presence bitmap before the payload.
     Cluster,
 }
 
@@ -541,6 +547,38 @@ impl ReadCacheEntry {
         self.page = base;
         self.back_pages = preferred;
         Some(growth)
+    }
+
+    // Keep the preferred starts in file order. Verify both positions and
+    // obtain the smaller allocation before changing any resident metadata.
+    fn trim_to_pair(&mut self, payload: usize, tables: usize) -> Option<usize> {
+        if self.layout != CopyLayout::Cluster || self.chances == 0 {
+            return None;
+        }
+        let saved = self.bytes.len() - 2 * PAGE_BYTES;
+        if saved < payload.checked_add(tables)? || saved > payload.saturating_mul(2) {
+            return None;
+        }
+        let [hot, warm] = self.back_pages.to_be_bytes();
+        let low = hot.min(warm);
+        let high = hot.max(warm);
+        let mask = self.cluster_mask();
+        let both = (1_u64 << low) | (1_u64 << high);
+        if low == high || mask & both != both {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(2 * PAGE_BYTES).ok()?;
+        for slot in [low, high] {
+            let at = BITMAP_BYTES + Self::cluster_rank(mask, 1_u64 << slot);
+            bytes.extend_from_slice(&self.bytes[at..at + PAGE_BYTES]);
+        }
+        self.bytes = bytes.into_boxed_slice();
+        self.page += u32::from(high);
+        self.back_pages = u16::from(high - low);
+        self.layout = CopyLayout::pair(hot == low);
+        self.chances -= 1;
+        Some(saved)
     }
 
     fn replace_cluster_page(&mut self, page: u32, data: &[u8]) -> Option<u32> {
@@ -1173,8 +1211,14 @@ impl ReadCache {
         let Some(remaining) = self.max_bytes.checked_sub(table_bytes + entry_len) else { return false };
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
+        let old_tables = tables.as_ref().map_or(0, |_| self.table_bytes());
+        let before = self.current_bytes + old_tables;
+        // A successful trim funds the entire new entry from held credit.
+        // Keep that credit until insertion, then release the surplus below.
+        if self.current_bytes > remaining && self.data.len() < self.bound && !self.data.contains_key(&ino) {
+            self.trim_clock_head(entry_len, table_bytes.saturating_sub(old_tables));
+        }
         let victims = self.refill_victim_bytes(ino, remaining);
-        let before = self.current_bytes + tables.as_ref().map_or(0, |_| self.table_bytes());
         let after = self.current_bytes - victims + entry_len + table_bytes;
         let growth = after.saturating_sub(before);
         if growth != 0 {
@@ -1252,6 +1296,21 @@ impl ReadCache {
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
         self.release(before.saturating_sub(after));
         true
+    }
+
+    fn trim_clock_head(&mut self, payload: usize, tables: usize) {
+        let Some(&head) = self.order.front() else { return };
+        let entry = self.data.get_mut(&head).expect("queue tracks resident entries");
+        let Some(saved) = entry.trim_to_pair(payload, tables) else { return };
+        self.current_bytes -= saved;
+        self.order.rotate_left(1);
+        // The discarded slots no longer provide evidence for paid growth.
+        if let Some(index) = self.window_hint(head) {
+            self.window_misses.copy_within(index + 1.., index);
+            self.window_misses[WINDOW_HINTS - 1] = None;
+        }
+        self.stats.window_trims = self.stats.window_trims.saturating_add(1);
+        self.stats.window_trim_bytes = self.stats.window_trim_bytes.saturating_add(saved as u64);
     }
 
     fn refill_victim_bytes(&self, ino: u64, remaining: usize) -> usize {
@@ -1928,6 +1987,52 @@ mod tests {
         assert_eq!(cache.used_bytes(), 4096);
         assert_eq!(cache.get_through_eof(1, pos(72), 1, 10), None);
         assert_eq!(cache.sample().residency.cluster_entries, 0);
+    }
+
+    #[test]
+    fn byte_pressure_keeps_the_preferred_pages_and_the_next_file() {
+        let mut cache = ReadCache::with_byte_limit(3, 10 * PAGE_BYTES + BITMAP_BYTES);
+        grow_returning_pages(&mut cache);
+        cache.insert(2, &[2; 2 * PAGE_BYTES], 9);
+        let pos = |p: u32| u64::from(p) * WINDOW_UNIT;
+        for p in [127, 65] {
+            assert_eq!(cache.get_through_eof(1, pos(p), 1, 9), Some(vec![p as u8]));
+        }
+        cache.insert(3, &[3; 4 * PAGE_BYTES], 9);
+        assert_eq!(cache.stats.window_trims, 1);
+        assert_eq!(cache.stats.window_trim_bytes, 6 * WINDOW_UNIT + 8);
+        assert_eq!(cache.stats.evictions, 0);
+        assert_eq!(cache.order, [2, 1, 3]);
+        assert_eq!(cache.used_bytes(), 8 * PAGE_BYTES);
+        assert_eq!(cache.data[&1].layout, CopyLayout::PairPreferLower);
+        assert_eq!(cache.data[&1].chances, 1);
+        assert!(cache.window_hint(1).is_none());
+        for p in [65, 127] {
+            assert_eq!(cache.get_through_eof(1, pos(p), 4096, 9), Some(vec![p as u8; PAGE_BYTES]));
+        }
+        assert_eq!(cache.get_through_eof(1, pos(66) - 1, 2, 9), None);
+        assert_eq!(cache.get_through_eof(1, pos(127), 1, 10), None);
+        let full = ReadCacheStats {
+            window_trims: u64::MAX, window_trim_bytes: u64::MAX, ..Default::default()
+        };
+        let total = full.plus(cache.stats);
+        assert_eq!((total.window_trims, total.window_trim_bytes), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn small_fills_table_growth_and_entry_pressure_do_not_force_a_trim() {
+        let mut cache = ReadCache::new(1);
+        grow_returning_pages(&mut cache);
+        let entry = cache.data.get_mut(&1).unwrap();
+        let ptr = entry.bytes.as_ptr();
+        assert_eq!(entry.trim_to_pair(PAGE_BYTES, 0), None);
+        assert_eq!(entry.trim_to_pair(6 * PAGE_BYTES, BITMAP_BYTES + 1), None);
+        assert_eq!(entry.bytes.as_ptr(), ptr);
+        cache.max_bytes = cache.used_bytes();
+        cache.insert(2, &[2; 4 * PAGE_BYTES], 9);
+        assert_eq!(cache.stats.window_trims, 0);
+        assert_eq!(cache.stats.evictions, 1);
+        assert_eq!(cache.order, [2]);
     }
 
     #[test]

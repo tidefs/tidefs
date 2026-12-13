@@ -326,6 +326,10 @@ To check whether readers return to displaced ranges, compare these
 - `window_history_misses` counts misses at offsets the owner remembers
   displacing. The owner still needs to read the bytes. A retry can add
   another miss without a fill, so don't treat the ratio as a hit rate.
+- `window_trims` counts packed entries reduced to their two preferred
+  pages under byte pressure. `window_trim_bytes` counts the charge freed
+  before the new fill, including the eight-byte bitmap. A trim leaves
+  the pair in the cache and doesn't count as an eviction.
 
 To see what the Pool holds now, check `mounted_read_cache.residency`.
 `whole_files` and `whole_file_bytes` cover complete files. `windows` and
@@ -339,6 +343,12 @@ to count entries with up to three windows. `cluster_entries` counts
 entries with four to 64 windows. `cluster_windows` counts the windows
 in those entries. For example, `cluster_entries=1` and `cluster_windows=8`
 means eight pages share one eviction decision.
+
+At the local byte limit, the daemon can trim a referenced entry at the
+front of the eviction queue. It keeps two pages and spends one chance.
+A trim must cover the incoming payload and table growth without freeing
+more than twice the payload size. A later request for one of the dropped
+pages must fetch it again.
 
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must

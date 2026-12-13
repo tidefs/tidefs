@@ -806,6 +806,24 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Trimming a packed entry
+
+With `run.py --replacement trim`, the owner kept all 126 whole files and
+the two preferred pages of a 64-page entry. Use `--replacement trim-before`
+with `tidefs/tidefs@e63a5904e` to see the previous choice: keep all 64
+pages and evict the first whole file.
+
+The reader fills pages 96–159, hits pages 155 and 99 and reads 125 files
+of 128 KiB each. The 126th file puts the mount over 16 MiB once tables
+are included. The new owner reports `window_trims=1`,
+`window_trim_bytes=253960` and `evictions=0`. Dropping 62 pages and the
+eight-byte bitmap pays for the 131,072-byte file, leaving 122,888 fewer
+bytes charged than before the fill. The test compares the charges with
+residency, checks Pool and dataset counters and reads both preferred
+pages and the first and last files again. Page 123 misses on the new
+build and hits on the old one. Both builds return the correct bytes
+after reimport. This case checks the replacement decision, not latency.
+
 ### A span across a 256 KiB boundary
 
 Moving the loop from pages 64–127 to 96–159 exposed an alignment limit

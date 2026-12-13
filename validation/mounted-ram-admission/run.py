@@ -430,6 +430,83 @@ def read_window(cli, scratch, mode):
         pool.export()
 
 
+def trim_pressure(cli, scratch, control):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-trim-', dir=scratch)) / 'pool', b't')
+    print('fixture:', pool.row, flush=True)
+    page, size = 4096, 128 << 10
+    pool.payload = b''.join(bytes([n]) * page for n in range(256))
+    # The last file reaches the local byte limit before accounting for tables.
+    count = (PAYLOAD_LIMIT // 2 - 64 * page) // size
+    paths = [pool.mnt / f'entry-{i}' for i in range(count)]
+
+    def contents(i):
+        return bytes([i + 1]) * size
+
+    with ExitStack() as stack:
+        stack.callback(pool.close)
+        configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed')
+        assert pool.file.write_bytes(pool.payload) == len(pool.payload)
+        for i, path in enumerate(paths):
+            assert path.write_bytes(contents(i)) == size
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+        pool.mount('pressure', '--options', 'noatime')
+        with ExitStack() as files:
+            reader = files.enter_context(pool.file.open('rb', buffering=0))
+            os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+
+            def probe(f, offset, want):
+                os.posix_fadvise(f.fileno(), offset, len(want), os.POSIX_FADV_DONTNEED)
+                assert os.pread(f.fileno(), len(want), offset) == want
+
+            def read_page(n):
+                probe(reader, n * page, bytes([n]) * page)
+
+            for _ in range(2):
+                for n in range(96, 160):
+                    read_page(n)
+            for n in (155, 99):
+                read_page(n)
+            pool.activity(window_fills=64, hits=2, misses=128)
+            handles = [files.enter_context(path.open('rb', buffering=0)) for path in paths]
+            for i, handle in enumerate(handles[:-1]):
+                probe(handle, 0, contents(i))
+            before = pool.payload_residency(count - 1, (count - 1) * size, 64, 64 * page)
+            assert before['two_chance_bytes'] == 64 * page, before
+            pool.activity(evictions=0, refused_fills=0)
+            probe(handles[-1], 0, contents(count - 1))
+            saved = 62 * page + 8
+            if control:
+                after = pool.payload_residency(count - 1, (count - 1) * size, 64, 64 * page)
+                pool.activity(evictions=1, evicted_bytes=size)
+            else:
+                after = pool.payload_residency(count, count * size, 2, 2 * page)
+                assert after['two_window_entries'] == 1 and after['one_chance_bytes'] == 2 * page, after
+                assert before['table_bytes'] == after['table_bytes'] + 8, (before, after)
+                stats = pool.activity(evictions=0, evicted_bytes=0, window_trims=1, window_trim_bytes=saved)
+                [row] = pool.status()['mounted_read_cache']['datasets']
+                assert row['mount_activity'] == stats
+                text = pool.status(text=True).split()
+                assert 'window_trims=1' in text and f'window_trim_bytes={saved}' in text
+            read_page(99)
+            read_page(155)
+            probe(handles[-1], 0, contents(count - 1))
+            pool.activity(hits=5, window_hits=4)
+            probe(handles[0], 0, contents(0))
+            pool.activity(hits=5 if control else 6, misses=128 + count + int(control))
+            read_page(123)
+            pool.activity(window_hits=4 + int(control), misses=129 + count)
+            print('before and after byte pressure:', json.dumps([before, after]), flush=True)
+        pool.export()
+        pool.mount('verify', '--read-only')
+        assert pool.file.read_bytes() == pool.payload
+        pool.export()
+
+
 def replacement(cli, scratch, expected):
     # One short and 256 equal-sized whole files. The entry bound is reached
     # before the byte bound. The total distinguishes the actual victim without
@@ -1990,6 +2067,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if attributes:
         attribute_budget(cli, scratch)
         return
+    if replacement_expected in ('trim', 'trim-before'):
+        trim_pressure(cli, scratch, replacement_expected == 'trim-before')
+        return
     if replacement_expected is not None:
         replacement(cli, scratch, replacement_expected)
         return
@@ -2149,7 +2229,8 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances'],
+    mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances',
+                                                'trim', 'trim-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
