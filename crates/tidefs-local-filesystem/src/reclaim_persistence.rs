@@ -278,6 +278,77 @@ pub(super) mod tests {
         RootAuthenticationKey, StoreOptions,
     };
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "creates two exact disposable raw members for the mounted recovery runner"]
+    fn selected_debt_mounted_recovery_media() {
+        use tidefs_pool_import::pool_export;
+
+        let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
+        assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+        let entry = |key, delta| ReclaimQueueEntry::new(ReclaimObjectKey([key; 32]), delta, ReclaimQueueFamily::Extent);
+        let open = |member, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &area, std::slice::from_ref(member), "tidefs", Default::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+        );
+        for (name, select) in [("staged", false), ("selected", true)] {
+            let member = area.join(name);
+            std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+            let mut fs = open(&member, RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.create_file("/guard", 0o600).unwrap();
+            fs.write_file("/guard", 0, b"durable guard").unwrap();
+            fs.sync_all().unwrap();
+            let keyspace = fs.object_keyspace();
+            let id = keyspace.dataset_id();
+            let mut old = BPlusTreeReclaimQueue::new();
+            for row in [entry(1, -3), entry(2, -4)] { old.insert(row); }
+            encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap()
+                .persist(&mut fs.store, keyspace).unwrap();
+            let (base_key, base) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+            let mut envelope = DEBT_MAGIC.to_vec();
+            envelope.extend_from_slice(&base);
+            let mut batches = Vec::new();
+            for rows in [[entry(1, -8), entry(3, -9)], [entry(1, -10), entry(1, -11)]] {
+                let bytes: Vec<u8> = rows.into_iter().flat_map(|row| row.encode()).collect();
+                let digest = blake3::hash(&bytes);
+                envelope.extend_from_slice(&2_u16.to_le_bytes());
+                envelope.extend_from_slice(digest.as_bytes());
+                batches.push((debt_batch_key(id, digest.as_bytes()), bytes));
+            }
+            if select {
+                fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+                    dataset_id: id, index: &envelope, pages: &batches,
+                }).unwrap();
+                let mut offsets = Vec::new();
+                let (index, _) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                let base_bytes = fs.store.filesystem_reclaim_base(id, base).unwrap();
+                let (_, digest) = index_rows(&base_bytes).unwrap().next().unwrap();
+                for key in [index, base_key, page_key(id, digest), batches[0].0, batches[1].0] {
+                    offsets.push(fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset.to_string());
+                }
+                std::fs::write(area.join("offsets"), offsets.join("\n")).unwrap();
+            } else {
+                let refs: Vec<_> = batches.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+                fs.store.pool_mut().prepare_canonical_root_dependencies(&refs).unwrap();
+            }
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let cold = open(&member, RecoveryPolicy::ReadOnly).unwrap();
+            let queue = cold.filesystem.reclaim_queue.lock().unwrap();
+            if select {
+                assert_eq!(queue.entries(), [entry(1, -11), entry(2, -4), entry(3, -9)]
+                    .into_iter().map(|row| (row.object_key, row)).collect::<Vec<_>>());
+            } else {
+                assert_eq!(queue.entries(), old.entries());
+            }
+            drop(queue);
+            drop(cold);
+            pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+        }
+        eprintln!("selected debt applies frozen then active; staged-only debt leaves the flat queue selected");
+    }
+
     use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
     use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
 
