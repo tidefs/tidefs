@@ -587,11 +587,10 @@ evidence that it used combined file preparation.
     These noisy diagnostic runs exclude verification and folding. Use the
     budget to scope a real bounded publisher trial, not to claim parity
     or to remove a recovery wait.
-  - **Taken — session 926a, serial mirror recovery baseline:** cut the
-    ordinary named ublk owner after synced overwrites, remove either member,
-    and verify exact data through the supported cold read-only and replacement
-    routes. Pin what a faster publisher must preserve. No new log format,
-    placement policy or steady-state timing run.
+  - **Serial mirror survivor:** preserve the [cold rebuild from either
+    member after an acknowledged ublk overwrite](../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement).
+    Recovery must include the complete live volume and retained snapshot,
+    not merely a readable root or healthy status.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any

@@ -263,6 +263,34 @@ The last reply arrived after 281.786396 s. Drain took 537.784 ms, giving
 425.932 ms. This single run on 16 MiB members has no matched reference.
 It cannot establish the cause of the stalls or qualify performance.
 
+## Rebuild from either member after ublk acknowledgement
+
+On Linux `7.0.0-44-generic`, a release CLI from `tidefs/tidefs@b5c202f32`
+seeded a 64 MiB volume and saved a snapshot on a raw two-member mirror.
+A standalone ublk writer completed 64 direct 4 KiB overwrites, each with a
+successful `fdatasync`. The host killed QEMU before the writer closed
+its descriptor or exported the Pool. This is a separate recovery check
+for the [serial overwrite workload](../sustained-mirror-zvol/); it is not
+another timing or installed-package result.
+
+Each original member ran through recovery separately, without access to
+its original mate. The degraded `--read-only --rebuild-only` mount read
+an independent FUSE guard and its snapshot, refused a create, and left
+its member image byte-for-byte unchanged after export. A separate boot
+then rebuilt onto a blank partition while the namespace remained
+read-only. Each rebuild reported 427 verified receipts and zero failed
+objects. Another fresh boot attached the volume from the rebuilt pair,
+checked all 16,384 live pages, then rolled back the saved snapshot and
+checked all 16,384 snapshot pages, including holes and a distant guard.
+The degraded mount did not serve the volume itself.
+
+This establishes the observable recovery result a faster publisher must
+preserve after success. It does not cover loss of both members, a cut
+during replacement, physical power loss or a new publisher. CLI SHA-256:
+`3c87452fdce2e41df6c082acaeab460c67e4c618ed0ff45aa3cac6472da3f120`.
+Console and result manifest SHA-256:
+`09cee1102c1e0ed08b80687df6fc1716c6fc10c761c8e30515a8ad42b4fc1fa0`.
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,
