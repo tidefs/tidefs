@@ -15403,6 +15403,10 @@ publishing the output. The same-mount extract and no-clobber retry finish,
 and both the retained output and the changed live file survive read-only
 reopen after sync and export. Snapshot send and offline export are unchanged.
 
+**Taken — snajpagent, snapshot extract occupied output preflight.**
+Refuse an occupied file destination before calling the live owner. Keep
+stdout extraction and no-replace publication unchanged.
+
 **Live snapshot send can write a stream into the same mounted Pool.** On
 Linux the same-mount send timed out on the old build after an external send
 succeeded. The owner now drops the Pool borrow before writing the encoded
