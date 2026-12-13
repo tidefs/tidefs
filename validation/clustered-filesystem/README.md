@@ -320,6 +320,33 @@ open preserved the original length and bytes. The next write received
 missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
 passed the committed case and both refusal cases on one exact CLI.
 
+### Deliver a success after the voter closes
+
+Run `--mounted --overwrite --delay-edit-reply`. The relay buffers the
+leader's first protected overwrite reply until the voter closes its
+idle connection. It forwards the entire reply. The next overwrite must
+open a fresh connection to the same leader without sending more bytes
+on the retired one. After restart all three journals must agree on two
+edits. A lost reply is a separate case: use `--reply-cut retry` instead.
+
+On Linux `6.8.0-147-generic`, the old client sometimes opened a fresh
+connection if the next write started late enough. In the failing run
+it sent on the retired connection, opened no replacement to the leader
+and returned `EIO`. All three voters retained only the first overwrite.
+With the [reuse window measured from send](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reuse-an-edit-connection-after-a-successful-reply),
+both trials used fresh connections and passed cold readback and grant
+return. This tests a delayed success, not arbitrary peer loss.
+
+The separate lost-reply control passed on the third run. In one earlier
+run the commit index advanced to 7, tripping the fixed-index check,
+but all three journals held only edits 5 and 6 and all three mirrored
+cursors read `(2, 6)`. In another, the voters failed to elect a leader
+after restart. Of three attempts at 96 measured pairs with the new
+build, one failed during setup, one returned `EIO` after 20 applied
+edits and one passed. The old build also failed a measured write.
+These runs cannot establish a throughput change or explain the other
+write failures.
+
 ### Cost of durable overwrites
 
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of

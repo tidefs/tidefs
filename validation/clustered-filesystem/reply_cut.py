@@ -18,6 +18,16 @@ class HeldReply:
         self.resume = Event()
 
 
+class DelayedEdit:
+    protocol = EDIT
+
+    def __init__(self):
+        self.leader = None
+        self.retired = Event()
+        self.reused = Event()
+        self.fresh = Event()
+
+
 class QueueReply:
     protocol = b'tidefs-acquire/1'
 
@@ -148,6 +158,12 @@ class Exchange(BaseRequestHandler):
                     return
             protocol = relay.hold.protocol if relay.hold else EDIT
             selected = relay.offers_alpn(hello, protocol)
+            delay = False
+            if selected and isinstance(relay.hold, DelayedEdit) and relay.slot == relay.hold.leader:
+                if relay.hold.retired.is_set():
+                    relay.hold.fresh.set()
+                else:
+                    delay = True
             if selected and isinstance(relay.hold, QueueReply) and relay.cutting.is_set():
                 if relay.hold.leader is not None:
                     # Only withhold the leader's ticket and withdrawal replies.
@@ -167,12 +183,15 @@ class Exchange(BaseRequestHandler):
                     # client flight arrives the server's own flight is over.
                     # Set the cut before forwarding any client auth or request.
                     while data := client.recv(16384):
+                        if delay and relay.hold.retired.is_set():
+                            relay.hold.reused.set()
                         protected.set()
                         server.sendall(data)
                     server.shutdown(SHUT_WR)
 
                 def download():
                     dropped = 0
+                    buffered = bytearray() if delay else None
                     while data := server.recv(16384):
                         if stream is not None:
                             prefix = stream.split_at(client, len(data))
@@ -180,10 +199,20 @@ class Exchange(BaseRequestHandler):
                                 client.sendall(data[:prefix])
                                 stream.truncated.set()
                                 break
-                        if selected and protected.is_set() and relay.cutting.is_set():
+                        if delay and protected.is_set():
+                            if len(buffered) + len(data) > 4096:
+                                raise ValueError('oversized protected edit reply')
+                            buffered.extend(data)
+                        elif selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:
                             client.sendall(data)
+                    if buffered:
+                        # The voter has already retired this connection. The
+                        # holder must still get the complete original reply.
+                        relay.result.put((relay.slot, len(buffered)))
+                        relay.hold.retired.set()
+                        client.sendall(buffered)
                     if dropped and relay.hold:
                         # The voter finished its reply. Let the test stop it
                         # before the holder sees EOF and tries the next route.

@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import EDIT, RETURN_REPLIES, HeldReply, ObservationStreams, QueueReply, relays
+from reply_cut import EDIT, RETURN_REPLIES, DelayedEdit, HeldReply, ObservationStreams, QueueReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -130,6 +130,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
+    p.add_argument('--delay-edit-reply', action='store_true',
+                   help='deliver the first overwrite reply only after the voter closes its idle stream')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
@@ -263,6 +265,9 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
+    if args.delay_edit_reply and (not args.overwrite or cut_leader or args.reply_cut
+                                  or args.observe_stream or args.measure_read or args.mount_refused):
+        p.error('--delay-edit-reply needs its own --mounted --overwrite run')
     if cut_leader and (not args.overwrite or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires its own mounted overwrite')
@@ -783,6 +788,8 @@ def main():
     hold = HeldReply(RETURN_REPLIES[args.return_cut]) if args.return_cut in RETURN_REPLIES else None
     if refill:
         hold = HeldReply(EDIT)
+    if args.delay_edit_reply:
+        hold = DelayedEdit()
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
@@ -885,7 +892,7 @@ def main():
     try:
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
-            if hold:
+            if isinstance(hold, (HeldReply, QueueReply)):
                 stack.callback(hold.resume.set)
             if args.issue_cut:
                 stack.callback(hold.allow_poll.set)
@@ -1845,8 +1852,16 @@ def main():
                           'out-of-range overwrite was admitted')
                 # Identical bytes are a durable successful operation even
                 # though the logical root is unchanged.
+                if args.delay_edit_reply:
+                    original = current_leader()
+                    hold.leader = original[0]
                 require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
-                os.fsync(opened.fileno())
+                if args.delay_edit_reply:
+                    slot, size = dropped.get(timeout=1)
+                    require(slot == original[0] and size > 68, 'missing delayed leader reply')
+                    print(f'voter {slot} closed before delivery of {size} protected bytes', flush=True)
+                else:
+                    os.fsync(opened.fileno())
             if args.resize and not args.truncate_open:
                 fd = opened.fileno()
                 path = mount / 'source'
@@ -2112,7 +2127,17 @@ def main():
                 os.fsync(opened.fileno())
                 print('overwrite recovered after one interrupted observation sweep', flush=True)
             else:
-                mutate()
+                if args.delay_edit_reply:
+                    try:
+                        mutate()
+                    finally:
+                        print(f'after idle close: fresh={hold.fresh.is_set()} reused={hold.reused.is_set()}',
+                              flush=True)
+                    require(current_leader() == original, 'leader changed between overwrites')
+                    require(hold.fresh.is_set() and not hold.reused.is_set(),
+                            'expected only a fresh edit connection after idle close')
+                else:
+                    mutate()
             if captured is not None:
                 os.fsync(captured)
                 require(os.listdir(mount) == renamed, 'unexpected fresh directory listing')
@@ -2193,7 +2218,7 @@ def main():
             require([payload[:8] for _, payload in edits] == [b'TFSRENA1', b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1']
                     and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
                     'expected the same two renames, overwrite and resize on all voters')
-        if cut_leader or (args.overwrite and streams is not None and not args.reply_cut):
+        if cut_leader or args.delay_edit_reply or (args.overwrite and streams is not None and not args.reply_cut):
             if not cut_leader:
                 edits = committed_edits(journal(SLOTS[0]), 2)
             require(all(committed_edits(journal(s), 2) == edits for s in SLOTS),
