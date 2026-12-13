@@ -40,6 +40,20 @@ Proof.
   intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
 Qed.
 
+(* The launcher may route explicit export only if discovery selected every
+   supplied path. Offline export still checks the held roster separately. *)
+Definition route_explicit_export (claim : owner) (supplied selected : nat) :=
+  match claim with Mounted => Nat.eqb supplied selected | _ => false end.
+
+Theorem live_export_refuses_an_unused_input claim supplied selected :
+  selected < supplied -> route_explicit_export claim supplied selected = false.
+Proof.
+  destruct claim; simpl; try reflexivity.
+  intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
+Qed.
+
+Print Assumptions live_export_refuses_an_unused_input.
+
 (* Offline catalog inspection borrows authority only for an exported Pool.
    A live owner is routed separately and never observed by reopening members. *)
 Section CatalogInspection.

@@ -1904,6 +1904,11 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
 
     let config = assemble_device_pool_config(&device_paths, "export");
     ensure_device_pool_name(&pool_name, "export", &config);
+    // The live owner receives only the export options, not the supplied paths.
+    if config.device_tree.leaf_count() != device_paths.len() {
+        eprintln!("tidefsctl pool export: every supplied device must be a selected Pool member");
+        process::exit(1);
+    }
     super::live_owner::route_or_refuse_active_for_uuid_with_args(
         "pool",
         "export",
