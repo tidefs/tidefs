@@ -385,6 +385,19 @@ performance.
 | Receiver runtime hash list | `5a9de86f6fb72569ec4725f4879c37b39b3725599ba7ac1c79d0c4366039047b` |
 | Receiver evidence manifest with focused rename cases | `6ac24fc055295fc7708d8a7d156a93a719b45849af8f6490da4f4a37045747f7` |
 
+
+<a id="corruption-shutdown-repeat"></a>
+
+Replaying only the corruption boot from cloned post-cut images did not
+reproduce the timeout. All six alternating software-emulated boots
+(three each for `50bbd0af` and `dad3def9`) finished within the original
+55-second limit. Powerdown took 15.235–18.175 seconds on `50bbd0af` and
+14.770–20.027 seconds on `dad3def9`. The two diagnostic KVM boots shut down
+but did not satisfy the exact console check: the kernel's block I/O log
+interleaved with the user-space `EIO` marker on both revisions. Those
+boots do not count as passes. The first end-to-end timeout remains unexplained.
+Timing summary SHA-256: `f0fffaa03c6989369d8b10039277a201b5730a26c72bd7d6a1d655d8098f3359`.
+
 <a id="offline-verified-5466ee2c"></a>
 
 The disconnected install of `tidefs/tidefs@5466ee2cb64c68a8c7df6599e58dcb0e0061ad57` on December 13, 2026
