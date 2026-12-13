@@ -403,9 +403,12 @@ held the exact member barrier. An injected barrier failure still reached
 `close` as `EIO`. The append reservation rejected an unrelated write.
 The [queued successor trial](../../validation/mounted-close-member-write-failure/README.md#queue-one-disjoint-write-behind-the-parked-close)
 retained one disjoint write without changing the live inode or append
-stream. It ran normal admission only after close success. The next cut
-must prepare successor data on the shared WRITE lane while the close
-waits, with independent bounds and no authority to append or publish.
+stream. It ran normal admission only after close success. The
+[plain preparation trial](../../validation/mounted-close-member-write-failure/README.md#prepare-the-successor-on-the-shared-write-service)
+computed one successor checksum during the hold and reused it for the
+same bytes. Two Pool owners also shared the service's worker limit. The
+trial still pays for a copy and an owner-side comparison. Qualify result
+integrity and measure handoff cost before extending the route.
 
 On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.

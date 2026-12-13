@@ -161,3 +161,34 @@ parallelism. These trials do not qualify general buffered writes,
 large or same-inode writes, process takeover during provider custody,
 clean export, physical power loss, or matched performance. Keep the
 runtime on the experiment branch.
+
+## Prepare the successor on the shared WRITE service
+
+A worker computed the sparse classification and extent checksum from the
+queued write's immutable bytes. The preparation request carried no member
+or import descriptor. The owner still ran ordinary write admission after
+the earlier close settled. At the successor's own close, the owner reused
+the checksum only for an exact match to the live buffered image.
+
+| Input | Value |
+| --- | --- |
+| Candidate | `experiment/ordinary-fuse-host-close` at `675e27682cade271f0c402bb253b1fcf01c4ab6e` |
+| CLI SHA-256 | `b8a563017b4b8d1e6db1cdd3913feb8517c03f9f82306671fbf30bde7f57dff1` |
+| WRITE service SHA-256 | `b1c5acc600ce951a935d6a389b3a711c895e9326cd866fb7b0ebed1cbfacfc9b` |
+| Guest and media | Same Linux guest and disposable file-backed singletons as above |
+
+| Test | Result in three fresh repetitions |
+| --- | --- |
+| Two WRITE workers, one mount | Preparation finished during the barrier hold. The successor stayed invisible. Its later close used the prepared checksum. |
+| Overwrite before the successor's close | The owner rejected the old preparation and recovered the replacement bytes. |
+| Inject `EIO` or cut the owner after preparation | Neither pending call succeeded. Reopen recovered the old image. |
+| One WRITE worker, one mount | Preparation did not finish during the barrier hold. The write and subsequent sync still succeeded after release. |
+| Two independent Pool owners, one service | With one worker, the second Pool's close waited for the first Pool's barrier. With two workers, the second Pool closed and synced before releasing that barrier. Both Pools recovered exact bytes after file and directory sync and owner cuts. |
+| Scrub after read-only reopen | `pool scrub --json` checked six clean blocks, with no findings, after both the reused-checksum and replaced-image cases. |
+
+The trial covers one ordinary plain 4 KiB successor. It still copies data
+through a Unix socket and compares the bytes on the owner. It trusts the
+root-local compute provider to report the correct checksum. The read-only
+scrub result covers mounted file content and does not prove that the owner
+would reject an incorrect provider-supplied extent checksum. This trial
+has no measured archive or OpenZFS speedup. Keep it off `master`.
