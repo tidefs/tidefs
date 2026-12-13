@@ -16242,6 +16242,11 @@ backup-copy, and witnessed-retry refusals name the member and offset, leave
 the image unchanged, and release the claim. All five interrupted-destroy
 cases still pass; this does not qualify power-loss behavior.
 
+**Taken — snajpagent ba0690, shortened backing in offline Pool destroy.**
+Refuse before publishing tombstones when a retained member is shorter than
+its selected label declares. Cover ordinary and zeroing requests without
+changing exact witnessed recovery.
+
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
 Pool, topology, and member roster. The import test checks that a Pool or
