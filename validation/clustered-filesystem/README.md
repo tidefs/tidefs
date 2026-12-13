@@ -502,3 +502,35 @@ but their commit boundaries and applied cursors ended at index 40. In
 B1 all ended at write 39, index 43. The test stopped without resolving
 the uncertain request. These failures and the variation in latency rule
 out a performance conclusion. This is not a matched CephFS comparison.
+
+### Resolve a failed overwrite
+
+Test the two journal states seen in the [offline voter runs](#cost-of-an-offline-voter)
+without treating an unexpected `EIO` as a successful timing sample. For
+example:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --exhaust-overwrite --small-follower --journal-cut replicated
+```
+
+Run once per case with a new directory. `absent` and `replicated` need
+`cc` and a dynamically linked CLI. The runner loads `cut-journal.c` only
+in the three voter processes for the interrupted mount. It stops a voter
+after a real `fsync` on the selected file or directory, before returning
+to the caller. Recovery runs without the shim.
+
+| `--journal-cut` | Where `pwrite` fails | Expected result after election and file `fsync` |
+| --- | --- | --- |
+| `preflight` | Stop the voters after 39 writes, before the next inode check. | No pending request. The old bytes remain readable after election. Sync leaves 39 edits. |
+| `absent` | Stop before publishing the journal boundary for write 40. | The mount blocks reads and different writes. Sync submits the exact pending request, completing edit 40. |
+| `replicated` | Both followers stop after publishing write 37 but before acknowledging the append. All three commit boundaries still end at write 36. | The new majority selects the existing entry. The mount stays blocked until sync confirms it. No second entry appears. |
+
+The last two cases compare the request identity and full edit payload
+before and after recovery. In `absent`, the unpublished `image.next`
+identifies the staged request for the test only. The voters recover from
+`image`. All cases keep the original descriptor and restore a majority
+without the old leader. After the third voter rejoins, check all three
+journals and mirrored apply cursors. Continue to 104 writes, require
+`ENOSPC` on write 105 and verify grant return and cold readback. These
+process cuts test recovery, not the cause of the earlier timing failures.

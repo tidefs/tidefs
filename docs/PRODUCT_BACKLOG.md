@@ -38840,16 +38840,19 @@ applied count and log position in matching roots.
 
 Two runs failed with `EIO` before the planned interruption. All three
 voters agreed on the last applied write in both cases. In one, they also
-stored the next write past their recorded commit boundary. Resolve the
-uncertain write on the same mount and check the exact journal decision
-before drawing a performance conclusion. No cause established yet.
+stored the next write past their recorded commit boundary. The original
+mounts stopped without resolving the errors.
 
-**Taken — session 6952, resolve uncertain clustered FUSE writes.**
-Trace the two early `pwrite` errors above through the mounted holder and
-voter. Exercise the original descriptor across a missing or unconfirmed
-journal entry, check exact application and preserve the original error
-in the admission results. Scope: the clustered filesystem retry path and
-`validation/clustered-filesystem`, not credit renewal or release testing.
+**Uncertain clustered FUSE overwrites.** Three [controlled interruptions](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
+with the CLI built from `1a70f6036` distinguished cases that look alike
+on disk. After a failed inode check, `fsync` left 39 writes. When the
+mount had saved write 40 but no voter had published the journal entry,
+`fsync` completed that exact write. When all three journals contained
+write 37 beyond the recorded commit, the new pair kept the original
+entry and sync did not duplicate it. Each mount continued to 104 edits,
+refused the next write and returned its grant after another election.
+These checks do not explain the earlier `EIO` events. Distinguish the
+failed observation from an unresolved edit on the next occurrence.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)

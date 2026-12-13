@@ -463,7 +463,11 @@ class Machines:
 
 
 def committed_edits(journal, expected_count):
-    image = (journal / 'image').read_bytes()
+    return journal_edits(journal, expected_count, committed_only=True)
+
+
+def journal_edits(journal, expected_count, *, committed_only, candidate=False):
+    image = (journal / ('image.next' if candidate else 'image')).read_bytes()
     require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
     bound = json.loads(image[40:])
     entries = (journal / 'entries').read_bytes()
@@ -474,7 +478,7 @@ def committed_edits(journal, expected_count):
         record = entries[at+36:at+36+length]
         require(len(record) == length and length >= 17, 'invalid journal record extent')
         index = int.from_bytes(record[8:16], 'little')
-        if record[16] == 2 and index <= bound['committed']['index']:
+        if record[16] == 2 and (not committed_only or index <= bound['committed']['index']):
             payload = record[21:]
             require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
             require(not payload.startswith((b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')),

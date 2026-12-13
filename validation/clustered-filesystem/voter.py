@@ -16,7 +16,7 @@ import time
 from threading import Event
 
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
-                     root_generation, root_slots, windows)
+                     committed_edits, journal_edits, root_generation, root_slots, windows)
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -92,6 +92,8 @@ def main():
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
     p.add_argument('--offline-writes', type=int, choices=(0, 24, 96),
                    help='measure the last 24 synced writes and replay through --small-follower')
+    p.add_argument('--journal-cut', choices=('preflight', 'absent', 'replicated'),
+                   help='resolve a failed overwrite across a cold election with --small-follower')
     p.add_argument('--one-short', action='store_true',
                    help='leave the small follower one frame short of seven protected overwrites')
     p.add_argument('--prior-bootstrap-cli', type=lambda path: Path(path).resolve(strict=True),
@@ -108,6 +110,8 @@ def main():
             p.error('--reclaim-peak needs its own --mounted scenario')
         args.reclaim_follower = True
     timed = args.offline_writes is not None
+    if args.journal_cut and (timed or not args.small_follower or args.one_short or args.exhaust_reply_cut):
+        p.error('--journal-cut requires its own --small-follower run')
     if timed and (not args.small_follower or args.one_short or args.exhaust_reply_cut):
         p.error('--offline-writes needs --small-follower without --one-short or --exhaust-reply-cut')
     if args.one_short and not args.small_follower:
@@ -171,7 +175,7 @@ def main():
     suffix = args.cold_takeover in ('suffix-short', 'suffix-fit')
     tail = {'suffix-short': 11, 'suffix-fit': 12}.get(args.cold_takeover, 6)
 
-    protected = 104 if timed else 7
+    protected = 104 if timed or args.journal_cut else 7
     writes = protected - args.one_short
 
     def enroll(i, slot):
@@ -254,11 +258,21 @@ def main():
             'a rejected start changed an enrolled journal')
 
     running = {}
+    inject = args.journal_cut in ('absent', 'replicated')
+    if inject:
+        shim = args.work / 'cut-journal.so'
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                Path(__file__).with_name('cut-journal.c'), '-o', shim, '-ldl'], check=True)
 
     def start(attempt, slot, *, cli=args.cli, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
+        env = None
+        if inject and attempt == 'mounted':
+            target = journal(slot) if args.journal_cut == 'replicated' else journal(slot) / 'image.next'
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_CUT_TARGET=str(target),
+                       TIDEFS_TEST_CUT_ARM=str(args.work / f'arm-{slot}'))
         with log.open('wb') as out:
-            proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out)
+            proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out, env=env)
         running[slot] = (proc, log)
 
     def reported(slot, text):
@@ -774,6 +788,78 @@ def main():
                 return (roots[:2] == roots[2:]
                         and applied_position(path, max(roots, key=root_generation)) == (count, index))
 
+            def resolve_write(fd, leader, pair, term):
+                replicated = args.journal_cut == 'replicated'
+                count = 36 if replicated else 39
+                expected = sync_writes(fd, 0, count)
+                index = boundary(leader)['committed']['index']
+                wait_for(lambda: all(applied(s, count, index) for s in SLOTS), 'prefix not mirrored')
+                prefix = committed_edits(journal(leader), count)
+                patch = (count + 1).to_bytes(4, 'little') + b'QA'
+                if inject:
+                    # Stop before the append boundary, or let both followers
+                    # publish the append but never acknowledge it to Raft.
+                    for slot in (pair if replicated else SLOTS):
+                        (args.work / f'arm-{slot}').touch()
+                else:
+                    stop()  # No majority for the inode check; no pending edit.
+                fail_with(errno.EIO, lambda: os.pwrite(fd, patch, 7), 'expected failed write')
+                if inject:
+                    for slot in (pair if replicated else (leader,)):
+                        require(running[slot][0].wait(timeout=5) == 84, 'missed journal cut')
+                    stop()
+
+                # The unpublished candidate is evidence of the original request,
+                # never a substitute for the authoritative image on recovery.
+                if inject:
+                    candidate = journal_edits(journal(leader), count + 1, committed_only=False,
+                                               candidate=not replicated)
+                    prior = prefix[-1][1]
+                    entry, edit = candidate[-1]
+                    require(candidate[:-1] == prefix and entry == index + 1
+                            and edit.startswith(b'TFSWRIT1') and edit[:72] == prior[:72]
+                            and int.from_bytes(edit[72:80], 'little') == count + 1
+                            and edit[80:112] == prior[80:112] and edit[112:144] == prior[144:176]
+                            and edit[176:192] == prior[176:192] and edit[192:] == patch,
+                            'unexpected request identity or operands at cut')
+                published = candidate if replicated else prefix
+                for slot in SLOTS:
+                    require(committed_edits(journal(slot), count) == prefix and applied(slot, count, index),
+                            'cut changed the committed prefix')
+                    require(journal_edits(journal(slot), len(published), committed_only=False) == published,
+                            'unexpected published suffix')
+                print(f'{args.journal_cut}: EIO after {count} synced edits, '
+                      f'{int(replicated)} beyond the recorded commit on all voters', flush=True)
+
+                for slot in pair:
+                    start('resolve', slot)
+                wait_for(lambda: ready(term, pair), 'no fresh majority without the old leader')
+                wait_for(lambda: all(applied(s, len(published), published[-1][0]) for s in pair),
+                         'new majority did not select the expected prefix')
+                if inject:
+                    fail_with(errno.EIO, lambda: os.pread(fd, 1, 7), 'read passed an unresolved edit')
+                    fail_with(errno.EIO, lambda: os.pwrite(fd, b'OTHER!', 7), 'pending edit replaced')
+                else:
+                    require(os.pread(fd, len(DATA), 0) == expected, 'preflight left an edit pending')
+                os.fsync(fd)
+                if inject:
+                    count += 1
+                    expected = DATA[:7] + patch + DATA[13:]
+                require(os.pread(fd, len(DATA) + 1, 0) == expected, 'sync chose the wrong outcome')
+                source = next(s for s in pair if reported(s, 'confirmed a fresh majority'))
+                resolved = committed_edits(journal(source), count)
+                require(resolved[:len(published)] == published, 'retry replaced an existing edit')
+                if inject:
+                    require(resolved[-1][1] == edit, 'sync changed the pending request')
+                index = resolved[-1][0]
+                start('resolve', leader)
+                wait_for(lambda: all(applied(s, count, index) for s in SLOTS),
+                         'original voters did not converge after sync')
+                require(all(committed_edits(journal(s), count) == resolved for s in SLOTS),
+                        'conflicting edit after retry')
+                print(f'original descriptor synced through election; {count} exact edits', flush=True)
+                return count, expected, index
+
             require(all(applied(slot, 0, 0) for slot in SLOTS), 'seed must have mirrored initial cursors')
             offline = args.small_follower and args.exhaust_reply_cut
             live = (1, 3) if offline or timed else SLOTS
@@ -803,7 +889,14 @@ def main():
                             kill(2)
                             stopped = boundary(2)
                         first = end
-                for i in range(writes if timed else 0, writes + 1):
+                elif args.journal_cut:
+                    first, expected, last_edit = resolve_write(opened.fileno(), leader, survivors, term)
+                    leader = next(s for s in survivors if reported(s, 'confirmed a fresh majority'))
+                    term = boundary(leader)['committed']['leader_id']
+                    survivors = tuple(s for s in SLOTS if s != leader)
+                else:
+                    first = 0
+                for i in range(first, writes + 1):
                     if offline and i == writes:
                         stop()
                         # Starting both together lets the previous leader
