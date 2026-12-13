@@ -305,29 +305,31 @@ def map_positions(image, allocation, level=0, leaf_only=False, bottom=False):
         return at, leaf_at
 
 
-def check_warmed_mapping(member, disk, at, leaf):
+def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None):
     # Warm these paths on the same attachment before damaging one node.
     checks = ((OFFSET, payload('primary')[OFFSET:OFFSET + BLOCK]), (ABSENT_LEAF, bytes(BLOCK)))
-    if leaf:
+    if pair_boundary is not None:
+        checks = ((pair_boundary - BLOCK, payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]),)
+    elif leaf:
         checks += ((ALLOCATION, bytes(BLOCK)),)
     magic = b'TFSVSP01' if leaf else b'TFSVMAP1'
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
-        with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
+        with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, len(checks[0][1])) as page:
             for offset, expected in checks:
-                assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+                assert os.preadv(fd, [page], offset) == len(expected) and page[:] == expected
             assert os.pread(backing.fileno(), 8, at) == magic
             # Change the referenced object key, not the record header.
             child = at + (18 if leaf else 14)
             old = os.pread(backing.fileno(), 1, child)
-            sentinel = b'\xa7' * BLOCK
+            sentinel = b'\xa7' * len(page)
             try:
                 assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
                 os.fsync(backing.fileno())
                 for offset, expected in checks:
                     if leaf and offset == ABSENT_LEAF:
                         # This request must not read the damaged leaf.
-                        assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+                        assert os.preadv(fd, [page], offset) == len(expected) and page[:] == expected
                         continue
                     page[:] = sentinel
                     try:
@@ -340,16 +342,18 @@ def check_warmed_mapping(member, disk, at, leaf):
                 assert os.pwrite(backing.fileno(), old, child) == 1
                 os.fsync(backing.fileno())
             for offset, expected in checks:
-                assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+                assert os.preadv(fd, [page], offset) == len(expected) and page[:] == expected
     finally:
         os.close(fd)
-    if leaf:
+    if pair_boundary is not None:
+        print('warm cross-leaf range refused damaged second leaf; restored bytes exact', flush=True)
+    elif leaf:
         print('warm data and mapped hole refused damaged leaf; absent-leaf hole still exact; restored bytes exact', flush=True)
     else:
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -514,6 +518,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             elif pair_map_level and volume != 'guard':
                 level = pair_map_level
             size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
+            if cross_leaf_map and volume == "primary":
+                size = max(size, pair_boundary + ALLOCATION + BLOCK)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
         # With the normal edit in branch zero, four 64 GiB branches need ten
@@ -1057,7 +1063,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if staged_receipt:
             primary_mode = 'pending-receipt'
-        if cross_leaf_receipt or same_leaf_receipt:
+        if cross_leaf_receipt or same_leaf_receipt or cross_leaf_map:
             primary_mode = 'same-leaf-read' if same_leaf_receipt else 'cross-leaf-read'
         if edit_primary:
             primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
@@ -1338,7 +1344,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             start(first)
             synced(first)
         if (hold_map or hold_leaf) and not (flush_primary or edit_primary):
-            check_warmed_mapping(member, devices['primary'], node, hold_leaf)
+            check_warmed_mapping(member, devices['primary'], node, hold_leaf, pair_boundary if cross_leaf_map else None)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -1415,6 +1421,8 @@ if __name__ == "__main__":
                                  help='hold range assembly after release of the exact allocation read')
         parser.add_argument('--interior-read', type=int, choices=range(1, 6),
                             help='hold the bottom map of a clean read with the given zero-based root level')
+        parser.add_argument('--cross-leaf-map', choices=('flat', 'split', 'over-budget'),
+                            help='hold a clean cross-leaf read at a flat or split map boundary')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument('--hold-serial-pack', action='store_true',
@@ -1654,6 +1662,15 @@ if __name__ == "__main__":
                     or args.exhaust_while_pinned):
                 parser.error('the two-allocation probe needs the receipt hold without other probes')
             pair_boundary = ALLOCATION if args.same_leaf_receipt else ABSENT_LEAF
+        cross_leaf_level = 0
+        if args.cross_leaf_map:
+            if (not args.hold_volume_leaf or pair_boundary or args.primary_blocks != 1
+                    or args.absent_leaf or args.mapped_hole or args.flush_primary or args.flush_pair
+                    or args.edit_primary or args.pending_read or args.exhaust_while_pinned
+                    or args.check_range_fallback):
+                parser.error('--cross-leaf-map requires a clean leaf hold')
+            cross_leaf_level = {'flat': 0, 'split': 3, 'over-budget': 5}[args.cross_leaf_map]
+            pair_boundary = 1 << (20 + 8 * cross_leaf_level)
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
@@ -1664,9 +1681,9 @@ if __name__ == "__main__":
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
-            args.interior_read or args.edit_map_level or args.flush_map_level,
+            args.interior_read or args.edit_map_level or args.flush_map_level or cross_leaf_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map)
