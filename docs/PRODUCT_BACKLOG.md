@@ -20137,6 +20137,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, trim a packed read entry under byte pressure.**
+Keep the two preferred pages when a smaller entry can fund a local fill.
+Check the charge, preserved reads and separate trim counters on a mount.
+
 **A repeated read span can cross a 256 KiB boundary.** Shifting the
 64-page loop by 32 pages used to cost 3,072 misses. The owner now serves
 [all 3,072 warm reads](../validation/mounted-ram-admission/README.md#a-span-across-a-256-kib-boundary)
