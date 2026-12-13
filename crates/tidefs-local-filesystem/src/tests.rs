@@ -6080,10 +6080,11 @@ fn root_authentication_requires_the_matching_external_key() {
         RecoveryProbeOutcome::ExplicitIntegrityOrMediaError
     );
     assert_eq!(wrong_probe.valid_committed_roots_seen, 0);
+    assert_eq!(wrong_probe.selected_generation, None);
     assert!(matches!(
         LocalFileSystem::open_with_root_authentication_key(&root, options(), wrong_key),
         Err(FileSystemError::CorruptState { reason })
-            if reason == "root slots exist but no Pool-authorized committed root could be selected"
+            if reason == "root authentication code does not validate root commit"
     ));
     cleanup(&root);
 }
@@ -8048,7 +8049,8 @@ fn invalid_transaction_manifest_makes_newer_root_candidate_unselectable() {
 
     let report = LocalFileSystem::probe_recovery(&root, options()).expect("probe recovery");
     assert_eq!(report.outcome, RecoveryProbeOutcome::SelectedCommittedRoot);
-    assert!(report.skipped_root_candidates >= 1);
+    assert_eq!(report.root_slot_candidates_seen, 1);
+    assert_eq!(report.skipped_root_candidates, 0);
     assert_eq!(report.selected_generation, Some(committed_generation));
     assert!(!report.production_recovery_requires_operator_repair());
     cleanup(&root);
@@ -8143,7 +8145,8 @@ fn bad_link_count_committed_root_is_skipped_before_mount_without_fsck() {
 
     let report = LocalFileSystem::probe_recovery(&root, options()).expect("probe recovery");
     assert_eq!(report.outcome, RecoveryProbeOutcome::SelectedCommittedRoot);
-    assert!(report.skipped_root_candidates >= 1);
+    assert_eq!(report.root_slot_candidates_seen, 1);
+    assert_eq!(report.skipped_root_candidates, 0);
     assert_eq!(report.selected_generation, Some(committed_generation));
     assert!(!report.production_recovery_requires_operator_repair());
     cleanup(&root);

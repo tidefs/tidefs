@@ -7032,12 +7032,13 @@ mod receipt_validation_tests {
     #[test]
     fn cold_directory_materialization_checks_exact_signed_page_order() {
         let dir = tempfile::tempdir().unwrap();
-        let member = dir.path().join("member.img");
-        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
         let key = RootAuthenticationKey::demo_key();
-        let mut fs = crate::LocalFileSystem::open_with_block_devices(
-            dir.path(), &[member], StoreOptions::default(), key,
-        ).unwrap();
+        let mut fs = crate::LocalFileSystem::open_with_root_authentication_key(
+            dir.path(),
+            StoreOptions::default(),
+            key,
+        )
+        .unwrap();
         fs.stop_background_scheduler();
         fs.set_auto_commit(false).unwrap();
         for ix in 0..96 {
@@ -7073,6 +7074,27 @@ mod receipt_validation_tests {
                 reason: "transaction manifest does not exactly match the loaded committed root"
             })
         ));
+        drop(fs);
+
+        let member = crate::LocalFileSystem::default_development_device_path(dir.path());
+        let before = blake3::hash(&std::fs::read(&member).unwrap());
+        let report = crate::LocalFileSystem::probe_recovery_with_root_authentication_key(
+            dir.path(),
+            StoreOptions::default(),
+            key,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, RecoveryProbeOutcome::ExplicitIntegrityOrMediaError);
+        assert_eq!(report.root_slot_candidates_seen, 1);
+        assert_eq!(report.selected_generation, None);
+        assert_eq!(report.valid_committed_roots_seen, 0);
+        assert_eq!(blake3::hash(&std::fs::read(&member).unwrap()), before);
+        assert!(crate::LocalFileSystem::open_with_root_authentication_key(
+            dir.path(),
+            StoreOptions::default(),
+            key,
+        )
+        .is_err());
     }
 
     #[test]
