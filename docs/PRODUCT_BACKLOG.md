@@ -3423,6 +3423,12 @@ an extra blank device was supplied. Both export modes now refuse without
 writing either image and release the import claim. Exact-roster forced export
 and live-owner export still pass.
 
+**Taken — snajpagent 1c37, exact supplied paths for exported read-only inspection.**
+Check whether `snapshot list --devices` can succeed while ignoring a supplied
+path. Refuse unused paths in `with_exported_read_only_pool` without publishing
+rows or changing members. Preserve the existing read-only and receipt policy;
+leave label-reopen safety, writable admission and mounted routing separate.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
