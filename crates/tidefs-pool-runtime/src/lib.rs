@@ -2525,6 +2525,23 @@ impl PoolRuntime {
     /// Restore a volume from its exact captured root while retaining the
     /// snapshot as an independently reachable read-only object.
     pub fn restore_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotRestoreResult> {
+        self.restore_volume_snapshot_inner(path, false)
+    }
+
+    /// Restore under exclusive offline import custody. Unlike a serving
+    /// owner, this caller can spend one bounded turn on inventory retirement.
+    pub fn restore_offline_volume_snapshot(
+        &mut self,
+        path: &str,
+    ) -> Result<VolumeSnapshotRestoreResult> {
+        self.restore_volume_snapshot_inner(path, true)
+    }
+
+    fn restore_volume_snapshot_inner(
+        &mut self,
+        path: &str,
+        offline: bool,
+    ) -> Result<VolumeSnapshotRestoreResult> {
         self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
@@ -2566,7 +2583,7 @@ impl PoolRuntime {
         let reference = make_dataset_root_ref(
             current.dataset_id, DatasetRootKind::Volume, generation, &bytes,
         );
-        let next = self.next_dataset_root(reference)?;
+        let mut next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
         // The snapshot already retains the map. Only the new semantic root
         // has to be staged as a dependency of the Pool checkpoint.
@@ -2584,6 +2601,28 @@ impl PoolRuntime {
             // Price both roots before either is staged. Neither the old
             // volume map nor the next recovery's reserve is free space.
             let protected = self.held_administrative_payload_bytes()?;
+            if offline
+                && protected == 0
+                && self.pool.properties().low_watermark_bytes == 0
+                && self.pool.has_raw_online_checkpoint_work()
+            {
+                let len = self.quote_dataset_root_replacement(&mut next);
+                let need = self
+                    .pool
+                    .data_object_append_cost(len as u64)?
+                    .checked_add(self.pool.data_object_append_cost(bytes.len() as u64)?)
+                    .ok_or(StoreError::NoSpace)?;
+                if self
+                    .pool
+                    .raw_checkpoint_payload_limit(1)?
+                    .is_some_and(|credit| credit < need)
+                {
+                    // This mirror turn changes inventory, not the selected
+                    // Pool root. Reprice the actual tails below even if the
+                    // scan declines or moves only one member.
+                    self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
+                }
+            }
             self.publish_root_with_required_dependencies(next, &dependencies, Some(protected))?;
         } else {
             self.stage_immutable_dependencies(&dependencies)?;

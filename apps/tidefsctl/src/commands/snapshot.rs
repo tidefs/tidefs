@@ -1645,7 +1645,7 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
                         &options,
                     )
                     .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
-                    let result = match runtime.restore_volume_snapshot(&target) {
+                    let result = match runtime.restore_offline_volume_snapshot(&target) {
                         Ok(result) => result,
                         Err(error) if runtime.publication_requires_reopen() => {
                             return Err(OfflineSnapshotError::NeedsReopen(error.to_string()));
