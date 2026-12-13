@@ -353,7 +353,7 @@ fn mounted_live_allocation_uses_the_inode_ram_budget() {
             store,
             LocalFileSystemOpenConfig {
                 options: Default::default(),
-                allocator_policy: LocalStorageAllocatorPolicy::pool_backed(),
+                allocator_policy: LocalStorageAllocatorPolicy::new(64 * grain as u64, 128),
                 root_authentication_key: RootAuthenticationKey::demo_key(),
                 encryption: None,
                 compression: None,
