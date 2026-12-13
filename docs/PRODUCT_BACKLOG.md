@@ -29112,6 +29112,19 @@ boundary; the Linux test checks the actual route. The format and code
 remain private. Evidence archive SHA-256:
 `299eb0ce798883142a8ee61f38bc19c11aaca33e7d11bddebaafa6adf8ab3a22`.
 
+The same private binary does not qualify near-full mixed use. With the
+named volume seeded before the two-copy Strict fixture, the first pass
+wrote 256,638,976 bytes (61 full files); the refill wrote 12,582,912
+bytes (three full files), changed a file's inode and returned `ENOSPC`
+before the selector cut. The Store quote lacked 40 KiB of the required
+recovery floor. In a separate fresh trial, unlinking eight full files
+from the first cohort did not make their space spendable: directory
+`fsync` returned `ENOSPC`. An 80 MiB light-pressure trial acknowledged
+`fsync` without reaching the detached cut. None establishes a combined
+named-volume and detached-body cut. The reserve was unchanged. Evidence
+archive SHA-256:
+`13542278919272db0afb00cfe00093ccb9d285edcfd0f6dd14998d5ff14c1400`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
