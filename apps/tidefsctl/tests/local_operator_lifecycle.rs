@@ -1829,6 +1829,55 @@ fn offline_pool_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "exact-export");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = || [&pool.member, &blank].map(|path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    });
+    let before = digest();
+    let trace = work.path().join("export.trace");
+    let run = |force, unused| {
+        let mut cmd = Command::new("strace");
+        cmd.args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2", "-o"])
+            .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "export", &pool.name]);
+        if force {
+            cmd.arg("--force");
+        }
+        cmd.arg("--devices").arg(&pool.member);
+        if unused {
+            cmd.arg(&blank);
+        }
+        let output = cmd.output().unwrap();
+        assert!(!claim.exists(), "{output:?}");
+        let writes_member = fs::read_to_string(&trace).unwrap().lines().any(|row| {
+            row.contains(&format!("<{}>", pool.member.display()))
+                || row.contains(&format!("<{}>", blank.display()))
+        });
+        (output, writes_member)
+    };
+    for force in [true, false] {
+        let (output, writes_member) = run(force, true);
+        assert_eq!(output.status.code(), Some(1), "unused path; force={force}; label write={writes_member}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("every supplied device to be an admitted Pool member"), "{output:?}");
+        assert!(!writes_member);
+        assert_eq!(digest(), before);
+    }
+    let (output, rewrote_labels) = run(true, false);
+    success(output);
+    assert!(rewrote_labels);
+    assert_eq!(digest(), before);
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
 fn offline_pool_status_refuses_fifo_substituted_after_discovery() {
     use rustix::fs::{flock, FlockOperation};
