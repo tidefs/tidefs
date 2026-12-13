@@ -43321,6 +43321,10 @@ assumption audit; the extracted holder test passed.
 | Retained descriptors and minority refusal | `ea92d1d9be9267f506b61a7c3681163291261b0f1fe19fc2fce34d84c07c2233` |
 | Rocq and extracted holder model | `a3309efd4890c892e9a4a90f62abd836dd6e22a94a798051e5af7b01367d0991` |
 
+**Taken — Pool cache delivery:** reuse an open clustered FUSE directory
+capture at the exact selected root, without skipping the fresh holder,
+quorum, or member verification. Check the real mount and observation traffic.
+
 **Clustered filesystem through virtiofs.** An authenticated Linux VMM
 handoff now serves the existing quorum namespace queue without opening a
 voter disk or staging a local copy. The guest worker stops publication
