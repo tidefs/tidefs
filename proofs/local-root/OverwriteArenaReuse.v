@@ -170,3 +170,17 @@ Proof. split; reflexivity. Qed.
 Theorem pending_mapping_cannot_read_predecessor mapping :
   reply_during_publication mapping mapping = false.
 Proof. unfold reply_during_publication. now rewrite Nat.eqb_refl. Qed.
+
+(* The overwrite consumes a selected-free destination. Folding one eligible
+   retirement adds two point edits but spends neither the drain floor nor a
+   concurrent grant. Its reclaimed grain is a result, never an input. *)
+Theorem folded_overwrite_preserves_drain_credit slots grants :
+  64 * (S grants) + 20 <= slots -> 64 * grants + 20 <= slots - (7 * 9 + 1).
+Proof. lia. Qed.
+
+Theorem folded_grain_is_not_a_placement_input (available : list nat) destination retired :
+  In destination available -> ~ In retired available -> destination <> retired.
+Proof. intros Present Absent Same. subst destination. contradiction. Qed.
+
+Print Assumptions folded_overwrite_preserves_drain_credit.
+Print Assumptions folded_grain_is_not_a_placement_input.

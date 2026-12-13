@@ -411,6 +411,68 @@ fn later_grain_can_select_first_while_an_independent_placement_is_held() {
 }
 
 #[test]
+fn combined_publication_respects_pins_and_releases_only_after_collection() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    crate::overwrite_arena::seed::create_disposable(&path, "arena-qa-fold", ID, DATASET, &KEY, 5).unwrap();
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let a = (InodeKey(2, 1), 0);
+    let b = (InodeKey(3, 1), 0);
+    let body = |fill| vec![fill; GRAIN_BYTES as usize].into_boxed_slice();
+    let place = |w: &mut Writer, key, fill| {
+        let work = w.reserve(key, body(fill)).unwrap().unwrap();
+        w.collect(work.run()).unwrap().unwrap()
+    };
+    let first = place(&mut writer, a, 61);
+    writer.select_overwrite(a, first, 1).unwrap();
+    let ReadAdmission::Ready(pin) = writer.reserve_read(ReadView::Live, a, 0..1).unwrap() else { panic!("hold live pin") };
+    let second = place(&mut writer, a, 62);
+    writer.select_overwrite(a, second, 2).unwrap();
+    let beta = place(&mut writer, b, 63);
+    // Even an acknowledged later mapping cannot release the old read pin.
+    let done = writer.begin_overwrite(b, beta, 3).unwrap().run();
+    assert_eq!(writer.finish_publication(done).unwrap(), None);
+    assert!(!writer.has_free_grain());
+    assert!(matches!(writer.collect_read(pin.run()).unwrap(), ReadReply::Retry));
+    assert_eq!(writer.select_retirement().unwrap(), Some(first.grain));
+
+    let next = place(&mut writer, a, 64);
+    assert_eq!(next.grain, first.grain);
+    assert!(next.birth > first.birth);
+    writer.export().unwrap();
+
+    let path = dir.path().join("fold-member");
+    crate::overwrite_arena::seed::create_disposable(&path, "arena-qa-fold", ID, DATASET, &KEY, 6).unwrap();
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let first = place(&mut writer, a, 71);
+    writer.select_overwrite(a, first, 1).unwrap();
+    let second = place(&mut writer, a, 72);
+    writer.select_overwrite(a, second, 2).unwrap();
+    let third = place(&mut writer, b, 73);
+    let fourth = place(&mut writer, a, 74);
+    let done = writer.begin_overwrite(b, third, 3).unwrap().run();
+    assert!(!writer.has_free_grain());
+    assert_eq!(writer.state().ranges[&first.grain].birth, first.birth);
+    assert_eq!(writer.finish_publication(done).unwrap(), Some(first.grain));
+    assert!(writer.has_free_grain());
+    assert!(!writer.state().ranges.contains_key(&first.grain));
+    assert_eq!(writer.state().live.mappings[&b], third);
+    writer.select_overwrite(a, fourth, 4).unwrap();
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let state = reopened.inspect_metadata(&KEY).unwrap().state;
+    assert_eq!(state.live.mappings[&b], third);
+    assert_eq!(state.live.mappings[&a], fourth);
+    assert_eq!(state.retained.unwrap().files.mappings[&a].grain, 0);
+    assert!(!state.ranges.contains_key(&first.grain));
+    reopened.export().unwrap();
+}
+
+#[test]
 fn lost_publication_completion_fences_live_admission_even_after_media_selection() {
     use super::writer::{ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();

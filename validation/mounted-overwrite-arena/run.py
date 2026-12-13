@@ -46,6 +46,18 @@ def selected_offsets(member):
     return namespace, retirement, DATA + grain * GRAIN, (grain, word(row, 32), word(row, 40))
 
 
+def allocation_state(member, selector, grain):
+    # Only for the small disposable fixture's single physical-map leaf.
+    root = pread(member, ARENA + word(selector, 48) * FRAME, FRAME)
+    assert root[64:72] == b"TIDAROT1"
+    offset = ARENA + word(root, 64 + 160 + 2 * 64) * FRAME
+    leaf = pread(member, offset, FRAME)
+    assert leaf[64:70] == bytes((1, 0, 2, 0, 0, 0))
+    row = leaf[128 + grain * 48:176 + grain * 48]
+    assert word(row, 0) == grain
+    return word(row, 8)
+
+
 def replace_byte(member, offset, byte=None):
     fd = os.open(member, os.O_RDWR)
     try:
@@ -438,6 +450,10 @@ def run(binaries, scratch):
             try:
                 until(lambda: ready.exists() or beta_write.done(), "last free grain in publication")
                 assert not beta_write.done()
+                old, other, witness = [pread(member, offset, FRAME) for offset in COPIES]
+                assert old == other and word(witness, 40) == word(old, 40) + 1
+                assert allocation_state(member, old, 2) == 2
+                assert allocation_state(member, witness, 2) == 0
                 alpha_write = threads.submit(overwrite, alpha, 0x74)
 
                 def waiting_for_grain():
@@ -470,6 +486,42 @@ def run(binaries, scratch):
         assert pread(member, DATA + GRAIN, GRAIN) == b"B" * GRAIN
         unmount(target, owner)
         print("PASS: a write at zero free grains waits for selected retirement, without retry", flush=True)
+        for index, stage in enumerate(("witness", "one-normal")):
+            spec = (scratch / f"fold-{stage}", scratch / f"mount-fold-{stage}", f"arena-qa-fold-{stage}",
+                    f"{0x41 + index:02x}" * 16, "45" * 16, "46" * 16)
+            member, target, name, pool, dev, dataset = spec
+            target.mkdir()
+            subprocess.run([binaries / "tidefs-arena-seed", member, name, pool, dev, dataset, "5"],
+                           input=KEY, check=True, timeout=6)
+            arm, ready = (scratch / f"fold-{stage}-{marker}" for marker in ("arm", "ready"))
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_MEMBER=str(member))
+            owner = mount(*spec, env=env)
+            overwrite(target / "alpha", 0x71)
+            overwrite(target / "alpha", 0x72)
+            arm.touch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
+                request = threads.submit(overwrite, target / "beta", 0x73)
+                try:
+                    until(lambda: ready.exists() or request.done(), f"combined {stage} cut")
+                    assert not request.done()
+                    a, b, witness = [pread(member, offset, FRAME) for offset in COPIES]
+                    assert allocation_state(member, witness, 2) == 0
+                    assert any(allocation_state(member, copy, 2) == 2 for copy in (a, b))
+                    assert (a == b) == (stage == "witness")
+                finally:
+                    kill_owner(target, owner)
+                expect_io({errno.ENOTCONN, errno.EIO}, lambda: request.result(timeout=6))
+            owner = mount(*spec)
+            normal = pread(member, COPIES[0], FRAME)
+            expected = 0 if stage == "one-normal" else 2
+            assert allocation_state(member, normal, 2) == expected
+            assert pread(target / "alpha", 0, GRAIN) == b"r" * GRAIN
+            assert pread(target / "beta", 0, GRAIN) == (b"s" if expected == 0 else b"B") * GRAIN
+            assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"q" * GRAIN
+            unmount(target, owner)
+            print(f"PASS: process cut at combined {stage} selects the exact body and retirement together", flush=True)
     finally:
         for target in reversed(mounted):
             if os.path.ismount(target):
