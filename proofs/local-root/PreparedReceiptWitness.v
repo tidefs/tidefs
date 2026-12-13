@@ -303,3 +303,59 @@ Qed.
 
 Print Assumptions mounted_activation_requires_both_exact_durable_handoffs.
 Print Assumptions mounted_ack_preserves_both_activations_and_final_drain.
+
+(* Native read-only admission of a hidden root without a next witness.
+   Both normals and the witness must name the same elected birth. The
+   bounded inventory or genesis scan has already settled; this is not a
+   repair path for a split raw span, nor a new rule for serial replay. The
+   tested pair represents unique adjacency and verified selected receipt,
+   exact root length and digest. Graph checks remain the caller's duty. *)
+Definition hidden_without_prepare writing settled inventory a b w selected
+    exact_pair exact_dependencies :=
+  negb writing && settled && inventory &&
+  (match a, b, w with
+   | Some x, Some y, Some z =>
+       same_choice x selected && same_choice y selected && same_choice z selected
+   | _, _, _ => false
+   end) && exact_pair && exact_dependencies.
+
+Theorem hidden_unprepared_root_is_read_only s i a b w selected pair deps :
+  hidden_without_prepare true s i a b w selected pair deps = false.
+Proof. reflexivity. Qed.
+
+Theorem hidden_unprepared_root_requires_all_exact_evidence
+    wr s i a b w (selected : exact_choice) pair deps :
+  hidden_without_prepare wr s i a b w selected pair deps = true ->
+  wr = false /\ s = true /\ i = true /\ a = Some selected /\
+  b = Some selected /\ w = Some selected /\ pair = true /\ deps = true.
+Proof.
+  assert (same_is_exact : forall a b, same_choice a b = true -> a = b).
+  { intros [ag ab] [bg bb]. unfold same_choice; simpl.
+    rewrite andb_true_iff, !Nat.eqb_eq; intros [-> ->]; reflexivity. }
+  unfold hidden_without_prepare. intro H.
+  repeat rewrite andb_true_iff in H.
+  destruct H as [[[[[Hwr Hs] Hi] Hr] Hp] Hd].
+  apply negb_true_iff in Hwr.
+  destruct a as [x|], b as [y|], w as [z|]; try discriminate.
+  repeat rewrite andb_true_iff in Hr.
+  destruct Hr as [[Hx Hy] Hz].
+  apply same_is_exact in Hx, Hy, Hz. now subst.
+Qed.
+
+Theorem exact_old_rail_admits_its_hidden_root old :
+  hidden_without_prepare false true true (Some old) (Some old) (Some old)
+    old true true = true.
+Proof. destruct old; unfold hidden_without_prepare, same_choice; simpl.
+  now rewrite !Nat.eqb_refl. Qed.
+
+Theorem hidden_unprepared_never_substitutes_for_damaged_pair
+    wr s i a b w selected deps :
+  hidden_without_prepare wr s i a b w selected false deps = false.
+Proof.
+  unfold hidden_without_prepare. now rewrite andb_false_r.
+Qed.
+
+Print Assumptions hidden_unprepared_root_is_read_only.
+Print Assumptions hidden_unprepared_root_requires_all_exact_evidence.
+Print Assumptions exact_old_rail_admits_its_hidden_root.
+Print Assumptions hidden_unprepared_never_substitutes_for_damaged_pair.

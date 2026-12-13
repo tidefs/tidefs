@@ -9575,6 +9575,11 @@ isolated witness fault through native block and native VFS; distinguish
 an all-old authenticated rail from a missing/conflicting rail and a
 selected-but-damaged successor. Audit the separate native append path
 and buffered rotation independently before claiming their durability.
+Coq 8.20.1 checked the read-only admission rule in
+`PreparedReceiptWitness.v` and the existing `ReceiptedCheckpoint.v`
+(45 closed assumptions). Guest `m3-native-predecessor-proof.ard9mg`
+log SHA-256 `a8fe384f8d0b827476f7fda38af730020caeb5027da3e82b8f686d15044e0ce7`.
+The model does not verify Linux I/O or the dependency reader.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)

@@ -236,6 +236,30 @@ prepare barrier may now leave both new records on a singleton; the
 selector, not their presence, determines what can reopen. No member format
 change is needed.
 
+**Native read-only replay after a failed prepare.** With a settled
+inventory or genesis window, all three authenticated receipt choices can
+still name the predecessor even when a newer root reached the log. Read
+only the root paired with that exact selected receipt. Require unique
+birth and physical adjacency in the checked append or inventory, exact
+receipt length and digest, and the normal named dependency checks. This
+is not an election of the older of two choices: a damaged selected
+successor remains an error. A split or missing receipt rail does not
+qualify for this read-only rule. Nor does an unsettled span selector.
+Keep the checked framing and existing replay of independently published
+range intents; a new root record grants no intent or allocator authority.
+
+Do not create a writable cursor by accepting an unprepared suffix. It
+may have an uncertain stop or contain durable objects the writer must
+reconcile before reuse. Existing writable repair still requires the
+exact next witness and its checked successor graph. Prefer the narrow
+read-only admission over an automatic truncation or a new format: it
+needs no lower writes or extra scan, preserves the selected prefix on
+small devices and does not add I/O to any successful foreground commit.
+The [witness model](../../proofs/local-root/PreparedReceiptWitness.v)
+covers the admission predicates, not the device's flush behavior. Reject
+the change if it exposes prepared data, admits a writer without a witness,
+or makes either native surface fall back from damaged selected data.
+
 ## The write path
 
 1. **Admit.** Reserve resident payload and copies, mutation/dirty-path entries,
