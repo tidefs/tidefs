@@ -854,3 +854,15 @@ Qed.
 Theorem deepest_two_path_flush_budget shared :
   shared <= 4 -> (5 + (5 - shared) <= 6 <-> shared = 4).
 Proof. lia. Qed.
+
+(* Standalone FLUSH shares the six-interior-node walker at every depth.
+   The mounted path keeps its earlier four-node admission limit. *)
+Definition flush_walk_budget (standalone : bool) := if standalone then 6 else 4.
+
+Theorem standalone_shallower_flush_walk_fits level split :
+  level <= 4 -> split <= 2 -> level + split <= flush_walk_budget true.
+Proof. simpl. lia. Qed.
+
+Theorem flush_walk_budget_stays_bounded standalone used :
+  used <= flush_walk_budget standalone -> used <= 6.
+Proof. destruct standalone; simpl; lia. Qed.

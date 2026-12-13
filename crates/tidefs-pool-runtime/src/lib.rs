@@ -6102,7 +6102,7 @@ impl PoolVolume {
         self.pin_flush_map(runtime, false)
     }
 
-    /// At maximum depth, the standalone carrier can pin paths that fit the walk budget.
+    /// The standalone carrier can use the full two-path walk budget.
     pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         self.pin_flush_map(runtime, true)
     }
@@ -6124,11 +6124,7 @@ impl PoolVolume {
                 let first = first << 8;
                 let second = second.map(|prefix| prefix << 8);
                 // Include absent ancestors in the bound; admission may not do I/O.
-                let budget = if level == PreparedMemberNodeWalk::MAX_PATH_LEVEL {
-                    PreparedMemberNodeWalk::MAX_PATH_INTERIOR
-                } else {
-                    4
-                };
+                let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
                 if map_interior_bound(level, first, second) > budget {
                     return Ok(None);
                 }
@@ -12152,11 +12148,18 @@ mod tests {
     #[test]
     fn prepared_committed_two_branches_reread_a_changed_second_child_before_publication() {
         for (level, split) in [(1, 1), (2, 2), (3, 1)] {
-            check_flush_after_bottom_replacement(level, split);
+            check_flush_after_bottom_replacement(level, split, false);
         }
     }
 
-    fn check_flush_after_bottom_replacement(level: u8, split: u8) {
+    #[test]
+    fn prepared_committed_shallower_standalone_flush_uses_the_full_walk_budget() {
+        for (level, split) in [(3, 2), (4, 1), (4, 2)] {
+            check_flush_after_bottom_replacement(level, split, true);
+        }
+    }
+
+    fn check_flush_after_bottom_replacement(level: u8, split: u8, standalone: bool) {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
@@ -12174,7 +12177,13 @@ mod tests {
         volume.flush(&mut owner).unwrap();
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
-        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let pinned = if standalone {
+            assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+            volume.pin_standalone_flush_map(&owner)
+        } else {
+            volume.pin_local_flush_map(&owner)
+        };
+        let read = pinned.unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), usize::from(level + split));
         let mut bottom = read.children.iter().filter(|(_, node)| node.level == 0);
         let left = bottom.next().unwrap().0.object_key;
@@ -12189,7 +12198,8 @@ mod tests {
         assert_eq!(owner.pool().raw_receipt_identity(DeviceIoClass::Data, left), Some(left_birth));
         let root = *owner.dataset_root(id).unwrap();
         let frontier = owner.pool().raw_member_next_records();
-        assert!(matches!(prepared.flush(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        let result = if standalone { prepared.flush_standalone(&mut owner) } else { prepared.flush(&mut owner) };
+        assert!(matches!(result, Err(PoolRuntimeError::CorruptRoot(_))));
         assert_eq!(*owner.dataset_root(id).unwrap(), root);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(volume.dirty_ranges.len(), 2);
