@@ -3534,6 +3534,11 @@ injection verified that both labels remained `ACTIVE` and a read-only reopen
 found the renamed volume and snapshot with their original identities and
 data. The old CLI left a stale import record after the same label failure.
 
+**Taken — snajpagent 326b, final export after an offline volume property edit.**
+Release the ordinary claim when a final label write fails after `volume set`
+commits. Verify the failure report, labels, and persisted property on a
+mirror. Do not change no-op edits, resize, or live owner routes.
+
 **Taken — snajpagent 841f, nonwriting offline mapped-tail shrink refusal.**
 Check the selected volume map on the read-only roster before starting
 writable recovery. Recheck on the writer and keep the existing diagnostic.
