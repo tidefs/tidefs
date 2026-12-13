@@ -13015,7 +13015,14 @@ In a separate [buffered tar diagnostic](../validation/source-tree-slice/README.m
 the dispatcher used 98% of owner CPU even with a RAM-backed member. The
 operator's extraction report makes ordinary `WRITE` and close the next
 acceptance workload, not the aligned single-leaf sync benchmark.
-The format stays on its experiment branch. Existing carrier, allocator, repair
+The buffered-close trial moved placement for a 4 KiB dirty file to the
+shared WRITE service. A sibling read finished while close waited. A
+worker timeout returned `EIO`; owner loss and timeout preserved the
+predecessor when import resumed after the worker released custody.
+The trial (`tidefs/tidefs@4348b5d3f`) preserves the explicit sync path.
+It does not reduce the serial caller's barrier count or qualify archive
+throughput. Use bounded allocation groups and a ready commit set to
+extend past the fixed arena. The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**

@@ -288,3 +288,14 @@ for this test.
 | Timing and CPU sample | `8480e38fc6ba9eb884e6da4522a116b28bfcfe6d33a840ba0a12d1f50f47da1c` |
 | Syscall summary | `5ad3f97b69db2369ca71e55d3cea4dee4236ed04f4879bf674728a928e14df23` |
 | FUSE request and member-call join | `d5458dd34ae2ccab1c9443840717f6ad7dd7a18def6f48fe6c3d25ec4e32848c` |
+
+A small compile-time root-key trial preserved the key bytes. In six
+alternating runs after explicit sync, each build reopened the other's
+file-backed Pool and verified the same archive. Median extract was 5.478 s
+on the unchanged build and 5.579 s on the trial; there is no extraction
+gain to ship. Keep the trial off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Root-key trial | `tidefs/tidefs@c367aa576` |
+| Matched cross-build reopen log | `68f576acc9cdbc016ae82b949a4bc4145fcbee288fb9e8af6ddcbb802c587320` |
