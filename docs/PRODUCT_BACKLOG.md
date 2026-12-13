@@ -1006,11 +1006,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     export versus 408.367 on OpenZFS. Volume `pwrite` took about three
     quarters of TideFS's 244–293 s tail after the last file `fsync` in
     every trial. Reducing only the separate flush leaves most of that tail.
-    **Taken — session four: measure foreground checkpoint time in mixed writes.**
-    Trace the existing mounted backend and its pre-write checkpoint on the
-    exact installed CLI. Compare nested time with the volume `pwrite` tail;
-    reject missing events and require an exact cold reopen. Do not remove
-    barriers, change checkpoint cadence or take over the overwrite design.
+    **Foreground checkpoint:** [one complete trace](../validation/sustained-mirror-zvol/README.md#foreground-checkpoint-during-the-volume-tail)
+    located 198.339 s of a 203.208 s volume `pwrite` tail in the
+    pre-write checkpoint call. The same run failed cold FUSE readiness.
+    **Taken — session four:** recover the exact retained data after that
+    timeout, then separate time spent preparing the checkpoint from time
+    selecting it. Do not change recovery barriers or the overwrite design.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.

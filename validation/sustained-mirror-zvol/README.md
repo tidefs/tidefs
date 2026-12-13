@@ -890,3 +890,36 @@ with a freshly hashed runtime-library snapshot; no failed setup is a
 sample. QA host aggregate CPU steal was 0.17% over the run (not per-guest
 steal). SHA-256 of the full transcript: `66cb5b52f2768519b988120cb74b0629d3c2165a080da82ab2da37d916f60ad5`;
 comparator library manifest: `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f`.
+
+### Foreground checkpoint during the volume tail
+
+One instrumented write arm on the same installed `29a174f2f` CLI located
+**198.339 of 203.208 seconds** of tail `pwrite` time in the existing
+pre-write checkpoint call. This is measured wall time inside the call,
+not time spent in physical I/O. It excludes time before the last file
+`fsync`. The run did **not** pass cold recovery or qualify as a matched
+performance sample.
+
+The 256 MiB mirror completed 12,289 volume and 1,536 file writes and
+exported cleanly. After the last file `fsync`, the volume returned 11,102
+more writes and spent 199.865 s inside the mounted write backend,
+including the 198.339 s in its nested checkpoint call. The trace contained
+49,156 of 49,156 expected probe events on one worker. The guest sent the
+trace over a separate virtio port only after export and exited without a
+watchdog warning. Two earlier attempts writing trace data to the kernel
+console hit the guest watchdog and were rejected. Rocq checked nesting
+and interval clipping; the parser checked the actual event sequence.
+
+The first cold boot saw both labels `EXPORTED` but reached 500 readiness
+polls without a FUSE mount. It never reached the content checks. A boot
+of byte-identical copies of the resulting members saw both labels
+`ACTIVE` and refused the clean-export leg before mounting, as designed.
+That second boot does not establish whether the data survived. Keep the
+failed readiness result separate from the write-side measurement.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Complete compressed trace | `9dc772dcf1ac909577dfd9f4ace09b6809fd8f04a6a2a05f304a5463201fe45d` |
+| Write and export console | `75924aad6bc3c9bba66f6bf99c219d54ec848c47b33738d18941dd8bea450594` |
+| Cold FUSE readiness timeout | `8d35fa14ef907dcb93ed214ee885d34f02615c5e11c83f64aadb285f305f85da` |
+| Cold retry refusal on active labels | `0bb1802ac0466badbb59e306a9df375a1dea1185e2a03dc4e5c2dcc539304e83` |
