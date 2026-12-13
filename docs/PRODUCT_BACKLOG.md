@@ -1309,9 +1309,14 @@ evidence that it used combined file preparation.
      owner withheld clean export. Recovery kept every synced file byte
      and the old volume. Protect the cost of publishing the accepted
      block write while spending the grant. Require both orders to finish.
-     **Taken — session six:** locate the first recorded file root that
-     cannot leave the volume writer's file floor in the delayed run.
-     Specify the cross-writer check for Runtime, not the implementation.
+     **[Protect a pending sync across reclaim](design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).**
+     Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
+     Require the queue plan to leave the pending volume's full publication
+     and file conversion budget on both members. Test one short member
+     and a release after the next sync is due. Reject an unfunded optional
+     plan before deletion. Compare grouped removals with separate roots;
+     neither substitutes for turnover. The model checks the price at each
+     stop. The mounted grant and delayed FLUSH still fail on `71309142a`.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and

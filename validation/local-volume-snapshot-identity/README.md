@@ -375,6 +375,56 @@ On healthy media require all 1,280 writes and the block flush to finish
 if both obligations were accepted. On an injected flush failure, require
 an error, no false clean export and exact recovery of acknowledged data.
 
+### Check the delayed flush budget at each receipt
+
+**A reclaim update crossed the bound without spending another file
+chunk.** Walk both stopped members from the [delayed run](#delay-the-volume-sync-until-after-the-file-writes).
+From generation 6 through 2,283, take the offset just past each canonical
+root's prepared receipt. Check the BLAKE3 digest of each root and match
+each new `VLFSRQI1` body to the reclaim digest in that root. Compare the
+four dataset rows, including their reserved bytes, across each step.
+
+For `u` bytes still reserved, evaluate the [protected volume path](../../crates/tidefs-pool-runtime/src/lib.rs)
+at `71309142a`. Here `u` is always a multiple of 4,096. On each member
+`volume_write_file_floor` charges one framed object and receipt per
+accounting block, plus one shared conversion workspace. Give the candidate
+all space to the label boundary except the terminator and recovery reserve:
+
+```text
+available = 167510016 - receipt_end - 96 - 5225472
+floor     = (u / 4096) × (4096 + 224 + 569) + min(u, 8388608)
+```
+
+| Root | File chunks | Receipt end | Available | Floor | Difference |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,265 | 1,217 | 160,005,565 | 2,278,883 | 2,264,220 | 14,663 |
+| 2,266 | 1,217 | 160,019,652 | 2,264,796 | 2,264,220 | 576 |
+| 2,267 | 1,218 | 160,199,434 | 2,085,014 | 2,228,280 | −143,266 |
+
+Both members first fall short of **floor plus 793** at 2,266. Even an
+empty root body would need 224 bytes of framing and a 569-byte receipt.
+At 2,267 the floor alone no longer fits. Neither test recovers before
+the last receipt. This is an optimistic bound on a fresh protected append
+without reuse. It omits even the block payload. A positive difference
+does not prove a flush could succeed. The images don't show which check
+returned `ENOSPC` or when a client could have interrupted the owner.
+
+The 14,087 bytes between the first two offsets comprise seven records
+totalling 2,856 bytes, the 8,936-byte [reclaim index](../../crates/tidefs-pool-runtime/src/filesystem_reclaim_index.rs),
+its 569-byte receipt, the 1,157-byte Pool root and its 569-byte receipt.
+Only row 5 (zero-based) of the 256 index rows changed: a new digest and
+33 entries instead of 34. Total entries fell from 9,219 to 9,218.
+The dataset rows stayed byte-identical.
+
+Across all 2,277 transitions, 1,048 kept the dataset rows and changed
+the reclaim digest. In 1,040 of those the entry count fell by one.
+Of the first 1,024 roots, six came from the seed, 422 changed the queue
+without spending the grant and 596 added chunks. Removing all 1,048
+extra roots would still leave `6 + 1229 = 1235` roots at the same file
+progress with one root per sync and no turnover. Batching alone cannot
+keep that history within
+the scan limit. Test the [shared budget at each stop](../../docs/design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

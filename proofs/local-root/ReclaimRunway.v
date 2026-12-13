@@ -68,6 +68,54 @@ Print Assumptions ordered_split.
 Print Assumptions exact_runway.
 Print Assumptions stop_with_grants.
 
+Module Interruptible.
+(* At each boundary the owner may have to stop for a sibling sync.
+   Quote the surviving work there, not only after the final step. *)
+Definition guard (p : segment * nat) :=
+  let '(b, floor) := p in leaf (need b floor) (debit b) (give b).
+Definition price steps := need (summarize (map guard steps)) 0.
+
+Fixpoint payable (steps : list (segment * nat)) free : Prop :=
+  match steps with
+  | [] => True
+  | (b, floor) :: rest =>
+      let left := free - debit b + give b in
+      peak b <= free /\ debit b <= free /\ floor <= left /\ payable rest left
+  end.
+
+Theorem every_stop steps free : price steps <= free <-> payable steps free.
+Proof.
+  unfold price. rewrite exact_runway.
+  - revert free. induction steps as [|[b floor] rest IH]; intro free.
+    + cbn [map runs payable]. lia.
+    + cbn [map runs payable guard leaf peak debit give]. rewrite <- IH.
+      unfold need. intuition lia.
+  - apply Forall_forall. intros x I. apply in_map_iff in I as [[b f] [<- _]].
+    cbn [guard leaf peak debit]. lia.
+Qed.
+
+(* Prices at the leaves already reflect the entire preceding history.
+   A search can skip a passing left subtree and test the right at its
+   actual balance. Internal returns can exceed the initial free space. *)
+Theorem skip_prefix l r free :
+  let a := summarize (map guard l) in
+  price (l ++ r) <= free <->
+    price l <= free /\ price r + debit a <= free + give a.
+Proof.
+  unfold price. rewrite map_app, ordered_split. unfold need. lia.
+Qed.
+
+(* A later release cannot repair a missed sync boundary. *)
+Example last_alone_is_not_enough :
+  runs [leaf 3 3 0; leaf 1 1 4] 5 5 /\
+  ~ payable [(leaf 3 3 0, 3); (leaf 1 1 4, 5)] 5.
+Proof. cbn. lia. Qed.
+
+Print Assumptions every_stop.
+Print Assumptions skip_prefix.
+Print Assumptions last_alone_is_not_enough.
+End Interruptible.
+
 Module Checkpoint.
 (* One fixed preparation target. A round admits a bounded group, then
    services the target, including work invalidated by that group. A

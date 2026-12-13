@@ -1178,6 +1178,55 @@ space each cycle. On a small host cap the batch and planning memory. With
 many writers measure time waiting for the common publisher. Faster price
 lookups do not help if each deletion still holds it across device I/O.
 
+#### Keep the next sync payable between reclaim steps
+
+**Price what the next writer must leave, not just what it writes.** At
+`71309142a`, [Runtime](../../crates/tidefs-pool-runtime/src/lib.rs) adds
+`file_conversion_workspace` to the file frames when a volume claim grows
+and again in `publish_volume_writeback`. The protected queue publisher
+uses `held_administrative_payload_bytes`: the pending writer budget plus the framed
+file floor, without that workspace term. The [claim check](../../crates/tidefs-pool-runtime/src/pending_payload.rs)
+at flush compares the writer and its peers with available credit. It is
+not the protected publication check. In the [delayed mirror run](../../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt),
+one fewer queue entry left only 576 bytes above the volume path's floor.
+This establishes a shortfall for that plan, not a trace of its execution.
+
+**Design target.** Runtime owns one price for the work surviving each
+point where control can pass to another writer. Include what a pending
+sync must protect on each required member. Count shared conversion space
+once where exclusion is proved. Do not copy the volume formula into FUSE,
+or sum a fresh copy of the same workspace for every pending volume. Keep
+the existing grant and dirty claims until verified settlement. A replacement
+plan may lower the price only if it can still finish those obligations.
+
+Take each [ordered step](#fund-reclaim-to-the-next-safe-stop) and its
+surviving budget `floor`. Before the first effect replace the step's
+peak with `max(peak, debit, debit + floor - give)`, subtracting down to
+zero. Fold the guarded steps in order with zero additional demand at the
+end. This prices the option to stop **or** continue, not both at once.
+After servicing a sync, revalidate and reprice before continuing. Where
+interruption is unsafe, price the entire indivisible handoff including
+all failure cuts. Do not turn a receipt offset into a scheduling point.
+
+[Interruptible.every_stop and skip_prefix](../../proofs/local-root/ReclaimRunway.v)
+check this test for fixed costs and verified returns. Scan short plans.
+For repeated queries on a long stable plan, use a balanced tree of ordered
+summaries to find the first short step. Skip a passing subtree by adding its
+returns and subtracting its debits **as a net change**. Gross debits may
+exceed starting space. Use checked arithmetic. This takes one path per
+coordinate, not a scan of all steps. Rebuild invalidated prices or scan
+again if later obligations depend on the edit. The proof does not establish
+the Rust prices, legal interruption points or a usable placement.
+
+Try grouping completed removals with the next funded root only where
+the old queue remains safe to replay. Preserve required handoff syncs.
+Bound the wait and pay for a separate finish if the writer stops. If
+neither plan fits, skip optional work before deletion and run the already
+funded [turnover plan](#drain-accepted-writes-before-the-inventory-scan).
+Compare both sync orders, cuts around queue selection, full grant spend,
+sync tails, export and cold reads at equal durability. Reject a lower
+root count that delays required reclaim or still strands a writer.
+
 #### Let writes pass a due checkpoint without starving it
 
 At `29a174f2f` the [mounted volume backend](../../apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs)
