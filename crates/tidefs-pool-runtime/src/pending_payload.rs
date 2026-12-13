@@ -67,15 +67,51 @@ impl PendingPayload {
         Some(())
     }
 
-    pub(super) fn park(owner: &Arc<Self>, bytes: u64) -> Result<Option<ParkedAppendHold>> {
-        let mut ledger = owner.lock();
-        if ledger.parked.is_some() || ledger.staged != 0 {
+    pub(super) fn replacement_protection(
+        owner: &Arc<Self>,
+        staged: Option<&StagedFileCheckpoint>,
+        root_price: u64,
+    ) -> Result<Option<u64>> {
+        let ledger = owner.lock();
+        let replaced = u64::from(staged.is_some());
+        if ledger.parked.is_some() || ledger.staged != replaced
+            || staged.is_some_and(|row| !row.0.rooted || !Arc::ptr_eq(&row.0.owner, owner))
+        {
             return Ok(None);
         }
-        ledger.total().checked_add(bytes).ok_or(PoolRuntimeError::Bounds)?;
+        // Price the root and every peer at the greater of the installed
+        // and proposed prices. The exact closure pays for the replaced row.
+        let roots = ledger.roots.checked_sub(replaced).ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
+        let protection = roots.checked_mul(root_price.max(ledger.root_price))
+            .and_then(|n| n.checked_add(ledger.fixed)).ok_or(PoolRuntimeError::Bounds)?;
+        Ok(Some(protection))
+    }
+
+    pub(super) fn park<'s>(
+        owner: &Arc<Self>, bytes: u64, staged: Option<&'s mut StagedFileCheckpoint>,
+    ) -> Result<Option<ParkedAppendHold<'s>>> {
+        let mut ledger = owner.lock();
+        let replaced = u64::from(staged.is_some());
+        if ledger.parked.is_some() || ledger.staged != replaced
+            || staged.as_ref().is_some_and(|row| !row.0.rooted || !Arc::ptr_eq(&row.0.owner, owner))
+        {
+            return Ok(None);
+        }
+        let roots = ledger.roots.checked_sub(replaced).ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
+        ledger.fixed.checked_add(roots.checked_mul(ledger.root_price).ok_or(PoolRuntimeError::Bounds)?)
+            .and_then(|n| n.checked_add(bytes)).ok_or(PoolRuntimeError::Bounds)?;
         let id = Arc::new(AtomicU8::new(ParkPhase::Ready as u8));
+        ledger.roots = roots;
+        ledger.staged -= replaced;
+        if let Some(row) = &staged {
+            debug_assert_eq!(row.0.fixed, 0);
+        }
+        let mut staged = staged;
+        if let Some(row) = &mut staged {
+            row.0.rooted = false;
+        }
         ledger.parked = Some(ParkedAppend { id: Arc::clone(&id), bytes });
-        Ok(Some(ParkedAppendHold { owner: Arc::clone(owner), id, started: false }))
+        Ok(Some(ParkedAppendHold { owner: Arc::clone(owner), id, started: false, staged }))
     }
 
     pub(super) fn parked(&self) -> bool {
@@ -108,13 +144,14 @@ impl ParkedAppend {
 /// Dropping before submission cancels it. After submission only a known
 /// outcome may remove it; unwinding or loss of the owner fences it instead.
 #[derive(Debug)]
-pub(super) struct ParkedAppendHold {
+pub(super) struct ParkedAppendHold<'s> {
     owner: Arc<PendingPayload>,
     id: Arc<AtomicU8>,
     started: bool,
+    staged: Option<&'s mut StagedFileCheckpoint>,
 }
 
-impl ParkedAppendHold {
+impl ParkedAppendHold<'_> {
     pub(super) fn is_owned_by(&self, runtime: &PoolRuntime) -> bool {
         Arc::ptr_eq(&self.owner, &runtime.pending_payload)
     }
@@ -138,7 +175,7 @@ impl ParkedAppendHold {
     }
 }
 
-impl Drop for ParkedAppendHold {
+impl Drop for ParkedAppendHold<'_> {
     fn drop(&mut self) {
         let mut ledger = self.owner.lock();
         if let Some(parked) = &mut ledger.parked {
@@ -146,6 +183,11 @@ impl Drop for ParkedAppendHold {
                 if self.started {
                     self.id.store(ParkPhase::Fenced as u8, Ordering::Release);
                 } else {
+                    if let Some(row) = &mut self.staged {
+                        row.0.rooted = true;
+                        ledger.roots += 1;
+                        ledger.staged += 1;
+                    }
                     self.id.store(ParkPhase::Canceled as u8, Ordering::Release);
                     ledger.parked = None;
                 }
@@ -366,6 +408,7 @@ impl StagedFileCheckpoint {
     /// Replace the placeholder with the actual plan for one exclusive turn.
     /// Restore it on return, including on refusal or unwinding.
     pub fn replacing(&mut self) -> impl Drop + '_ {
+        assert!(self.0.rooted, "a settled staged row cannot be reused");
         struct Restore<'a>(&'a PendingPayload);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
@@ -383,6 +426,8 @@ impl StagedFileCheckpoint {
 
 impl Drop for StagedFileCheckpoint {
     fn drop(&mut self) {
-        self.0.owner.lock().staged -= 1;
+        if self.0.rooted {
+            self.0.owner.lock().staged -= 1;
+        }
     }
 }

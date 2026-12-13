@@ -553,11 +553,11 @@ struct CombinedFilesystemCheckpointPlan<'a> {
 /// A funded singleton checkpoint. Only its original Pool owner may publish
 /// it. Keep the owner exclusive until settlement; the slot can move apart.
 #[must_use]
-pub struct ParkedFilesystemCheckpoint<'a> {
+pub struct ParkedFilesystemCheckpoint<'a, 's> {
     plan: CombinedFilesystemCheckpointPlan<'a>,
     protection: u64,
     selection: RawCanonicalSelection,
-    hold: ParkedAppendHold,
+    hold: ParkedAppendHold<'s>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2034,13 +2034,14 @@ impl PoolRuntime {
     /// The caller must qualify selected file floors (no live grant changes)
     /// and keep every other mutable carrier out. No ordinary path uses this
     /// turn yet.
-    pub fn try_park_filesystem_checkpoint<'a>(
+    pub fn try_park_filesystem_checkpoint<'a, 's>(
         &mut self,
         update: &DatasetRootUpdate<'a>,
         reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
         transaction: &'a [(ObjectKey, Vec<u8>)],
         successor_cost: u64,
-    ) -> Result<Option<(ParkedFilesystemCheckpoint<'a>, ParkedFileWriteSlot)>> {
+        staged: Option<&'s mut StagedFileCheckpoint>,
+    ) -> Result<Option<(ParkedFilesystemCheckpoint<'a, 's>, ParkedFileWriteSlot)>> {
         if successor_cost == 0 || self.pending_payload.parked() || self.root.file_reservations.total != 0 {
             return Ok(None);
         }
@@ -2051,14 +2052,17 @@ impl PoolRuntime {
         claim.replace_filesystem(
             self, update.dataset_id, update.unwritten_bytes, std::iter::empty(), successor_cost,
         )?;
-        let protection = self.protect_root_growth(self.held_administrative_payload_bytes()?, plan.len)?;
+        let root_price = self.pool.data_object_append_cost(plan.len as u64)?;
+        let Some(protection) = PendingPayload::replacement_protection(
+            &self.pending_payload, staged.as_deref(), root_price,
+        )? else { return Ok(None); };
         let Some(headroom) = self.pool.combined_raw_checkpoint_headroom(&plan.entries, plan.len, protection)?
         else { return Ok(None); };
         let Some(raw) = self.pool.raw_checkpoint_payload_limit(0)? else { return Ok(None); };
         let debit = raw.checked_sub(protection).and_then(|n| n.checked_sub(headroom))
             .ok_or(PoolRuntimeError::Bounds)?;
         if debit == 0 { return Ok(None); }
-        let Some(hold) = PendingPayload::park(&self.pending_payload, debit)? else { return Ok(None); };
+        let Some(hold) = PendingPayload::park(&self.pending_payload, debit, staged)? else { return Ok(None); };
         let slot = hold.slot(claim);
         Ok(Some((ParkedFilesystemCheckpoint { plan, protection, selection, hold }, slot)))
     }
@@ -2066,7 +2070,7 @@ impl PoolRuntime {
     /// Select only this already-funded checkpoint. A clean decline writes
     /// nothing and releases the hold; an uncertain outcome leaves it fenced.
     /// Unlike ordinary settlement, this qualified route never falls back.
-    pub fn publish_parked_filesystem_checkpoint(&mut self, checkpoint: ParkedFilesystemCheckpoint<'_>) -> Result<bool> {
+    pub fn publish_parked_filesystem_checkpoint(&mut self, checkpoint: ParkedFilesystemCheckpoint<'_, '_>) -> Result<bool> {
         let ParkedFilesystemCheckpoint {
             plan: CombinedFilesystemCheckpointPlan { mut next, entries, len },
             protection, selection, mut hold,
@@ -15109,7 +15113,7 @@ mod tests {
         let transaction = [(key, vec![0x31; 8192])];
         let cost = owner.canonical_root_append_cost() + 8192;
         let selected = owner.generation();
-        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost, None)
             .unwrap().expect("funded singleton");
         let ledger = Arc::clone(&owner.pending_payload);
         let held = ledger.total();
@@ -15184,13 +15188,13 @@ mod tests {
         let frontier = owner.pool.raw_member_next_records();
         let generation = owner.generation();
         let before = owner.pending_payload.total();
-        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost, None)
             .unwrap().expect("funded singleton with a selected root");
         let with_hold = owner.pending_payload.total();
         assert!(with_hold > before + cost);
         let mut outside = owner.payload_claim();
         assert!(matches!(outside.replace(&owner, 1, 1), Err(PoolRuntimeError::PhysicalNoSpace { .. })));
-        assert!(owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost).unwrap().is_none());
+        assert!(owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost, None).unwrap().is_none());
         assert!(matches!(owner.try_publish_combined_filesystem_checkpoint(&update, None, &transaction),
             Err(PoolRuntimeError::InvalidFilesystem(_))));
         assert_eq!(owner.generation(), generation);
@@ -15201,7 +15205,7 @@ mod tests {
         outside.replace(&owner, 1, 1).unwrap();
         drop(outside);
 
-        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost, None)
             .unwrap().expect("previous clean cancel released its hold");
         let successor = slot.take(cost).expect("take the existing claim without reopening the Pool");
         assert_eq!(successor.reserved_bytes(), cost);
@@ -15233,7 +15237,7 @@ mod tests {
         let transaction = [(ObjectKey::from_name(b"parked success before owner install"), vec![0x34; 8192])];
         let cost = owner.canonical_root_append_cost() + 8192;
         let generation = owner.generation();
-        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost, None)
             .unwrap().expect("funded closure");
         let held = owner.pending_payload.total();
         // This injects loss after the Store's verified selection but before
