@@ -44245,6 +44245,12 @@ This repeated across four Linux runs. The
 [carrier regression](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 and checked turn model landed without changing runtime behavior.
 
+**Taken — retry one unfenced transfer in the reserved standalone checkpoint (snajpagent).**
+Use the Store's existing retry classification for the append-limit writer,
+not only the idle worker. Keep the reservation, original deadline and one
+post-checkpoint admission. Compare the original kernel write under a
+transient predecessor read failure and check exact reopen.
+
 **A pin-free standalone checkpoint turn takes priority over a new clean FLUSH.**
 After the last tracked read pin drops, a new clean local ublk FLUSH
 waits without the Pool owner. On Linux the baseline entered the member
