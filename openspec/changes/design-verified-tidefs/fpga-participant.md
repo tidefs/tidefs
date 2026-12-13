@@ -56,6 +56,29 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Parse block bytes across descriptor boundaries
+
+At `tidefs/tidefs@c3f77aeae` the card requires a separate header and
+status descriptor. VIRTIO 1.2 §2.7.4 permits a chain limit but not this
+framing assumption. Keep the 64-span snapshot. Check the first 16 readable
+bytes and the last writable byte as framing. Count only the data in each
+span against the 32-segment and 4096-byte data limits. Reject a direction
+reversal, data in both directions, a short header or missing status before
+payload DMA. Include framing in the overlap and aperture checks.
+
+Accumulate header fragments in the existing request register. Limit each
+DMA to the smaller of the remaining header and the current span. The
+service must still see one complete first beat, followed by any write
+payload, without an extra transfer for a contiguous header. Save the
+last byte's address separately so that an error can write status without
+writing any preceding read data. Retire that store before publishing the
+used element. Its length certifies an initialized prefix, not the number
+of stores (VIRTIO 1.2 §2.7.8.2). Report zero if an error skips a nonempty
+read grant and one if status was the only writable byte. The software
+ring currently counts the trailing status even across a gap. Check this
+field against the prefix rule and compare the other bytes with software.
+Repeat with different splits on the card.
+
 ### Carry both file queues over one additional MAC
 
 Use the second link for one exclusive filesystem session. One credit per

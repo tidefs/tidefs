@@ -359,19 +359,27 @@ engine, not a PCIe endpoint or a storage backend.
    asserting `ready`.
 2. Assert `poll` when `ready` is high. An empty poll pulses `empty`. Otherwise
    the engine copies the direct chain and checks all extents before sending
-   the request. The block layout allows a 16-byte header, up to 32 data
-   segments of up to 4 KiB each in one direction, and a one-byte status. The
-   file layout allows up to 64 spans and 132 KiB in each direction. The
+   the request. Use at most 64 nonempty, disjoint spans. On a block queue,
+   the first 16 readable bytes form the header. The last writable byte holds
+   status. Either can share a span with data. The queue counts only the
+   data part of each span against the limits of 32 segments and 4 KiB per
+   segment. Send data in one direction only.
+
+   The file layout allows up to 132 KiB in each direction. The
    40-byte input header can cross spans. The ordinary queue needs at least
    16 writable bytes. The priority queue accepts no writable bytes in the
    TideFS forget-only profile. The file service must check the opcode and
    sizes. This profile does not support `FUSE_INTERRUPT`.
 3. Accept the low `request_size` bytes on `request_valid && request_ready`
-   through `request_last`. `input_bytes` includes the header. `capacity`
-   excludes block status. Return `reply_length` and `reply_status` with
-   `reply_valid`, then supply the low `output_size` bytes on each output
-   handshake. Block success fills the grant exactly. A block error writes
-   only status. An ordinary file reply includes a 16-byte header and may
+   through `request_last`. The first block beat delivers the complete
+   header, even if it crosses spans. `input_bytes` includes the header.
+   `capacity` excludes block status. Return `reply_length` and `reply_status`
+   with `reply_valid`, then supply the low `output_size` bytes on each
+   output handshake. Block success fills the grant exactly. A block error
+   writes only status. The used length counts consecutive bytes written from the
+   start of the writable buffers. On error this is zero if the card skipped
+   a nonempty data buffer, or one if status was the only writable byte.
+   An ordinary file reply includes a 16-byte header and may
    be shorter than the grant. Return zero bytes for forgets.
 4. After `published`, poll again for notification suppression and more
    work. Use `interrupt`, not `published`, to notify the host. A DMA fault
@@ -394,11 +402,14 @@ proofs/guest-queue/card.sh
 gateware/frame/rtl/check-queue.sh
 ```
 
-The [testbench](rtl/queue_tb.sv) compares complete guest mappings with
-[the Rust owner](replay/queue_vectors.rs), then injects endpoint faults and
-reset at each transfer stage. The service data comes from the test, not a
-storage peer. The [formal checks](../../proofs/guest-queue/README.md#card-dma-and-publication)
-cover the DMA and completion controls separately.
+The [testbench](rtl/queue_tb.sv) uses guest mappings from the
+[Rust owner](replay/queue_vectors.rs). It also moves framing in those
+mappings to exercise every header split and a shared status byte. On a
+failed read, it checks the used length independently because the software
+owner counts the status store despite the gap. It injects endpoint faults
+and reset at each transfer stage. The service data comes from the test,
+not a storage peer. The [formal checks](../../proofs/guest-queue/README.md#card-dma-and-publication)
+cover span admission, header assembly, DMA and publication separately.
 
 ### File-backed Join through clocked RTL
 

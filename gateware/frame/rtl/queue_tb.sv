@@ -34,6 +34,38 @@ module queue_test;
     begin #1; clk=1; #1; clk=0; #1; end
   endtask
 
+  // Move framing in both halves of a Rust fixture. The guest bytes and
+  // expected result don't change, only their placement in the chain.
+  integer split=0, status_at, redirect;
+  task automatic span(input integer index, at, n, flags, link);
+    reg [127:0] entry;
+    integer j;
+    begin
+      entry={link[15:0],flags[15:0],n[31:0],GPA+at};
+      for(j=0;j<16;j=j+1) fixture[16*index+j]={2{entry[8*j+:8]}};
+    end
+  endtask
+  task automatic reframe(input string name);
+    integer j;
+    begin
+      // End the last header fragment immediately before the write data.
+      // A split of 16 puts the whole write in a single readable span.
+      for(j=0;j<16;j=j+1) fixture[2032+j]=fixture[768+j];
+      if(split<16) span(3,768,split,1,1);
+      if(name=="out") begin
+        if(split==16) span(3,2032,4112,1,6);
+        else span(1,2032+split,4112-split,1,6);
+      end else begin
+        if(split==16) span(3,768,16,1,7);
+        else span(1,2032+split,16-split,1,7);
+        status_at=6144;
+        fixture[status_at]=fixture[1024];
+        fixture[1024][7:0]=fixture[1024][15:8];
+        span(7,2048,4097,2,0);
+      end
+    end
+  endtask
+
   // Cut 1..6: reset during descriptor, input, payload, status, used element,
   // or release. 11..16: fault the corresponding retirement instead.
   localparam OK=0, REFUSED=20, SHORT=21, STALLED=22, BAD_LAYOUT=23, STALE=24;
@@ -46,6 +78,9 @@ module queue_test;
     reg has_status, has_element, has_release;
     begin
       $readmemh({name,".mem"},fixture);
+      status_at=1024;
+      redirect=split==0 ? 17 : 113;
+      if(split!=0) reframe(name);
       for(i=0;i<8192;i=i+1) ram[i]=fixture[i][15:8];
       block=name!="forget";
       if(cut==STALE) ram[514]=0;
@@ -103,10 +138,10 @@ module queue_test;
           if(writing) begin
             if(!got_reply || cut>=REFUSED) $fatal(1,"ungranted write");
             writes=writes+1;
-            if(at>=2048) begin
+            if(at>=2048 && at!=status_at) begin
               part=3;
               if(at!=2048+retired_bytes || has_status || has_element) $fatal(1,"misordered payload");
-            end else if(at==1024) begin
+            end else if(at==status_at) begin
               part=4;
               if(!block || n!=1 || has_status || retired_bytes!=reply_length) $fatal(1,"early status");
             end else if(at==572) begin
@@ -138,6 +173,7 @@ module queue_test;
         if(request_valid && request_ready) begin
           if(cut==REFUSED || head!==3 || input_bytes!==want || request_size==0 || request_size>16)
             $fatal(1,"wrong service request %s",name);
+          if(block && received==0 && request_size!==16) $fatal(1,"incomplete header");
           for(j=0;j<request_size;j=j+1) begin
             request_at=received<(block?16:48) ? 768+received : 2048+received-16;
             if(request_data[j*8+:8]!==fixture[request_at][15:8]) $fatal(1,"bad request data");
@@ -146,7 +182,7 @@ module queue_test;
           if(request_last!==(received==want)) $fatal(1,"request boundary");
           // A producer rewriting its output descriptor after validation
           // cannot redirect any store. Restore the test byte at completion.
-          if(name=="in" && request_last) ram[17]=ram[17]^8'h10;
+          if(name=="in" && request_last) ram[redirect]=ram[redirect]^8'h10;
           serviced=request_last;
         end
         if(reply_valid && reply_ready) got_reply=1;
@@ -177,11 +213,15 @@ module queue_test;
       if(cut==OK || cut==REFUSED) begin
         if(cut==OK && (cursor!==0 || !ready)) $fatal(1,"cursor did not wrap");
         if(cut==REFUSED && !fault) $fatal(1,"accepted invalid chain");
-        if(name=="in" && serviced) ram[17]=ram[17]^8'h10;
+        if(name=="in" && serviced) ram[redirect]=ram[redirect]^8'h10;
+        // The software owner counts the status store even after an
+        // untouched read grant. The card reports the initialized prefix.
+        if(name=="ioerr" && {ram[579],ram[578],ram[577],ram[576]}!==0)
+          $fatal(1,"used length claimed unwritten data");
         for(i=0;i<8192;i=i+1)
-          if(ram[i]!==fixture[i][7:0]) $fatal(1,"guest mismatch %s at %0d",name,i);
+          if(!(name=="ioerr" && i==576) && ram[i]!==fixture[i][7:0]) $fatal(1,"guest mismatch %s at %0d",name,i);
       end
-      if(cut==OK) $display("%s: %0d clocks, %0d reads, %0d writes",name,cycles,reads,writes);
+      if(cut==OK && split==0) $display("%s: %0d clocks, %0d reads, %0d writes",name,cycles,reads,writes);
       poll=0; reply_valid=0; output_valid=0; service_idle=1;
       if(cut==OK) begin
         // The wrapped cursor must see no second head, not replay the first.
@@ -257,6 +297,10 @@ module queue_test;
     for(k=1;k<=6;k=k+1) begin exercise("in",k); exercise("in",k+10); end
     exercise("in",OK);
     $display("PASSED %0d split-ring transactions",cases);
+    for(split=1;split<=16;split=split+1) begin
+      exercise("in",OK); exercise("out",OK); exercise("ioerr",OK);
+    end
+    $display("PASSED every block header split and shared status on success and error");
     full_chain(0); full_chain(1);
     $display("PASSED all 64 FUSE spans and rejected the 65th before payload DMA");
     $finish;

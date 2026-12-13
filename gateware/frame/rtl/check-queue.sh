@@ -13,6 +13,7 @@ cargo run --quiet --locked -p tidefs-frame-rtl-replay --example queue_vectors --
 (cd "$work" && vvp sim) >"$work/log" || { cat "$work/log" >&2; exit 1; }
 cat "$work/log"
 grep -qx 'PASSED 31 split-ring transactions' "$work/log"
+grep -qx 'PASSED every block header split and shared status on success and error' "$work/log"
 grep -qx 'PASSED all 64 FUSE spans and rejected the 65th before payload DMA' "$work/log"
 python3 -B "$here/build.py" virtio_card "$work/card.v"
 iverilog -g2012 -Wall -o "$work/bar" -s card_test "$work/card.v" "$here/card_tb.sv"
@@ -27,6 +28,7 @@ grep -qx 'PASSED file-backed block write, flush, read and reopen' "$work/bar-log
 grep -qx 'PASSED FUSE MAC retry and forget while ordinary and block queues stalled' "$work/bar-log"
 grep -qx 'PASSED file fence, stale response and recovered read through both MAC and DDR' "$work/bar-log"
 grep -qx 'PASSED file-backed FUSE write, sync, forget, retry and reopen' "$work/bar-log"
+grep -qx 'PASSED split block framing and used length on failed reads' "$work/bar-log"
 grep -qx 'PASSED block DDR staging, corruption and reset drain' "$work/bar-log"
 grep -qx 'PASSED MAC retry, stale and damaged frames, ordering and fence' "$work/bar-log"
 grep -qx 'PASSED link loss after a write prefix and partial read staging' "$work/bar-log"

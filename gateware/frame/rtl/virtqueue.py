@@ -52,7 +52,8 @@ class QueueCommit(LiteXModule):
 
     def __init__(self):
         self.clear, self.start, self.block = Signal(), Signal(), Signal()
-        self.length, self.amount, self.advance = Signal(18), Signal(5), Signal()
+        self.length, self.capacity, self.written = Signal(18), Signal(18), Signal(32)
+        self.amount, self.advance = Signal(5), Signal()
         self.remaining, self.needs_status = Signal(18), Signal()
         self.idle, self.payload, self.status = Signal(), Signal(), Signal()
         self.element, self.release_index, self.published = Signal(), Signal(), Signal()
@@ -66,9 +67,12 @@ class QueueCommit(LiteXModule):
         ]
         amount_ok = (self.amount != 0) & (self.amount <= 16) & (self.amount <= self.remaining)
         self.sync += If(self.clear,
-            phase.eq(idle), self.remaining.eq(0), self.needs_status.eq(0)
+            phase.eq(idle), self.remaining.eq(0), self.needs_status.eq(0), self.written.eq(0)
         ).Elif(self.idle & self.start,
             self.remaining.eq(self.length), self.needs_status.eq(self.block),
+            # Used length certifies an initialized prefix. A trailing status
+            # store after an untouched read buffer cannot extend it.
+            self.written.eq(self.length + (self.block & (self.length == self.capacity))),
             phase.eq(Mux(self.length != 0, payload, Mux(self.block, status, element)))
         ).Elif(self.advance,
             If(self.payload & amount_ok,
@@ -91,15 +95,48 @@ class BlockSpan(LiteXModule):
     SEG_MAX = 32
 
     def __init__(self):
-        self.size, self.count, self.writable = Signal(32), Signal(6), Signal()
+        self.size, self.count, self.segments = Signal(32), Signal(7), Signal(6)
         self.input_bytes, self.capacity = Signal(18), Signal(18)
-        self.allowed = Signal()
-        used = Mux(self.writable, self.capacity, self.input_bytes - 16)
-        self.comb += self.allowed.eq(
-            (self.count > 0) & (self.count <= self.SEG_MAX) &
-            (self.size > 0) & (self.size <= self.SIZE_MAX) &
-            (self.input_bytes >= 16) & (used + self.size <= self.SEG_MAX * self.SIZE_MAX) &
-            Mux(self.writable, self.input_bytes == 16, self.capacity == 0))
+        self.writable, self.more, self.allowed, self.payload = (Signal() for _ in range(4))
+        # Only the data portion counts against SIZE_MAX and SEG_MAX.
+        size = self.size[:13]
+        header = Mux(self.input_bytes < 16, 16 - self.input_bytes[:4], 0)
+        framing = Mux(self.writable, self.more == 0, header)
+        incoming = Cat(self.input_bytes, C(0, 1)) + Mux(self.writable, 0, size)
+        outgoing = Cat(self.capacity, C(0, 1)) + Mux(self.writable, size, 0)
+        status = self.writable & ~self.more
+        direction = Mux(self.writable, (incoming >= 16) & ((incoming == 16) | (outgoing == status)),
+                        self.more & (self.capacity == 0))
+        limit = self.SIZE_MAX * self.SEG_MAX
+        self.comb += [
+            self.payload.eq(size > framing),
+            self.allowed.eq((self.count < 64) & (self.size[13:] == 0) & (size != 0) & direction &
+                            (size <= self.SIZE_MAX + framing) &
+                            (self.segments <= self.SEG_MAX - self.payload) &
+                            (incoming <= limit + 16) & (outgoing <= limit + status)),
+        ]
+
+
+class QueueBeat(LiteXModule):
+    """Gather just the block header. All other transfers use low DMA lanes directly."""
+
+    def __init__(self):
+        self.filled, self.available = Signal(5), Signal(18)
+        self.saved, self.incoming, self.merged = Signal(128), Signal(128), Signal(128)
+        self.take, self.report, self.partial = Signal(5), Signal(5), Signal()
+        # A count of 16 disables gathering for the rest of the chain.
+        prior = self.filled[:4]
+        room = 16 - prior
+        shifted = Signal(128)
+        self.comb += [
+            self.take.eq(Mux(self.available < room, self.available, room)),
+            self.partial.eq((self.filled != 16) & (self.available < room)),
+            self.report.eq(Mux(self.filled == 16, self.take, 16)),
+            shifted.eq(self.incoming << Cat(C(0, 3), prior)),
+        ]
+        for i in range(16):
+            lane = slice(8*i, 8*i+8)
+            self.comb += self.merged[lane].eq(Mux(prior > i, self.saved[lane], shifted[lane]))
 
 
 class FileSpan(LiteXModule):
@@ -215,21 +252,18 @@ class SplitQueue(LiteXModule):
         within = (address >= dma.base) & (end_of(address, size) <= dma.limit)
         for start, end in (*ranges, *protected):
             within = within & ~overlaps(address, end_of(address, size), start, end)
-        # Block has a separate header and status and at most 32 data spans.
-        # Filesystem service parses its own operation-specific argument layout.
-        first = count == 0
+        # Preserve the full descriptor extent for overlap checks, including
+        # the status byte. Reserve that byte only in the output budget.
         self.span_check = span_check = BlockSpan()
         self.file_span = file_span = FileSpan()
         for check_span in (span_check, file_span):
             self.comb += [
-                check_span.size.eq(size), check_span.count.eq(count), check_span.writable.eq(writable),
+                check_span.size.eq(size), check_span.count.eq(count),
+                check_span.writable.eq(writable), check_span.more.eq(more),
                 check_span.input_bytes.eq(self.input_bytes), check_span.capacity.eq(self.capacity),
             ]
-        self.comb += [file_span.hiprio.eq(hiprio), file_span.more.eq(more),
-                      file_span.reply_length.eq(self.reply_length)]
-        block_ok = Mux(first, (size == 16) & (flags == 1),
-                       Mux(more, span_check.allowed, writable & (size == 1)))
-        descriptor_ok = (flags <= 3) & within & Mux(block, block_ok, file_span.allowed)
+        self.comb += [file_span.hiprio.eq(hiprio), file_span.reply_length.eq(self.reply_length)]
+        descriptor_ok = (flags <= 3) & within & Mux(block, span_check.allowed, file_span.allowed)
         spans = Memory(82, 64, name='spans')
         wp = spans.get_port(write_capable=True)
         rp = spans.get_port(async_read=True)
@@ -244,7 +278,10 @@ class SplitQueue(LiteXModule):
 
         offset = Signal(18)
         available = length - offset
-        take = Mux(available < 16, available, 16)
+        self.beat = beat = QueueBeat()
+        take = beat.take
+        self.comb += [beat.available.eq(available), beat.saved.eq(self.request_data),
+                      beat.incoming.eq(self.ack_data)]
         amount = Signal(5)
         next_index = self.cursor + 1
         # Reuse the post-publication poll to sample suppression *after*
@@ -257,7 +294,7 @@ class SplitQueue(LiteXModule):
             irq.polled.eq(polled), irq.suppress.eq(self.ack_data[0]),
             self.interrupt.eq(irq.interrupt),
         ]
-        written, code = Signal(32), Signal(8)
+        code = Signal(8)
         reply_ok = Mux(block,
             Mux(self.reply_status == 0, self.reply_length == self.capacity,
                 (self.reply_status <= 2) & (self.reply_length == 0)),
@@ -265,11 +302,11 @@ class SplitQueue(LiteXModule):
         self.comb += [
             amount.eq(Mux(commit.remaining < take, commit.remaining, take)),
             self.request_valid.eq(active & (state == deliver)),
-            self.request_last.eq((Cat(part, C(0, 1)) + 1 == readable) & (available <= 16)),
-            self.request_size.eq(take),
+            self.request_last.eq((Cat(part, C(0, 1)) + 1 == readable) & (available == take)),
+            self.request_size.eq(beat.report),
             self.reply_ready.eq(active & (state == reply)),
             commit.start.eq(self.reply_valid & self.reply_ready & reply_ok),
-            commit.block.eq(block), commit.length.eq(self.reply_length),
+            commit.block.eq(block), commit.length.eq(self.reply_length), commit.capacity.eq(self.capacity),
             commit.amount.eq(amount), commit.advance.eq(dma.retired & (state == publish)),
             self.output_size.eq(amount),
             self.output_ready.eq(active & (state == publish) & commit.payload & dma.idle),
@@ -289,7 +326,7 @@ class SplitQueue(LiteXModule):
                 If(commit.payload & self.output_valid, *transfer(span + offset, amount, self.output_data))
                 .Elif(commit.status, *transfer(status_at, 1, code))
                 .Elif(commit.element, *transfer(used + 4 + (slot << 3), 8,
-                                               Cat(self.head, C(0, 16), written)))
+                                               Cat(self.head, C(0, 16), commit.written)))
                 .Elif(commit.release_index, *transfer(used + 2, 2, next_index[:16]))),
         ]
 
@@ -320,6 +357,7 @@ class SplitQueue(LiteXModule):
             ).Elif((state == head) & dma.retired,
                 self.head.eq(self.ack_data[:16]), current.eq(self.ack_data[:16]),
                 seen.eq(0), count.eq(0), readable.eq(0), self.input_bytes.eq(0),
+                span_check.segments.eq(0), beat.filled.eq(Mux(block, 0, 16)),
                 self.capacity.eq(0), state.eq(fetch)
             ).Elif(state == fetch,
                 If(~valid_index, refuse).Elif(dma.retired,
@@ -330,18 +368,20 @@ class SplitQueue(LiteXModule):
                 If(scan != count, If(clash, refuse).Else(scan.eq(scan + 1)))
                 .Else(
                     count.eq(count + 1),
-                    If(status, status_at.eq(address))
-                    .Elif(writable, self.capacity.eq(self.capacity + size))
+                    If(block & span_check.payload, span_check.segments.eq(span_check.segments + 1)),
+                    If(status, status_at.eq(address + size - 1)),
+                    If(writable, self.capacity.eq(self.capacity + size - status))
                     .Else(self.input_bytes.eq(self.input_bytes + size), readable.eq(readable + 1)),
                     If(more, current.eq(link), state.eq(fetch))
                     .Else(part.eq(0), offset.eq(0), state.eq(read)))
             ).Elif((state == read) & dma.retired,
-                self.request_data.eq(self.ack_data), state.eq(deliver)
+                self.request_data.eq(beat.merged),
+                If(beat.partial, move(take), beat.filled.eq(beat.filled + take)).Else(state.eq(deliver))
             ).Elif((state == deliver) & self.request_ready,
-                move(take), If(self.request_last, state.eq(reply)).Else(state.eq(read))
+                beat.filled.eq(16), move(take), If(self.request_last, state.eq(reply)).Else(state.eq(read))
             ).Elif((state == reply) & self.reply_valid,
                 If(~reply_ok, refuse).Else(
-                    code.eq(self.reply_status), written.eq(self.reply_length + block), state.eq(publish))
+                    code.eq(self.reply_status), state.eq(publish))
             ).Elif((state == publish) & dma.retired,
                 If(commit.payload, move(amount)),
                 If(commit.published, self.cursor.eq(next_index), state.eq(ready))),

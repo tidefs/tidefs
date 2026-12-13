@@ -243,6 +243,7 @@ module card_test;
     integer k;
     begin for(k=0;k<len;k=k+1) ram[address+k]=d[8*k+:8]; end
   endtask
+  integer block_status, read_grant;
   task setup(input integer q);
     integer a,j;
     begin
@@ -251,9 +252,10 @@ module card_test;
       put(a+258,2,1); put(a,8,BASE+a+768);
       put(a+8,4,q==0 ? 16 : 7);
       if(q==0) begin
+        block_status=1024; read_grant=0;
         put(a+768,4,4); // FLUSH
         put(a+12,4,32'h10001); put(a+16,8,BASE+1024);
-        put(a+24,4,1); put(a+28,2,2); ram[1024]=8'hff;
+        put(a+24,4,1); put(a+28,2,2); ram[block_status]=8'hff;
       end else begin
         put(a+258,2,0);
         put(a+12,4,32'h10001); put(a+16,8,BASE+a+775);
@@ -272,15 +274,33 @@ module card_test;
   task post(input integer kind, input [63:0] sector, input integer n, input bit write);
     integer j;
     begin
-      put(768,4,kind); put(776,8,sector); ram[1024]='hff;
-      if(n!=0) begin
+      put(768,4,kind); put(776,8,sector);
+      block_status=1024; read_grant=write ? 0 : n;
+      for(j=0;j<n;j=j+1) ram[1280+j]=write ? wire_byte(j) : 'hcd;
+      // Retain the original layout for two-sector transfers. For smaller
+      // requests, gather three disjoint pieces and share framing with data.
+      put(8,4,16);
+      if(n==1024) begin
         put(16,8,BASE+1280); put(24,4,7); put(28,4,write?'h20001:'h20003);
         put(32,8,BASE+1287); put(40,4,n-7); put(44,4,write?'h30001:'h30003);
         put(48,8,BASE+1024); put(56,4,1); put(60,2,2);
-        for(j=0;j<n;j=j+1) ram[1280+j]=write ? wire_byte(j) : 'hcd;
+      end else if(n!=0) begin
+        put(8,4,3); put(16,8,BASE+800); put(24,4,4); put(28,4,'h20001);
+        for(j=0;j<4;j=j+1) ram[800+j]=ram[771+j];
+        for(j=0;j<9;j=j+1) ram[1271+j]=ram[775+j];
+        put(32,8,BASE+1271); put(40,4,write ? 16 : 9); put(44,4,'h30001);
+        if(write) begin
+          put(48,8,BASE+1287); put(56,4,n-7); put(60,4,'h40001);
+          put(64,8,BASE+1024); put(72,4,1); put(76,4,2);
+        end else begin
+          block_status=1280+n;
+          put(48,8,BASE+1280); put(56,4,7); put(60,4,'h40003);
+          put(64,8,BASE+1287); put(72,4,n-7+1); put(76,4,2);
+        end
       end else begin
         put(16,8,BASE+1024); put(24,4,1); put(28,4,2);
       end
+      ram[block_status]='hff;
       put(258,2,releases[0]+1); wr(0,'h100,3,0);
     end
   endtask
@@ -290,19 +310,22 @@ module card_test;
       post(kind,sector,n,write);
       complete_block(code,returned);
       $display("local %d %d %d %d %d %d %d",kind,sector,write?n:0,write?0:n,
-               flush_negotiated,ram[1024],returned);
+               flush_negotiated,ram[block_status],returned);
     end
   endtask
   task complete_block(input integer code, input integer n);
-    integer loc,j;
+    integer loc,j,prefix;
     begin
       while(!blk_irq) begin
         if(net_tx_valid) $fatal(1,"unexpected storage request");
         tick;
       end
       loc=520+8*((releases[0]-1)%8);
-      if(ram[1024]!==code || {ram[loc+3],ram[loc+2],ram[loc+1],ram[loc]}!==n+1 ||
-         ram[514]!==ram[258]) $fatal(1,"bad completion status %h length %h",ram[1024],ram[loc]);
+      prefix=code!=0 && read_grant!=0 ? 0 : n+1;
+      if(code!=0) for(j=0;j<read_grant;j=j+1)
+        if(ram[1280+j]!=='hcd) $fatal(1,"error wrote data at %0d",j);
+      if(ram[block_status]!==code || {ram[loc+3],ram[loc+2],ram[loc+1],ram[loc]}!==prefix ||
+         ram[514]!==ram[258]) $fatal(1,"bad completion status %h length %h",ram[block_status],ram[loc]);
       for(j=0;j<n;j=j+1) begin
         if(n==20 && ram[1280+j]!==vol_serial[8*j+:8]) $fatal(1,"wrong ID byte %0d",j);
         if(n>=512 && ram[1280+j]!==wire_byte(j)) $fatal(1,"wrong read at %0d",j);
@@ -388,7 +411,7 @@ module card_test;
         if(cut==SHORT || cut==UNSTABLE || cut==LOST || cut==TIMEOUT) begin
           if(cut==SHORT || cut==UNSTABLE) receive_frame(answer,words,1);
           repeat(340) begin
-            if(blk_irq || ram[1024]!=='hff || offer[0]) $fatal(1,"unconfirmed operation escaped");
+            if(blk_irq || ram[block_status]!=='hff || offer[0]) $fatal(1,"unconfirmed operation escaped");
             tick;
           end
           transmit(op,part,0);
@@ -401,7 +424,7 @@ module card_test;
         if(cut==STALE || (cut==REORDER && part!=0)) begin
           receive_frame(prior,words,1);
           repeat(220) begin
-            if(blk_irq || offer[0] || net_tx_valid || ram[1024]!=='hff ||
+            if(blk_irq || offer[0] || net_tx_valid || ram[block_status]!=='hff ||
                (op==0 && issued>16)) $fatal(1,"used stale sector");
             tick;
           end
@@ -418,7 +441,7 @@ module card_test;
           exchange(op,"wrong-tag"); receive_frame(answer,words,1); repeat(180) tick;
           exchange(op,"rollback"); receive_frame(answer,words,1); repeat(180) tick;
           exchange(op,"index"); receive_frame(answer,words,1); repeat(180) tick;
-          if(blk_irq || issued!=0 || offer[0] || ram[1024]!=='hff)
+          if(blk_irq || issued!=0 || offer[0] || ram[block_status]!=='hff)
             $fatal(1,"unverified read");
           exchange(op,"valid");
         end
@@ -427,7 +450,7 @@ module card_test;
       end
       if(cut==CANCEL) begin
         repeat(7) tick; rd(0,20,0);
-        if(blk_irq || ram[1024]!=='hff || !net_fenced) $fatal(1,"published after reset");
+        if(blk_irq || ram[block_status]!=='hff || !net_fenced) $fatal(1,"published after reset");
       end else if(cut==SHORT || cut==UNSTABLE || cut==TIMEOUT) begin
         complete_block(1,0);
         if(!net_fenced) $fatal(1,"ambiguous result not fenced");
@@ -614,7 +637,7 @@ module card_test;
     while(returned!=15 || reads!=16) tick;
     saved=resets; blk_flr=1; tick; blk_flr=0;
     repeat(20) tick; rd(0,20,15);
-    if(resets!=saved || blk_irq || net_tx_valid || ram[1024]!=='hff) $fatal(1,"early DDR reset");
+    if(resets!=saved || blk_irq || net_tx_valid || ram[block_status]!=='hff) $fatal(1,"early DDR reset");
     hold_return=0; repeat(7) tick; rd(0,20,0);
     if(resets!=saved+1 || passes!=6) $fatal(1,"lost DDR drain");
     setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
@@ -753,6 +776,7 @@ module card_test;
     $display("PASSED file fence, stale response and recovered read through both MAC and DDR");
     $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
     $display("PASSED file DDR staging, wrong ID, corruption and reset drain");
+    $display("PASSED split block framing and used length on failed reads");
     $display("PASSED block DDR staging, corruption and reset drain");
     $display("PASSED MAC retry, stale and damaged frames, ordering and fence");
     $display("PASSED link loss after a write prefix and partial read staging");

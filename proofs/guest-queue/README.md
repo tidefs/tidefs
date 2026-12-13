@@ -157,8 +157,10 @@ with a reset case and an inductive step for each module.
   once and in order. A cold reset requires an already isolated endpoint.
 - `publish_step` checks the order in [Completion.v](Completion.v) with a
   counter for payload bytes and no status store on a file queue. Each
-  `advance` denotes one successful retirement. `clear` cancels publication.
-  A descriptor fault cannot be repaired by publishing a shorter reply.
+  `advance` denotes one successful retirement. The check tracks the used
+  length from admission through publication. It includes the status byte
+  only when no gap separates it from the initialized prefix. `clear`
+  cancels publication. A DMA fault cannot authorize a shorter reply.
 
 These are control proofs, not a proof of the descriptor walker, service
 semantics or host memory ordering. The [split-ring replay](../../gateware/frame/README.md#own-a-guest-split-ring)
@@ -169,8 +171,12 @@ same run. `function_step` checks the status sequence, the feature and queue
 gates, the read-to-clear ISR and reset while a queue is draining.
 `interrupt_step` checks that the completion latch survives until the flags
 read or cancellation and that suppression blocks the interrupt.
-`segment_check` compares the RTL predicate with a 4 KiB limit per block
-data segment, a maximum of 32 segments, and one data direction per request.
+`segment_check` uses 33-bit sums to subtract framing before counting
+block data. It checks the direction, the 4 KiB limit per data segment
+and the maximum of 32 data segments in 64 spans. `beat_check` compares
+one header assembly step with a byte-by-byte model for every valid fill
+level and nonempty span. It also checks the transfer size and when the
+queue can pass the bytes to the service.
 `file_span_check` compares the file admission and reply predicates with
 33-bit sums. It checks the span count, direction change, room for both
 headers, per-direction limit and the zero-byte reply for forgets. The two

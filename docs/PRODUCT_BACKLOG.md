@@ -43224,10 +43224,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: accept split block headers and shared status spans.**
-Remove the block queue's dependence on descriptor boundaries. Check the
-byte counts, limits and guest-visible results in `gateware/frame` and
-`proofs/guest-queue`. Keep the separate block and filesystem storage links.
+**Taken — FPGA gateware maintainer: drive the card from Linux virtio drivers.**
+Exercise both functions in `gateware/frame` against Linux with a modeled
+endpoint. Keep the queue, DDR and storage paths in LiteX. Check the first
+block and file operations, then address failures in the responsible layer.
+
+The [block queue](../gateware/frame/README.md#own-a-guest-split-ring)
+now accepts a split header and framing that shares a span with data. The
+standalone replay passed all header splits on generated RTL and mapped
+`xc7` logic. The card replay passed three-piece headers and kept failed
+read buffers intact. The card reports a zero used length in that case.
+The software ring in `crates/tidefs-guest-ring` still counts the trailing
+status across that gap. Reconcile it with VIRTIO 1.2 §2.7.8.2 and restore
+an exact comparison of that byte in the queue replay.
 
 The [dual-function card](../gateware/frame/README.md#connect-the-virtio-functions)
 now serves three queues over two MACs with three LiteDRAM ports. The
@@ -43240,9 +43249,10 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-Yosys 0.33 mapped the card to 95 RAMB36E1 blocks, 21,109 flip-flops and an
-estimated 39,959 logic cells for `xc7`. The replay ran on generated RTL,
-not the mapped card. Clock closure and board qualification remain open.
+Before the block framing change, Yosys 0.33 mapped the card to 95 RAMB36E1
+blocks, 21,109 flip-flops and an estimated 39,959 logic cells for `xc7`.
+The replay ran on generated RTL, not the mapped card. Clock closure and
+board qualification remain open.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR
@@ -43254,9 +43264,10 @@ word of a 132 KiB packet was damaged.
 The [queue engine](../gateware/frame/README.md#own-a-guest-split-ring)
 accepted a 64-byte `BATCH_FORGET` split across 64 descriptors on generated
 RTL and mapped `xc7` logic. A 65th span failed before payload DMA. The
-standalone engine mapped to 1,173 flip-flops, 28 RAM64M cells and an
-estimated 2,263 logic cells. The source BAR replay split the input and
-reply headers, left unused bytes intact and refused a 15-byte grant.
+standalone engine with block framing mapped to 1,184 flip-flops, 28
+RAM64M cells and an estimated 2,550 logic cells. The source BAR replay
+split the input and reply headers, left unused bytes intact and refused a
+15-byte grant.
 
 The [block MAC replay](../gateware/frame/README.md#connect-the-storage-mac)
 passed on generated RTL. Dropping the first write reply caused an identical
@@ -43264,7 +43275,7 @@ retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-2,361 clocks for write and 2,453 for read, including the injected delays.
+2,364 clocks for write and 2,449 for read, including the injected delays.
 The simulated peer runs between clock edges. These aren't latency estimates.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)
@@ -43290,11 +43301,12 @@ to 4,310 flip-flops, 84 RAM64M cells, and an estimated 9,147 logic cells.
 The test drives a decoded endpoint, not a PCIe link or guest driver.
 
 The [LiteX split-ring owner](../gateware/frame/README.md#own-a-guest-split-ring)
-passed 31 transactions on source and mapped 7-series logic. Block I/O and
-filesystem `FORGET` matched the Rust mappings. Fault and reset cases cover
-DMA through release of the used index. One 4 KiB input took 1,513 clocks
-and one output took 1,787 in the stalled endpoint model. Both used 268
-single-flight transfers. These are queue costs, not storage performance.
+passed the original 31 transactions on source and mapped 7-series logic.
+Successful block I/O and filesystem `FORGET` matched the Rust mappings.
+Fault and reset cases cover DMA through release of the used index. One
+4 KiB input took 1,513 clocks and one output took 1,787 in the stalled
+endpoint model. Both used 268 single-flight transfers. These are queue
+costs, not storage performance.
 The replay supplies service replies. It doesn't connect the queues to DDR
 or a storage peer.
 

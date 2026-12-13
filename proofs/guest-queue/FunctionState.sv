@@ -44,15 +44,43 @@ module function_step(input clk, cold_reset, flr, status_write, input [7:0] value
     assign transition = expected==status && draining==wait_for_drain && isr==interrupts;
 endmodule
 
-// A block data descriptor follows a 16-byte request header. Count includes
-// the header. Check each segment, not just the aggregate request bound.
-module segment_check(input [5:0] count, input [31:0] size, input writable,
-    input [17:0] input_bytes, capacity, output exact);
-    wire allowed;
+// Subtract framing from the cumulative stream before counting data.
+// A span may include the end of the header or the final status byte.
+module segment_check(input [6:0] count, input [5:0] segments, input [31:0] size,
+    input writable, more, input [17:0] input_bytes, capacity, output exact);
+    wire allowed, payload;
     tidefs_block_span dut(.*);
-    wire shape = writable ? (input_bytes==16 && size+capacity<=131072) :
-                            (input_bytes>=16 && capacity==0 && size+input_bytes<=131088);
-    assign exact = allowed==(count>=1 && count<=32 && size!=0 && size<=4096 && shape);
+    wire [32:0] incoming = {15'b0,input_bytes} + (writable ? 0 : {1'b0,size});
+    wire [32:0] outgoing = {15'b0,capacity} + (writable ? {1'b0,size} : 0);
+    wire [32:0] out_data = outgoing - (!more && writable);
+    wire [32:0] start = input_bytes<16 ? 16 : input_bytes;
+    wire [32:0] data = writable ? out_data-capacity : incoming>start ? incoming-start : 0;
+    wire shape = writable ? incoming>=16 && (incoming==16 || out_data==0) :
+                            more && capacity==0;
+    wire valid = count<64 && size!=0 && shape && incoming<=131088 && out_data<=131072 &&
+                 segments+(data!=0)<=32 && data<=4096;
+    assign exact = allowed==valid && (!allowed || payload==(data!=0));
+endmodule
+
+// A retired read contributes a prefix of exactly one guest span. No byte
+// above the DMA size may contribute to a service beat or saved prefix.
+module beat_check(input [4:0] filled, input [17:0] available,
+    input [127:0] saved, incoming, output exact);
+    wire [4:0] take, report;
+    wire partial;
+    wire [127:0] merged;
+    tidefs_queue_beat dut(.*);
+    wire [4:0] prior = filled==16 ? 0 : filled;
+    wire [18:0] offered = {1'b0,available}+prior;
+    wire [4:0] kept = offered<16 ? offered[4:0] : 16;
+    wire [15:0] bytes_ok;
+    for (genvar i=0; i<16; i=i+1) begin
+        wire [7:0] needed = i<prior ? saved[8*i+:8] : incoming[8*(i-prior)+:8];
+        assign bytes_ok[i] = i>=kept || merged[8*i+:8]==needed;
+    end
+    assign exact = filled>16 || available==0 ||
+        (prior+take==kept && take>0 && take<=available &&
+         partial==(filled<16 && offered<16) && (partial || report==kept) && &bytes_ok);
 endmodule
 
 module interrupt_step(input clk, clear, published, polled, suppress,
