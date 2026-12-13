@@ -2759,11 +2759,13 @@ Exercise refusal under a competing claim and verify bookmark creation and
 deletion on an exported mirror. Snapshot pruning and all live operations
 remain separate.
 
-**Taken — snajpagent deeb, offline Pool setter ownership.** Hold the exact
-Pool claim and admitted roster across `pool set --devices`. On a held claim,
-route to the live owner or refuse without changing the member. Keep assignment
-preflight and clean export on success. Snapshot and dataset mutations are
-separate work.
+**Offline `pool set` holds the exact Pool claim through close and export.**
+The old setter reported success while another process held the claim. The
+Linux regression now refuses in that case on both a fresh and initialized
+Pool. A wrong filesystem key also refuses before activation. Neither refusal
+changes member bytes. Valid settings survive two separate updates and cold
+reads, with exported labels after the update. Live routing and assignment
+preflight are unchanged.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
