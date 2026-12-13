@@ -1682,6 +1682,100 @@ fn offline_filesystem_feature_listing_requires_the_exported_roster_claim() {
 }
 
 #[test]
+fn offline_pool_rotate_key_neither_creates_nor_rewraps_a_host_keystore() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use tidefs_encryption::key_hierarchy::{DatasetDEK, PoolWrappingKey};
+    use tidefs_encryption::key_manager::{KeyManager, KeyStore};
+    use tidefs_local_object_store::StoreOptions;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "rotate-key");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let empty = work.path().join("empty");
+    let seeded = work.path().join("seeded");
+    fs::create_dir(&empty).unwrap();
+    let host_store = seeded.join("tidefs-offline-pools").join(uuid);
+    fs::create_dir_all(&host_store).unwrap();
+
+    let old_passphrase = "rotation-fixture-old";
+    let new_passphrase = "rotation-fixture-new";
+    let old_salt = [0x6d; 16];
+    let old_salt_hex = "6d".repeat(16);
+    let before_key = {
+        // Model the leftover host object created by the removed seal backend.
+        let wrapping = PoolWrappingKey::derive(old_passphrase, &old_salt).unwrap();
+        let sealed = KeyManager::seal_dek(&DatasetDEK::generate(), &wrapping, "root", 1).unwrap();
+        let mut store =
+            KeyStore::open_with_options(&host_store, StoreOptions::default(), old_salt).unwrap();
+        store.store_sealed_dek(&sealed).unwrap();
+        sealed
+    };
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+        .unwrap();
+    let member_state = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before_member = member_state();
+    let run = |tmp: &Path| {
+        ctl()
+            .env("TMPDIR", tmp)
+            .args([
+                "pool",
+                "rotate-key",
+                &pool.name,
+                "--old-passphrase",
+                old_passphrase,
+                "--old-salt",
+                &old_salt_hex,
+                "--new-passphrase",
+                new_passphrase,
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let refused = [run(&seeded), run(&empty)];
+    let after_key = KeyStore::open_with_options(&host_store, StoreOptions::default(), old_salt)
+        .unwrap()
+        .load_sealed_dek("root")
+        .unwrap()
+        .unwrap();
+    let unchanged_host = before_key == after_key;
+    let statuses = refused.each_ref().map(|output| output.status.code());
+    let reported_rotation =
+        String::from_utf8_lossy(&refused[0].stdout).contains("key rotation complete");
+    assert_eq!(statuses, [Some(1); 2], "offline rotation did not refuse: statuses={statuses:?}, reported_rotation={reported_rotation}, unchanged_host={unchanged_host}, unchanged_member={}", member_state() == before_member);
+    for output in refused {
+        assert!(
+            output.stdout.is_empty(),
+            "offline rotation emitted an acknowledgement"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("offline key rotation is unavailable")
+        );
+    }
+    assert!(
+        unchanged_host,
+        "offline rotation changed detached key bytes"
+    );
+    assert!(!empty.join("tidefs-offline-pools").exists());
+    assert_eq!(member_state(), before_member);
+}
+
+#[test]
 fn offline_dataset_seal_key_refuses_before_creating_a_host_keystore() {
     use std::time::{Duration, UNIX_EPOCH};
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
