@@ -199,7 +199,30 @@ these runs measures a speedup or qualifies the timed gate.
 | Dependency sleep attribution | `2387d3e4e767498db5e48a5e38dd400b70fed4e7a0146b6dc39a5b7b7444c9a1` |
 | Raw append counts | `a7fb3005738a2cfb319098030634c329527a1fb8fdb64589df7745c57e897af6` |
 
-### Before the ordered journal commit
+### Repeated canonical receipt reads
+
+A diagnostic trace on `tidefs/tidefs@66c2fac7b` matched the reads of both
+members' prepared receipts before selection and again when each member
+began selection. For all 1,982 shared selections within the 999 file
+syncs in `generic/047`, the two passes used the same file descriptors,
+offsets, and byte counts. The second pass covered 3,964 receipts.
+
+The union of the second receipt-read functions and the entire roster
+target check was 0.139 s inside the measured file syncs. This includes
+more than just duplicate reads, yet the last quiet run needed 1.06 s.
+The post-selection receipt verification is a separate check and is not
+in the 0.139 s. The trace recorded syscalls, not physical media access,
+and sampled one ext4 run on Linux `7.0.0-44-generic`. The xfstest row
+and final drain passed; this was not a timing acceptance run. No runtime
+or verification rule changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `83a839fe3f5c377975fb3b0d335dc8de4af3b8a316992e634539ca1cdd55760a` |
+| Trace (464,413 events, no drops) | `41be199c158544643c1da03cfd7d3652dec777ef2d1dfc6e215c2bb7c2acd143` |
+| Analysis | `d4932aaa9ce1abaf70545445e6eb389906d91d8db5a973833cb40eba2a3f9763` |
+
+## Before the ordered journal commit
 
 In the four matched block traces above, all 999 file syncs in each arm
 queued their 32 KiB workload write after entering the call. None of
