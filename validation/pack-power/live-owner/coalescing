@@ -223,3 +223,82 @@ verify_coalesce_cut() {
     fi
     echo "PACK-COALESCE-CUT-RECOVERED $pack_case"
 }
+
+verify_subset_keep() {
+    keep=$(cat /backing/subset-keep)
+    if packs retire "$keep" --instance "$inst" >/tmp/refused 2>&1; then exit 57; fi
+    grep -q 'retained by a selected root or open reader' /tmp/refused
+    test_named_pack_preserved "$keep" "$(cat /backing/snapshot.pack)"
+}
+
+write_coalesce_subset() {
+    attach_pack_fixture
+    : >/backing/victims
+    offsets=$(seq 2097152 65536 2359296)
+    for first in $offsets; do
+        head -c 65536 /dev/urandom >"/tmp/original.$first"
+        fd-check write "$first" "/tmp/original.$first"
+        ls /backing/packs/.selected >/tmp/before
+        packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+        key=$(ls /backing/packs/.selected | grep -Fxv -f /tmp/before)
+        [ "${#key}" = 64 ]
+        if [ "$first" = 2359296 ]; then
+            printf '%s\n' "$key" >/backing/subset-keep
+        else
+            printf '%s\n' "$key" >>/backing/victims
+        fi
+    done
+    for first in $offsets; do
+        [ "$first" != 2359296 ] || continue
+        head -c 61440 /dev/urandom >"/tmp/head.$first"
+        dd if="/tmp/original.$first" of="/tmp/tail.$first" bs=4096 skip=15
+        fd-check write "$first" "/tmp/head.$first"
+    done
+    [ "$(wc -l </backing/victims)" = 4 ]
+    ls /backing/packs/.selected >/backing/old.packs
+    [ "$(wc -l </backing/old.packs)" = 6 ]
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    verify_subset_keep
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 3145728 /tmp/new
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    fill_backing
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 56; fi
+    grep -q 'No space left on device' /tmp/refused
+    case "$pack_case" in
+        subset-before|subset-after)
+            sync
+            touch /named-pack-selector /coalesce-selector /cut-selector
+            if [ "$pack_case" = subset-before ]; then touch /cut-before-selection; fi
+            touch /arm
+            packs coalesce 2 --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
+    packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    grep -oE '[a-f0-9]{64}' /tmp/coalesced | sort >/tmp/selected
+    if ! sort /backing/victims | cmp -s - /tmp/selected; then
+        echo PACK-SUBSET-NOT-COALESCED
+        exit 58
+    fi
+    compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
+    [ "${#compacted}" = 64 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$compacted")" = 16384 ]
+    for key in $(cat /backing/victims); do expect_coalesce_retirement "$key"; done
+    freed=$(stat -f -c %f /backing)
+    [ "$freed" -ge $((before+48)) ]
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-16)) ]
+    for first in $offsets; do
+        if [ "$first" = 2359296 ]; then fd-check read "$first" "/tmp/original.$first"; continue; fi
+        fd-check read "$first" "/tmp/head.$first"
+        fd-check read "$((first+61440))" "/tmp/tail.$first"
+    done
+    fd-check read 1048576 /tmp/first-live
+    fd-check read 3145728 /tmp/new
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    verify_subset_keep
+    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
+    echo "PACK-SUBSET-REUSE before=$before freed=$freed after=$after"
+}

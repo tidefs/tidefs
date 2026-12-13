@@ -31,7 +31,7 @@ attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
-        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after)
+        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
     esac
@@ -52,6 +52,7 @@ write)
         case "$pack_case" in
             coalesce*) write_coalescing;;
             shared-*) write_shared_slice;;
+            subset*) write_coalesce_subset;;
             distinct-over-limit) write_distinct_over_limit;;
             unbound) write_unbound;;
             seal-before-name) write_seal_before_name;;
@@ -129,12 +130,20 @@ cold)
     elif [ "$pack_case" = retirement-over-budget ]; then
         test_named_pack_preserved "$(cat /backing/victim)" "$(cat /backing/snapshot.pack)"
         echo PACK-RETIRE-OVER-BUDGET-COLD
+    elif [ "$pack_case" = subset ]; then
+        verify_subset_keep
+        for key in $(cat /backing/victims); do
+            [ ! -e "/backing/packs/$key" ] && [ ! -e "/backing/packs/.selected/$key" ]
+        done
+        echo PACK-SUBSET-COLD-OK
     elif [ "$pack_case" = coalesce ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         echo PACK-COALESCE-COLD-OK
     elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ] ||
             [ "$pack_case" = shared-before ] || [ "$pack_case" = shared-after ] ||
-            [ "$pack_case" = shared-wide-before ] || [ "$pack_case" = shared-wide-after ]; then
+            [ "$pack_case" = shared-wide-before ] || [ "$pack_case" = shared-wide-after ] ||
+            [ "$pack_case" = subset-before ] || [ "$pack_case" = subset-after ]; then
+        case "$pack_case" in subset-*) verify_subset_keep;; esac
         verify_coalesce_cut
     else
         prepare_retirement_oracle
