@@ -38879,6 +38879,12 @@ refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events. Distinguish the
 failed observation from an unresolved edit on the next occurrence.
 
+**Taken — session 6952, distinguish clustered FUSE write failures.**
+Give the mounted holder a bounded indication of whether a failed write
+stopped at the inode check or left an edit pending. Check the real
+`filesystem-mount` path, queue and `validation/clustered-filesystem`
+without weakening `EIO`, changing retries or exposing operands.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
