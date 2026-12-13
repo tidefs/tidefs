@@ -605,19 +605,25 @@ evidence that it used combined file preparation.
      path boundaries. [Explicit offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
      with the fixed package restored access and refused an occupied name.
      Import does not rename anything automatically.
-  2. **Taken — session four, complete Pool catalog and root join:** replace
-     repeated materialization of the catalog on import and local publication
-     with one traversal. Preserve refusal for a missing or wrong-kind root
-     and reject ambiguous IDs. Compare mounted file sync and volume FLUSH
-     as unrelated datasets grow. Keep incremental proofs, wire changes and
-     admission ledgers out of this slice.
+  2. **Complete Pool catalog and root join:** derive a temporary list of
+     ID and kind in one catalog traversal. Check duplicate and stale IDs,
+     missing roots, mismatched record IDs and wrong kinds before accepting
+     a candidate. The [Rocq model](../proofs/local-root/CatalogRootJoin.v)
+     checks that the count proves completeness only after both sides have
+     unique IDs and every root binding has been checked.
 
-     Replace the repeated linear ID scan in
-     `validate_catalog_root_types` with one complete join. Check duplicate,
-     stale, missing and wrong-kind bindings. Compare incremental verification
-     against that result. Prove the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
-     before relying on changed entries alone. Measure a file sync and a
-     volume FLUSH while growing unrelated datasets and snapshots.
+     On Linux `7.3.8`, the isolated candidate `5584abfb` and its offline
+     baseline `5a234a43` recovered exact mounted file and named ublk data
+     after all 12 guest cuts. Each cut followed 24 acknowledged file syncs
+     and 24 volume flushes. We alternated order on identical seeds with
+     0, 16 and 64 unrelated catalog rows (split between filesystems and
+     volume snapshots). Timing varied across pairs and does not establish
+     a latency improvement. Console manifest SHA-256: `95b1cb105008f8de9a3a069e7b7f9954da798125106c0374340ee0230aa9dee6`.
+
+     **Open:** compare an incremental check against the complete join.
+     Prove that the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
+     before relying on changed entries alone. This change does not qualify
+     sustained performance.
   3. **Directory through Pool root:** extend the wide-directory and manifest
      work with a cross-directory replacement. Grow unrelated xattrs and names.
      Count visits, hashes and writes through catalog publication for lookup,
