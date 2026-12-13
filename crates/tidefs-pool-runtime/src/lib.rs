@@ -6956,6 +6956,14 @@ impl PoolVolume {
         .inspect_err(|_| withdraw())
     }
 
+    /// A clean barrier can wait for an older, pin-free standalone turn.
+    #[must_use]
+    pub fn clean_flush_waits_for_checkpoint(&self, runtime: &PoolRuntime) -> bool {
+        self.dirty_ranges.is_empty()
+            && runtime.standalone_checkpoint_closed()
+            && !runtime.standalone_checkpoint_pins_active()
+    }
+
     /// Whether this handle can prepare its current image without the Pool.
     #[must_use]
     pub fn can_prepare_local_flush(&self) -> bool {

@@ -1648,6 +1648,11 @@ fn flush_standalone_volume<'a>(
     mut guard: MutexGuard<'a, PoolRuntime>,
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
+    while volume.clean_flush_waits_for_checkpoint(&guard) {
+        drop(guard);
+        admission.wait_open();
+        guard = lock_pool_runtime(runtime)?;
+    }
     if !admission.closed() {
         let pack = volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root();
         let permit = if pack && !guard.can_protect_ordinary_root() {
