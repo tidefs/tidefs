@@ -8915,10 +8915,11 @@ fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
 #[ignore = "requires writable TideFS runtime directories"]
 fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
     use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::device_layout::{decode_device_layout_v1, encode_device_layout_v1};
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, POOL_LABEL_SIZE,
+        features, DeviceLayoutV1Bytes, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -8930,7 +8931,8 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
     let file = File::options().read(true).write(true).open(&altered).unwrap();
     let mut original = vec![0; POOL_LABEL_SIZE];
     file.read_exact_at(&mut original, 0).unwrap();
-    let layout = decode_device_layout_v1_bytes(&original).unwrap();
+    let label = decode_label(&original).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
     let roster = decode_topology_roster_v1(&original).unwrap().map(|roster| {
         (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
     });
@@ -8947,13 +8949,15 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
         command.args(["volume", "create", &volume, "--size", "1MiB"]);
         command
     };
-    let refuse = |output: Output, command, operation, reason| {
+    let refuse = |output: Output, command, operation, reason: &str| {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{report}");
         assert_eq!(report, serde_json::json!({
             "ok": false, "command": command, "operation": operation,
-            "error": reason,
+            "error": error,
         }));
     };
     json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
@@ -8961,23 +8965,17 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
     let unknown = 1 << 63;
     let unsupported = "unsupported feature flags 0x8000000000000000 require a different importer";
     let encrypted = "ordinary dataset commands do not support device-level encryption";
-    for (incompat, ro_compat, compat, reason) in [
-        (unknown, 0, 0, unsupported),
-        (0, unknown, 0, unsupported),
-        (0, 0, unknown, unsupported),
-        (features::ENCRYPTION_INCOMPAT, 0, 0, encrypted),
-    ] {
-        let mut label = decode_label(&original).unwrap();
-        label.features_incompat |= incompat;
-        label.features_ro_compat |= ro_compat;
-        label.features_compat |= compat;
-        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+    let write_label = |label, layout: &DeviceLayoutV1Bytes| {
+        let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
         let mut bytes = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
         for offset in offsets {
             file.write_all_at(&bytes, offset).unwrap();
         }
         file.sync_all().unwrap();
+        bytes
+    };
+    let refuse_live = |bytes, reason| {
         let inventory = list().args(["--json", "--devices"]).arg(&altered).output().unwrap();
         let mutation = create().args(["--json", "--devices"]).arg(&altered).output().unwrap();
         refuse(inventory, "dataset list", "list", reason);
@@ -8987,25 +8985,49 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
             file.read_exact_at(&mut found, offset).unwrap();
             assert_eq!(found, bytes, "dataset command changed the label at {offset}");
         }
+    };
+    for (incompat, ro_compat, compat) in [(unknown, 0, 0), (0, unknown, 0), (0, 0, unknown)] {
+        let mut altered = label.clone();
+        altered.features_incompat |= incompat;
+        altered.features_ro_compat |= ro_compat;
+        altered.features_compat |= compat;
+        refuse_live(write_label(altered, &layout), unsupported);
     }
+    let mut encrypted_label = label.clone();
+    encrypted_label.features_incompat |= features::ENCRYPTION_INCOMPAT;
+    refuse_live(write_label(encrypted_label.clone(), &layout), encrypted);
+
+    let mut corrupt_layout = layout;
+    corrupt_layout[corrupt_layout.len() - 1] ^= 1;
+    let corrupt = "decode DeviceLayoutV1 from label";
+    refuse_live(write_label(label.clone(), &corrupt_layout), corrupt);
+
+    let mut mismatched = decode_device_layout_v1(&layout).unwrap();
+    mismatched.device_size_bytes += 4096;
+    let mut mismatched_layout = layout;
+    encode_device_layout_v1(&mismatched, &mut mismatched_layout);
+    let wrong_size = "DeviceLayoutV1 device size mismatch";
+    refuse_live(write_label(label.clone(), &mismatched_layout), wrong_size);
     assert_eq!(json(&mut list())["items"], before);
     json(create().arg("--devices").arg(&pool.member));
     let exact = json(list().arg("--devices").arg(&pool.member));
     assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
     pool.export();
-    refuse(
-        list().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
-        "dataset list", "list", encrypted,
-    );
     let digest = || {
         blake3::Hasher::new().update_reader(File::open(&altered).unwrap()).unwrap().finalize()
     };
-    let before = digest();
-    refuse(
-        create().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
-        "volume create", "create", encrypted,
-    );
-    assert_eq!(digest(), before);
+    for (label, layout, reason) in [
+        (encrypted_label, &layout, encrypted),
+        (label, &mismatched_layout, wrong_size),
+    ] {
+        write_label(label, layout);
+        let before = digest();
+        refuse(list().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
+            "dataset list", "list", reason);
+        refuse(create().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
+            "volume create", "create", reason);
+        assert_eq!(digest(), before);
+    }
 }
 
 #[test]
