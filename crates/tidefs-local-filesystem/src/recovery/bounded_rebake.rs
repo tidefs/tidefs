@@ -524,6 +524,11 @@ struct PendingPreparation<T> {
 
 impl<T: Send + 'static> PreparationLane<T> {
     pub(crate) fn new() -> std::io::Result<Self> {
+        Self::new_notifying(|| {})
+    }
+
+    // The carrier wake must follow delivery, not merely the last member read.
+    pub(crate) fn new_notifying(notify: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (submit, jobs) = mpsc::sync_channel::<PreparationJob<T>>(1);
         let (finished, complete) = mpsc::sync_channel(1);
         let worker = thread::Builder::new().name("tidefs-qa-rebake".into()).spawn(move || {
@@ -532,6 +537,7 @@ impl<T: Send + 'static> PreparationLane<T> {
                 if finished.send(result).is_err() {
                     break;
                 }
+                notify();
             }
         })?;
         Ok(Self { submit: Some(submit), complete, worker: Some(worker), pending: None })

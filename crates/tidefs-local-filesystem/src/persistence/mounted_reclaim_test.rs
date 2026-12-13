@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
+use crate::recovery::bounded_rebake::{PreparationLane, PreparationResult};
 use crate::{
     intent_log::IntentLog, reclaim_persistence, IntentLogReplyState, LocalFileSystem,
     MountedCommitAttempt, PreparedMountedCommit, RecoveryPolicy, SharedPoolDatasetOwner,
@@ -8,6 +9,7 @@ use fuser::{
     AbortHandle, FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry,
     ReplyOpen, ReplyWrite, Request,
 };
+use nix::fcntl::{flock, FlockArg};
 use nix::poll::{poll, PollFd, PollFlags};
 use nix::sys::{pthread::pthread_kill, signal::Signal};
 use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
@@ -21,7 +23,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tidefs_local_object_store::{checksum64, StoreOptions};
+use tidefs_local_object_store::{
+    checksum64, pool::AdmittedPoolOpen, worker_budget::WorkerBudget, StoreOptions,
+};
+use tidefs_pool_import::{
+    pool_export, pool_import_owned_for_filesystem_mount, ImportError, PoolImportOwner,
+};
 use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 
 const SPAN: usize = 256 << 10;
@@ -44,7 +51,6 @@ struct Pending {
     attempt: MountedCommitAttempt,
     live_queue: BPlusTreeReclaimQueue,
     boundary: LocalFileSyncStart,
-    worker: thread::JoinHandle<()>,
 }
 
 struct ReclaimMount {
@@ -53,9 +59,10 @@ struct ReclaimMount {
     sync_inode: InodeId,
     parked: Option<Pending>,
     wake: UnixDatagram,
-    notify: UnixDatagram,
-    send: SyncSender<WorkResult>,
-    ready: Receiver<WorkResult>,
+    import: Arc<PoolImportOwner>,
+    budget: WorkerBudget,
+    lane: PreparationLane<WorkResult>,
+    hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     settled: SyncSender<Result<crate::CommittedRootSummary>>,
     interrupted: Option<SyncSender<()>>,
 }
@@ -132,15 +139,13 @@ fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
 }
 
 impl ReclaimMount {
-    fn collect(&mut self, WorkResult(id, wave): WorkResult) -> io::Result<()> {
-        if !self
-            .parked
-            .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&p.id, &id))
-        {
-            return Err(io::Error::other("foreign wave"));
-        }
+    fn collect(&mut self) -> io::Result<()> {
+        let terminal = self
+            .lane
+            .try_collect()
+            .ok_or_else(|| io::Error::other("wake before result"))?;
         let Pending {
+            id,
             reply,
             abort,
             checkpoint,
@@ -148,17 +153,13 @@ impl ReclaimMount {
             mut attempt,
             live_queue,
             boundary,
-            worker,
-            ..
-        } = self.parked.take().unwrap();
+        } = self.parked.take().expect("terminal parked request");
         let mut guard = self.fs.borrow_mut();
         let fs = &mut *guard;
         let cancelled = abort.is_aborted();
         let result = (|| {
-            worker.join().map_err(|_| FileSystemError::CorruptState {
-                reason: "reclaim worker panicked",
-            })?;
             if cancelled {
+                assert!(matches!(terminal, PreparationResult::Cancelled));
                 return Err(FileSystemError::Store(
                     tidefs_local_object_store::StoreError::Io {
                         operation: "collect interrupted filesystem sync",
@@ -166,6 +167,17 @@ impl ReclaimMount {
                         source: io::Error::from_raw_os_error(libc::EINTR),
                     },
                 ));
+            }
+            let PreparationResult::Finished(result) = terminal else {
+                return Err(FileSystemError::CorruptState {
+                    reason: "uncancelled request lost its reclaim result",
+                });
+            };
+            let WorkResult(work_id, wave) = result?;
+            if !Arc::ptr_eq(&id, &work_id) {
+                return Err(FileSystemError::CorruptState {
+                    reason: "foreign reclaim result",
+                });
             }
             let queue = Arc::clone(&fs.filesystem.reclaim_queue);
             let mut queue = queue.lock().unwrap();
@@ -220,6 +232,7 @@ impl ReclaimMount {
     fn wait(&mut self, fuse: BorrowedFd<'_>) -> io::Result<()> {
         loop {
             if self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
+                self.lane.cancel();
                 if let Some(interrupted) = self.interrupted.take() {
                     interrupted.try_send(()).map_err(io::Error::other)?;
                 }
@@ -236,8 +249,17 @@ impl ReclaimMount {
             let request_ready = fds[0].revents().is_some_and(|flags| !flags.is_empty());
             if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
                 self.wake.recv(&mut [0])?;
-                let result = self.ready.try_recv().map_err(io::Error::other)?;
-                self.collect(result)?;
+                assert!(
+                    self.lane.is_finished(),
+                    "worker wakes only after sending its result"
+                );
+                if self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
+                    if let Some((ready, proceed)) = self.hold_collection.take() {
+                        ready.try_send(()).map_err(io::Error::other)?;
+                        proceed.recv_timeout(WAIT).map_err(io::Error::other)?;
+                    }
+                }
+                self.collect()?;
             }
             if request_ready {
                 return Ok(());
@@ -321,14 +343,12 @@ impl Filesystem for ReclaimMount {
         drop(guard);
         let id = Arc::new(());
         let work_id = Arc::clone(&id);
-        let send = self.send.clone();
-        let wake = self.notify.try_clone().unwrap();
-        let worker = thread::spawn(move || {
-            let result = wave.finish(&source);
-            if send.try_send(WorkResult(work_id, result)).is_ok() {
-                wake.send(&[1]).unwrap();
-            }
-        });
+        let member_io = self.import.retain_member_io().unwrap();
+        assert!(self.lane.start_with_member_io(
+            || self.budget.try_reserve(1),
+            Some(member_io),
+            move |_| Ok(WorkResult(work_id, wave.finish(&source))),
+        ));
         self.parked = Some(Pending {
             id,
             abort: req
@@ -340,7 +360,6 @@ impl Filesystem for ReclaimMount {
             attempt,
             live_queue,
             boundary,
-            worker,
         });
     }
 
@@ -397,21 +416,67 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         .unwrap();
     let mount = area.join("mount");
     std::fs::create_dir(&mount).unwrap();
-    let open = |policy| {
-        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-            &area,
-            std::slice::from_ref(&member),
-            "tidefs",
+    let devices = std::slice::from_ref(&member);
+    let locks = area.join("locks");
+    let options = StoreOptions::default();
+    let auth = RootAuthenticationKey::demo_key();
+    let mut initial =
+        LocalFileSystem::open_with_block_devices(&area, devices, options.clone(), auth).unwrap();
+    initial.close_mounted().unwrap();
+    drop(initial);
+    pool_export(devices, &locks, false).unwrap();
+    let open = |import: &mut PoolImportOwner, policy| {
+        let view = if policy == RecoveryPolicy::ReadOnly {
+            AdmittedPoolOpen::ReadOnly
+        } else {
+            AdmittedPoolOpen::Writable
+        };
+        let pool = import.open_mounted_pool(&area, &options, view).unwrap();
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            pool,
+            "root",
+            options.clone(),
             Default::default(),
-            StoreOptions::default(),
-            RootAuthenticationKey::demo_key(),
+            auth,
             policy,
         )
         .unwrap();
         fs.stop_background_scheduler();
         fs
     };
-    let mut fs = open(RecoveryPolicy::default());
+    let mut import = pool_import_owned_for_filesystem_mount(devices, &locks, false).unwrap();
+    let mut fs = open(&mut import, RecoveryPolicy::default());
+    let pool_uuid = import.imported().config.pool_uuid;
+    let record = locks.join(
+        pool_uuid
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    );
+    let claim = std::fs::read(&record).unwrap();
+    // This is the same exclusive flock that owner export takes. Calling
+    // consuming export here would throw away the owner on EBUSY.
+    let assert_custody = |held: bool| {
+        let probe = std::fs::File::open(&record).unwrap();
+        let result = flock(probe.as_raw_fd(), FlockArg::LockExclusiveNonblock);
+        assert_eq!(
+            result,
+            if held {
+                Err(nix::errno::Errno::EWOULDBLOCK)
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(std::fs::read(&record).unwrap(), claim);
+        drop(probe);
+        assert!(
+            matches!(pool_export(devices, &locks, false), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
+        );
+        assert!(
+            matches!(pool_import_owned_for_filesystem_mount(devices, &locks, true), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
+        );
+    };
+    assert_custody(false);
     let data: Vec<u8> = (0..SPAN * 2)
         .map(|i| (i / SPAN) as u8 ^ (i % 251) as u8)
         .collect();
@@ -483,8 +548,6 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
             );
         }
     };
-    // Drop the fixture with its live cache never mistakenly used for a commit.
-    fs.recovery_policy = RecoveryPolicy::ReadOnly;
     let fs = SharedPoolDatasetOwner::new(fs);
     fs.publish_open_read(read_inode, DIRECT, 1);
     assert_eq!(
@@ -495,7 +558,14 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     );
 
     let (wake, notify) = UnixDatagram::pair().unwrap();
-    let (send, ready) = mpsc::sync_channel(1);
+    let lane = PreparationLane::new_notifying(move || {
+        let _ = notify.send(&[1]);
+    })
+    .unwrap();
+    let import = Arc::new(import);
+    let budget = WorkerBudget::new(Some(1));
+    let (delivered, ready) = mpsc::sync_channel(1);
+    let (collect, proceed) = mpsc::sync_channel(1);
     let (settled, selected) = mpsc::sync_channel(1);
     let (interrupted, intrusion) = mpsc::sync_channel(1);
     let fixture = ReclaimMount {
@@ -504,9 +574,10 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         sync_inode,
         parked: None,
         wake,
-        notify,
-        send,
-        ready,
+        import: Arc::clone(&import),
+        budget: budget.clone(),
+        lane,
+        hold_collection: Some((delivered, proceed)),
         settled,
         interrupted: Some(interrupted),
     };
@@ -645,7 +716,16 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         .write(true)
         .open(mount.join("sync"));
     assert_eq!(rejected.unwrap_err().raw_os_error(), Some(libc::EBUSY));
+    assert!(budget.try_reserve(1).is_none());
+    assert_custody(true);
     std::fs::write(area.join("release"), b"release").unwrap();
+    ready
+        .recv_timeout(WAIT)
+        .expect("cancelled result ready before owner collection");
+    assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(budget.try_reserve(1).is_none());
+    assert_custody(true);
+    collect.try_send(()).unwrap();
     assert_eq!(
         reply
             .recv_timeout(WAIT)
@@ -671,7 +751,9 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         assert!(!fs.mutation_requires_reopen());
         check_restored(&fs);
     }
-    eprintln!("kernel interrupt observed before release; EINTR after collection without selecting");
+    assert!(budget.try_reserve(1).is_some());
+    assert_custody(false);
+    eprintln!("import record stayed locked while the cancelled read was running and ready; collection released worker credit and member custody");
 
     // Retry through the same file descriptor, without another write. The
     // accepted overwrite was materialized before the failed page check.
@@ -695,9 +777,19 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         .entries();
     assert!(expected_queue.len() > 1, "successor adds obsolete metadata");
     assert!(expected_queue.iter().any(|(_, queued)| *queued == entry(1)));
+    let mut fs = fs.into_inner();
+    fs.close_selected_filesystem(false).unwrap();
     drop(fs);
+    Arc::try_unwrap(import).unwrap().export().unwrap();
+    assert!(!record.exists());
     for policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
-        let mut cold = open(policy);
+        let mut cold_import = pool_import_owned_for_filesystem_mount(
+            devices,
+            &locks,
+            policy == RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
+        let mut cold = open(&mut cold_import, policy);
         assert_eq!(cold.selected_committed_root_summary().unwrap(), root);
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
@@ -711,6 +803,9 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
                 .entries(),
             expected_queue
         );
-        cold.recovery_policy = RecoveryPolicy::ReadOnly;
+        cold.close_selected_filesystem(false).unwrap();
+        drop(cold);
+        cold_import.export().unwrap();
+        assert!(!record.exists());
     }
 }
