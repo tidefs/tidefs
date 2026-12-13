@@ -41833,12 +41833,23 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
-**Taken — Pool cache delivery: bound auxiliary S3 retry memory.**
-Keep at most eight explicit failed pack starts per installed cut. If an
-outage exceeds that bound, retry through the current installed map rather
-than dropping failed work. Validate exact readback after gateway recovery,
-continued ublk service, stale-cut and shutdown refusal, and the extra
-verification cost. Do not change remote authority, deletion, or placement.
+**Experimental — eight indexed failures for auxiliary S3 mirroring.**
+The prototype at `tidefs/tidefs@8d2f44252` retains at most eight failed
+pack starts. Overflow schedules a complete pass over the exact installed
+map. The worker verifies at most one pack per tick; a stale cut cannot
+continue the pass. The bound covers the retry index, not the installed
+placement map, transfer buffers, or remote storage.
+
+On Linux ublk with ext4 project quotas, a loopback gateway accepted two
+packs and refused the other ten on the first pass. Both builds recovered
+all twelve exact objects without a new volume write. The prototype peaked
+at eight entries, then made one full pass: 24 conditional PUT attempts and
+24 GETs versus 22 of each in the control. Both kept the local attachments
+and sibling reads exact and recovered live and snapshot data. Held GET,
+stale PUT, and local hard-ceiling refusal regressions also passed. Rocq
+checked the index bound and that failed work remains represented after
+overflow. Keep the runtime and fixture on `experiment/auxiliary-mirror-retry-bound`:
+this is a recovery comparison, not a representative OpenZFS result.
 
 **Shipped — retry every failed auxiliary S3 pack on the installed cut.**
 The worker records the starting ordinal of each failed upload, bounded by
