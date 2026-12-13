@@ -2709,6 +2709,17 @@ impl SharedPoolOwnerGuard<'_> {
         fuse_statfs::engine_statfs(&mut self.owner.owner).map_err(|error| error.to_errno())
     }
 
+    fn admit_reclaim_handoff(open_reads: &Mutex<OpenReadViews>, owner: &PoolDatasetOwner) -> bool {
+        let mut views = open_reads.lock().unwrap();
+        // Admission pins under this same lock. After the views are withdrawn
+        // no newly admitted detached read can cross this turn.
+        if owner.store.pool().raw_singleton_read_pins_active() {
+            return false;
+        }
+        views.fill(None);
+        true
+    }
+
     /// Reclaim planning may proceed with a raw read pinned. Do not revoke an
     /// admitted read for a handoff while its singleton range is still pinned.
     pub fn idle_reclaim_slice(
@@ -2720,16 +2731,7 @@ impl SharedPoolOwnerGuard<'_> {
         let open_reads = self.open_reads;
         self.owner.idle_reclaim_slice_with_barrier(
             max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary,
-            |owner| {
-                let mut views = open_reads.lock().unwrap();
-                // Admission pins under this same lock. After the views are
-                // withdrawn no newly admitted detached read can cross this turn.
-                if owner.store.pool().raw_singleton_read_pins_active() {
-                    return false;
-                }
-                views.fill(None);
-                true
-            },
+            |owner| Self::admit_reclaim_handoff(open_reads, owner),
         )
     }
 
@@ -2831,7 +2833,7 @@ impl SharedPoolOwnerGuard<'_> {
         for _ in 0..8 {
             let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX, IdleReclaimTrigger::Ordinary,
-                |_| { open_reads.lock().unwrap().fill(None); true },
+                |owner| Self::admit_reclaim_handoff(open_reads, owner),
             ) else {
                 // The completed file sync is still valid. Idle reclaim has
                 // fenced the owner if a later durable handoff is uncertain.
