@@ -951,9 +951,13 @@ qualification programs. Extend the linked fixtures where a case is missing.
     passed clean recovery and rollback. Median throughput through export
     was 32.062 writes/s against 394.411 on OpenZFS. Even the shortest
     interval from last file sync to last volume sync was 243.852 s.
-    **Pool publisher:** count remaining volume operations at the last
-    file reply. Separate outstanding file work, ordinary publication and
-    reuse waits on both sides of that reply. Compare each writer alone
+    **Taken — session four: measure the mixed mirror's volume tail.**
+    Count acknowledged volume writes and time spent in write and sync after
+    the last file reply. Use the existing two-writer fixture and cold check;
+    keep the measurements separate from the performance verdict. This does
+    not change publication or take over the mirrored overwrite design.
+    **Pool publisher:** separate outstanding file work, ordinary publication
+    and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.
     Test the [serial overwrite design](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
     against both streams, drain and cold access. Sharing only simultaneous
