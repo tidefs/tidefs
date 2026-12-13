@@ -550,8 +550,7 @@ pub fn handle_pool(cmd: PoolCommand) {
         } => {
             if canonical {
                 if let Err(e) = scan_canonical_labels(&devices, json) {
-                    eprintln!("tidefsctl pool scan: {e}");
-                    process::exit(1);
+                    exit_pool_scan_error("tidefsctl pool scan", json, &e);
                 }
             } else {
                 handle_pool_scan(devices, json)
@@ -1242,23 +1241,16 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
 }
 
 fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
-    let entries = match tidefs_pool_scan::scan_labels(&devices) {
-        Ok(e) => e,
-        Err(err) => {
-            eprintln!("tidefsctl: label scan failed: {err}");
-            process::exit(1);
-        }
-    };
+    let entries = tidefs_pool_scan::scan_labels(&devices).unwrap_or_else(|err| {
+        exit_pool_scan_error("tidefsctl: label scan failed", json, &err.to_string())
+    });
 
     if json {
         let json_entries = entries
             .iter()
             .map(pool_scan_entry_json)
             .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|err| {
-                eprintln!("tidefsctl: label scan failed: {err}");
-                process::exit(1);
-            });
+            .unwrap_or_else(|err| exit_pool_scan_error("tidefsctl: label scan failed", json, &err));
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "devices": json_entries })).unwrap()
@@ -1317,6 +1309,18 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
             entries.iter().filter(|e| e.has_tidefs_label).count()
         );
     }
+}
+
+fn exit_pool_scan_error(text_prefix: &str, json: bool, error: &str) -> ! {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"ok": false, "command": "pool", "operation": "scan", "error": error})
+        );
+    } else {
+        eprintln!("{text_prefix}: {error}");
+    }
+    process::exit(1);
 }
 
 // ---------------------------------------------------------------------------
