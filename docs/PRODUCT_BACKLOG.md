@@ -47070,11 +47070,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session 6952, clustered FUSE resize after leader loss.**
-Check the first `ftruncate` on an open descriptor after stopping the
-leader. In `canonical_cluster_mount.rs` and the filesystem queue, keep
-fresh inode checks, the size fence and exact retry. Verify minority
-refusal, the journal history and cold readback on the Linux mount.
+**Clustered FUSE resize after leader loss.** The mount now rechecks the
+inode through a bounded election wait before deciding whether to resize.
+It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
+the first `ftruncate` previously returned `EIO` before either survivor
+committed a new term. Four runs now passed with exactly one resize,
+minority refusal and cold readback. Longer elections and earlier path
+lookups can still fail.
 
 **Clustered FUSE overwrite during follower apply.** A follower now
 journals the next edit without waiting for member publication. It delays

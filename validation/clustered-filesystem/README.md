@@ -1260,6 +1260,24 @@ recovery before reporting the original error. With the CLI from
 voter 2. The second sync and handback succeeded, but the test exited
 with the original `EIO`.
 
+### Resize during a leader election
+
+Run `voter.py` with `--mounted --resize --write-election`. After one
+synced overwrite, the test stops the leader and immediately calls
+`ftruncate` on the same descriptor to extend the file by 33 bytes. The
+first call must succeed after a newer term commits. Check the original
+inode, zero-filled extension, one resize in each surviving journal,
+minority refusal and the same two edits on all voters after restart.
+An independent write after `EIO` checks recovery but cannot pass the test.
+
+At `tidefs/tidefs@8706b013f`, `ftruncate` returned `EIO` in 214 and 90 ms.
+The survivors still had the old term and no resize. With the [bounded
+inode check](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#resize-an-open-file-after-leader-loss),
+the call succeeded in 1.954, 2.634 and 1.898 seconds after stopping voter 3,
+and in 2.841 seconds with `--lose-slot-one`. These were separate elections
+on one Linux 6.8 VM, not a failover time guarantee. A path lookup can
+still fail before the mount receives a resize request.
+
 ### Overwrite during a leader election
 
 In the [sync election command](#sync-during-a-leader-election), replace

@@ -167,7 +167,7 @@ def main():
     election.add_argument('--sync-minority', action='store_true',
                           help='require sync EIO with one voter, then confirm on the original descriptor')
     election.add_argument('--write-election', action='store_true',
-                          help='overwrite an open file immediately after leader loss')
+                          help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
                           help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--stop-holder', action='store_true',
@@ -299,9 +299,10 @@ def main():
         if (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream or args.measure_read
                 or args.mount_refused or interruptions > 1):
             p.error('each edit interruption needs its own --mounted --overwrite run')
-    if cut_leader and (not args.overwrite or (args.reply_cut and not pending_sync)
+    resize_election = args.write_election and args.resize and not args.truncate_open
+    if cut_leader and (not (args.overwrite or resize_election) or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
-        p.error('leader loss requires its own mounted overwrite')
+        p.error('leader loss requires a mounted overwrite or --mounted --resize --write-election')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
@@ -2008,7 +2009,7 @@ def main():
                 print('partial replies: range and lookup reconnected; failed sweep returned EIO and the next read recovered',
                       flush=True)
 
-            if args.overwrite:
+            if args.overwrite or resize_election:
                 fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')
                 # Identical bytes are a durable successful operation even
@@ -2026,7 +2027,7 @@ def main():
                     print(f'voter {slot} closed before delivery of {size} protected bytes', flush=True)
                 elif not args.hold_follower_apply:
                     os.fsync(opened.fileno())
-            if args.resize and not args.truncate_open:
+            elif args.resize and not args.truncate_open:
                 fd = opened.fileno()
                 path = mount / 'source'
                 fail_with(errno.EFBIG, lambda: os.ftruncate(fd, 4033), 'oversized truncate was admitted')
@@ -2230,7 +2231,7 @@ def main():
                     print(f'{args.return_cut} return cut: custody and synced history verified', flush=True)
                     return
                 # Time only the first call. Check recovery separately on EIO.
-                step = 'write' if args.write_election else 'sync'
+                step = 'ftruncate' if resize_election else 'write' if args.write_election else 'sync'
                 with trace_election(leader, term) as (pair, started):
                     try:
                         if args.write_election:
@@ -2268,7 +2269,12 @@ def main():
                 previous = 1 if args.write_election else 2
                 require(committed_edits(journal(leader), previous) == edits[:previous]
                         and committed_edits(journal(pair[1]), 2) == edits,
-                        'election lost or duplicated the committed overwrite')
+                        'election lost or duplicated the committed edit')
+                if resize_election and first_error is None:
+                    require([data[:8] for _, data in edits] == [b'TFSWRIT1', b'TFSSIZE1'],
+                            'expected the original overwrite and exactly one resize')
+                    st = os.fstat(opened.fileno())
+                    require(st.st_ino == ino and st.st_size == len(expected), 'wrong retained inode after resize')
                 if pending_sync:
                     # The restarted follower can publish a takeover root.
                     live = pair[:1] if args.sync_minority else pair
@@ -2435,7 +2441,7 @@ def main():
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
         check_size_warning(log2)
-        if args.observe_window or (args.write_election and first_error is not None):
+        if args.observe_window or (args.write_election and args.overwrite and first_error is not None):
             require('first write EIO during inode check; edit not submitted' in log.read_text(),
                     'holder did not confirm preflight failure')
         if first_error is not None and not args.sync_minority:
