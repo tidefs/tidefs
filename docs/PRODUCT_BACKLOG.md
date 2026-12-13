@@ -1743,6 +1743,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Test the [serial overwrite design](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
     against both streams, drain and cold access. Sharing only simultaneous
     syncs cannot qualify a design that leaves that interval unchanged.
+    **Taken — session six:** bound the time available to a shared publisher
+    with two serial writers. Use the existing mixed comparison to check
+    which combinations of paired and solo decisions could meet both
+    throughput and p95. Design and checked model only, not the carrier.
   - **Restore timely cold access after mixed writes.** The first
     [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
     Separate label import, shared owner recovery, FUSE readiness and both
