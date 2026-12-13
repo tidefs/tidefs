@@ -4330,6 +4330,11 @@ inode and contents, and all backing bytes. Export by name or with the original
 disjoint paths still works. This checks file-backed loop ranges, not stacked
 block devices or concurrent privileged remapping.
 
+**Taken — snajpagent 065d, selected label features and layouts before live Pool export.**
+Apply the explicit-member preflight before sending an export to the live
+owner. Verify that unsupported features and invalid layouts refuse without
+stopping the mounted owner. Offline export admission is outside this slice.
+
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
 extra blank image. `set`, `get`, and `list-props` now refuse that input.
