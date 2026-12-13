@@ -2014,6 +2014,64 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
 }
 
 #[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
+fn offline_volume_destroy_refuses_retained_snapshots_before_member_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "volume-destroy-snapshot");
+    let peer = work.path().join("member-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [&pool.member, &peer];
+    assert_eq!(json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]))["state"], "EXPORTED");
+    let volume = format!("{}/volume", pool.name);
+    let snapshot = format!("{volume}@retained");
+    success(ctl().args(["volume", "create", &volume, "--size", "1MiB", "--devices"])
+        .args(members).output().unwrap());
+    success(ctl().args(["snapshot", "create", &snapshot, "--devices"])
+        .args(members).output().unwrap());
+
+    let digest = || members.map(|path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    });
+    let trace = work.path().join("member-writes");
+    let destroy = |force| {
+        let mut command = Command::new("strace");
+        command.args(["-f", "-qq", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2"]);
+        for path in members {
+            command.arg("-P").arg(path);
+        }
+        command.arg("-o").arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["volume", "destroy", &volume, "--json"]);
+        if force {
+            command.arg("--force");
+        }
+        command.arg("--devices").args(members);
+        let output = command.output().unwrap();
+        (output, fs::read_to_string(&trace).unwrap())
+    };
+    let before = digest();
+    for force in [false, true] {
+        let (output, writes) = destroy(force);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report["error"].as_str().unwrap().contains("volume has snapshots"), "{report}");
+        assert!(writes.is_empty(), "refused destroy wrote a member: {writes}");
+        assert_eq!(digest(), before);
+    }
+
+    success(ctl().args(["snapshot", "destroy", &snapshot, "--devices"])
+        .args(members).output().unwrap());
+    let (output, writes) = destroy(false);
+    let report: Value = serde_json::from_slice(&success(output)).unwrap();
+    assert_eq!(report["destroyed_entries"], 1, "{report}");
+    assert!(!writes.is_empty(), "the tracer must see successful member writes");
+    let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).args(members));
+    assert_eq!(status["state"], "EXPORTED", "{status}");
+    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).args(members));
+    assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == volume), "{catalog}");
+}
+
+#[test]
 fn offline_pool_properties_read_a_block_only_catalog() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-only-properties");
