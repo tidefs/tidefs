@@ -820,3 +820,50 @@ Proof. intros [MA FA] [MB FB]. split; apply window_subset_after_merge; assumptio
 Print Assumptions probe_history_only_counts_misses.
 Print Assumptions fill_history_only_counts_windows.
 Print Assumptions merge_history_bounds.
+
+(* A bitmap selects verified pages in increasing file order. Rank counts
+   the present bits strictly below the requested page. A zero bit cannot
+   be filled by the next packed page, even on a cross-page request. *)
+Definition pack_pages (slots : list (option nat)) :=
+  flat_map (fun slot => match slot with Some p => [p] | None => [] end) slots.
+Definition packed_rank (slots : list (option nat)) :=
+  length (filter (fun slot => match slot with Some _ => true | None => false end) slots).
+Theorem packed_rank_exact slots : packed_rank slots = length (pack_pages slots).
+Proof. unfold packed_rank, pack_pages. induction slots as [|[p|] rest IH]; simpl; congruence. Qed.
+Fixpoint covered_run (slots : list (option nat)) : list nat :=
+  match slots with Some p :: rest => p :: covered_run rest | _ => [] end.
+Theorem packed_run_exact before after :
+  firstn (length (covered_run after))
+    (skipn (packed_rank before) (pack_pages (before ++ after))) = covered_run after.
+Proof.
+  rewrite packed_rank_exact. unfold pack_pages. rewrite flat_map_app, skipn_app,
+    skipn_all, Nat.sub_diag. simpl.
+  induction after as [|[p|] rest IH]; simpl; congruence.
+Qed.
+Theorem packed_page_insertion before after p :
+  pack_pages (before ++ Some p :: after) =
+  firstn (packed_rank before) (pack_pages (before ++ None :: after)) ++
+  p :: skipn (packed_rank before) (pack_pages (before ++ None :: after)).
+Proof.
+  rewrite packed_rank_exact. unfold pack_pages. rewrite !flat_map_app.
+  rewrite firstn_app, firstn_all, skipn_app, skipn_all, Nat.sub_diag.
+  simpl. now rewrite app_nil_r.
+Qed.
+Definition clustered_charge n unit := n * unit + (if n <=? 3 then 0 else 8).
+Theorem cluster_growth_charged n unit pool dataset :
+  3 <= n -> n < 8 ->
+  unit + (if n =? 3 then 8 else 0) <= Nat.min pool dataset ->
+  let delta := clustered_charge (S n) unit - clustered_charge n unit in
+  delta = unit + (if n =? 3 then 8 else 0) /\ delta <= pool /\ delta <= dataset.
+Proof.
+  unfold clustered_charge. intros A B.
+  replace (S n <=? 3) with false by (symmetry; apply Nat.leb_gt; lia).
+  replace (S n * unit) with (unit + n * unit) by reflexivity.
+  destruct (Nat.eq_dec n 3) as [Eq|Ne].
+  - rewrite (proj2 (Nat.leb_le n 3) (ltac:(lia))), (proj2 (Nat.eqb_eq n 3) Eq). cbn zeta. lia.
+  - rewrite (proj2 (Nat.leb_gt n 3) (ltac:(lia))), (proj2 (Nat.eqb_neq n 3) Ne). cbn zeta. lia.
+Qed.
+Print Assumptions packed_rank_exact.
+Print Assumptions packed_run_exact.
+Print Assumptions packed_page_insertion.
+Print Assumptions cluster_growth_charged.

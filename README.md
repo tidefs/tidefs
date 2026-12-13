@@ -302,8 +302,8 @@ To check whether readers return to displaced ranges, compare these
 `mounted_read_cache.activity` counters over the same interval:
 
 - `window_displacements` counts fills that replaced a distinct range
-  in a three-window entry. These fills reuse storage and don't count as
-  whole-entry evictions.
+  in an entry with at least three windows. These fills reuse storage
+  and don't count as whole-entry evictions.
 - `window_history_misses` counts misses at offsets the owner remembers
   displacing. The owner still needs to read the bytes. A retry can add
   another miss without a fill, so don't treat the ratio as a hit rate.
@@ -311,13 +311,15 @@ To check whether readers return to displaced ranges, compare these
 To see what the Pool holds now, check `mounted_read_cache.residency`.
 `whole_files` and `whole_file_bytes` cover complete files. `windows` and
 `window_bytes` cover partial copies, including headers. `table_bytes`
-counts the retained index and eviction queue. Unmounting a child drops
-its entries from these totals but preserves its activity counters.
+counts the retained index, including page bitmaps, and the eviction
+queue. Unmounting a child drops its entries from these totals but
+preserves its activity counters.
 
-To see how many cache entries share those windows, read
-`one_window_entries`, `two_window_entries` and `three_window_entries`.
-For example, `windows=7` with entry counts `2`, `1` and `1` means four
-entries hold seven ranges. Each entry leaves the cache as a unit.
+Use `one_window_entries`, `two_window_entries` and `three_window_entries`
+to count entries with up to three windows. `cluster_entries` counts
+entries with four to eight windows. `cluster_windows` counts the windows
+in those entries. For example, `cluster_entries=1` and `cluster_windows=8`
+means eight pages share one eviction decision.
 
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
@@ -347,12 +349,19 @@ It keeps the two distinct windows where the last nonempty hits started.
 The new range must still fit the length, generation and distance limits.
 A fill alone doesn't give it priority over the two retained windows.
 
-Each file hint can remember up to eight offsets displaced from a
-three-window entry. Reading one again still counts as a miss, but the
+Each file hint can remember up to eight offsets displaced from an entry
+with at least three windows. Reading one again still counts as a miss, but the
 daemon can keep the freshly verified bytes on that first return. It
 forgets these offsets when the entry leaves the cache or the hint,
 generation or request length changes. A one-pass scan adds no offsets
 to this history.
+
+When a displaced page returns, an entry can grow from three to eight
+4 KiB pages within one aligned 256 KiB region. Each new page needs room
+in both budgets. The fourth page also needs eight bytes for a bitmap
+that tracks which pages the entry holds. Without that room, the daemon
+can replace a page in the existing buffer. A read across a gap still
+misses, even if the buffer holds the pages on both sides.
 
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside

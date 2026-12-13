@@ -195,6 +195,19 @@ def compare_shift(pool, other, mode):
                 if name == 'zfs':
                     assert after['demand_data_misses'] == before['demand_data_misses']
                     assert changed['demand_data_hits'] == count
+                elif mode == 'cluster':
+                    # Five new pages displace a range each. All five displaced
+                    # pages later return once, joining the same paid entry.
+                    misses = 15 if run == 0 else 0
+                    assert changed['window_hits'] == count - misses
+                    assert changed.get('misses', 0) == misses
+                    assert changed.get('window_fills', 0) == (10 if run == 0 else 0)
+                    for key in ('window_history_misses', 'window_displacements'):
+                        assert changed.get(key, 0) == (5 if run == 0 else 0)
+                    now = pool.payload_residency(windows=8, window_bytes=8 * PAGE)
+                    assert (now['cluster_entries'], now['cluster_windows']) == (1, 8), now
+                    assert now['table_bytes'] == start['table_bytes'] + 8, now
+                    assert now['two_chance_bytes'] == 8 * PAGE, now
                 elif mode != 'control':
                     # Five new pages need two misses. The sixth was the
                     # displaced warm range. Later visits need one miss.
@@ -212,13 +225,22 @@ def compare_shift(pool, other, mode):
                     assert now == hot, (now, hot)
                 else:
                     assert changed['window_hits'] < count * 3 // 5
+    expected_file = PAYLOAD
+    if mode == 'cluster':
+        at = 31 * PAGE + 3
+        with pool.file.open('r+b', buffering=0) as writer:
+            assert os.pwrite(writer.fileno(), b'X', at) == 1
+            os.fsync(writer.fileno())
+        expected_file = PAYLOAD[:at] + b'X' + PAYLOAD[at + 1:]
+        empty = pool.payload_residency()
+        assert empty['cluster_entries'] == empty['cluster_windows'] == empty['table_bytes'] == 0
     if mode == 'counters':
         pool.activity(window_history_misses=283, window_displacements=288)
     pool.export()
-    if mode == 'counters':
+    if mode in ('counters', 'cluster'):
         pool.mount('cold', '--read-only')
         pool.activity(window_history_misses=0, window_displacements=0)
-        assert pool.file.read_bytes() == PAYLOAD
+        assert pool.file.read_bytes() == expected_file
         pool.export()
 
 
@@ -318,7 +340,7 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters'),
+    mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache'),
                       help='check three interior ranges as UID/GID 65534')

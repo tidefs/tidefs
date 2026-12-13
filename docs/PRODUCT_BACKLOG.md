@@ -19983,10 +19983,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, retain more than three hot pages on demand.**
-Grow a three-window entry when displaced pages return and Pool and
-dataset budgets allow. Check exact coverage, scan resistance, fallback
-under pressure and live accounting on the moving-window workload.
+**Returning pages can grow a read entry to eight windows.** In the
+[mounted comparison](../validation/mounted-ram-admission/README.md#retaining-returning-pages),
+the owner missed 30 times instead of 586 in 2,880 reads. It retained
+32 KiB of payload and an eight-byte index instead of 12 KiB of payload.
+The Pool and dataset must have room for both.
 
 **Pool status separates returning offsets from payload hits.** The
 mounted `--shift counters` workload recorded 288 replacements and 283

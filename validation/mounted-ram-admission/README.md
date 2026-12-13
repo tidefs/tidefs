@@ -766,6 +766,39 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Retaining returning pages
+
+The owner missed 30 times instead of 586 in 2,880 reads of 4 KiB each.
+Median throughput rose from 3,774.5 to 8,915 reads/s and median batch
+p95 fell from 817 to 132 µs. OpenZFS reached 78,988.5 reads/s in the
+comparison with the new build. Batch times varied on both filesystems.
+With three fixed offsets the two TideFS builds differed by less than 3%
+in median throughput.
+
+Use the [moving-window workload](#moving-one-of-three-windows) below.
+Run `warm-reads.py --shift counters` with `tidefs/tidefs@0c6242d27` and
+`--shift cluster` with the new build. Repeat in reverse order with fresh
+Pools. Use the same paired three-page control as in that workload.
+
+Each fresh owner starts with three windows. Five new pages miss twice
+and displace five pages. Each displaced page returns once before joining
+the entry. That gives 15 misses in the first 360-read batch and none in
+the next three. The new build copies 16, 20, 24, 28 and 32 KiB into
+successive buffers as the entry grows. Each buffer also holds an
+eight-byte bitmap. The final buffer uses 20,488 more bytes than the
+three-window control. The script checks the live charge in text and JSON,
+overwrites one byte in page 31, checks that the owner released the full
+entry and compares the entire file after reimport.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, moving | TideFS FUSE | 3774.5 | 817.1490 | 96.339, 114.277, 122.746, 107.581, 85.297, 94.430, 78.246, 82.896 | 3737, 3150, 2933, 3346, 4221, 3812, 4601, 4343 | 815.386, 972.711, 906.146, 1010.224, 818.912, 703.617, 640.997, 650.062 |
+| Before, moving | OpenZFS | 68086.0 | 16.0555 | 15.537, 15.076, 7.047, 3.856, 5.262, 4.138, 5.313, 3.938 | 23170, 23879, 51086, 93361, 68419, 86999, 67753, 91419 | 49.604, 47.304, 18.025, 9.525, 16.078, 13.819, 16.033, 12.438 |
+| After, moving | TideFS FUSE | 8915.0 | 131.8955 | 75.828, 50.943, 39.070, 41.780, 52.677, 36.100, 36.001, 36.483 | 4748, 7067, 9214, 8616, 6834, 9972, 10000, 9868 | 299.948, 167.822, 131.497, 132.294, 179.228, 112.113, 114.496, 116.960 |
+| After, moving | OpenZFS | 78988.5 | 16.0450 | 5.644, 4.155, 8.112, 4.377, 4.754, 4.217, 5.229, 4.201 | 63784, 86634, 44377, 82257, 75720, 85359, 68851, 85696 | 16.074, 14.506, 24.133, 16.016, 13.038, 17.464, 17.943, 11.757 |
+| Before, fixed | TideFS paired | 11068.5 | 100.8055 | 410.539, 361.548, 344.944, 368.054, 491.541, 398.226, 359.138, 371.916 | 9975, 11326, 11871, 11126, 8331, 10283, 11402, 11011 | 121.535, 99.697, 90.450, 100.338, 205.230, 110.886, 98.336, 101.273 |
+| After, fixed | TideFS paired | 11338.0 | 100.4590 | 359.182, 353.932, 408.708, 412.562, 335.935, 347.567, 363.191, 386.381 | 11401, 11570, 10019, 9926, 12190, 11782, 11275, 10598 | 103.144, 97.774, 124.961, 107.853, 90.058, 89.859, 97.463, 109.005 |
+
 ### Returning to a displaced window
 
 Remembering eight displaced offsets per file hint cut misses from 1,152

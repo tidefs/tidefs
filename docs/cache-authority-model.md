@@ -458,6 +458,20 @@ window fills respectively. Either event can occur without the other.
 Use two saturating counters in the existing per-mount stats. Merge live
 and retired mounts at status time. No extra work on payload hits.
 
+At `tidefs/tidefs@0c6242d27`, 283 of 293 misses in the moving-window
+workload matched displaced pages. Keep up to eight 4 KiB interior pages
+in one entry when displaced pages return within one aligned 256 KiB
+region. Require fresh Pool and dataset credit for each page and for an
+eight-byte presence bitmap on promotion. Charge that bitmap as index
+space. The average hit must not allocate or copy a temporary page.
+
+Use the population count below a set bit to find the start of the page
+in the packed buffer. Stop coverage at the first missing bit. The bitmap
+cannot prove EOF. On a refused expansion, replace only one paid page,
+keeping the two most recent distinct starting pages. The eight-page cap
+bounds a growth copy at 32 KiB plus index. No new table slot or queue
+node. An incompatible request keeps the ordinary replacement path.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline
