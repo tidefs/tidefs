@@ -1309,6 +1309,9 @@ evidence that it used combined file preparation.
      owner withheld clean export. Recovery kept every synced file byte
      and the old volume. Protect the cost of publishing the accepted
      block write while spending the grant. Require both orders to finish.
+     **Taken — session six:** locate the first recorded file root that
+     cannot leave the volume writer's file floor in the delayed run.
+     Specify the cross-writer check for Runtime, not the implementation.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and
