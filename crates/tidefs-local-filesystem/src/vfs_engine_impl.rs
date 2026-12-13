@@ -2899,18 +2899,23 @@ impl VfsLocalFileSystem {
                 format!("snapshot {operation}: mounted filesystem is read-only"),
             );
         }
-        let name = match live_admin_arg(args, "name") {
-            Ok(name) => name,
-            Err(err) => return live_admin_error(2, err),
-        };
         let mut fs = self.fs.borrow_mut();
+        let (name, qualified) = match live_hold_name(&fs, args) {
+            Ok(name) => name,
+            Err(response) => return response,
+        };
         let (result, outcome) = if command == LivePoolAdminCommand::SnapshotHold {
             (fs.hold_snapshot(name), "held")
         } else {
             (fs.release_snapshot(name), "released")
         };
         match result {
-            Ok(info) => live_admin_ok_text(format!("{info} {outcome}")),
+            Ok(mut info) => {
+                if let Some(target) = qualified {
+                    info.snapshot_name = target.to_owned();
+                }
+                live_admin_ok_text(format!("{info} {outcome}"))
+            }
             Err(err) => live_admin_error(
                 1,
                 format!("snapshot {operation}: failed for '{name}': {err}"),
@@ -2935,13 +2940,18 @@ impl VfsLocalFileSystem {
 
     fn live_snapshot_holds(&self, args: &Value) -> LivePoolAdminResponse {
         let fs = self.fs.borrow();
-        if !matches!(args.get("name"), None | Some(Value::Null)) {
-            let name = match live_admin_arg(args, "name") {
+        if args.get("target").is_some() || !matches!(args.get("name"), None | Some(Value::Null)) {
+            let (name, qualified) = match live_hold_name(&fs, args) {
                 Ok(name) => name,
-                Err(err) => return live_admin_error(2, err),
+                Err(response) => return response,
             };
             return match fs.hold_info(name) {
-                Ok(info) => live_admin_ok_text(info.to_string()),
+                Ok(mut info) => {
+                    if let Some(target) = qualified {
+                        info.snapshot_name = target.to_owned();
+                    }
+                    live_admin_ok_text(info.to_string())
+                }
                 Err(err) => live_admin_error(
                     1,
                     format!("snapshot holds: failed to inspect '{name}': {err}"),
@@ -6562,6 +6572,23 @@ fn snapshot_summary_line(summary: &crate::types::SnapshotSummary) -> String {
 enum LiveSnapshotSource<'a> {
     MountedFilesystem { snapshot: &'a str },
     Volume,
+}
+
+fn live_hold_name<'a>(
+    fs: &PoolDatasetOwner,
+    args: &'a Value,
+) -> std::result::Result<(&'a str, Option<&'a str>), LivePoolAdminResponse> {
+    if args.get("target").is_none() {
+        return live_admin_arg(args, "name").map(|name| (name, None))
+            .map_err(|error| live_admin_error(2, error));
+    }
+    let target = live_admin_arg(args, "target").map_err(|error| live_admin_error(2, error))?;
+    // Revalidate the exact source under the same Pool turn as the hold operation.
+    match resolve_live_snapshot_source(fs, target) {
+        Ok(LiveSnapshotSource::MountedFilesystem { snapshot }) => Ok((snapshot, Some(target))),
+        Ok(LiveSnapshotSource::Volume) => Err(live_admin_error(1, "qualified snapshot holds require a mounted filesystem")),
+        Err(error) => Err(live_admin_error(1, error)),
+    }
 }
 
 fn resolve_live_snapshot_source<'a>(

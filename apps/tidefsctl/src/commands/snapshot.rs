@@ -415,7 +415,7 @@ pub struct SnapshotBookmarkDeleteArgs {
 /// `snapshot hold <pool> <name> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotHoldArgs {
-    /// Pool and snapshot/clone name
+    /// POOL NAME or a live POOL/FILESYSTEM@SNAPSHOT target
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -441,7 +441,7 @@ pub struct SnapshotHoldArgs {
 /// `snapshot release <pool> <name> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotReleaseArgs {
-    /// Pool and snapshot/clone name
+    /// POOL NAME or a live POOL/FILESYSTEM@SNAPSHOT target
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -467,7 +467,7 @@ pub struct SnapshotReleaseArgs {
 /// `snapshot holds <pool> [name] [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotHoldsArgs {
-    /// Pool and optional snapshot/clone name
+    /// POOL [NAME] or a live POOL/FILESYSTEM@SNAPSHOT target
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -2605,6 +2605,32 @@ fn handle_release(args: SnapshotReleaseArgs) {
     );
 }
 
+fn route_qualified_snapshot_hold(
+    operation: &str,
+    backing_dir: Option<&PathBuf>,
+    devices: Option<&[PathBuf]>,
+    operands: &[String],
+) {
+    let [operand] = operands else { return };
+    if backing_dir.is_some() || !operand.split_once('@').is_some_and(|(source, _)| source.contains('/')) {
+        return;
+    }
+    if devices.is_some() {
+        volume_snapshot_exit(operation, "qualified holds require a live mounted filesystem; omit --devices".into(), false);
+    }
+    let target = parse_named_snapshot_target(operand)
+        .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "snapshot", operation, &target.pool, false,
+        super::live_owner::live_admin_args([
+            ("target", LivePoolAdminArg::String(target.target)),
+            // Older owners would list all holds if name were absent. This
+            // qualified name contains a slash and cannot match a bare name.
+            ("name", LivePoolAdminArg::String(operand.clone())),
+        ]),
+    );
+}
+
 fn change_snapshot_hold(
     adjustment: SnapshotHoldChange,
     backing_dir: Option<&PathBuf>,
@@ -2615,6 +2641,7 @@ fn change_snapshot_hold(
         SnapshotHoldChange::Hold => ("hold", "held"),
         SnapshotHoldChange::Release => ("release", "released"),
     };
+    route_qualified_snapshot_hold(operation, backing_dir, devices, operands);
     let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
     let live_args =
         super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
@@ -2781,6 +2808,7 @@ fn change_exported_snapshot_root<A, T>(
 }
 
 fn handle_holds(args: SnapshotHoldsArgs) {
+    route_qualified_snapshot_hold("holds", args.backing_dir.as_ref(), args.devices.as_deref(), &args.operands);
     let (pool, name) =
         parse_optional_snapshot_operand("holds", args.backing_dir.as_ref(), &args.operands);
     let live_args = super::live_owner::live_admin_args([(

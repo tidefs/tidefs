@@ -1839,6 +1839,15 @@ fn dispatch_request(
             #[cfg(feature = "block-volume")]
             block_export,
         ),
+        LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease
+        | LivePoolAdminCommand::SnapshotHolds if request.args.0.contains_key("target") => snapshot_mutation(
+            &request,
+            admin,
+            export_completion,
+            shutdown,
+            #[cfg(feature = "block-volume")]
+            block_export,
+        ),
         #[cfg(feature = "block-volume")]
         LivePoolAdminCommand::DatasetResize
         | LivePoolAdminCommand::DatasetRename
@@ -2445,6 +2454,9 @@ fn snapshot_mutation(
     };
     match source_kind {
         SnapshotSourceKind::MountedFilesystem => primary_snapshot_mutation(request, admin),
+        SnapshotSourceKind::Volume if matches!(request.command,
+            LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease | LivePoolAdminCommand::SnapshotHolds
+        ) => LivePoolAdminResponse::error(1, "qualified snapshot holds require a mounted filesystem"),
         SnapshotSourceKind::Volume => {
             #[cfg(feature = "block-volume")]
             {
