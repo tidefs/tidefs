@@ -22628,12 +22628,28 @@ Guest staging directory `loop-writable-block.lAb6V3` retains the gate logs
 and member hashes, not the scratch images. The guest ref
 `integration/evidence-loop-writable-block` pins the archive.
 
-**Taken — session b851, mirror rebuild VM cuts on the signed package.**
-Run the `blank` and `prefix` rebuild cuts through supervised FUSE import
-on the unchanged signed `tidefs/tidefs@67e854024` package and its Linux
-7.3.8 kernel. Check the original replacement GUID, wrong-target refusal
-and exact cold live and snapshot bytes. This is separate from rollback
-space allocation and normal selector publication on an intact mirror.
+**Signed package: both mirror rebuild VM cuts pass.** An empty offline
+Nix store installed the signed `tidefs/tidefs@67e854024` package. Its
+Linux 7.3.8 kernel and `tidefsctl` ran the unchanged `blank` and `prefix`
+fixtures through supervised FUSE import. The host killed QEMU while the
+rebuild was pending, either before the first write to the replacement or
+after its 16th successful sync. The first replacement image was blank;
+the second had changed.
+
+Each cold boot reported degraded read-only service, recovered the exact
+synced file and reported the pending replacement GUID. A different target
+was refused without changing any disk bytes. The original target completed
+with the same GUID and verified all 59 receipts. A writable import synced
+a new file, passed scrub and exported. A final read-only import recovered
+the exact live files and retained snapshot without changing either member.
+
+Guest b851 `m2-signed-mirror-rebuild.Wf8Ane` retains all eight consoles,
+all media hashes and both interrupted survivor and candidate images for
+each cut. The decompressed images matched the recorded full-image hashes.
+Evidence manifest SHA-256:
+`d226929203e6d203c00d062c15a132fe84618ee990d4f128f6f02bbe71c4020f`.
+This covers VM loss, not physical power loss or near-full rebuild
+performance. No product binary or fixture changed.
 
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
