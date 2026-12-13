@@ -107,6 +107,7 @@ def stage(opts, tmp, fsid):
         for path in modules.glob(pattern):
             if path.is_file():
                 copy(path, Path('lib/modules') / opts.release / path.relative_to(modules))
+    run('depmod', '-b', base, opts.release)
     (base / 'sbin').mkdir(exist_ok=True)
     (base / 'sbin/modprobe').symlink_to('/bin/kmod')
     run('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-static', opts.consumer, '-o', base / 'bin/consumer')
