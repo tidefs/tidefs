@@ -735,9 +735,9 @@ fn handle_attach(
         );
     }
 
-    let entries = tidefs_pool_scan::scan_labels(devices)
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(devices)
         .map_err(|err| format!("scan Pool devices: {err}"))?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
         .map_err(|err| format!("assemble Pool devices: {err}"))?;
     if config.pool_name != target.pool {
         return Err(format!(
@@ -745,10 +745,15 @@ fn handle_attach(
             config.pool_name, target.pool
         ));
     }
-    let admit_explicit_paths = |config: &tidefs_pool_scan::PoolConfig| {
+    let admit_explicit_paths = |config: &tidefs_pool_scan::PoolConfig, selected: &tidefs_pool_scan::SelectedLabels| {
         if config.device_tree.leaf_count() != devices.len() {
             return Err("every supplied device must be a selected Pool member".to_owned());
         }
+        // A live owner receives the Pool UUID, not the supplied labels.
+        tidefs_pool_import::verify_selected_label_features(&selected.features)
+            .map_err(|error| error.to_string())?;
+        tidefs_pool_import::verify_selected_device_layouts(selected)
+            .map_err(|error| error.to_string())?;
         // Live routing and standalone recovery both precede the importer's
         // final geometry check on the handles it will use for I/O.
         #[cfg(target_os = "linux")]
@@ -756,7 +761,7 @@ fn handle_attach(
             .map_err(|error| error.to_string())?;
         Ok(())
     };
-    admit_explicit_paths(&config)?;
+    admit_explicit_paths(&config, &selected)?;
     super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "block", "attach", &target.pool, config.pool_uuid, false, live_args.clone(),
     );
@@ -776,14 +781,14 @@ fn handle_attach(
             })?;
     let (predecessor, recovery_disk) = {
         // Refresh label state after acquiring the standalone attach exclusion.
-        let entries = tidefs_pool_scan::scan_labels(devices)
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(devices)
             .map_err(|error| format!("rescan Pool devices: {error}"))?;
-        let current = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+        let current = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
             .map_err(|error| format!("assemble current Pool devices: {error}"))?;
         if current.pool_uuid != config.pool_uuid || current.pool_name != config.pool_name {
             return Err("Pool identity changed during block attach".to_string());
         }
-        admit_explicit_paths(&current)?;
+        admit_explicit_paths(&current, &selected)?;
         let active_label = current.state == tidefs_types_pool_label_core::PoolState::Active;
         // A crash can land after the label write but before lock release.
         let predecessor = tidefs_pool_import::stale_carrier_owner(&lock_dir, &config.pool_uuid)
