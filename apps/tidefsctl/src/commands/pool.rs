@@ -42,6 +42,13 @@ pub enum ImportOwner {
 
 #[derive(Parser, Debug)]
 pub enum PoolCommand {
+    /// Change the configured local host RAM cache slot count after reservations drain
+    CacheRamSlots {
+        /// Number of already provisioned 40 MiB slots (0 through 32)
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=32))]
+        count: u8,
+    },
+
     /// Create a local pool and mount its root filesystem
     #[command(visible_alias = "mk")]
     Create {
@@ -413,6 +420,22 @@ fn parse_pool_name(value: &str) -> Result<String, String> {
 /// Dispatch the parsed `PoolCommand` to the appropriate handler.
 pub fn handle_pool(cmd: PoolCommand) {
     match cmd {
+        PoolCommand::CacheRamSlots { count } => {
+            let _local = super::authz::require_local_only("pool cache-ram-slots");
+            #[cfg(target_os = "linux")]
+            let change = tidefs_cache_core::set_mounted_ram_slots(count);
+            #[cfg(not(target_os = "linux"))]
+            let change: std::io::Result<u8> = Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported, "host RAM cache policy requires Linux",
+            ));
+            match change {
+                Ok(old) => println!("Configured host RAM cache slots: {old} -> {count}"),
+                Err(error) => {
+                    eprintln!("pool cache-ram-slots: {error}");
+                    process::exit(1);
+                }
+            }
+        }
         PoolCommand::Create {
             pool_name,
             devices,
