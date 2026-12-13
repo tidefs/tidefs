@@ -162,6 +162,21 @@ renewed voter must refuse both attach and confirmed status. Add `--rxe-root`
 to test the source and reader pairing through that same renewed service,
 exact cold software RXE reads, and independent returns before the successor.
 
+The [signed `tidefs/tidefs@91ba456da` receiver](../offline-transfer/README.md#signed-receiver-after-restoring-the-frame-peer-sources)
+independently repeated both arms with the packaged Linux 7.3.8 kernel and
+built-in ublk. The renewed service alone could not confirm status or attach
+a writer. After quorum returned, the writer verified the two committed
+blocks, synced and read back a third, and returned its grant. With
+software RXE, the fresh reader also verified exact cold bytes and both
+reader grants returned before the successor wrote. This repeats the
+holder-service renewal result; it does not cover the separate
+[first cold read during Raft rejoin](#held-recall-and-split-rejoin-on-91ba456da).
+
+| Arm | Run log SHA-256 |
+| --- | --- |
+| Writer through renewed service | `c88dbd8e96ea4a36cc1739a5cf9b44448b74f6378b0a8d07b24671778abe7e77` |
+| Fresh RXE reader and successor writer | `94777393384136314004de0b3ea666ddad285f5bcd017a340e905195fe096dd7` |
+
 Run `--live-service-expiry --blocks 2 --member-mib 192` to expire the
 running leader's holder-service certificate while its consensus certificate
 is still current. The voter must stop, and the two peers must elect a leader

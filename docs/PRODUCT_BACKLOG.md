@@ -669,8 +669,9 @@ renewed voter alone could not grant a writer or confirm status. With a
 second voter back and only the renewed service reachable, a successor
 verified the old ublk blocks, synced and verified a third, and returned its
 grant. A second run also paired a fresh reader, read exact cold data over
-software RXE and returned both reader grants. See the
-[renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-an-original-block-holder-service-certificate).
+software RXE and returned both reader grants. Both arms also passed on the
+[independently installed signed package](../validation/clustered-ublk-cut/README.md#signed-receiver-with-live-credential-expiry).
+See the [renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-an-original-block-holder-service-certificate).
 Consensus, promoted services and CA replacement still require separate
 work. No live reload or physical RDMA qualification.
 

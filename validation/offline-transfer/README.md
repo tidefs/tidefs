@@ -1029,8 +1029,25 @@ native block recovery of the pending, acknowledged height change.
 These checks validate the package repair and local recovery, not
 clustered recovery, throughput, or physical power loss.
 
+Separate tests used the same signed CLI. Offline discovery and export
+refused missing, blank or wrong-Pool media, and accepted only the exact
+member set. With and without `--force`, export left image bytes unchanged
+and retained no claim. Clustered FUSE on the Linux `6.8.0-147` QA host
+confirmed the pending overwrite on the original descriptor after election
+without republishing it. In the minority run the first sync returned
+`EIO`; after quorum returned the same descriptor confirmed both edits.
+Both FUSE arms checked cold readback and committed grant handback.
+Clustered block passed [holder-service renewal](../clustered-ublk-cut/README.md#signed-receiver-with-live-credential-expiry)
+and held recall; the [separate rejoin result](../clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-91ba456da)
+remained intermittent. The combined Rocq check does not establish runtime
+recovery or elapsed-time bounds.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Signed transfer manifest | `a7814d349e5fbb8820fd09a8eec17d187fb38d117de9e296f8186e4d3151d112` |
 | Installed receiver runtime manifest | `78635779c84acb8d7f03d7c86944c26435cd3e0c0c4142f18dc23e1e0a702570` |
 | Offline install and local recovery log | `9a962ba5b97e3b4007e84a3ef1b57946859eb67d2afbfe9a361927b676aecb02` |
+| Offline discovery and export | `60c22ad06b493811283747f27943a773d73c5537a535b75f78de0e5562e1c97d` |
+| Clustered FUSE election | `820bd464aeba8c11d5f16d922713919eddd4742dd026ac6332f3d22578c0bb62` |
+| Clustered FUSE minority | `0d66f37a865af484a7d937aab972d2428df02e6fd55c98d1f7c4b2d0937c0705` |
+| Combined Rocq checks | `b26fd15d765c09270c76b5c388f66e0df7436049944a350d69a19ccc2e927b68` |
