@@ -357,3 +357,30 @@ not explain the first timeout or qualify shutdown reliability.
 | Transferred archive (71,712,612 bytes) | `82ed839335dbf5ffe840fd7f3d5be7e569d4e017268bfa8466b7a149358b520c` |
 | Identical producer and receiver closure manifests | `8affca60264d419605e690fc9d9073d8264997b19420486519533a62a8179a62` |
 | Receiver runtime hash list, both runs | `577d31fae10ff43b1fb3c9fcaf14390090160ca4ec50657df1b53d773442112c` |
+
+On December 13, 2026, the gate passed on
+`tidefs/tidefs@4d558cf2ec17d5a6d01bd02715f7ef563d98504a` with Linux 7.3.8.
+The offline build used the locked inputs for all four outputs. The isolated
+receiver authenticated the bundle, checked 28 closure paths and installed
+one profile into an empty store. It rejected six invalid inputs before
+import, and two signed but invalid inputs before publishing a profile.
+The installed outputs passed mounted FUSE and ublk recovery and corruption
+checks, the FUSE-to-native readback, and native block replay through ublk
+with all 2,048 blocks checked.
+
+A second empty receiver repeated these checks and booted the 22 focused
+ordinary native cross-directory rename cases from the installed profile.
+Both inline and indexed parents passed. The cases checked native and FUSE
+readback after an acknowledged move and after recovery of a prepared move.
+They also verified that a damaged prepared destination was refused without
+writing the member. This run used disposable test signing keys and virtual
+machine and I/O cuts; it does not qualify distribution under a release
+key, the guest or clustered carriers, FPGA, physical power loss or
+performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Transferred archive (71,716,565 bytes) | `ee0f7abfb2fdae05d2c93969ee40c44a732f0480b21e5b2001e1b845fcac53fe` |
+| Identical producer and receiver closure manifests | `3f4be790207fcaf49f77cb3fc48a468038a5881f27e5766a68b01ee189419ea4` |
+| Receiver runtime hash list | `5a9de86f6fb72569ec4725f4879c37b39b3725599ba7ac1c79d0c4366039047b` |
+| Receiver evidence manifest with focused rename cases | `6ac24fc055295fc7708d8a7d156a93a719b45849af8f6490da4f4a37045747f7` |
