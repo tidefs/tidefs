@@ -14601,16 +14601,18 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial packed key ranges for selected reclaim debt.**
-Keep the page cap and strict sync verification. Compare repeated mounted
-folds against the prefix-per-page trial before proposing retirement changes.
+**Design first: qualify one complete mounted overwrite and reuse cycle.**
+The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)
+binds admission to placement, checkpoint, recovery and retirement. Do not
+start a packed-index-only change. The first implementation must select new
+mappings, recover at owner cuts, and spend retired space at new births
+under the same Pool authority.
 
 **Idle debt turnover tripled mounted overwrite headroom, then hit the page cap.**
 The [singleton trial](design/foreground-storage-redesign.md#trial-idle-debt-turnover-on-a-mounted-singleton)
 completed 24 writes instead of eight. The next fold needed 91 or 92 pages
-for 113 rows, beyond the 64-page cap. Keep the runtime off master. Test a
-packed routing layout and pressure-funded retirement before calling the
-path sustainable.
+for 113 rows, beyond the 64-page cap. The trial freed no member space.
+Keep it off master; use it as evidence for the full storage design.
 
 **One private mounted overwrite held debt credit through `fsync`.**
 A [Linux FUSE trial](design/foreground-storage-redesign.md#trial-one-mounted-overwrite-with-selected-debt)

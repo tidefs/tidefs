@@ -192,16 +192,174 @@ Rollback from a trial means abandoning disposable media and keeping the old
 product. A public cutover needs a separately qualified recovery or migration
 plan; it cannot ask the old reader to open a newly selected format.
 
+### Specify the complete overwrite and reuse cycle
+
+The first implementation is a complete mounted overwrite transaction on a
+raw singleton. It must return a superseded data range to the allocator and
+spend that range on a later ordinary write. Finishing more writes by growing
+a queue or using virgin space does not qualify. The selected reclaim-debt
+trials remain evidence; the prefix layout, its proposed packed replacement,
+and the trial mount flags are not implementation dependencies.
+
+At source pin `9398f7003`, `SharedPoolDatasetOwner::write_open_handle` can
+release the owner for a predecessor read, but accepts changes against live
+filesystem state on return. `sync_open_handle` locks the same owner;
+`prepare_mounted_commit` flushes buffers before staging the checkpoint.
+`PoolRuntime::publish_funded_root` prices and writes the canonical root with
+dependencies, and `finish_root_publication` installs it after the barrier.
+This preserves one visibility decision but does not reserve the whole
+physical lifecycle at dirty-byte admission. Raw store discovery still has
+an index scan; moving the same calls to worker threads leaves that recovery
+relationship in place. The private turnover path shows why fixing its
+queue alone is insufficient: moving debt into the base returned no member
+space, and widening the base would add verification work to `fsync`.
+
+#### State that the selector owns
+
+Use one allocation-group range map per member and the existing logical
+filesystem mapping. Add one selected retirement index over extents that
+were superseded but are still protected. Index retirement by eligibility
+and birth, not by a flat list of obsolete object keys. Treat digests and
+filesystem object keys as identifiers, not as the allocator's search order.
+This allows retirement to proceed when pins and retained roots release a
+range, without rebuilding a global queue. Allocate map pages from protected
+metadata space whose own older versions obey the same reuse rules.
+
+| State | Durable authority or held resource | Transition |
+| --- | --- | --- |
+| Free | Selected range map at a committed generation | Admission reserves a disjoint range, changes its birth, and charges the full closure. A reserved range is not free in the live owner. |
+| Reserved or posted | Exact owner epoch, member, range, birth, and provider custody; not reachable from the selected root | Terminal completion returns custody. It does not expose a locator or prove a barrier. On restart these ranges remain invisible and cannot be reissued until the predecessor provider is fenced. |
+| Sealed | Exact immutable bytes and matching durable placement evidence | The ordered publisher selects one predecessor-bound closure containing the new mappings, allocations, retirement entries and recovery cuts. Abandoning a seal cannot return its live custody twice. |
+| Live or retired | Selected range state, plus any snapshot, retained selector, read pin or unfinished provider claim | Removing a live mapping moves the old birth to retirement. Only a selected free transition after all protections end makes the range available again. |
+
+Use a bounded, authenticated selector roster that retains the predecessor
+until the successor and its dependencies are durable. Reuse the current
+Pool selector if it can bind an exact closure without rebuilding member
+inventory; otherwise change that encoding under the same authority. Recovery
+opens the selector roster then its authenticated maps. It discovers neither
+live data nor free ranges by scanning body headers. The first path has no
+separate intent acknowledgement or log replay. If later adding intent
+acknowledgement, select its allocation and replay charge before replying; a
+checkpoint consumes only the verified selected prefix and advances its cut
+in the same closure. Never treat newer durable body bytes or a timeout as a
+new writer epoch or as a replay prefix.
+
+#### Reserve the full transaction before accepting dirty bytes
+
+The Pool owner binds one grant to a predecessor view, inode incarnation,
+logical range, member range and new birth. Use separate currencies for
+encoded member bytes, allocation units, metadata and retirement slots,
+worker/completion slots, and recovery work. A byte surplus cannot cover a
+missing completion, replay, or metadata slot. Compute a conservative path
+budget from the actual tree height, occupancy and split policy; include
+framing, alignment, receipt generation refill, selector replacement and
+old/new metadata coexistence. At selection, spend the actual work and
+return only the unused portion. If another ready edit changed a path,
+revalidate under the owner and build against the current predecessor within
+the held bound, or defer it without restarting its physical write. A grant
+may not silently acquire a larger dependency set after bytes are accepted.
+
+Use fixed-size copy-on-write B+tree pages for the first range and
+retirement maps. Put ordered interval bounds and child digests in parent
+slots. Split a full page by occupancy, not by a fixed key prefix. Keep one
+selected free-space summary per allocation group; a summary nominates a
+candidate, but the selected range leaf and live grants authorize allocation.
+Address maps by member offset. Index retirement by earliest potentially
+eligible generation, then member, range and birth. A snapshot or a reader
+can still block an eligible-generation candidate. Track protected births
+separately so one pinned range cannot hide other candidates from drain.
+Do not require an extent-moving cleaner to recycle an ordinary overwrite.
+
+For a member and one budget currency, admit `request` only when
+`outstanding + request + recovery_floor + drain_floor <= available`.
+Here `available` excludes selected live and retired space and any unselected
+range whose old provider has not relinquished custody. Count a reservation
+in `outstanding` only if `available` still includes its bytes. Track both
+actual occupied ranges and the remaining work claims, but charge each byte
+once. Price one copy of each touched page plus at most one split sibling per
+level; budget a new root if the split reaches the old root. If another edit
+could increase the height while a grant is live, reserve against the admitted
+height limit, or forbid that growth until existing grants settle. Use the same
+worst-case rule for the free transition and its metadata. Price selector slots
+and terminal provider resources separately from this tree budget. Before
+coding, pin page sizes, maximum footprints and the exact recovery and drain
+floors to the actual carrier encoding; this proposal does not claim that
+those numeric bounds are already qualified.
+
+Remove the drain floor from available capacity before pricing foreground
+requests. For each member, track outstanding data, checkpoint and retirement
+claims separately from permanently retained allocations. Under the first
+unshared singleton policy, charge each superseded allocation once. Pre-fund
+a complete eligible retirement plus the free-selection metadata it requires;
+leave recovery and selector replacement credit available during that turn.
+Schedule drain before either the row or byte ceiling prevents the next
+legal grant. Keep one protected issue and completion opportunity for drain
+when the configured service can support it. If all reclaim candidates are
+still protected, refuse new dirty bytes before exhausting the floor instead
+of assuming that a snapshot or read pin will release on time. Folding that
+does not make an allocation eligible earns no free-space credit.
+
+#### Bind execution and integrity to the transaction
+
+The WRITE pool gets immutable input and an exact placement ticket. It may
+prepare independent writes out of order, but cannot select or allocate. The
+READ pool gets an exact view and a read pin, and validates the reply against
+that view and live dirty-overlay authority. Withhold conflicting edits in
+logical order and use the exact dirty dependencies of the caller's `fsync`.
+Release the owner while waiting on preparation, I/O or completion credit.
+Continue to use the separate trim, scrub/repair and rebalance/rebake lanes
+and the shared primitive pools described above. Keep one Pool publisher and
+the existing Linux `tidefsd <poolname>` lifecycle surface. Do not retain the
+old ordinary mutation path as a per-mount fallback in the new format.
+
+Keep the current strict `fsync` checks on the existing format. On the new
+path, verify every dependency that authorizes the affected edit or retirement,
+including inherited nodes on its authenticated path; verify returned data
+and fence reuse against its exact birth. Require cold recovery to reject
+damaged selected state and scrub to inspect the whole reachable graph.
+A cached receipt proves what was sealed, not that an untouched sector has
+not decayed since then. Do not claim bounded foreground detection of arbitrary
+unvisited damage. If the mounted durability contract requires an untouched
+branch to be freshly checked at every sync, keep that check until a reviewed
+integrity design satisfies it. Test selected-path, unrelated inherited and
+retirement-map corruption separately. Do not substitute older acknowledged
+bytes on any selected-state verification failure.
+
+#### Decision and rejection criteria
+
+Keep the published product path until the full transaction qualifies. Packing
+reclaim pages would address the measured prefix fragmentation but does not hand
+space back, and enlarging the page cap worsens verification scaling. A
+faster intent acknowledgement leaves the same checkpoint and retirement
+obligation; defer it. Independent allocation-group publishers would change
+cross-group recovery and violate the single-authority requirement. Use a
+single selected closure and independent placement.
+
+The first milestone is an ordinary mounted overwrite, drain and reuse loop
+with the real allocator, provider holds and snapshot retention. On a fixed
+member and at matching usable occupancy, drive enough unretained writes to
+consume at least twice the free placement window. Require measured reuse of
+retired addresses at new births while all retained data stays intact. Require
+bounded live/retirement/replay occupancy and continued application progress
+without extending the member. Measure the comparable full steady-state loop
+against the installed TideFS path and matched OpenZFS. Include stalls,
+refusals and maintenance in wall time; do not score only successful calls.
+Apply the repository performance limits below. If reuse depends on copying
+unrelated live data, the owner serializes independent placements, or the
+complete loop misses the comparator, diagnose the architecture before changing
+queue shapes or worker counts. No code change from this decision is qualified
+by the earlier private results.
+
 ### What to build and what would rule it out
 
 1. **One complete storage transaction on disposable mounted media.** Start
    with an ordinary FUSE filesystem on a singleton. Use disjoint allocator
    grants, not fixture-supplied offsets, for two files. Hold A's real WRITE
    worker before durability. B reaches its own stable placement while A is
-   held; a dependent operation on A cannot acknowledge. The first experiment
-   must roll grants through multiple reuse cycles and preserve a snapshot or
-   retained predecessor, not stop after two virgin slots. Separately hold
-   the publisher after prepare; independent body work must still advance.
+   held; a dependent operation on A cannot acknowledge. The first implementation
+   must roll grants through [the overwrite and reuse cycle](#specify-the-complete-overwrite-and-reuse-cycle)
+   while preserving a snapshot or retained predecessor. Separately hold the
+   publisher after prepare; independent body work must still advance.
 2. **Prove recovery and ownership before widening.** Cut before durability,
    after a body is durable but before it is selected, at each selection
    boundary, after acknowledgement, during fold, and during reuse. Include
@@ -751,10 +909,11 @@ The first fold produced 51 pages, including the seed page. The next
 fold needed 91 and 92 pages in the two runs, despite merging only 113
 rows. The routing format assigns a page to each populated prefix even
 when it holds one row. Raising the cap would delay this failure and
-increase the number of foreground verification reads. Test packed,
-authenticated key ranges with split/merge rules instead. Separately
-fund retirement and the physical checkpoint before admitting new work:
-folding preserves effective debt and reclaims no member space.
+increase the number of foreground verification reads. A packed range index
+could reduce fragmentation, but folding preserves effective debt and returns
+no member space. The [complete overwrite design](#specify-the-complete-overwrite-and-reuse-cycle)
+accounts for allocation, retirement and checkpoint costs before choosing a
+new index encoding.
 
 | Input | Revision or SHA-256 |
 | --- | --- |
