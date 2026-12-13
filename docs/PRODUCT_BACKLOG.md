@@ -35223,6 +35223,15 @@ omission and acknowledgment rules, not Rust or hardware writes. This is
 not a sustained refill, power-loss, or OpenZFS performance qualification.
 Evidence bundle: `d059db6a2448e195a0e1032e975df2ec4014c44f38ef400760275fa22a2d7be3`.
 
+**Taken — session three, repeat near-full named-volume release on the same live owner.**
+Extend the singleton named-volume release check to repeated destroy and
+refill with a live FUSE reservation and the original surviving ublk
+attachment. Require every iteration to overlap a prior victim payload
+range, and verify exact FUSE, volume and snapshot recovery after owner
+loss. Fix a reproduced release or window failure without reducing the
+first fill or the grant. This is separate from the six-pass FUSE file
+replacement and the new-format mounted overwrite work.
+
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private
 `f2f0c6a4c` acknowledged a 4 KiB overwrite after one pair barrier while
