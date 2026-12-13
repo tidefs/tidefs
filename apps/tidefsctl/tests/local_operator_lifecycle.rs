@@ -2309,6 +2309,122 @@ fn explicit_offline_root_create_preserves_named_filesystem() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_mount_refuses_root_bound_to_a_named_dataset_id() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_filesystem::{
+        create_filesystem_dataset_in_pool_runtime, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
+    use tidefs_pool_runtime::{PoolRuntime, ROOT_DATASET_ID};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "wrong-root-id");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    let options = StoreOptions::default();
+    let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        std::slice::from_ref(&pool.member),
+        locks,
+        guid,
+    )
+    .unwrap();
+    let metadata = work.path().join("fixture-runtime");
+    fs::create_dir(&metadata).unwrap();
+    let opened = owner
+        .open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::Writable)
+        .unwrap();
+    owner.activate_admitted_labels().unwrap();
+    let mut runtime = PoolRuntime::open(opened).unwrap();
+    // Reproduce the old offline create path: a signed root under a named ID.
+    for path in ["root", "files"] {
+        let id = runtime.next_named_dataset_id().unwrap();
+        assert_ne!(id, ROOT_DATASET_ID);
+        create_filesystem_dataset_in_pool_runtime(
+            &mut runtime,
+            path,
+            id,
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+        )
+        .unwrap();
+    }
+    drop(runtime);
+    owner.export_offline().unwrap();
+    assert!(!claim.exists());
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let modified = pool.member.metadata().unwrap().modified().unwrap();
+    fs::create_dir(&pool.mount).unwrap();
+    let is_mounted = |path: &Path| {
+        Command::new("mountpoint")
+            .arg("-q")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    };
+    for access in [Some("--read-only"), None] {
+        let output = work.path().join("root-mount.log");
+        let log = File::create(&output).unwrap();
+        pool.child = Some(
+            ctl()
+                .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
+                .arg(&pool.mount)
+                .args(access)
+                .arg("--devices")
+                .arg(&pool.member)
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            if let Some(status) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                !is_mounted(&pool.mount),
+                "mounted root bound to a named dataset ID"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "root mount did not finish: {}",
+                fs::read_to_string(&output).unwrap()
+            );
+            thread::sleep(Duration::from_millis(25));
+        };
+        pool.child.take();
+        let log = fs::read_to_string(output).unwrap();
+        assert_eq!(status.code(), Some(1), "{log}");
+        assert!(
+            log.contains("canonical root filesystem has a non-reserved dataset ID"),
+            "{log}"
+        );
+        assert!(!is_mounted(&pool.mount) && !claim.exists());
+        assert_eq!(digest(), before);
+        assert_eq!(
+            pool.member.metadata().unwrap().modified().unwrap(),
+            modified
+        );
+    }
+    pool.mount_dataset_again(Some("files"), &["--read-only"], &[]);
+    assert!(fs::read_dir(&pool.mount).unwrap().next().is_none());
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     let work = tempfile::tempdir().unwrap();
