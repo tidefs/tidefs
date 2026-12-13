@@ -36,11 +36,11 @@ pub(crate) mod raw_receipt_wire;
 #[path = "../../../crates/tidefs-local-object-store/src/store/raw_span_wire.rs"]
 pub(crate) mod raw_span_wire;
 pub(crate) mod receipt;
-pub(crate) mod rollover;
 #[path = "../../../crates/tidefs-local-object-store/src/record_wire.rs"]
 pub(crate) mod record_wire;
 #[path = "../../../crates/tidefs-placement-planner/src/replay_seal_wire.rs"]
 pub(crate) mod replay_seal_wire;
+pub(crate) mod rollover;
 use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
 use raw_receipt_wire::BlockStoreIdentity;
 use record_wire::RECORD_HEADER_LEN_U64;
@@ -57,6 +57,9 @@ unsafe extern "C" {
         len: usize,
     ) -> isize;
     fn tidefs_sync_ordinary_member(file: *mut c_void) -> i32;
+    fn tidefs_evict_ordinary_member(file: *mut c_void, at: u64, len: usize) -> i32;
+    fn tidefs_commit_ordinary_sector(file: *mut c_void, at: u64, buf: *const u8, len: usize)
+        -> i32;
 }
 
 pub(crate) struct Member {
@@ -123,6 +126,32 @@ impl Member {
             tidefs_write_ordinary_member(self.file.as_ptr(), at, buf.as_ptr(), buf.len())
         };
         if n != buf.len() as isize {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn evict_readback(&self, at: u64, len: usize) -> Result<()> {
+        if at
+            .checked_add(len as u64)
+            .is_none_or(|end| end > self.bytes)
+        {
+            return Err(code::EIO);
+        }
+        // SAFETY: the live exclusive claim owns the publication range.
+        if unsafe { tidefs_evict_ordinary_member(self.file.as_ptr(), at, len) } != 0 {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_sector(&self, at: u64, bytes: &[u8]) -> Result<()> {
+        // SAFETY: this live writable claim serializes lower I/O. C checks
+        // that a whole logical sector fits the device and copies the input.
+        if unsafe {
+            tidefs_commit_ordinary_sector(self.file.as_ptr(), at, bytes.as_ptr(), bytes.len())
+        } != 0
+        {
             return Err(code::EIO);
         }
         Ok(())

@@ -5,11 +5,13 @@
 /* Build this glue once per carrier. Linux uses the holder address to
  * arbitrate custody; the same block device cannot be held by two modules.
  */
+#include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/capability.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/mutex.h>
+#include <linux/pagemap.h>
 
 struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write);
 struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write);
@@ -18,6 +20,8 @@ ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size
 
 ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len);
 int tidefs_sync_ordinary_member(struct file *member);
+int tidefs_evict_ordinary_member(struct file *member, u64 at, size_t len);
+int tidefs_commit_ordinary_sector(struct file *member, u64 at, const u8 *buf, size_t len);
 
 /* Linux permits multiple claims with the same holder address. Serialize
  * acquisitions from this carrier and reject a nested claim for that disk. */
@@ -139,6 +143,54 @@ int tidefs_sync_ordinary_member(struct file *member)
 	if (!(member->f_mode & FMODE_WRITE))
 		return -EROFS;
 	return vfs_fsync(member, 1);
+}
+
+
+/* The exclusive claimant calls this after its barrier. Refuse when Linux
+ * cannot drop the cached range; a buffered hit is not a media readback.
+ */
+int tidefs_evict_ordinary_member(struct file *member, u64 at, size_t len)
+{
+	if (!len || at > S64_MAX - len)
+		return -EINVAL;
+	return invalidate_inode_pages2_range(member->f_mapping, at >> PAGE_SHIFT,
+			(at + len - 1) >> PAGE_SHIFT);
+}
+/* Serial handoff must observe the selector BIO completion and read back
+ * through the held lower device, not the block inode's page cache.
+ * Preserve bytes adjacent to the selector within its logical sector.
+ */
+int tidefs_commit_ordinary_sector(struct file *member, u64 at, const u8 *buf, size_t len)
+{
+	struct block_device *bdev = file_bdev(member);
+	unsigned int size = bdev_logical_block_size(bdev);
+	sector_t sector = at >> SECTOR_SHIFT;
+	u8 *bounce;
+	int ret;
+
+	if (!(member->f_mode & FMODE_WRITE))
+		return -EROFS;
+	if (!len || len > size || size > PAGE_SIZE || !IS_ALIGNED(at, size) ||
+	    size > bdev_nr_bytes(bdev) || at > bdev_nr_bytes(bdev) - size)
+		return -EINVAL;
+	bounce = (void *)__get_free_page(GFP_NOFS);
+	if (!bounce)
+		return -ENOMEM;
+	ret = tidefs_evict_ordinary_member(member, at, size);
+	if (!ret)
+		ret = bdev_rw_virt(bdev, sector, bounce, size, REQ_OP_READ);
+	if (!ret) {
+		memcpy(bounce, buf, len);
+		ret = bdev_rw_virt(bdev, sector, bounce, size, REQ_OP_WRITE);
+	}
+	if (!ret)
+		ret = blkdev_issue_flush(bdev);
+	if (!ret)
+		ret = bdev_rw_virt(bdev, sector, bounce, size, REQ_OP_READ);
+	if (!ret && memcmp(bounce, buf, len))
+		ret = -EIO;
+	free_page((unsigned long)bounce);
+	return ret;
 }
 
 #endif

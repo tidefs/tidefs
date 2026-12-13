@@ -5,6 +5,7 @@ use crate::ordinary::{
     catalog::{self, TargetKind},
     publish::WriteBase,
     receipt::admit_pool_root,
+    rollover,
 };
 use kernel::prelude::*;
 
@@ -15,7 +16,7 @@ pub(super) fn check(
     name: &str,
     write: bool,
 ) -> Result<(Verified, Option<WriteBase>)> {
-    let admitted = admit_pool_root(member, pool, write)?;
+    let mut admitted = admit_pool_root(member, pool, write)?;
     let (index_in_catalog, reference) = catalog::resolve(
         admitted.bytes.as_slice(),
         name,
@@ -42,6 +43,16 @@ pub(super) fn check(
         extents.len()
     );
     let base = if write {
+        if admitted
+            .write
+            .as_ref()
+            .is_some_and(|cursor| cursor.requires_inventory())
+        {
+            // No upper disk has been registered. On any failure, return
+            // without a writer; a later load must admit the persisted pair.
+            admitted =
+                rollover::promote_serial(admitted, pool, index_in_catalog, reference, &mut false)?;
+        }
         Some(WriteBase::from_held(admitted, index_in_catalog, reference)?)
     } else {
         None

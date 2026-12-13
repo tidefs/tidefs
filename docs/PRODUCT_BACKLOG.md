@@ -9257,8 +9257,32 @@ modules built, but only VFS ran the conversion, with the candidate module
 and the signed `tidefs/tidefs@149c5fa8f` CLI and kernel. Guest b851
 `m3-native-serial-write-check.rMjSjP` evidence:
 `815e9bff49c76444df0499227721e3c6010f299a7cb56debc59106183afea2c2`.
-Next: qualify native block activation using the same conversion and test
-crash/retry, insufficient staging space, and the integrated package.
+The native block candidate now uses the same retaining conversion. A
+sibling 8 MiB volume was created on a clone of that FUSE export, seeded
+through ublk, and detached. Native read-only attachment and wrong-kind
+or missing target refusals left the member unchanged. Writable attachment
+preserved the receipts, the full predecessor prefix, and next birth
+7,358 before registering the disk. After a native 4 KiB write and flush,
+cold ublk found the old and new data plus the expected holes; FUSE still
+verified the original inode, sentinels, and all 128 file payloads.
+
+A traced buffered candidate acknowledged the second selector when the
+lower write actually failed and the media still held `2/3`. The fixed
+conversion checks the synchronous lower sector write, flush, and readback
+for each selector, preserving the other bytes in that sector. Faults at
+the first and second selectors now return `EIO` without creating a block
+disk or writable filesystem mount. Cold native readers and userspace
+recover the unchanged view, and a fresh native writable load rejects
+`2/3`. This is Linux 7.3.8 VM fault evidence with candidate modules and
+the signed `tidefs/tidefs@149c5fa8f` CLI/kernel, not integrated package
+acceptance or a physical power cut. Guest b851
+`m3-native-block-serial-bio.rcATrT`:
+`376949cba2587f08b365dc82bad68665debed8c20d7e11c963cef566c0666f68`;
+`m3-native-vfs-serial-bio.DIzajk`:
+`fedc6b6ef68c05f2ab930ba3b0b0250f98f674c79743ade33c11d541841aa937`.
+Next: qualify no-fit refusal, crash/retry, and the integrated package.
+Audit the separate buffered native publication paths against the same
+lost-write control before granting them a durability claim.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)

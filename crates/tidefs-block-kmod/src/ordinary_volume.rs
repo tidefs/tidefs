@@ -167,7 +167,8 @@ struct Admission<'a> {
 unsafe extern "C" fn admit(raw: *mut c_void) {
     // SAFETY: the caller keeps the job and claimed lower file alive across
     // the synchronous C worker join. Only this worker accesses the job
-    // until the join. The shared Member lends only positioned read I/O.
+    // until the join. A writable claim also permits retaining conversion
+    // before an upper disk or its writer becomes visible.
     let job = unsafe { &mut *raw.cast::<Admission<'_>>() };
     job.result = Some(open(job.member, job.write));
 }

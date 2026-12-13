@@ -822,7 +822,9 @@ both producers and consumers share a bounded recovery boundary.
    Recheck the exact predecessor and receipt selection before staging
    and again before switching selectors. Read back the candidate after
    its barrier, then use the existing two ordered selector writes and
-   readbacks. No writer until both agree. A candidate with only the first
+   readbacks. For this handoff, check each selector's lower-device write
+   completion, flush, and readback, not a match in the page cache. No
+   writer until both agree. A candidate with only the first
    copy selected must yield the same root when read-only; it is not an
    append grant. If there is no safe window, refuse before staging.
 

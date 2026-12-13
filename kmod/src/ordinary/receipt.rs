@@ -364,7 +364,7 @@ fn admit<'a>(
         id,
         key,
         birth.sequence,
-        !write || (allow_prepared && copies == [Some(choice); 3]),
+        !write || copies == [Some(choice); 3],
         Some(&mut index),
         None,
     )?;

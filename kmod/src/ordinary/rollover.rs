@@ -4,11 +4,14 @@ use super::{
     checkpoint, dirty,
     object::{sort, Index, MAX_RECORDS},
     pool_keys_wire,
+    pool_root_wire::Dataset,
     publish::{verify_copy, zero_tail, Credit, WriteBase},
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},
     raw_span_wire::{self, Selector, DESCRIPTOR_LEN, SELECTOR_LEN},
-    receipt::{read_plain, read_selected_receipt, verify_record},
+    receipt::{
+        admit_pool_root, read_plain, read_selected_receipt, verify_record, VerifiedPoolRoot,
+    },
     record_wire::{
         self, Header, RecordKind, RECORD_FOOTER_LEN, RECORD_FORMAT_VERSION, RECORD_HEADER_LEN,
         RECORD_HEADER_LEN_U64,
@@ -17,6 +20,49 @@ use super::{
 };
 use core::ops::Range;
 use kernel::{error::code, prelude::*};
+
+/// Install a retaining inventory only after the carrier verifies its named
+/// view under the same exclusive claim. No new Pool choice is published.
+#[inline(never)]
+pub(crate) fn promote_serial<'a>(
+    held: VerifiedPoolRoot<'a>,
+    pool: &str,
+    row: usize,
+    reference: Dataset,
+    started: &mut bool,
+) -> Result<VerifiedPoolRoot<'a>> {
+    if held.prepared.is_some()
+        || !held
+            .write
+            .as_ref()
+            .is_some_and(|cursor| cursor.requires_inventory())
+    {
+        return Err(super::unsupported());
+    }
+    let member = held.member;
+    let mut base = WriteBase::from_held(held, row, reference)?;
+    if member.clean_identity(pool)? != (base.id, base.placement_epoch, base.member_end) {
+        return Err(dirty());
+    }
+    rotate(member, &mut base, started, |_, _, _| Ok(None))?;
+    let after = admit_pool_root(member, pool, true)?;
+    let cursor = after.write.as_ref().ok_or_else(dirty)?;
+    if after.prepared.is_some()
+        || (after.id, after.epoch, after.end) != (base.id, base.placement_epoch, base.member_end)
+        || after.bytes.as_slice() != base.pool_root.as_slice()
+        || after.next != base.next
+        || after.reserved != base.reserved
+        || cursor.choice != base.choice
+        || cursor.span != base.span
+        || cursor.stop != base.stop
+        || cursor.records != base.records
+        || cursor.window_epoch != base.window_epoch
+        || cursor.space_end != base.space_end
+    {
+        return Err(dirty());
+    }
+    Ok(after)
+}
 
 // Require enough data credit for future writes. Never rotate merely to
 // make another futile attempt at the same full window.
@@ -501,6 +547,11 @@ pub(crate) fn rotate_quoted(
     member.write_exact(descriptor + ALIGN, payload.as_slice())?;
     member.write_exact(descriptor, &desc)?;
     member.sync()?;
+    let serial = base.window_epoch == 0 && base.span != Selector::GENESIS;
+    if serial {
+        member.evict_readback(descriptor, ALIGN as usize + len)?;
+        member.evict_readback(window.start, RECORD_HEADER_LEN)?;
+    }
     member.read_exact(descriptor + ALIGN, observed.as_mut_slice())?;
     let mut readback = [0; DESCRIPTOR_LEN];
     member.read_exact(descriptor, &mut readback)?;
@@ -513,10 +564,10 @@ pub(crate) fn rotate_quoted(
     for slot in 0..raw_receipt_wire::OFFSETS.len() {
         verify_copy(member, slot, base.id, base.choice)?;
     }
-    if base.window_epoch == 0 && base.span != Selector::GENESIS {
+    if serial {
         zero_tail(member, base.stop)?;
     }
-    activate(member, next, base.id)?;
+    activate(member, next, base.id, serial)?;
     base.span = next;
     base.window_epoch = next.generation;
     base.stop = window.start;
@@ -535,14 +586,19 @@ fn activate(
     member: &Member,
     next: Selector,
     id: raw_receipt_wire::BlockStoreIdentity,
+    cold: bool,
 ) -> Result<()> {
     let bytes = next.encode(id);
     let first = next.first_copy_offset();
     let second = SPAN_SELECTOR + ((first - SPAN_SELECTOR) ^ ALIGN);
     for at in [first, second] {
-        member.write_exact(at, &bytes)?;
-        member.sync()?;
-        verify_span(member, at, &bytes)?;
+        if cold {
+            member.commit_sector(at, &bytes)?;
+        } else {
+            member.write_exact(at, &bytes)?;
+            member.sync()?;
+            verify_span(member, at, &bytes)?;
+        }
     }
     verify_span(member, first, &bytes)
 }

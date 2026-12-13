@@ -308,39 +308,6 @@ fn mutate(
     Ok((namespace, writer))
 }
 
-#[inline(never)]
-fn activate_serial<'a>(
-    held: ordinary::receipt::VerifiedPoolRoot<'a>,
-    pool: &str,
-    row: usize,
-    reference: ordinary::pool_root_wire::Dataset,
-    started: &mut bool,
-) -> Result<ordinary::receipt::VerifiedPoolRoot<'a>> {
-    let member = held.member;
-    let mut base = WriteBase::from_held(held, row, reference)?;
-    if member.clean_identity(pool)? != (base.id, base.placement_epoch, base.member_end) {
-        return Err(ordinary::dirty());
-    }
-    ordinary::rollover::rotate(member, &mut base, started, |_, _, _| Ok(None))?;
-    let after = admit_filesystem_writer(member, pool)?;
-    let cursor = after.write.as_ref().ok_or_else(ordinary::dirty)?;
-    if after.prepared.is_some()
-        || (after.id, after.epoch, after.end) != (base.id, base.placement_epoch, base.member_end)
-        || after.bytes.as_slice() != base.pool_root.as_slice()
-        || after.next != base.next
-        || after.reserved != base.reserved
-        || cursor.choice != base.choice
-        || cursor.span != base.span
-        || cursor.stop != base.stop
-        || cursor.records != base.records
-        || cursor.window_epoch != base.window_epoch
-        || cursor.space_end != base.space_end
-    {
-        return Err(ordinary::dirty());
-    }
-    Ok(after)
-}
-
 fn verify_root_once(
     member: &Member,
     target: &str,
@@ -389,7 +356,7 @@ fn verify_root_once(
             return Err(ordinary::unsupported());
         }
         let (_, started) = fold.as_mut().ok_or_else(ordinary::unsupported)?;
-        held = activate_serial(held, pool, row, reference, started)?;
+        held = ordinary::rollover::promote_serial(held, pool, row, reference, started)?;
     }
     if held.prepared.is_some() {
         let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
