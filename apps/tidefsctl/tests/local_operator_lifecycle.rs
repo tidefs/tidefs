@@ -4633,14 +4633,12 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     assert_eq!(get_workers(&[])["value"], 2);
     let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
     let held = fs::read(&claim).unwrap();
-    let fingerprints = || copied.each_ref().map(|path| {
+    let fingerprint = |path: &Path| {
         blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
-    });
-    let fingerprints_live = || members.map(|path| {
-        let member = File::open(path).unwrap();
-        let modified = member.metadata().unwrap().modified().unwrap();
-        (blake3::Hasher::new().update_reader(member).unwrap().finalize(), modified)
-    });
+    };
+    // The mounted owner may write to its own members. Only the detached
+    // request inputs must remain byte-identical while the owner is running.
+    let fingerprints = || copied.each_ref().map(|path| fingerprint(path));
     let commit_group_error = "committed transaction group";
     let stale_group_report = format!(
         "stale committed root: recovered epoch {} is below min epoch {}",
@@ -4648,7 +4646,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         original.commit_group + 1,
     );
     let refuse_snapshot = |expected: &str| {
-        let before = (fingerprints(), fingerprints_live());
+        let before = fingerprints();
         for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
             let listed = list_snapshots(paths);
             assert_eq!(listed.status.code(), Some(1), "snapshot list: expected {expected}: {listed:?}");
@@ -4659,11 +4657,10 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
                 assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{output:?}");
             }
         }
-        assert_eq!((fingerprints(), fingerprints_live()), before);
+        assert_eq!(fingerprints(), before);
     };
     let refuse = |expected: &str| {
         let before = fingerprints();
-        let live_before = fingerprints_live();
         for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
             let output = import(paths).arg("--json").output().unwrap();
             assert_eq!(output.status.code(), Some(1), "expected {expected}: {output:?}");
@@ -4711,7 +4708,6 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             }
         }
         assert_eq!(fingerprints(), before);
-        assert_eq!(fingerprints_live(), live_before);
         assert_eq!(fs::read(&claim).unwrap(), held);
     };
     write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
@@ -4824,6 +4820,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     success(inspect("export", None, &members).output().unwrap());
     assert_eq!(get_workers(&members)["value"], 4);
     assert!(!claim.exists());
+    let exported_members = members.map(fingerprint);
     let mut label = decode_label(&second).unwrap();
     label.device_class = tidefs_types_pool_label_core::DeviceClass::Ssd;
     write_second_label(label);
@@ -4837,6 +4834,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let exported = success(list_snapshots(members));
     assert!(String::from_utf8_lossy(&exported).contains("snapshot entry 'retained'"));
     assert!(String::from_utf8_lossy(&exported).contains("holds=1"));
+    assert_eq!(members.map(fingerprint), exported_members);
 }
 
 #[test]
