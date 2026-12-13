@@ -8500,6 +8500,12 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
+**Taken — session b851, clustered virtiofs custody on the signed pending-alias package.**
+Run the clustered virtiofs minority, lost-reply retry, live recall, and
+held-grant reset histories with an ARM64 guest and the exact offline
+install of `tidefs/tidefs@149c5fa8f`. This covers local voter processes,
+not physical fencing or block voter restart.
+
 **The signed `149c5fa8f` package passes two clustered FUSE voter-machine cuts.**
 The offline-installed CLI and Linux 7.3.8 kernel ran the mounted
 fixed-size overwrite with voters on three Linux VMs. The relay held the
