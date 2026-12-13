@@ -3172,6 +3172,11 @@ or changing either image. Named-only and exact-device requests still reuse
 the same PID. A background startup still refuses a different Pool with the
 same name. Foreground admission and mountpoint cleanup are unchanged.
 
+**Taken — snajpagent bb61, overlapping ranges before background Pool import reuse.**
+Refuse explicit overlapping Linux member ranges with a JSON error before
+returning a live owner receipt. Verify with two labeled file-backed loop
+windows and a live owner on disjoint members.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
