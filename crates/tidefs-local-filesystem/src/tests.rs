@@ -608,6 +608,45 @@ fn detached_aligned_overwrite_retains_only_a_current_manifest() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn mirror_append_admission_rejects_an_old_manifest_and_uses_live_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 2 * grain];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let owner = SharedPoolDatasetOwner::new(fs);
+    let prior = {
+        let fs = owner.lock_selected();
+        let base = fs.inode(inode).unwrap();
+        fs.mounted_content_reader().prepare_mirror_write_manifest(&base).unwrap().unwrap()
+    }.read().unwrap().unwrap();
+    let policy = tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime;
+
+    for payload in [&[0x52; 4096][..], &[0x63; 4096]] {
+        let mut offset = 0;
+        owner.write_open_handle(inode, &mut offset, true, payload, policy).unwrap();
+        assert_eq!(offset, expected.len() as u64);
+        expected.extend_from_slice(payload);
+        owner.sync_open_handle(inode, false).unwrap();
+        let fs = owner.lock_selected();
+        let live = fs.inode(inode).unwrap();
+        assert!(fs.mounted_content_reader().current_patch_layout(inode, &live, &prior).is_none());
+        assert_eq!(fs.read_file("/file").unwrap(), expected);
+    }
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn mirror_sync_replacement_rechecks_dirty_image() {
     let dir = tempfile::tempdir().unwrap();
     let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
