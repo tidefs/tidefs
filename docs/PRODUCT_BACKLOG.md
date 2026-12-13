@@ -846,10 +846,12 @@ evidence that it used combined file preparation.
      to refuse the grant without changing size or blocks. On the balanced
      control write, sync and recover all 160 MiB. Repeat while a volume
      spends unrelated space. Preserve the remaining file grant on import.
-     **Taken — session six:** test spending an 80 MiB mounted grant below
-     the outside-member ceiling on balanced and uneven mirrors. Check
-     the member costs through reopen in `validation/local-fuse-quota`.
-     No runtime changes.
+     **A size cap alone misses [the 80 MiB case](../validation/local-fuse-quota/README.md#where-the-second-copy-went).**
+     The uneven Pool stopped at 73 MiB. Both copies of 1,326 chunks
+     occupied small members. Track the cost outside the largest member
+     through each conversion, including receipts and publication. Refuse
+     before granting if unfunded. Otherwise fill and recover the complete
+     range. Keep the successful balanced control and vary member order.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a
