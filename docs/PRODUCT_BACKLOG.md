@@ -39750,7 +39750,12 @@ checks the three offers against one generation and the exact edit history.
 The lowest limit must cover missed edits before the leader can spend any
 additional space. The model rejects a stale prefix even at the same root.
 
-**Open — clustered FUSE follower replay capacity.** Limits remain fixed.
+**Taken — session 6952, clustered FUSE cumulative replay charge.**
+Compute cold replay cost from successful edit charges in `tidefs-pool-log`.
+Verify a mixed replay with refusal through `validation/clustered-filesystem`.
+No journal changes or limit renewal.
+
+Limits remain fixed.
 Before allowing renewal, compute cold replay cost from cumulative charges,
 not remaining balances. Verify a cut across a mixed five- and six-frame
 suffix, including refusal and retry. Preserve the old and proposed
