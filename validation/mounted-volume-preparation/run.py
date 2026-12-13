@@ -461,7 +461,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
     print('done', flush=True)
 
 
-def scenario(cli, work, mode):
+def scenario(cli, work, mode, mirror=False, short_peer=False):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -619,8 +619,10 @@ def scenario(cli, work, mode):
         file = mnt / 'child' / 'file' if cold else writer_path
         interposer = row / 'stall.so'
         image = row / 'member'
-        with image.open('xb') as f:
-            f.truncate(256 << 20)
+        images = [image, row / 'peer'] if mirror else [image]
+        for path in images:
+            with path.open('xb') as f:
+                f.truncate(256 << 20)
         saturated = mode.startswith('full-')
         dual = saturated or mode.startswith('dual-') or mode == 'mixed-signal-drain'
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
@@ -664,6 +666,11 @@ def scenario(cli, work, mode):
                 if map_wait or node_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if edit_leaf_hold else f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
+                if mirror:
+                    mounted_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
+                                       TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(row / 'peer-map-offset'))
+                    if short_peer:
+                        mounted_env['TIDEFS_TEST_SHORT_PEER_MAP'] = str(row / 'short-peer-map')
                 if short_map:
                     mounted_env.update(TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'),
                                        TIDEFS_TEST_VOLUME_NODE_READS=str(row / 'map-reads'))
@@ -684,7 +691,7 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_DESTROY_MEMBER=member)
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground',
-                                  '--mountpoint', mnt, '--devices', member,
+                                  '--mountpoint', mnt, '--devices', *members,
                                   *(['--read-only'] if read_only else []),
                                   *(['--exit-on-unmount'] if exit_on_unmount else [])], stdin=sp.DEVNULL,
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
@@ -748,10 +755,14 @@ def scenario(cli, work, mode):
             assert proc.stdout.readline() == b'done\n'
             assert proc.wait(timeout=5) == 0
 
-        member = sp.check_output(['losetup', '--find', '--show', image], text=True, timeout=10).strip()
+        members = []
         try:
+            for path in images:
+                members.append(sp.check_output(['losetup', '--find', '--show', path], text=True, timeout=10).strip())
+            member = members[0]
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
-            ok('pool', 'create', '--no-mount', pool, '--devices', member)
+            redundancy = ['--redundancy', 'replicated=2'] if mirror else []
+            ok('pool', 'create', '--no-mount', pool, '--devices', *members, *redundancy)
             if cold or block_read or map_wait:
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
@@ -1199,7 +1210,7 @@ def scenario(cli, work, mode):
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
                 ok('volume', 'create', pool + '/' + volume, '--size',
-                   str(size), '--devices', member)
+                   str(size), '--devices', *members)
             if cold:
                 mount('seed', attach=False)
                 ok('dataset', 'create', 'filesystem', pool + '/child')
@@ -1365,6 +1376,12 @@ def scenario(cli, work, mode):
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
                     assert media.find(prefix, at + 1) == -1
                 (row / 'map-offset').write_text(str(at))
+                if mirror:
+                    with images[1].open('rb') as peer_file, mmap.mmap(peer_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                        peer_at = media.find(prefix)
+                        assert peer_at >= 96 and media[peer_at - 96:peer_at - 88] == b'VLOSREC1'
+                        assert media.find(prefix, peer_at + 1) == -1
+                    (row / 'peer-map-offset').write_text(str(peer_at))
             if receipt_hold:
                 allocation, receipt = allocation_positions(image)
                 (row / 'receipt-offset').write_text(str(receipt))
@@ -1545,6 +1562,9 @@ def scenario(cli, work, mode):
                 assert (row / 'short-map').exists(), 'short read was not injected'
                 assert len((row / 'map-reads').read_bytes()) >= 2, 'guarded path did not reread the map'
                 print('short pinned map read fell back to the guarded map', flush=True)
+            if short_peer:
+                assert (row / 'short-peer-map').is_file(), 'did not shorten the exact peer map read'
+                print('short peer map read fell back to the guarded mirror', flush=True)
             if node_hold:
                 check_volume_node(member, disks['volume'], at, node_hold)
             if receipt_hold:
@@ -1691,7 +1711,8 @@ def scenario(cli, work, mode):
                     sp.run(['umount', file.parent], check=True, timeout=10)
                 if os.path.ismount(mnt):
                     sp.run(['umount', mnt], check=True, timeout=10)
-            sp.run(['losetup', '-d', member], check=True, timeout=10)
+            if members:
+                sp.run(['losetup', '-d', *members], check=True, timeout=10)
 
 
 if __name__ == '__main__':
@@ -1859,5 +1880,14 @@ if __name__ == '__main__':
                                              'scan-serial', 'scan-overlap',
                                              'scan-wide-serial', 'scan-wide-overlap',
                                              'scan-oversized', 'scan-wide-plain'))
+        parser.add_argument('--mirror', action='store_true', help='use two raw members for the mounted map hold')
+        parser.add_argument('--short-peer-map', action='store_true', help='shorten the held map on its peer')
         args = parser.parse_args()
-        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
+        if args.mirror and args.mode not in ('flush-map-five-level-two-branches-serial',
+                                              'flush-map-five-level-two-branches-overlap',
+                                              'flush-map-six-level-last-branches-serial'):
+            parser.error('--mirror requires a supported mounted map hold')
+        if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
+            parser.error('--short-peer-map requires a mirror overlap run')
+        scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
+                 args.mirror, args.short_peer_map)
