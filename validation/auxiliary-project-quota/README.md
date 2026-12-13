@@ -519,11 +519,11 @@ place. This test does not qualify performance or cluster accounting.
 ## Share a node custody limit across attachments
 
 In each disposable Linux guest, before starting any following attachments,
-create `/run/tidefs/cache-pack-pages` on the shared `/run` tmpfs. For this
-test, make it a three-byte root-owned regular file with mode `0600`.
-Each byte represents 4 KiB of pack custody. Run `node-custody` and
-`node-custody-loss` in separate guests with the experimental CLI. Both
-use two Pools and two Linux ublk owners with separate ext4 project quotas.
+run `tidefsctl pool cache-pack-pages 3 --initialize` as root. The command
+creates a policy on the shared `/run` tmpfs. Each file byte represents
+4 KiB of pack custody. Run `node-custody` and `node-custody-loss` in
+separate guests with the experimental CLI. Both use two Pools and two
+Linux ublk owners with separate ext4 project quotas.
 
 The first owner takes the three-page reservation. The waiter reads from
 its member without staging a pack. The retirement case checks
@@ -534,20 +534,28 @@ waiter fills after `SIGKILL`, while ext4 continues to charge the abandoned
 pack. Fresh attachments check exact live and snapshot data. Closing the
 waiter returns the last node reservation in both cases.
 
-Keep the policy inode and length unchanged until all participating owners
-have drained. All participants must use the same `/run` mount and policy;
-this experiment does not support live insertion or replacement, and an
-attachment started without the policy does not join it later. The allocator
-can bypass when no contiguous range fits or the bounded search runs out.
-This limits custody of opted-in auxiliary copies, not disk usage, total
+Use `node-custody-policy` in a fresh guest without a policy file to test
+the command itself. Initialization refuses while a follower that started
+without the policy is still active. With a configured policy, requests
+to shrink, grow, or reaffirm the count all refuse while owners hold it.
+After both attachments drain, `pool cache-pack-pages 6` grows the same
+policy inode and both owners can serve verified packs. After a second
+drain, setting zero disables retention; foreground writes and fresh live
+and snapshot reads remain exact.
+
+All participants must use the same `/run` mount and policy. Do not edit,
+remove, replace, or mount over it outside the command. The experiment does
+not fence a privileged operator or older binaries that ignore this policy.
+The allocator can bypass when no contiguous range fits or the bounded
+search runs out. This limits auxiliary pack custody, not disk usage, total
 memory, or cluster resources. Keep ext4 quotas in place.
 
 | Linux carrier log | SHA-256 |
 | --- | --- |
-| Retirement and refill | `fd48895940d2962b89795fb70379135cd7579b18a4b4727b73220a486e95f1ee` |
-| Owner loss and refill | `476fd06e9f078b8b922884c924ef078deeb79befb819bd68e0245de90ef9ba99` |
-| Per-attachment cap regression | `d3724423eae43f35e4293ce50aaca13221b42cda8b28042b9fd492b89f075f1f` |
-| Unconfigured control | `bfea7190bbaf39e9f73f0ee33db81ecacf149588e1ab157fc79b4927c445886d` |
+| Policy initialization, drain, resize and zero | `c001fa18c49a489dfe3a4425d3688e929783256d3f02f1f1d422cc52ef94e45d` |
+| Retirement and refill | `1ab6be863ae1627cf818c0a3cf9aa8dc9d289d1abdd4db83faf20abf514e2bf7` |
+| Owner loss and refill | `72535e3808f6ba96c824f283d8e24c7a9c5755bdbc636fb8955cc84add29b9f3` |
+| Per-attachment cap regression | `bac94ebaa5b238e7a1e1c298b5f1a084a1ed6c3dfa9cbbd1278d6ca74bf14e0c` |
 
 ## Lower a live shared project limit
 
