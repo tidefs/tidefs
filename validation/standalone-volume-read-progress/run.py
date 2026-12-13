@@ -531,7 +531,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             elif pair_map_level and volume != 'guard':
                 level = pair_map_level
             size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
-            if bottom_flush_width and volume == "primary":
+            if bottom_flush_width and volume == "primary" and level <= 2:
                 size = bottom_flush_width * PAIR_BOUNDARIES["outer" if level == 2 else "branch"]
             if cross_leaf_map and volume == "primary":
                 size = max(size, pair_boundary + ALLOCATION + BLOCK)
@@ -1529,7 +1529,7 @@ if __name__ == "__main__":
                             help='set the primary edit map root level (zero-based)')
         bottom_hold = parser.add_mutually_exclusive_group()
         bottom_hold.add_argument('--bottom-flush-width', type=int, choices=range(3, 8), default=0,
-                                 help='hold the last bottom node of a two- or three-level standalone FLUSH')
+                                 help='hold the last bottom node of a standalone FLUSH')
         bottom_hold.add_argument('--three-bottom-flush', action='store_const', const=3, dest='bottom_flush_width',
                                  help='equivalent to --bottom-flush-width 3')
         parser.add_argument('--flush-map-level', type=int, choices=range(1, 6), default=0,
@@ -1629,10 +1629,10 @@ if __name__ == "__main__":
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
         if args.bottom_flush_width and (not args.flush_primary or not args.hold_volume_map
-                                        or args.flush_map_level not in (1, 2) or pair_boundary
+                                        or not args.flush_map_level or pair_boundary
                                         or args.wide_flush_map or args.pair_mirror or args.unseeded_primary
                                         or args.primary_blocks != 1):
-            parser.error('the bottom-node probe requires a two- or three-level standalone map hold')
+            parser.error('the bottom-node probe requires a standalone hold with --flush-map-level')
         if args.flush_map_level and not args.flush_primary:
             parser.error('--flush-map-level requires --flush-primary')
         if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
