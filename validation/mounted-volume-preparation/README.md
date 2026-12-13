@@ -121,6 +121,13 @@ the absent leaf still returns zeros. The runner restores the damaged
 byte, checks readback again, and verifies both carriers after export
 and reopen. The hold measures progress, not uncontended performance.
 
+Add `--mirror` to both leaf runs for a matched two-member comparison.
+On the candidate, also run `block-read-node-map-overlap --mirror` and
+`block-read-node-leaf-overlap --mirror --short-peer-map`. With one
+copy damaged the same descriptor must still read from its healthy peer.
+With both damaged the affected reads must refuse. Restore both bytes
+before the exact readback, export and reopen checks.
+
 ### FUSE connection abort
 
 Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in

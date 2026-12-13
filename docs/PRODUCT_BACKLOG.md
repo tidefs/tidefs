@@ -41516,10 +41516,13 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — verify clean mounted mirror reads within one flat map leaf (snajpagent).**
-Use the pinned two-copy map verifier while a mounted ublk read is held.
-An unrelated FUSE file must sync. Keep the payload read guarded and leave
-larger or deeper shapes, standalone admission, and installed teardown alone.
+**Clean mounted mirror reads verify flat metadata outside the Pool lock.**
+On Linux, an unrelated FUSE file synced while a cold ublk read held the
+map or leaf read; the matched leaf baseline waited. A short peer read
+used guarded fallback. One damaged copy still read from the healthy
+peer; damage to both copies refused the affected range without filling
+the caller buffer. Both carriers reopened byte-for-byte. The mounted
+64 KiB, flat-map and single-leaf limits and guarded payload reads remain.
 
 **Clean standalone mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, a sibling write synced during held cold leaf reads in flat and
