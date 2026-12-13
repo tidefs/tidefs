@@ -448,6 +448,78 @@ depends on growing debt or weakens the mirror failures. If the measured
 critical path of the required durable stages alone exceeds the reference
 budget, revisit the decision format before tuning the adapter again.
 
+#### Trial: select an overwrite body in the ordinary raw stream
+
+**Candidate, not a running path.** For one aligned 4 KiB overwrite of
+already allocated bytes on the fixed, direct two-member mirror, replace
+per-sync graph materialization, not the Pool decision. The selected
+canonical body is either a full checkpoint or one immutable overwrite.
+The overwrite binds the exact parent receipt and checkpoint, the volume
+and incarnation, expected block identity, logical address, and inline
+bytes. It is not a second dataset head or an arena that recovery must
+search. An owner that cannot interpret the body must refuse before any
+change to media. Keep the existing format generation unchanged; do not
+introduce a migration or a compatibility writer.
+
+At `tidefs/tidefs@7bef47d98`, `prepare_shared_checkpoint` writes the
+next graph and its canonical receipt, seals a witness on each member
+with the prepare, and verifies both prefixes. `PreparedActivation`
+already writes both normal selectors in a single subsequent sync for
+those prepared receipts. Keep both stages and all existing checks. The
+first prototype should replace the graph in that prepared prefix with
+one overwrite body and its ordinary receipt. Reuse the normal ordered
+selector activation; do not add another selection lane or infer an ack
+from a witness or a prepared record. Finish the exact durable selection
+before letting a successful FLUSH escape, and fence uncertain results.
+
+The runtime first resolves the Pool decision (`read_canonical_root_for_open`).
+Only then follow exact previous receipt births back to a checkpoint. Do
+not use latest-by-key reads or accept two damaged copies as one good
+record. Load the live overlay in sequence and verify expected block
+identity and incarnation. Read-only open does not repair or fold it;
+repair of an interrupted choice must replay the same chain after another
+cut. The existing member-predecessor route must independently provide
+one exact chain after success, and rebuild must copy and validate its
+live data and all snapshot dependencies before selecting a replacement.
+Separate logical identity from the location that a rebuild verifies or
+changes; never reinterpret an obsolete physical offset as a new birth.
+
+The physical obligation is larger than keeping the previous selector:
+keep the base and **all** uncovered generations, the matching placement
+receipts and all exact read pins through inventory and rebuild. Old
+canonical bodies share a key. The current canonical-current lookup alone
+does not hold a history for this candidate. Charge the held prefix and
+fold/recovery credit on both members before admitting the first append.
+The trial can start with one active volume and one held prefix of at most
+32 records. At the limit drain through the head before starting another
+prefix. Snapshot, range-changing edits, export, roster changes and
+unsupported operations must drain through the head before selecting new
+metadata. A fold cannot release the old chain until the new selection is
+verified on both members and all old custody is terminal. Do not retain
+unbounded history to make the cold oracle pass.
+
+Price the full physical prefix before implementing a fast path. A 4 KiB
+payload plus the existing 96-byte frame already exceeds one 4 KiB I/O,
+before the separate receipt, stop, and witness. The normal selector stage
+still writes two slots. The [bare two-write probe](../../validation/sustained-mirror-zvol/README.md#two-ordered-member-writes)
+left 0.48–0.80 ms of mean cycle time in noisy paired runs; it measured none
+of this extra I/O, verification, dispatch, or recurring folds. Measure an
+actual standalone ublk candidate with equal starting and ending debt,
+several wraps, the current full publisher as control, and matched zvol.
+Reject the path if p95 or throughput still misses, or if it depends on
+delaying a required recovery check. This rules out using another short
+raw-write fixture as a product comparator.
+
+[`SelectedOverwrite`](../../proofs/local-root/MirrorCheckpointPrepare.v)
+refines the selector decision with exact ordered logical replay, a count
+bound, snapshot preservation, refusal of a missing selected suffix, and
+fold credit and custody. Its logical identities stand for authenticated
+bytes; it does not establish exact birth lookup, rebuild retention, codec
+compatibility, or disk behavior. Require a pre-selection cut, a split cut
+with and without an exact mate, a second cut during completion, and the
+[rebuild after acknowledgement](../../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement)
+before exposing a candidate.
+
 ### Cover synchronous metadata
 
 Audit the installed callback policies for file and directory `fsync`,

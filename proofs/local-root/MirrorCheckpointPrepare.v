@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool List.
+From Stdlib Require Import Arith Bool List Lia.
 
 (* One Pool owner over a complete, unchanged, direct raw mirror. A member
    reports sealed only after its strict barrier (including existing reclaim
@@ -436,3 +436,203 @@ Proof. reflexivity. Qed.
 
 Print Assumptions submitted_worker_is_joined_before_return.
 Print Assumptions joined_pair_keeps_left_failure_priority.
+
+(* The selected payload can be a checkpoint or an overwrite with an exact
+   parent link. Runtime walks back from the selected receipt, then interprets
+   the bounded chain from the checkpoint. A nat stands for an already
+   authenticated logical identity (not a hash or physical offset). Verification
+   of the receipt, bytes, roster, incarnation and exact birth is independent
+   of this logical replay. No separate volume head selects the chain. *)
+Module SelectedOverwrite.
+
+Record state := {
+  head : nat;
+  volume : nat;
+  live : nat -> option nat;
+  retained : nat -> option nat;
+}.
+
+Record entry := {
+  parent : nat;
+  next : nat;
+  target : nat;
+  block : nat;
+  expected : nat;
+  bytes : nat;
+}.
+
+Definition apply_entry (s : state) (e : entry) : option state :=
+  match live s (block e) with
+  | None => None
+  | Some old =>
+      if Nat.eqb (parent e) (head s) && Nat.ltb (head s) (next e) &&
+         Nat.eqb (target e) (volume s) && Nat.eqb (expected e) old then
+        Some {| head := next e; volume := volume s;
+                live := fun off => if Nat.eqb (block e) off then Some (bytes e) else live s off;
+                retained := retained s |}
+      else None
+  end.
+
+Fixpoint replay (s : state) (log : list entry) : option state :=
+  match log with
+  | nil => Some s
+  | e :: tail =>
+      match apply_entry s e with
+      | None => None
+      | Some after => replay after tail
+      end
+  end.
+
+Definition from_selected (limit selected : nat) (base : state) (chain : list entry) :=
+  if Nat.leb (length chain) limit then
+    match replay base chain with
+    | Some s => if Nat.eqb (head s) selected then Some s else None
+    | None => None
+    end
+  else None.
+
+Lemma entry_preserves_snapshot_and_allocation s e after :
+  apply_entry s e = Some after ->
+  retained after = retained s /\
+  (forall off, live after off = None <-> live s off = None) /\
+  live after (block e) = Some (bytes e) /\
+  (forall off, off <> block e -> live after off = live s off).
+Proof.
+  unfold apply_entry. destruct (live s (block e)) as [old|] eqn:Present;
+    try discriminate.
+  destruct (_ && _ && _ && _) eqn:Good; try discriminate.
+  intros E. inversion E; subst after; clear E. simpl.
+  split; [reflexivity |]. split.
+  - intros off. destruct (Nat.eqb (block e) off) eqn:Same; [|tauto].
+    apply Nat.eqb_eq in Same. subst off. rewrite Present. split; discriminate.
+  - split; [now rewrite Nat.eqb_refl |].
+    intros off Other. assert (Diff : block e <> off) by congruence.
+    now apply Nat.eqb_neq in Diff; rewrite Diff.
+Qed.
+
+Theorem selected_replay_preserves_snapshot_and_allocation base chain limit selected after :
+  from_selected limit selected base chain = Some after ->
+  length chain <= limit /\ head after = selected /\
+  retained after = retained base /\
+  (forall off, live after off = None <-> live base off = None).
+Proof.
+  unfold from_selected.
+  destruct (Nat.leb (length chain) limit) eqn:Bound; try discriminate.
+  destruct (replay base chain) as [s|] eqn:Applied; try discriminate.
+  destruct (Nat.eqb (head s) selected) eqn:Head; try discriminate.
+  intros E. inversion E; subst s. clear E.
+  split; [now apply Nat.leb_le |]. split; [now apply Nat.eqb_eq |].
+  clear Head Bound. revert base Applied.
+  induction chain as [|e tail IH]; intros base Applied; simpl in Applied.
+  - now inversion Applied.
+  - destruct (apply_entry base e) as [intermediate|] eqn:Step; try discriminate.
+    specialize (IH _ Applied) as [Retained Allocated].
+    apply entry_preserves_snapshot_and_allocation in Step as [Same [Holes _]].
+    split; [now rewrite Retained, Same |]. intros off. now rewrite Allocated, Holes.
+Qed.
+
+Lemma replay_append base prefix tail :
+  replay base (prefix ++ tail) =
+  match replay base prefix with
+  | Some after => replay after tail
+  | None => None
+  end.
+Proof.
+  revert base. induction prefix as [|e rest IH]; intros base; simpl; auto.
+  destruct (apply_entry base e); auto.
+Qed.
+
+(* A checkpoint stores the whole interpreted contents. Its wire identity
+   changes on publication; uncovered records in this first variant may not
+   straddle that replacement. This result is about the contents at a fully
+   folded cut, not permission to accept a suffix with its former parent. *)
+Definition fold_as (generation : nat) (s : state) :=
+  {| head := generation; volume := volume s; live := live s; retained := retained s |}.
+
+Theorem full_fold_keeps_exact_view base chain covered limit new after :
+  replay base chain = Some covered ->
+  from_selected limit new (fold_as new covered) nil = Some after ->
+  volume after = volume covered /\ live after = live covered /\ retained after = retained covered.
+Proof.
+  intros _ New.
+  change ((if Nat.eqb new new then Some (fold_as new covered) else None) = Some after) in New.
+  rewrite Nat.eqb_refl in New.
+  now inversion New.
+Qed.
+
+Theorem a_missing_selected_tail_does_not_read_the_older_prefix base prefix limit old selected :
+  replay base prefix = Some old -> head old <> selected ->
+  from_selected limit selected base prefix = None.
+Proof.
+  unfold from_selected. intros Prefix Older.
+  destruct (Nat.leb (length prefix) limit); [|reflexivity].
+  rewrite Prefix. now apply Nat.eqb_neq in Older; rewrite Older.
+Qed.
+
+(* The lower selector decides which head to admit. Failure at the bound,
+   exact-load or replay step returns no state, not the other head. The
+   fallback between exact replicas occurs below this interpreter. *)
+Definition recover_chain left right a b limit old new base prefix successor :=
+  match recover_direct_mirror left right a b with
+  | Previous => from_selected limit old base prefix
+  | Successor => from_selected limit new base (prefix ++ successor :: nil)
+  | Refuse => None
+  end.
+
+Theorem completed_mate_repair_does_not_change_replay a b limit old new base prefix successor :
+  recover_chain PairVerified Unchanged a b limit old new base prefix successor =
+  recover_chain PairVerified PairVerified a b limit old new base prefix successor.
+Proof. reflexivity. Qed.
+
+Definition recover_survivor (route_exact : bool) (cursor : selector_cursor)
+    limit old new base prefix successor :=
+  if route_exact then
+    if visible_successor cursor then from_selected limit new base (prefix ++ successor :: nil)
+    else from_selected limit old base prefix
+  else None.
+
+Theorem after_success_either_exact_authorized_survivor_reads_the_same_prefix
+    a b limit old selected base prefix successor after :
+  may_ack a b true true true = true ->
+  from_selected limit selected base (prefix ++ successor :: nil) = Some after ->
+  recover_chain PairVerified PairVerified a b limit old selected base prefix successor = Some after /\
+  recover_survivor (verified a) PairVerified limit old selected base prefix successor = Some after /\
+  recover_survivor (verified b) PairVerified limit old selected base prefix successor = Some after.
+Proof.
+  unfold recover_chain, recover_survivor, may_ack. intros Ack Chain.
+  repeat rewrite andb_true_r in Ack.
+  unfold recover_direct_mirror. cbn [visible_successor orb]. rewrite Ack.
+  unfold may_select in Ack. apply andb_true_iff in Ack as [A B].
+  now rewrite A, B.
+Qed.
+
+(* Physical reclamation consumes the same bounded prefix as import. A fold
+   is not reusable space until its exact new selection and detached custody
+   are both covered. The quoted byte amounts include framing, head and the
+   recovery reserve; they may differ on the two devices. *)
+Definition admit spent append fold reserve capacity := spent + append + fold + reserve <= capacity.
+
+Theorem admitted_append_leaves_fold_and_recovery_credit spent append fold reserve capacity :
+  admit spent append fold reserve capacity ->
+  fold + reserve <= capacity - (spent + append).
+Proof. unfold admit. lia. Qed.
+
+Definition may_reuse_fold covered (left right : selector_cursor) held :=
+  covered && exact_pair left && exact_pair right && negb held.
+
+Theorem a_split_fold_cannot_reuse_old_chain covered left right held :
+  may_reuse_fold covered left right held = true ->
+  covered = true /\ left = PairVerified /\ right = PairVerified /\ held = false.
+Proof.
+  unfold may_reuse_fold. destruct covered, left, right, held; simpl; intuition discriminate.
+Qed.
+
+Print Assumptions selected_replay_preserves_snapshot_and_allocation.
+Print Assumptions replay_append.
+Print Assumptions full_fold_keeps_exact_view.
+Print Assumptions a_missing_selected_tail_does_not_read_the_older_prefix.
+Print Assumptions completed_mate_repair_does_not_change_replay.
+Print Assumptions after_success_either_exact_authorized_survivor_reads_the_same_prefix.
+Print Assumptions admitted_append_leaves_fold_and_recovery_credit.
+Print Assumptions a_split_fold_cannot_reuse_old_chain.
+End SelectedOverwrite.
