@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -481,7 +481,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             f.truncate((16 if exhaust_while_pinned else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
-    if expired_turn:
+    if expired_turn or late_clean_flush:
         volumes += ('guard',)
     if disjoint_pair_read:
         volumes += ('witness',)
@@ -1378,10 +1378,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             os.mkfifo(decode_gate, 0o600)
             extra_sync_gate = os.open(decode_gate, os.O_RDWR | os.O_NONBLOCK)
             probed_env['TIDEFS_QA_LEAF_WAKE'] = str(row)
-        if expired_turn:
-            sync_arm, sync_held, sync_release = (row / f'expiry-{name}' for name in ('arm', 'held', 'release'))
+        if expired_turn or late_clean_flush:
+            sync_arm, sync_held, sync_release = (row / f'clean-sync-{name}' for name in ('arm', 'held', 'release'))
             os.mkfifo(sync_release, 0o600)
-            extra_sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK)
+            sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK)
+            if late_clean_flush:
+                followup_gate = sync_gate
+            else:
+                extra_sync_gate = sync_gate
             probed_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_held),
                               TIDEFS_TEST_SYNC_RELEASE=str(sync_release), TIDEFS_QA_LEAF_WAKE=str(row))
         if full_hole:
@@ -1570,6 +1574,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     time.sleep(.005)
                 assert (row / 'turn-waiting').exists(), 'no reserved checkpoint turn'
                 during = raw_selector(image)
+                if late_clean_flush:
+                    blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                    start(blocker)
+                    assert select([blocker.stdout], [], [], .25)[0], 'clean FLUSH waited with the read pin held'
+                    synced(blocker)
+                    assert not select([first.stdout, second.stdout], [], [], 0)[0]
+                    blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
                 os.write(gate, b'g')
                 deadline = time.monotonic() + .4
                 while not (row / 'checkpoint-wake-held').exists() and time.monotonic() < deadline:
@@ -1582,6 +1593,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if overlap:
                     assert first.stdout.readline() == b'verified\n' and first.wait(timeout=5) == 0
                 print('read completed during checkpoint drain' if overlap else 'read waited for checkpoint admission', flush=True)
+                if late_clean_flush:
+                    sync_arm.touch(exist_ok=False)
+                    start(blocker)
+                    deadline = time.monotonic() + .23
+                    while not sync_held.exists() and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    entered = sync_held.exists()
+                    assert entered == (late_clean_flush == 'admit'), 'wrong late clean FLUSH admission'
+                    assert raw_selector(image) == during
+                    assert not select([blocker.stdout, second.stdout], [], [], 0)[0]
+                    sync_arm.unlink()
+                    if entered:
+                        os.write(followup_gate, b'g')
+                        synced(blocker)
+                    print('late clean FLUSH entered the member barrier' if entered else
+                          'late clean FLUSH waited for the reserved checkpoint', flush=True)
                 os.write(extra_sync_gate, b'g')
                 os.close(extra_sync_gate)
                 extra_sync_gate = None
@@ -1651,6 +1678,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if not expect_refusal and not sibling_resumed:
                 assert select([second.stdout], [], [], 10)[0], 'no synced boundary request after release'
                 assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
+            if late_clean_flush == 'defer':
+                synced(blocker)
             elapsed = time.monotonic() - start
             if terminal_hole != 'overlap':
                 assert select([first.stdout], [], [], 10)[0]
@@ -1676,7 +1705,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['sibling'], expected)
             if zeroout:
                 direct_check(devices['sibling'], bytes(BLOCK), ALLOCATION)
-            if expired_turn:
+            if expired_turn or late_clean_flush:
                 direct_check(devices['guard'], payload('guard'))
             stop(devices)
             if expect_refusal:
@@ -1995,6 +2024,8 @@ if __name__ == "__main__":
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
         parser.add_argument('--terminal-hole', choices=('wait', 'overlap', 'data-wait'),
                             help='hold a woken checkpoint while a hole or a data read resumes')
+        parser.add_argument('--late-clean-flush', choices=('admit', 'defer'),
+                            help='compare clean FLUSH before and after the last pin of a reserved checkpoint')
         parser.add_argument('--terminal-cross-hole', action='store_true',
                             help='read two blocks across the mapped and absent leaves during the terminal-hole probe')
         parser.add_argument("--resume-at", type=int, default=-1,
@@ -2214,6 +2245,8 @@ if __name__ == "__main__":
                                   or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly
                                   or args.mapped_hole != (args.terminal_hole != 'data-wait')):
             parser.error('--terminal-hole requires a singleton leaf hold and pressure write; use --mapped-hole unless data-wait')
+        if args.late_clean_flush and args.terminal_hole != 'overlap':
+            parser.error('--late-clean-flush requires --terminal-hole overlap and the third seeded volume')
         if args.exhaust_while_pinned and (not (args.hold_volume_leaf or args.hold_payload_assembly) or args.write_sibling
                 or args.absent_leaf or (args.mapped_hole and not args.terminal_hole)
                 or args.check_range_fallback or args.require_overlap):
@@ -2324,4 +2357,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush)
