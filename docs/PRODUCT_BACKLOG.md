@@ -3689,6 +3689,10 @@ checks the opened backing and refuses without a receipt. Both mirror input
 orders and single-member Pools are covered. Full-size inputs still reuse
 their owner, and offline status keeps the same capacity check.
 
+**Taken — snajpagent bb61, shortened backing before explicit live Pool reports, properties and export.**
+Reject a selected member shorter than its label before contacting the live
+owner. Leave name-only routing and the offline paths unchanged.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
