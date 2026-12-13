@@ -3668,6 +3668,10 @@ an extra blank device was supplied. Both export modes now refuse without
 writing either image and release the import claim. Exact-roster forced export
 and live-owner export still pass.
 
+**Taken — snajpagent bb61, unused devices before live Pool export.**
+Reject an unused explicit path before sending export to the mounted owner.
+Keep exact-path and name-only export available.
+
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
 blank image. The read-only helper now requires every supplied path to select
