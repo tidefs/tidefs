@@ -133,3 +133,42 @@ python3 validation/source-tree-slice/attribute-sync.py "$TRACE_DIR" "$STOCK" "$R
 | Stock CLI | `f79d9b8cfa93e6e482c26264e0f32a036006777c006165559952dbceb074a1e5` |
 | Trace and exact recovery log | `fbc0edea7d48f2a6b095e1eedde7f4d6675d343d4712f3fa13cb6c4cd03c3e60` |
 | Joined attribution rows | `4c55621e504423a6623f1f31f948a1b87931d4c48a0f6ee74795cdf9cd77707d` |
+
+## A synchronous positioned write did not remove the flush
+
+A member-only test replayed the write lengths from the 2,471 extraction
+closes that issued exactly one complete member write followed by one
+member sync. Each arm wrote 66,834,824 bytes, starting at an unaligned
+offset in a fresh preallocated file. We ran six alternating-order pairs
+on the same ext4 scratch device with write-back caching and guest FUA
+support. Each arm reopened the file and verified all bytes and both
+boundary guards after advising the kernel to drop cached pages.
+
+| Backing range | Sync method | Median time | Median guest flushes |
+| --- | --- | ---: | ---: |
+| Unwritten preallocation | `pwrite` then `fdatasync` | 3.521 s | 2,473.5 |
+| Unwritten preallocation | `pwritev2(RWF_DSYNC)` | 3.521 s | 2,471 |
+| Initialized extents | `pwrite` then `fdatasync` | 1.733 s | 2,471 |
+| Initialized extents | `pwritev2(RWF_DSYNC)` | 1.714 s | 2,471 |
+
+Across pairs, the median time change with `RWF_DSYNC` was +0.35% on
+unwritten extents and +0.05% on initialized extents. The one-call path
+saved no material time or flushes. Initializing the range reduced
+in-window time and sectors written with either API. The timing excludes
+initialization, so it does not show a win for pre-zeroing members. The
+test covers a plain backing file. It does not exercise TideFS selection,
+physical power loss, or a native block member.
+
+Derive the lengths from the existing trace before running the probe on
+dedicated scratch storage:
+
+```sh
+python3 validation/source-tree-slice/attribute-sync.py "$TRACE_DIR" "$STOCK" "$RUN_LOG" \
+    --seal-lengths "$LENGTHS"
+python3 validation/source-tree-slice/positioned-seal.py "$SCRATCH" "$LENGTHS"
+```
+
+| Item | SHA-256 |
+| --- | --- |
+| Extracted close write lengths | `b07824761748fbd4f12fa9f2b93db70d1c5560609d0c2793d745085e8d46f6a8` |
+| Paired positioned-write run | `470b4d3488cd66434c5d1bfac65e6b716fae1790e561890b322d84db35eddb25` |

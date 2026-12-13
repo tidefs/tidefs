@@ -335,6 +335,10 @@ On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.
 Ready-close grouping cannot remove the serial wait on this workload.
 [See the stock archive trace](../../validation/source-tree-slice/ssd-archive-comparison.md#attribute-the-stock-close-barrier).
+A [member-shaped replay](../../validation/source-tree-slice/ssd-archive-comparison.md#a-synchronous-positioned-write-did-not-remove-the-flush)
+found that substituting `RWF_DSYNC` for write plus `fdatasync` left about
+one guest flush per request and no material latency gain on the same
+ext4 file-backed carrier. Do not change the default on syscall counts.
 
 The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
 persisted both a complete append and a torn prefix, then killed the
