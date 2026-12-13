@@ -9916,6 +9916,13 @@ virtiofs histories. Use the existing exact recovery and grant-return checks.
 This does not claim sustained clustered FUSE writes, peer RAM replay,
 live block promotion, or physical fencing.
 
+**Taken — session b851, native carrier admission under clustered custody.**
+Trace where the Linux block and VFS paths would acquire and relinquish
+cluster authority. Compare direct member submission with an existing
+quorum-checked service boundary. Start with one native block volume and
+include warm reads, uncertain completion and exact grant return. Do not
+change block election, voter transport, or existing ublk provider admission.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
