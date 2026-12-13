@@ -776,8 +776,17 @@ impl SecondaryFilesystemMount {
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if let Some(read_only) = self.primary_read_only {
-            self.owner.borrow_mut().close_joined_root_carrier(read_only)
-                .map_err(|error| error.to_string())
+            let mut root = self.owner.borrow_mut();
+            root.release_all_locks_for_mount();
+            let drained = if read_only {
+                Ok(())
+            } else {
+                root.drain_joined_root_carrier().map_err(|error| error.to_string())
+            };
+            root.release_joined_root_inode_cache();
+            drop(root);
+            self.dataset_replacement.release_joined_read_caches();
+            drained
         } else {
             primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
         };
