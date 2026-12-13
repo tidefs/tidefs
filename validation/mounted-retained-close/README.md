@@ -35,10 +35,22 @@ matched OpenZFS or Ceph comparisons, or power-loss evidence. The trial
 has not qualified saturated multi-dataset credit, background error
 reporting, mixed namespace mutations, or shutdown under pressure.
 
+## Export without a prior file sync
+
+After a successful retained close, clean writable export persisted the
+exact new file and left the Pool labels `EXPORTED`. With a one-shot
+member barrier failure on the same dirty image, both `pool export` and
+the mounted owner exited unsuccessfully. The failure occurred during
+FUSE teardown, and the owner withheld label export. Read-only import
+recovered the empty predecessor and the synced guard. Stopping that
+read-only owner left the labels `ACTIVE`; a fresh writable owner verified
+the same files and could then export cleanly. Both export cases passed
+twice on the SSD-backed Linux guest. No changes to the runtime were needed.
+
 To reproduce, build the trial CLI and the member-error interposer in
 `validation/mounted-close-member-write-failure/fail.c`. Use the usual
 private mount namespace and dedicated ext4 scratch: run `run.py` with
-`CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error`.
+`CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error export export-error`.
 For the archive use `../source-tree-slice/compare.py` with the trial CLI
 as the stock executable and `--retained-close-pairs --owner-cuts`.
 
@@ -49,3 +61,4 @@ as the stock executable and `--retained-close-pairs --owner-cuts`.
 | Focused Linux owner cuts and error cases | `b01beaeb455e46e3518a411daea7d1bdc92546a0f79abde08699c040eec90dad` |
 | Paired archive runs and recovery | `2e86849e6a0f9f7db02a2b756cfee09a4c91c8715aefda0a47aaa9dbf1ab7daa` |
 | Rocq assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+| Linux export cases and close/sync regressions | `f5ac8a35ae57c6679614e8996efb9a8f6032a61ffb673330ec1bcc1367216796` |

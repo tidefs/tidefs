@@ -51,8 +51,8 @@ def run(args, mode):
         owner = None
         live = []
 
-        def ctl(*argv):
-            return sp.run([args.cli, 'pool', *argv], env=env, check=True,
+        def ctl(*argv, check=True):
+            return sp.run([args.cli, 'pool', *argv], env=env, check=check,
                           stdin=sp.DEVNULL, capture_output=True, timeout=30)
 
         def mount(phase, *, retain=False, fault=False, readonly=False):
@@ -73,11 +73,22 @@ def run(args, mode):
                 time.sleep(.025)
             ctl('status', name)
 
-        def export():
+        def export(*, fail=False, preserve_active=False):
             nonlocal owner
-            ctl('export', name)
-            assert owner.wait(timeout=15) == 0
+            result = ctl('export', name, '--devices', member, check=False)
+            status = owner.wait(timeout=20)
             owner = None
+            assert not point.is_mount()
+            state = ctl('status', name, '--devices', member, check=False)
+            if fail:
+                assert result.returncode != 0 and status != 0, (result, status)
+                assert b'close mounted Pool/filesystem owner before label export' in result.stderr, result
+            else:
+                assert result.returncode == status == 0, (result, status)
+            if fail or preserve_active:
+                assert state.returncode != 0 and b'device labels report ACTIVE state' in state.stderr, state
+            else:
+                assert state.returncode == 0 and b'EXPORTED' in state.stdout, state
 
         def cut():
             nonlocal owner
@@ -108,26 +119,48 @@ def run(args, mode):
             else:
                 os.close(fd)
                 assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault before close completed'
-                # Keep the new read handle open. Its close would otherwise use
-                # the ordinary path and could materialize this dirty inode.
-                rd = os.open(target, os.O_RDONLY)
-                live.append(rd)
-                assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault while opening reader'
-                if mode != 'sync-error':
-                    assert os.pread(rd, len(DATA), 0) == DATA
-                if mode == 'after-sync':
-                    os.fsync(rd)
-                    sync(point, directory=True)
-                elif mode == 'sync-error':
-                    expect_eio(lambda: os.fsync(rd))
-                    expect_eio(lambda: os.fsync(rd))
-                    expect_eio(lambda: sync(point, directory=True))
-            cut()
-            errors = (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER')
+                if not mode.startswith('export'):
+                    # Keep the new read handle open. Its close would otherwise use
+                    # the ordinary path and could materialize this dirty inode.
+                    rd = os.open(target, os.O_RDONLY)
+                    live.append(rd)
+                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault while opening reader'
+                    if mode != 'sync-error':
+                        assert os.pread(rd, len(DATA), 0) == DATA
+                    if mode == 'after-sync':
+                        os.fsync(rd)
+                        sync(point, directory=True)
+                    elif mode == 'sync-error':
+                        expect_eio(lambda: os.fsync(rd))
+                        expect_eio(lambda: os.fsync(rd))
+                        expect_eio(lambda: sync(point, directory=True))
+            if mode.startswith('export'):
+                assert not live
+                export(fail=mode == 'export-error')
+            else:
+                cut()
+            log = (base / 'live.log').read_text()
+            errors = log.count('S8_INJECTED_MEMBER_BARRIER')
             assert errors == int(mode.endswith('error'))
+            if mode == 'export-error':
+                assert 'FUSE filesystem teardown: Input/output error' in log
+                assert 'Pool label export withheld' in log
             mount('reopen', readonly=True)
-            verify(DATA if mode == 'after-sync' else b'')
-            export()
+            expected = DATA if mode in ('after-sync', 'export') else b''
+            verify(expected)
+            if mode == 'export-error':
+                export(preserve_active=True)
+            elif mode == 'export':
+                export()
+            else:
+                ctl('export', name)
+                assert owner.wait(timeout=15) == 0
+                owner = None
+            if mode == 'export-error':
+                mount('repair')
+                verify(expected)
+                export()
+                print('failed export left ACTIVE labels; writable recovery exported exact prior bytes', flush=True)
             print('PASS', mode, 'barrier faults', errors, flush=True)
         except BaseException:
             for log in sorted(base.glob('*.log')):
@@ -150,7 +183,7 @@ def run(args, mode):
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ('cli', 'scratch', 'fault'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
-parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error'))
+parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error', 'export', 'export-error'))
 args = parser.parse_args()
 if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
         or not args.scratch.is_mount() or any(Path('/run/tidefs').iterdir())
