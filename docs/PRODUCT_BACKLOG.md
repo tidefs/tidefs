@@ -501,6 +501,12 @@ the same certificate went from current to expired for a remote slot, then
 caused refusal when selected locally. No voter started or journal opened.
 This is a static check, not live status or credential renewal.
 
+**Taken — session nine, clustered block replacement retry after expiry:**
+replay the exact saved replacement request after a candidate credential
+expires without treating it as valid for a new replacement or live TLS.
+Check the installed command against the committed intent, retained hold,
+and surviving quorum. No credential rotation or quorum changes.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
