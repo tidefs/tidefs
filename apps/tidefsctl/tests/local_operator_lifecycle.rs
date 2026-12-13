@@ -10860,6 +10860,86 @@ fn live_and_exported_integrity_refuse_unused_mirror_inputs() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn integrity_and_device_remove_refuse_two_mounted_pools_with_the_same_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "integrity-first");
+    let mut second = Pool::new(work.path(), "integrity-second");
+    second.name.clone_from(&first.name);
+    let check = |member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", &first.name]);
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command
+    };
+    let remove_unknown = || ctl().args(["device", "remove", &first.name])
+        .arg(work.path().join("not-a-member.img")).output().unwrap();
+    let verify_remove_owner = |output: Output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("mounted pool owner could not remove"), "{output:?}");
+    };
+    let mount = |pool: &Pool<'_>, dirs: u64| {
+        let created = json(pool.create().arg("--no-mount"));
+        json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount));
+        for dir in 0..dirs {
+            fs::create_dir(pool.mount.join(dir.to_string())).unwrap();
+        }
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        created["pool_guid"].as_str().unwrap().replace('-', "")
+    };
+    let check_directories = |member, dirs: u64| {
+        let report = json(&mut check(member));
+        assert_eq!(report["pass"], true, "{report}");
+        assert_eq!(report["state_source"], "live-owner", "{report}");
+        assert_eq!(report["filesystem"]["directory_count"], dirs, "{report}");
+    };
+    let first_uuid = mount(&first, 1);
+    check_directories(None, 2);
+    verify_remove_owner(remove_unknown());
+    let second_uuid = mount(&second, 2);
+    assert_ne!(first_uuid, second_uuid);
+    let claims = || [&first_uuid, &second_uuid]
+        .map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
+    let held = claims();
+    let ambiguous = check(None).arg("--json").output().unwrap();
+    let removal = remove_unknown();
+    assert_eq!(claims(), held);
+    check_directories(Some(&first.member), 2);
+    check_directories(Some(&second.member), 3);
+    success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    check_directories(None, 3);
+    verify_remove_owner(remove_unknown());
+    second.export();
+
+    let absent = check(None).arg("--json").output().unwrap();
+    assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+    assert!(absent.stderr.is_empty(), "{absent:?}");
+    let absent: Value = serde_json::from_slice(&absent.stdout).unwrap();
+    assert_eq!(absent["offline_inputs_required"], true, "{absent}");
+
+    assert_eq!(removal.status.code(), Some(1), "{removal:?}");
+    assert!(removal.stdout.is_empty(), "{removal:?}");
+    let error = String::from_utf8_lossy(&removal.stderr);
+    assert!(error.contains("ambiguous live-owner identity"), "{removal:?}");
+    assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{removal:?}");
+
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
+    assert!(ambiguous.stderr.is_empty(), "{ambiguous:?}");
+    let refusal: Value = serde_json::from_slice(&ambiguous.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["operation"], "integrity-check", "{refusal}");
+    assert!(refusal.get("pass").is_none() && refusal.get("filesystem").is_none(), "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("ambiguous live-owner identity"), "{refusal}");
+    assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{refusal}");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn integrity_reports_the_offline_root_and_live_named_filesystem_scope() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
