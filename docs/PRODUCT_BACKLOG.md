@@ -3028,6 +3028,12 @@ or encryption envelope it did not use. Linux checks now verify JSON refusal
 with and without explicit members, unchanged member bytes, and reuse of the
 same owner when the standard lock directory is specified.
 
+**Taken — snajpagent 1c37, exact supplied paths before Pool import owner reuse.**
+Check whether background `pool import --devices` reuses a live owner while
+ignoring an extra path. Refuse inputs not selected by Pool discovery before
+returning success, and check that exact inputs still reuse the same owner.
+Leave mountpoint cleanup and foreground import admission separate.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
