@@ -1140,6 +1140,10 @@ evidence that it used combined file preparation.
      map. Repeat live, offline and direct edits against the selected rows.
      Require refusal without changing either member or the selected row.
      Keep the pending write and allow edits on clean siblings.
+     **Taken — session six:** check volume clone admission when the
+     destination parent keeps its ID but gains unbound placement text.
+     Compare fresh and retained admissions on Linux. Placement contract
+     and validation only, not the destination parent identity fix.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and
