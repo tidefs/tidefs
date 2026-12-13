@@ -38638,10 +38638,13 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
-**Taken — retain a verified FLUSH leader's pack after a clean pair refusal (snajpagent).**
-Reuse only the current leader's private predecessor and packed edit on the
-serial fallback. Keep the follower's own result and uncertain selection
-fence; verify a damaged follower, retry and exact reopen on Linux.
+**A standalone FLUSH leader can reuse its verified pack after a clean pair refusal.**
+On Linux, damaging the follower's map left only the leader eligible to
+publish. The leader read its map once instead of twice; the follower got
+`EIO` and retried on the same descriptor after restoration. Each selected
+its own generation, and all three volumes reopened byte-for-byte. The
+serial fallback still checks the leader's predecessor and credit. The
+selector-failure control still fenced both requests.
 
 **A fully packed first singleton FLUSH pair keeps the Pool lock through selection.**
 On Linux, both requests packed during a held member sync. The baseline

@@ -664,6 +664,13 @@ selection. Use `--packed-pair-owner relock` on the baseline. Repeat with
 `--flush-pair fault` to check that both requests are fenced and reopen the
 exact predecessor.
 
+To check leader reuse after a clean refusal, run `--flush-pair success
+--hold-pair-map --require-overlap --pair-refused-reads 1`. Use `2` on the
+baseline. The fixture damages the follower's map during the held leader
+read. Only the leader may publish before the follower's map is restored;
+the follower must get `EIO`, then flush its staged edit on the same
+descriptor. Both edits and the guard volume must reopen exactly.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
