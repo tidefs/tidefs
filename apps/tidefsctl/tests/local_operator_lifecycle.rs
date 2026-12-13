@@ -9950,7 +9950,8 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
         command.args(["pool", "import", &first.name, "--no-mount"]);
         command
     };
-    let claims = || [&first_uuid, &second_uuid].map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
+    let claim_paths = [&first_uuid, &second_uuid].map(|uuid| Path::new("/run/tidefs/import").join(uuid));
+    let claims = || claim_paths.each_ref().map(|path| fs::read(path).unwrap());
     let import_before = claims();
     let ambiguous_import = import().arg("--json").output().unwrap();
     assert_eq!(claims(), import_before);
@@ -9961,6 +9962,16 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     }
     let inventory = |pool: &Pool<'_>| json(ctl().args(list).arg("--devices").arg(&pool.member))["items"].clone();
     let before = [inventory(&first), inventory(&second)];
+    let held = claims();
+    for options in [None, Some("--force")] {
+        let output = ctl().args(["pool", "export", &first.name]).args(options).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "name-only Pool export accepted ambiguity: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ambiguous live-owner identity"), "{output:?}");
+        assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{output:?}");
+        assert_eq!(claims(), held);
+    }
     for (operation, args) in [
         ("list", list.as_slice()),
         ("get", get.as_slice()),
@@ -9997,6 +10008,8 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert!(inventory(&first).as_array().unwrap().iter().any(|row| row["name"] == renamed_volume));
     assert_eq!(inventory(&second), before[1]);
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    assert!(!claim_paths[0].exists());
+    assert_eq!(fs::read(&claim_paths[1]).unwrap(), held[1]);
     assert_eq!(json(ctl().args(get))["value"], 2 << 20);
     json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
     success(rename("filesystem", &filesystem, &renamed_filesystem).output().unwrap());
@@ -10009,7 +10022,8 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert_eq!(unique["pool_uuid"], second_uuid);
     assert_eq!(unique["pid"], explicit[1]["pid"]);
     assert_eq!(unique["already_owned"], true);
-    second.export();
+    success(ctl().args(["pool", "export", &second.name]).output().unwrap());
+    assert!(!claim_paths[1].exists());
 
     // Both owners have been exported before reporting a regressed receipt.
     assert_eq!(ambiguous_import.status.code(), Some(1), "{ambiguous_import:?}");
