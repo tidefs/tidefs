@@ -996,8 +996,9 @@ fn read_snapshot_pool_config(
         .map_err(|error| error.to_string())?;
     tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
         .map_err(|error| error.to_string())?;
-    #[cfg(target_os = "linux")]
-    tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+    // Admit the backing as well as the labels before the owner can answer
+    // from its own, possibly different, handles.
+    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
         .map_err(|error| error.to_string())?;
     Ok(config)
 }

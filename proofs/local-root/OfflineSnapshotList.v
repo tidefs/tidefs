@@ -211,20 +211,29 @@ Print Assumptions staged_extract_window_stops_at_end.
 
 (* An understood feature bit does not admit an unsupported transform or an
    invalid layout from the same label selection. Both paths use preflight. *)
-Definition admits_snapshot_media encrypted layout_valid : bool :=
-  negb encrypted && layout_valid.
+Definition admits_snapshot_media encrypted layout_valid (actual declared : nat) : bool :=
+  negb encrypted && layout_valid && (declared <=? actual).
 
-Definition route_userspace_snapshot encrypted layout_valid supported reachable disjoint supplied selected :=
-  admits_snapshot_media encrypted layout_valid &&
+Definition route_userspace_snapshot encrypted layout_valid actual declared supported reachable disjoint supplied selected :=
+  admits_snapshot_media encrypted layout_valid actual declared &&
     route_explicit_snapshot_with_features supported reachable disjoint supplied selected.
 
-Theorem unsupported_snapshot_transform_denies_routing layout_valid supported reachable disjoint supplied selected :
-  route_userspace_snapshot true layout_valid supported reachable disjoint supplied selected = false.
+Theorem unsupported_snapshot_transform_denies_routing layout_valid actual declared supported reachable disjoint supplied selected :
+  route_userspace_snapshot true layout_valid actual declared supported reachable disjoint supplied selected = false.
 Proof. reflexivity. Qed.
 
-Theorem invalid_snapshot_layout_denies_preflight encrypted :
-  admits_snapshot_media encrypted false = false.
+Theorem invalid_snapshot_layout_denies_preflight encrypted actual declared :
+  admits_snapshot_media encrypted false actual declared = false.
 Proof. now destruct encrypted. Qed.
+
+Theorem shortened_snapshot_member_denies_preflight encrypted layout_valid actual declared :
+  actual < declared -> admits_snapshot_media encrypted layout_valid actual declared = false.
+Proof.
+  intro short. apply Nat.leb_gt in short.
+  unfold admits_snapshot_media. now rewrite short, Bool.andb_false_r.
+Qed.
+
+Print Assumptions shortened_snapshot_member_denies_preflight.
 
 (* The same selected labels must agree before routing or opening offline. *)
 Definition admits_snapshot_member_agreement commit_groups feature_words device_classes pool_states lifecycle :=
