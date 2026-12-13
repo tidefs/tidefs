@@ -7187,6 +7187,16 @@ validation, not physical power-cut acceptance. The separate
 placement-reservation trial remains unmerged; the sustained gap calls
 for a bounded authenticated edit, not another isolated optimization.
 
+**Native planners use admitted inode and directory row positions.** The
+native writer no longer rereads unrelated inode or directory bodies to find
+edit targets after admitting the signed manifest. A packed inode still has
+no editable row of its own. The planners still read and check the rows they
+change; cold recovery and successor readback retain full validation. On
+Linux 7.3.8, 109 focused growth, namespace, selector-cut, and FUSE handoff
+boots passed. The unchanged `generic/001` passed all three pairs: 112.56 s
+median versus ext4 at 19.47 s, still 5.78× against a 1.25× limit. This
+removes about 5% of the previous native time, not the flat manifest cost.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 Trace the ordinary native Linux edit against the mounted row. Identify how
 the signed filesystem manifest can verify and carry forward unchanged

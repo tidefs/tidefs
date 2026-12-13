@@ -68,6 +68,8 @@ struct Inode {
     incoming: u64,
     edges: Option<KVVec<Edge>>,
     seen: bool,
+    inode_row: Option<usize>,
+    directory_row: Option<usize>,
 }
 
 pub(super) struct Edge {
@@ -154,6 +156,8 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
             incoming: 0,
             edges: None,
             seen: false,
+            inode_row: None,
+            directory_row: None,
         },
     ))
 }
@@ -163,20 +167,21 @@ fn insert_inode(
     bitmap: &[u8],
     root: &wire::Commit,
     bytes: &[u8],
-    packed: bool,
+    row: Option<usize>,
     previous: &mut Option<u64>,
 ) -> Result<()> {
-    let (n, inode) = inode_frame(bytes)?;
+    let (n, mut inode) = inode_frame(bytes)?;
     if !allocated(bitmap, n)
         || n >= root.next_inode
         || inodes.get(&n).is_some()
-        || (packed
+        || (row.is_none()
             && (inode.kind != FILE
                 || inode.size != 0
                 || previous.is_some_and(|p| p.checked_add(1) != Some(n))))
     {
         return Err(dirty());
     }
+    inode.inode_row = row;
     inodes.insert(RBTreeNode::new(n, inode, GFP_KERNEL)?);
     *previous = Some(n);
     Ok(())
@@ -187,10 +192,11 @@ fn inode_object(
     bitmap: &[u8],
     root: &wire::Commit,
     mut bytes: &[u8],
+    row: usize,
 ) -> Result<()> {
     let mut previous = None;
     if !bytes.starts_with(&wire::INODE_PAGE_MAGIC) {
-        return insert_inode(inodes, bitmap, root, bytes, false, &mut previous);
+        return insert_inode(inodes, bitmap, root, bytes, Some(row), &mut previous);
     }
     let count = u64_at(bytes, 8)?;
     if !(2..=wire::INODE_PAGE_COUNT_MAX as u64).contains(&count)
@@ -202,7 +208,7 @@ fn inode_object(
     for _ in 0..count {
         let len = u32_at(bytes, 0)? as usize;
         let (row, rest) = bytes[4..].split_at_checked(len).ok_or_else(dirty)?;
-        insert_inode(inodes, bitmap, root, row, true, &mut previous)?;
+        insert_inode(inodes, bitmap, root, row, None, &mut previous)?;
         bytes = rest;
     }
     if !bytes.is_empty() {
@@ -217,6 +223,7 @@ fn load_directory(
     pages: &mut Pages<'_, '_>,
     bytes: &[u8],
     edge_count: &mut usize,
+    row: usize,
 ) -> Result<()> {
     use wire::*;
     if !bytes.starts_with(&DIRECTORY_MAGIC) || u16_at(bytes, 8)? != FILESYSTEM_FORMAT_VERSION {
@@ -263,6 +270,7 @@ fn load_directory(
         return Err(dirty());
     }
     parent.edges = Some(edges);
+    parent.directory_row = Some(row);
     Ok(())
 }
 
@@ -333,22 +341,23 @@ pub(super) fn load(
     }
     let rows = manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES);
     let mut inodes = RBTree::new();
-    for row in rows.clone().filter(|row| row[0] == 2) {
+    for (i, row) in rows.clone().enumerate().filter(|(_, row)| row[0] == 2) {
         let bytes = read_edge(objects, row, MAX_INODE_BYTES)?;
-        inode_object(&mut inodes, bitmap, root, &bytes)?;
+        inode_object(&mut inodes, bitmap, root, &bytes, i)?;
     }
     if inodes.iter().count() as u64 != count {
         return Err(dirty());
     }
     let mut edge_count = 0;
     let mut pages = Pages::new(objects, entries, id, root.transaction);
-    for row in rows {
+    for (i, row) in rows.enumerate() {
         match row[0] {
             3 => load_directory(
                 &mut inodes,
                 &mut pages,
                 &read_edge(objects, row, wire::DIRECTORY_PAGE_MAX)?,
                 &mut edge_count,
+                i,
             )?,
             _ => (),
         }
@@ -388,6 +397,16 @@ impl Edge {
 }
 
 impl Namespace {
+    // These are positions in the manifest used to construct this namespace.
+    // No position for a single inode exists if it was admitted in a pack.
+    pub(super) fn inode_row(&self, n: u64) -> Result<usize> {
+        self.0.get(&n).and_then(|i| i.inode_row).ok_or_else(unsupported)
+    }
+
+    pub(super) fn directory_row(&self, n: u64) -> Result<usize> {
+        self.0.get(&n).and_then(|i| i.directory_row).ok_or_else(dirty)
+    }
+
     pub(super) fn whole_file_version(&self, n: u64, len: usize) -> Option<u64> {
         let inode = self.0.get(&n)?;
         (inode.kind == FILE && inode.size == len as u64 && inode.links == 1)

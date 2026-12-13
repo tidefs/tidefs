@@ -255,6 +255,8 @@ pub(super) fn plan(
     let mut parent_directory = None;
     let mut page_change = None;
     let mut has_superblock = false;
+    let inode_row = state.namespace.inode_row(r.parent)?;
+    let directory_row = state.namespace.directory_row(r.parent)?;
     for (i, row) in manifest[wire::MANIFEST_HEADER..]
         .chunks_exact_mut(wire::MANIFEST_ROW_BYTES)
         .enumerate()
@@ -267,7 +269,7 @@ pub(super) fn plan(
                 replace_edge(row, sb_key, &sb);
                 has_superblock = true;
             }
-            2 if parent_inode.is_none() => {
+            2 if i == inode_row => {
                 let mut bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) && u64_at(&bytes, 12)? == r.parent {
                     if bytes.len() != 144 || u32_at(&bytes, 28)? != DIR {
@@ -299,7 +301,7 @@ pub(super) fn plan(
                     parent_inode = Some(bytes);
                 }
             }
-            3 if parent_directory.is_none() => {
+            3 if i == directory_row => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 if u64_at(&old, 12)? == r.parent {
                     let start = wire::MANIFEST_HEADER + (i + 1) * wire::MANIFEST_ROW_BYTES;

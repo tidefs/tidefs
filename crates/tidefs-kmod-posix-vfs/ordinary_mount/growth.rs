@@ -336,10 +336,14 @@ fn prepare(
     let mut old_map = None;
     let mut dropped_chunk = false;
     let mut staged_chunks = false;
-    for row in state.manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES) {
+    let inode_row = state.namespace.inode_row(r.inode)?;
+    for (i, row) in state.manifest[wire::MANIFEST_HEADER..]
+        .chunks_exact(wire::MANIFEST_ROW_BYTES)
+        .enumerate()
+    {
         let k: [u8; 32] = row[4..36].try_into().map_err(|_| dirty())?;
         match row[0] {
-            2 => {
+            2 if i == inode_row => {
                 let mut bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) && u64_at(&bytes, 12)? == r.inode {
                     if inode.is_some() || bytes.len() != 144 || u64_at(&bytes, 60)? != o.version {

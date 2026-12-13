@@ -134,7 +134,13 @@ pub(super) fn plan(
     let mut new_directory = None;
     let mut sb_index = None;
     let mut removed = false;
+    let inode_rows = [Some(state.namespace.inode_row(r.parent)?), Some(state.namespace.inode_row(r.child)?),
+        cross.then(|| state.namespace.inode_row(r.destination)).transpose()?,
+        (r.victim != 0).then(|| state.namespace.inode_row(r.victim)).transpose()?];
+    let directory_rows = [Some(state.namespace.directory_row(r.parent)?),
+        cross.then(|| state.namespace.directory_row(r.destination)).transpose()?];
     while !rows.is_empty() {
+        let i = (state.manifest.len() - wire::MANIFEST_HEADER - rows.len()) / ROW;
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
         let at = manifest.len();
@@ -145,8 +151,7 @@ pub(super) fn plan(
         }
         match row[0] {
             1 => sb_index = Some(at),
-            2 if parent.is_none() || source.is_none() || (cross && destination.is_none())
-                || (r.victim != 0 && !removed) => {
+            2 if inode_rows.contains(&Some(i)) => {
                 let bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     match u64_at(&bytes, 12)? {
@@ -161,7 +166,7 @@ pub(super) fn plan(
                     }
                 }
             }
-            3 if directory.is_none() || (cross && new_directory.is_none()) => {
+            3 if directory_rows.contains(&Some(i)) => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 let owner = u64_at(&old, 12)?;
                 if owner == r.parent || (cross && owner == r.destination) {

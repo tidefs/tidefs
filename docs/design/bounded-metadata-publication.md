@@ -215,6 +215,26 @@ run the representative namespace workload against OpenZFS at equal
 persistence and compare throughput and p95. No timer improvement replaces
 these checks.
 
+### Locate native edit rows during admission
+
+At `tidefs/tidefs@a2585fd70`, admission authenticates every inode and
+directory row, then the native edit planners reread those same rows to
+learn which inode owns them. Keep their row numbers in the admitted
+namespace instead. The numbers refer to the exact verified manifest in
+that admission. Do not recover a row number from a raw name, carry it
+across a new manifest, or use a packed inode row as an editable inode.
+Each planner still authenticates any row it edits and performs the same
+semantic and resource checks. Cold admission, prepared repair, successor
+readback, and FUSE see the same format and follow the same authority.
+
+This limits planner inode and directory body reads to the affected
+objects; it does not bound flat manifest serialization, extent-map
+inspection, or whole-graph admission. Check the real mounted copy row
+and selector cuts. Reject the change if it cannot show a mounted win or
+if it accepts a changed selected dependency. The next architecture must
+still bound those full-graph costs, in coordination with the userspace
+manifest change rather than with a separate native format.
+
 ## Reuse a verified payload without reusing placement authority
 
 Native warm mutations under the mount I/O mutex may reuse an immutable

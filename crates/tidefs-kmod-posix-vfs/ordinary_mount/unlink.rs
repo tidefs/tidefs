@@ -250,7 +250,11 @@ pub(super) fn plan(
     let mut sb_index = None;
     let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
     let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
+    let inode_rows = [state.namespace.inode_row(r.child)?, state.namespace.inode_row(r.parent)?];
+    let directory_rows = [Some(state.namespace.directory_row(r.parent)?),
+        r.directory.then(|| state.namespace.directory_row(r.child)).transpose()?];
     while !rows.is_empty() {
+        let i = (state.manifest.len() - wire::MANIFEST_HEADER - rows.len()) / ROW;
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
         if let Some(retirement) = retirement.as_mut() {
@@ -262,7 +266,7 @@ pub(super) fn plan(
             1 => {
                 sb_index = Some(manifest.len());
             }
-            2 => {
+            2 if inode_rows.contains(&i) => {
                 let mut bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     let n = u64_at(&bytes, 12)?;
@@ -308,7 +312,7 @@ pub(super) fn plan(
                     }
                 }
             }
-            3 if directory.is_none() || (r.directory && !child_table) => {
+            3 if directory_rows.contains(&Some(i)) => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 let owner = u64_at(&old, 12)?;
                 if r.directory && owner == r.child {
