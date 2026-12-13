@@ -67,8 +67,10 @@ succeed. Each of the other 20 calls must return `Unsupported` naming
 `layout.placement`, without changing member hashes, Pool generation or
 reported capacity. Refused names and IDs must stay absent. The check flushes
 the pending write, closes the owner, reopens and verifies that write and
-each published name, ID, typed root and root receipt. Success requires
-exit status zero and `unexpected creates=0` for both widths.
+each published name, ID, typed root and root receipt. It also checks
+[edits after creation](#edit-placement-after-an-ordinary-create). Success
+requires exit status zero, `unexpected creates=0` and `unexpected edits=0`
+for both widths.
 
 **Open failure:** with `d3e781a39` product code, the check exited 1 twice.
 Each width accepted ten unsupported requests. Reopen checks passed in both
@@ -80,24 +82,31 @@ with the bound policy and payload checks above.
 
 ## Edit placement after an ordinary create
 
-The create check still reported 20 unexpected successes on `7d833d48e`.
-A separate Linux library caller found **eight unexpected edits** after
-creating the datasets without placement. Both results repeated on fresh
-media. These calls use the public owner APIs, not `tidefsctl`.
+The same command creates two more filesystems and two 1 MiB volumes on
+each Pool with local sync and no placement. For each kind it tries to set
+`layout.placement` to `single` on one dataset and `replicated=2` on the
+other. It uses `DatasetCatalog::set_properties` and, if staging succeeds,
+`LocalFileSystem::persist_dataset_catalog`. Neither call uses `tidefsctl`.
 
-Use the same singleton, mirror and pending `held` write as the create
-check. For each width create two filesystems and two 1 MiB volumes with
-local sync and empty property blobs. For each kind try `single` on one
-dataset and `replicated=2` on the other. Save the ID, typed root and its
-full metadata receipt before editing. The caller staged the change with:
+Require an unsupported placement error. Staging must not change the
+committed catalog. After refusal both the owner's catalog and the committed
+snapshot must match the original bytes. Member hashes, Pool generation and
+reported capacity must also match. Without discarding any candidate, the
+check publishes `access.readonly=on` on `fs-omitted` and flushes `held`.
+On reopen require that property and the pending write, no refused placement,
+and the original IDs, typed roots and full metadata receipts for all eight
+edited datasets.
 
-```rust
-let mut props = fs.dataset_catalog().get_properties(name).unwrap();
-let key = PropertyKey::new("layout.placement");
-props.set_local(key, PropertyValue::String(value.to_owned()));
-fs.dataset_catalog_mut()?.set_properties(name, &props).unwrap();
-```
+**Open failure:** with `db9c9c185` product code the combined check exited 1.
+Both widths reported ten unexpected creates and four unexpected edits.
+All eight edits survived reopen. The unrelated property and write also
+survived. In a separate test of the diagnostic, simulated clean refusals
+passed. It rejected an unrelated error, a refusal leaving the candidate
+dirty and a refusal after publication. Accepting edits alone failed even
+when every unsupported create was refused.
 
+**Why compare both catalogs?** A separate caller on `7d833d48e` reproduced
+the eight edits twice on fresh media. After staging, the owner's
 `get_properties` immediately returned the new string, but the Pool
 generation and member hashes had not changed. Discarding the candidate
 with `PoolRuntime::discard_metadata_candidate` restored absence without

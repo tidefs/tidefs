@@ -970,9 +970,10 @@ evidence that it used combined file preparation.
      generation, member hashes and capacity. Publish a valid unrelated
      edit and flush the held write. Reopen and verify both succeeded
      without carrying the refused change into the selected catalog.
-     **Taken — session six:** extend the `placement_refusal` example
-     and local dataset identity check to cover direct property edits
-     through selection and reopen. Diagnostic only, no owner changes.
+     The [owner diagnostic](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
+     now checks all eight edits and the unrelated publication. It still
+     fails on `db9c9c185`. Keep the direct set and reopen cases when
+     adding explicit clears and replacements of existing unbound text.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and
