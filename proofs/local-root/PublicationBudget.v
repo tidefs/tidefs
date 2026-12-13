@@ -153,6 +153,26 @@ Theorem release_repriced price l body r :
   body + price + pending_cost price (l ++ r).
 Proof. induction l; simpl; lia. Qed.
 
+(* Sealing a file spends the payload, not the publication. Keep the
+   unfinished metadata and a repriced root until the actual checkpoint.
+   The next editor also funds the larger sibling prices. *)
+Theorem stage_before_edit old price bodies payload metadata spent edit available :
+  spent <= payload ->
+  payload + pending_cost old (metadata :: bodies) <= available ->
+  edit + pending_cost old (metadata :: bodies) +
+    length (metadata :: bodies) * (price - old) <= available - spent ->
+  metadata + price + pending_cost price bodies <= available - spent - edit /\
+  metadata + old + pending_cost old bodies <= available - spent.
+Proof.
+  intros Hspent Hfund Hedit.
+  rewrite <- Nat.add_assoc in Hedit.
+  rewrite preview_growth in Hedit.
+  pose proof (Nat.le_max_r (pending_cost old (metadata :: bodies))
+                           (pending_cost price (metadata :: bodies))).
+  simpl in *. lia.
+Qed.
+
+Print Assumptions stage_before_edit.
 Print Assumptions price_summary.
 Print Assumptions preview_growth.
 Print Assumptions release_repriced.

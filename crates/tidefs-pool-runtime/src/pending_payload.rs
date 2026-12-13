@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 struct Ledger {
     fixed: u64,
     roots: u64,
+    staged: u64,
     root_price: u64,
 }
 
@@ -24,7 +25,7 @@ impl Ledger {
 pub(super) struct PendingPayload(Mutex<Ledger>);
 impl PendingPayload {
     pub(super) fn new(root_price: u64) -> Self {
-        Self(Mutex::new(Ledger { fixed: 0, roots: 0, root_price }))
+        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, root_price }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
@@ -33,6 +34,16 @@ impl PendingPayload {
 
     pub(super) fn total(&self) -> u64 {
         self.lock().total()
+    }
+
+    // The usual commit reserve can carry a lone checkpoint. If another
+    // writer must still use Data afterwards, a catalog edit must leave the
+    // bounded filesystem dependencies above that reserve as well.
+    pub(super) fn administrative_floor(&self) -> Option<u64> {
+        let ledger = self.lock();
+        let staged = if ledger.roots > 1 { ledger.staged } else { 0 };
+        let dependencies = staged.checked_mul(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)?;
+        ledger.total().checked_add(dependencies)
     }
 
     pub(super) fn root_price(&self) -> u64 {
@@ -166,6 +177,17 @@ impl PayloadClaim {
         runtime.check_payload_capacity(own, others, own)
     }
 
+    /// Transfer one buffered file's root to its filesystem's checkpoint.
+    pub fn into_staged_checkpoint(mut self) -> StagedFileCheckpoint {
+        assert!(self.rooted);
+        let mut ledger = self.owner.lock();
+        ledger.fixed -= self.fixed;
+        ledger.staged += 1;
+        self.fixed = 0;
+        drop(ledger);
+        StagedFileCheckpoint(self)
+    }
+
     pub(super) fn clear(&mut self) {
         if self.fixed != 0 || self.rooted {
             let mut ledger = self.owner.lock();
@@ -179,5 +201,34 @@ impl PayloadClaim {
 impl Drop for PayloadClaim {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+/// A group can include many staged inodes but selects just one Pool root.
+#[derive(Debug)]
+pub struct StagedFileCheckpoint(PayloadClaim);
+
+impl StagedFileCheckpoint {
+    /// Replace the placeholder with the actual plan for one exclusive turn.
+    /// Restore it on return, including on refusal or unwinding.
+    pub fn replacing(&mut self) -> impl Drop + '_ {
+        struct Restore<'a>(&'a PendingPayload);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let mut ledger = self.0.lock();
+                ledger.roots += 1;
+                ledger.staged += 1;
+            }
+        }
+        let mut ledger = self.0.owner.lock();
+        ledger.roots -= 1;
+        ledger.staged -= 1;
+        Restore(&self.0.owner)
+    }
+}
+
+impl Drop for StagedFileCheckpoint {
+    fn drop(&mut self) {
+        self.0.owner.lock().staged -= 1;
     }
 }

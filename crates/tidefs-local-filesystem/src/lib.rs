@@ -2310,6 +2310,8 @@ pub struct FilesystemDatasetEngine {
     /// Permits are released when dirty_set is cleared after a successful SYNC.
     pending_permits: BTreeMap<InodeId, LocalAdmissionPermit>,
     buffered_space: BTreeMap<InodeId, write_buffer_space::BufferedClaim>,
+    // Materialized inodes in this filesystem share one selecting root.
+    staged_checkpoint: Option<tidefs_pool_runtime::StagedFileCheckpoint>,
     /// Centralised dirty-state tracker for the writeback layer (§4 of #1190).
     /// Accounts data bytes, metadata ops, inode/dir dirty sets, and catalog
     /// dirty flag.  Read by commit_group auto-sync triggers; cleared on successful SYNC.
@@ -7180,6 +7182,7 @@ impl PoolDatasetOwner {
             write_admission: LocalWriteAdmission::new(Default::default())?,
             pending_permits: BTreeMap::new(),
             buffered_space: BTreeMap::new(),
+            staged_checkpoint: None,
             dirty_set: DirtySet::default(),
             intent_log,
             grouped_intent_anchor: None,
@@ -11923,9 +11926,13 @@ impl PoolDatasetOwner {
                 .expect("locked")
                 .clear_range(inode_id, offset, data_len);
         }
-        // Both seal paths have installed verified content and retired the
-        // write buffer; no unpublished payload remains to reserve here.
-        self.filesystem.buffered_space.remove(&inode_id);
+        // A FUSE flush can stage every byte without selecting the filesystem.
+        // Transfer one root to the group, even after its last buffer drains.
+        if let Some(buffered) = self.filesystem.buffered_space.remove(&inode_id) {
+            if self.filesystem.staged_checkpoint.is_none() && self.store.can_protect_coupled_raw_root() {
+                self.filesystem.staged_checkpoint = Some(buffered.claim.into_staged_checkpoint());
+            }
+        }
     }
 
     fn rewrite_content_with_patch_batch(
@@ -18440,7 +18447,10 @@ impl PoolDatasetOwner {
                 &mut self.filesystem.state.space_accounting,
                 successor_accounting,
             );
-            let publication = match persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            // Only our own checkpoint can spend this row. Keep peer claims
+            // visible while the exclusive owner prices the actual closure.
+            let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
+            let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -18450,7 +18460,9 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
-            ) {
+            );
+            drop(staged);
+            let publication = match result {
                 Ok(publication) => publication,
                 Err(error) => {
                     self.filesystem.state.space_accounting = previous_accounting;
@@ -18463,6 +18475,7 @@ impl PoolDatasetOwner {
             // The Pool selected this root before returning success. Revoke
             // rollback before the extra filesystem readback can fail.
             *published = true;
+            self.filesystem.staged_checkpoint = None;
             self.discard_mutation_delta();
             self.filesystem.pending_snapshot_root_rewrites.clear();
             check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);

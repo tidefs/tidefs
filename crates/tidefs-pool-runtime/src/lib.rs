@@ -11,7 +11,7 @@
 
 pub mod filesystem_reclaim_index;
 mod pending_payload;
-pub use pending_payload::PayloadClaim;
+pub use pending_payload::{PayloadClaim, StagedFileCheckpoint};
 use pending_payload::PendingPayload;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -3558,7 +3558,7 @@ impl PoolRuntime {
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {
-        Ok(self.pending_payload.total()
+        Ok(self.pending_payload.administrative_floor().ok_or(StoreError::NoSpace)?
             .checked_add(self.file_append_floor(floor)?)
             .ok_or(StoreError::NoSpace)?)
     }

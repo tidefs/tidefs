@@ -2070,7 +2070,8 @@ enum CanonicalWriteStart<'a> {
     SerialMember(&'a mut bool),
 }
 
-const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
+/// Per-member framed bound for a bounded shared checkpoint preparation.
+pub const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
 
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
