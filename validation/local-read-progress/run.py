@@ -52,6 +52,7 @@ APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
     "append-mirror-conflict": MANIFEST_PATCH,
     "append-unaligned": MANIFEST_PATCH,
+    "append-mirror-crossing-tail": MANIFEST_PATCH,
     "append-unaligned-small": MANIFEST_PATCH[:2048],
     "append-small-crossing": MANIFEST_PATCH[:2048],
     "append-enospc": MANIFEST_PATCH,
@@ -59,7 +60,8 @@ APPEND_ADMISSION = {
     "append-buffered-small": MANIFEST_PATCH[:2048],
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
-MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", "append-buffered", "append-mirror-conflict")
+MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", "append-buffered",
+                       "append-mirror-conflict", "append-mirror-crossing-tail")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
@@ -499,6 +501,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable += PREFIX[:4096]
         if overwrite_admission == "append-small-crossing":
             readable = readable[:-1024]
+        if overwrite_admission == "append-mirror-crossing-tail":
+            # Keep the same 32 KiB request as append-unaligned but leave
+            # only half that space in the old tail chunk.
+            readable = readable[:-len(MANIFEST_PATCH) // 2]
         if overwrite_admission == "grow-within-tail":
             readable = readable[:6 * CHUNK]
         if overwrite_admission in (*GROW_TAIL, *GROW_WITHIN_TAIL, GROW_WARM_SEAL):
