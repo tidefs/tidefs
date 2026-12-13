@@ -9579,6 +9579,11 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Taken — detach five-descendant FLUSH reads on mounted singleton ublk (snajpagent).**
+Hold a six-level single-path map read and a five-level two-path map read.
+Require unrelated FUSE sync; a six-descendant walk must still wait. Keep
+mirror tracing, live revalidation and the selecting barrier unchanged.
+
 **Mounted ublk FLUSH uses the shared five-object verifier on deeper maps.**
 On Linux, unrelated FUSE sync finished while the bottom-node read was held
 for three- and four-level two-path flushes and a five-level single-path
