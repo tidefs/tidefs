@@ -388,3 +388,48 @@ Proof. exact (fun h => h). Qed.
 
 Redirect "named-pack-admission" Eval vm_compute in "probe?"%string.
 Print Assumptions pack_directory_admission_requires_probe.
+
+(* The raw append plan decides funding. Its admission must precede any
+   attempt to allocate or link a pack. Once custody is secured, a later raw
+   failure may leave a pack; it is not the preflight refusal case. These are
+   call-order events, not a model of Linux allocation or sector durability. *)
+Inductive pack_move_event :=
+  | PackPlanFunded (key : nat)
+  | PackCustodyAttempted (key : nat)
+  | PackCustodyConfirmed (key : nat)
+  | PackRootSelected (key : nat).
+
+Definition pack_move_effects (key : nat) (funded : bool)
+    (custody : option nat) (selected : bool) : list pack_move_event :=
+  if funded then
+    [PackPlanFunded key; PackCustodyAttempted key] ++
+    match custody with
+    | Some bound => if Nat.eqb key bound then
+        PackCustodyConfirmed bound :: if selected then [PackRootSelected key] else []
+      else []
+    | None => []
+    end
+  else [].
+
+Theorem pack_funding_refusal_never_attempts_custody key custody selected :
+  pack_move_effects key false custody selected = [].
+Proof. reflexivity. Qed.
+
+Theorem pack_selection_follows_funding_and_exact_custody key funded custody selected :
+  In (PackRootSelected key) (pack_move_effects key funded custody selected) ->
+  funded = true /\ custody = Some key /\ selected = true /\
+  pack_move_effects key funded custody selected =
+    [PackPlanFunded key; PackCustodyAttempted key;
+     PackCustodyConfirmed key; PackRootSelected key].
+Proof.
+  destruct funded, custody as [bound|], selected; cbn; try contradiction;
+    try (intros [H | [H | []]]; discriminate).
+  all: destruct (key =? bound) eqn:E; cbn;
+    try (intros [H | [H | []]]; discriminate).
+  all: apply Nat.eqb_eq in E; subst bound; intros H.
+  - repeat split.
+  - destruct H as [H | [H | [H | []]]]; discriminate.
+Qed.
+
+Print Assumptions pack_funding_refusal_never_attempts_custody.
+Print Assumptions pack_selection_follows_funding_and_exact_custody.
