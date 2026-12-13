@@ -469,6 +469,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session nine, clustered block holder expiry:** reproduce a voter
+restart refusal caused by an unrelated, unused holder certificate expiring.
+Keep the exact sealed holder row, require current authentication for live
+use, and verify exact data through a healthy holder after restarting the
+voters. Scope: the clustered block deployment and installed ublk check;
+no certificate rotation, grant release, or clustered FUSE change.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
