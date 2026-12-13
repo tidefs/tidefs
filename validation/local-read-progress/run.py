@@ -31,6 +31,7 @@ OVERWRITE_ADMISSION = {
     "overwrite-sync-whole": UPDATE[:CHUNK],
     "overwrite-sync-partial": MANIFEST_PATCH,
     "overwrite-sync-grow-tail": MANIFEST_PATCH,
+    "overwrite-sync-grow-crossing": MANIFEST_PATCH,
     "overwrite-sync-crossing": MANIFEST_PATCH,
     "overwrite-sync-crossing-hole": MANIFEST_PATCH,
     "overwrite-admission": MANIFEST_PATCH,
@@ -45,7 +46,8 @@ OVERWRITE_ADMISSION = {
     "overwrite-eof-gap-new-chunk": MANIFEST_PATCH,
 }
 SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial",
-                  "overwrite-sync-crossing", "overwrite-sync-crossing-hole", "overwrite-sync-grow-tail")
+                  "overwrite-sync-crossing", "overwrite-sync-crossing-hole",
+                  "overwrite-sync-grow-tail", "overwrite-sync-grow-crossing")
 BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 # Both second writes overlap this range and also reach committed bytes.
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
@@ -349,9 +351,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     zero_refused = punch_mode == "zero-refuse"
     edit_reader = punch_mode == "reader" or zero_reader
     crossing_hole = overwrite_admission == "overwrite-sync-crossing-hole"
-    grow_sync_tail = overwrite_admission == "overwrite-sync-grow-tail"
-    if grow_sync_tail:
-        offset += CHUNK // 2
+    grow_sync_tail = {"overwrite-sync-grow-tail": CHUNK // 2,
+                      "overwrite-sync-grow-crossing": CHUNK - len(MANIFEST_PATCH) // 2}.get(overwrite_admission, 0)
+    offset += grow_sync_tail
     if overwrite_admission == "overwrite-sync-crossing" or crossing_hole:
         offset -= len(MANIFEST_PATCH) // 2
         if crossing_hole:
@@ -473,7 +475,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if crossing_hole:
             window = PAYLOAD[:CHUNK] + bytes(CHUNK) + PAYLOAD[2 * CHUNK:]
         if grow_sync_tail:
-            prefix, window = PREFIX, PAYLOAD[:CHUNK // 2]
+            prefix, window = PREFIX, PAYLOAD[:grow_sync_tail]
             assert len(prefix) + len(window) == offset
         readable = prefix + (SPARSE_PAYLOAD if overwrite_admission in SPARSE_SEEK else window)
         if overwrite_admission in ALLOCATE:
@@ -617,7 +619,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             # Find this exact old chunk on the peer after exporting the seed.
             # A large read elsewhere in the operation does not count.
             with members[1].open("rb") as peer, mmap.mmap(peer.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                witness = PAYLOAD[:CHUNK // 2] if grow_sync_tail else PAYLOAD[:CHUNK]
+                witness = PAYLOAD[:grow_sync_tail or CHUNK]
                 at = media.find(witness)
                 assert at >= 140 and media.find(witness, at + 1) == -1
                 assert media[at - 140:at - 132] == b"VLOSREC1"

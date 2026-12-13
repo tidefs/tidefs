@@ -722,7 +722,7 @@ fn mirror_sync_grows_stored_short_tail_and_refuses_a_stale_image() {
     let mut expected = vec![0x31; eof];
     fs.write_file_by_inode(inode, 0, &expected).unwrap();
     fs.sync_inode(inode).unwrap();
-    let suffix = vec![0x52; grain / 2];
+    let suffix = vec![0x52; grain];
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     let manifest = fs.prepare_sync_mirror_manifest(inode).unwrap().unwrap().read().unwrap().unwrap();
     let mut image = fs.pin_mirror_partial_image(inode, &manifest).unwrap().unwrap();
@@ -731,8 +731,9 @@ fn mirror_sync_grows_stored_short_tail_and_refuses_a_stale_image() {
     assert!(prepared.retained_manifest.is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
 
-    let beyond = [0x63; 4096];
-    fs.write_file_by_inode(inode, (3 * grain) as u64, &beyond).unwrap();
+    // A later suffix would now touch a third chunk from the same base.
+    let beyond = vec![0x63; grain];
+    fs.write_file_by_inode(inode, (eof + suffix.len()) as u64, &beyond).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &image));
     assert!(fs.prepare_sync_mirror_manifest(inode).unwrap().is_none());
     fs.sync_inode(inode).unwrap();
