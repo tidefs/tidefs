@@ -3246,6 +3246,10 @@ request for the other directory now returns a JSON refusal and preserves its
 contents. Relative and absolute paths to the actual mount still return the
 same owner, and synced data survives export and reimport.
 
+**Taken — snajpagent bb61, preserve `--no-mount` on background Pool import reuse.**
+Refuse headless reuse while a filesystem is mounted, without unmounting it
+or replacing its owner. Check calls by name and with explicit devices.
+
 **Foreground Pool import checks mountpoint encoding before discovery.**
 On Linux, foreground import previously attempted to open a member before
 rejecting an unrepresentable mountpoint. Foreground and background now share
