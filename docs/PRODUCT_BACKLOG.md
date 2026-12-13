@@ -43541,12 +43541,26 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
-**Taken — session b851, rerun installed recovery and software–circuit correspondence.**
-Pin `67e85402495087a330519e23a44c04697de56554`. Build it offline, install it in an empty disconnected
-store, and run the repaired FUSE and ublk recovery rows and canonical two-cut
-history. Use the same archive and locked Cargo sources for the formal and
-file-backed circuit replay. This checks the frame and receipt contract;
-it does not change board interfaces or accept physical power loss or FPGA execution.
+**Installed recovery and software–circuit correspondence passed on
+`tidefs/tidefs@67e854024` (Linux 7.3.8).** The offline Nix build and signed
+install into an empty disconnected store passed. The installed binaries
+passed the canonical two-cut rehearsal on emulated NVMe, the ordinary
+FUSE predecessor and first-publication cuts, and the repaired FUSE and
+ublk receipt gates. Both fixture repairs came from the same package source.
+
+From the same source archive, Coq checked the rotation and acknowledgement
+floor, Verus rejected both guard mutants, and the generated producer,
+receipt, and software Join blocks matched their checked definitions.
+The scheduled file-backed Kôika replay and `coqchk` passed. Clocked
+RTL checked 186 frame cases, 24 full hashes, 29 LiteDRAM transactions,
+and 2,189 clock edges. These results do not qualify on-board execution
+or physical NVMe power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Runtime transfer covered by the signed manifest | `ed3728e7e250fb9ac504bc9cc8110f08d389bfacf14e8b7bb733f845a72806ac` |
+| Proof and replay log | `5c00f17fa945321a2a41c482b1360424a8e1ba300c7870d2581cb42605b9ad08` |
+| Combined evidence manifest (`m2-current-correspondence.eHYz0o`) | `53e7f513817ab8a6eaf3037e3e574d882f18fbf953fe6a9b2daacbeefff5c8d5` |
 
 The offline-built Nix package from `5cafb479d3306b723d1df3a489abd807e735192e` passed the
 canonical singleton recovery history on pinned Linux 7.0. In QEMU on both
