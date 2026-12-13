@@ -247,6 +247,62 @@ mod tests {
     }
 
     #[test]
+    fn exact_selected_descriptor_is_read_without_store_and_damage_does_not_fall_back() {
+        use tidefs_canonical_frame::{
+            overwrite_arena::{root::TreeRoot, ArenaRef, Choice, SELECTOR_OFFSETS}, DatasetId,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = fixture(dir.path());
+        let locks = dir.path().join("locks");
+        let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+        let reference = |slot| ArenaRef { slot, epoch: 1, sequence: slot + 1, digest: [0; 32] };
+        let tree = |slot| TreeRoot { reference: reference(slot), level: 0 };
+        let root = Root {
+            dataset: DatasetId([0x77; 16]), namespace: reference(1), inode: tree(2), logical: tree(3),
+            physical: tree(4), retirement: tree(5), retained: tree(6),
+        };
+        let key = [0x44; 32];
+        let mut frame = [0; FRAME_BYTES];
+        let mut first = Choice { generation: 1, root: reference(7), predecessor: [0; 32] };
+        first.root = root.encode(ID, geometry, first, &mut frame).unwrap();
+        file.write_all_at(&frame, Geometry::page_offset(first.root.slot).unwrap()).unwrap();
+        let encoded = first.encode(&key, ID, &mut frame).unwrap();
+        for offset in SELECTOR_OFFSETS { file.write_all_at(&frame, offset).unwrap(); }
+        file.sync_data().unwrap();
+
+        let member = admit(&path, &locks, ID, true).unwrap();
+        let (selected, observed) = member.inspect_selected_root(&key).unwrap();
+        assert_eq!(observed, root);
+        assert_eq!(selected.winner.choice(), first);
+        assert!(member.inspect_selected_root(&[0x54; 32]).is_err());
+        member.export().unwrap();
+
+        let mut second = Choice {
+            generation: 2,
+            root: ArenaRef { slot: 8, epoch: 2, sequence: 0, digest: [0; 32] },
+            predecessor: encoded.tag(),
+        };
+        second.root = root.encode(ID, geometry, second, &mut frame).unwrap();
+        let second_offset = Geometry::page_offset(second.root.slot).unwrap();
+        file.write_all_at(&frame, second_offset).unwrap();
+        second.encode(&key, ID, &mut frame).unwrap();
+        file.write_all_at(&frame, SELECTOR_OFFSETS[2]).unwrap();
+        file.sync_data().unwrap();
+        file.write_all_at(&frame, SELECTOR_OFFSETS[0]).unwrap();
+        file.sync_data().unwrap();
+        // Both normal choices survive; selection must take the successor.
+        let member = admit(&path, &locks, ID, true).unwrap();
+        assert_eq!(member.inspect_selected_root(&key).unwrap().0.winner.choice(), second);
+        file.write_all_at(&[0], second_offset).unwrap();
+        file.sync_data().unwrap();
+        assert!(member.inspect_selected_root(&key).is_err());
+        let mut unchanged = [0; FRAME_BYTES];
+        member.member().read_exact_at(&mut unchanged, SELECTOR_OFFSETS[0]).unwrap();
+        assert_eq!(unchanged, frame);
+        member.export().unwrap();
+    }
+
+    #[test]
     fn delegated_io_prevents_release_of_the_exact_claim() {
         let dir = tempfile::tempdir().unwrap();
         let (path, _) = fixture(dir.path());
