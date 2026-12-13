@@ -8518,11 +8518,22 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
-**Taken — session b851, clustered guest block handback on the signed pending-alias package.**
-Repeat lost committed write reply and minority on the exact signed
-`tidefs/tidefs@149c5fa8f` package. Verify acknowledged data and hole through
-host ublk and a fresh guest after the voter VM cuts. This does not claim
-physical fencing, promoted voter restart, or credential-expiry handling.
+**The signed `149c5fa8f` package passes both clustered guest block histories.**
+After the leader VM died with a committed reply withheld, the ARM64 guest
+resolved the write and flushed via a surviving voter. The relay counted
+two data submissions and a receipt lookup. After cold voter restart, a
+separate ublk host read both guest pages and the unchanged hole, wrote and
+synced a third page, and detached after committed grant return. A fresh
+guest verified all three pages and the hole. In the separate minority
+history, the guest read back its acknowledged data after leader loss; a
+write with one reachable voter returned `EIO`. The healed majority kept
+the faulted grant and refused a second writer. That run did not resolve
+the grant or read the failed range after healing.
+
+Guest b851 `m5-signed-pending-alias-guest-block.UjbTnT` evidence manifest:
+`8fe5621d84ead88002d2676c4fabdb73f25b13d56cd2469614eedd9004c68824`.
+The VMs share one physical host. These checks do not qualify independent
+fencing or clustered native access.
 
 **The signed `149c5fa8f` package passes four clustered virtiofs histories.**
 An ARM64 Linux guest held a file open through overwrite, resize, and
