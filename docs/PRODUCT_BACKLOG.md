@@ -2836,11 +2836,12 @@ a missing root, a named filesystem, a wrong key, and a competing claim.
 An admitted upgrade reported success after export; a new CLI process found
 the features already enabled. Feature selection and live routing are unchanged.
 
-**Taken — snajpagent 1c37, offline filesystem feature-flag listing.** Make
-explicit-device `filesystem set-strategy --list` inspect the admitted
-read-only roster under the exact Pool claim. Verify refusal under a competing
-claim and preserve the feature rows without media writes. Leave strategy
-mutations, property commands, and live routing separate.
+**Offline filesystem feature flags are listed read-only.** With explicit
+devices, `filesystem set-strategy --list` authenticates and reads the admitted
+members under the Pool import claim. The Linux mirror test checked refusal
+without rows under another claim or a wrong key, and the exact persisted
+`posix_acl` row after release. Both member images and their modification times
+stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
