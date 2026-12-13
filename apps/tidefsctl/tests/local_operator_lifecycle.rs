@@ -3971,6 +3971,19 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let synced = b"live owner remains readable";
     fs::write(&payload, synced).unwrap();
     File::open(&payload).unwrap().sync_all().unwrap();
+    let snapshot = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let list_snapshots = |path: &Path| {
+        ctl().args(["snapshot", "list", &pool.name, "--devices"]).arg(path).output().unwrap()
+    };
+    let hold_snapshot = |path: &Path| {
+        ctl().args(["snapshot", "hold", &pool.name, "retained", "--devices"])
+            .arg(path).output().unwrap()
+    };
+    let holds = || success(ctl().args(["snapshot", "holds", &pool.name, "retained"]).output().unwrap());
+    let inventory = success(list_snapshots(&pool.member));
+    assert!(String::from_utf8_lossy(&inventory).contains("snapshot 'retained'"));
+    assert!(String::from_utf8_lossy(&holds()).contains("holds=0"));
     let inspect = |operation: &str, path: Option<&Path>| {
         let mut command = ctl();
         command.args(["pool", operation, &pool.name]);
@@ -4005,6 +4018,13 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             file.write_all_at(&bytes, offset).unwrap();
         }
         file.sync_all().unwrap();
+        if reason == unknown {
+            for (command, output) in [("list", list_snapshots(&altered)), ("hold", hold_snapshot(&altered))] {
+                assert_eq!(output.status.code(), Some(1), "snapshot {command}: {output:?}");
+                assert!(output.stdout.is_empty(), "snapshot {command}: {output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+            }
+        }
         let output = import(&altered).arg("--json").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "expected {reason}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -4049,6 +4069,11 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         assert_eq!(integrity["pass"], true, "{integrity}");
     }
     assert_eq!(fs::read(payload).unwrap(), synced);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(success(list_snapshots(&pool.member)), inventory);
+    assert!(String::from_utf8_lossy(&holds()).contains("holds=0"));
+    success(hold_snapshot(&pool.member));
+    assert!(String::from_utf8_lossy(&holds()).contains("holds=1"));
     pool.export();
 }
 
