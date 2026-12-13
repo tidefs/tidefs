@@ -121,6 +121,7 @@ impl VolumeCache {
     /// Full-size wire frames conservatively bound the resident payload.
     pub const MAX_RETAINED_PAYLOAD_BYTES: u64 =
         (CACHE_FRAMES * tidefs_canonical_frame::FRAME_BYTES) as u64;
+    pub const MAX_RETAINED_FRAMES: usize = CACHE_FRAMES;
 
     /// Bound retained payload and entry-table allocation bytes together.
     /// Excludes the fixed cache object, allocator overhead and private I/O.
@@ -154,6 +155,20 @@ impl VolumeCache {
         }
         Ok(())
     }
+    /// Enable a bypassed cache after the node reservation succeeds.
+    /// Match the cache-then-holder lock order used by publication.
+    pub fn enable_retention(&self, pin: &Use<'_>, limit: usize) -> Result<(), CacheReadError> {
+        if limit == 0 || limit > CACHE_FRAMES {
+            return Err(CacheReadError::Range);
+        }
+        let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        if state.limit != 0 || state.payload_limit == 0 {
+            return Err(CacheReadError::Range);
+        }
+        pin.publish_read(|| state.limit = limit)?;
+        Ok(())
+    }
+
     /// Stage a bounded synchronous range read. Hits, holes and empty requests
     /// go through the same admission gate as a member read. No implicit retries.
     pub fn prepare<'a>(

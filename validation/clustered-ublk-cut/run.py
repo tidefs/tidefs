@@ -229,6 +229,8 @@ def stage(opts, report, tmp):
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
+                    if opts.live_peer_admission in ('promote', 'minority') and sink == 4:
+                        reader['retry_dataset_cache'] = True
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -274,6 +276,7 @@ def stage(opts, report, tmp):
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'recall_cache={opts.recall_cache or "none"}\n'
+                                      f'live_peer_admission={opts.live_peer_admission or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -1419,7 +1422,31 @@ def same_dataset_peer_ram(lab, source):
         await_reader('CUT-DATASET-RAM-OWNER-RETURNED')
     if lab.opts.peer_ram_timing:
         print(f'RAM-OWNER-RETURN elapsed_ms={(time.monotonic() - started)*1000:.3f}', flush=True)
-    probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
+    promotion = lab.opts.live_peer_admission in ('promote', 'minority')
+    if lab.opts.live_peer_admission:
+        started = time.monotonic()
+        command('CHECK-CONTENDER-ADMISSION')
+        await_reader('CUT-DATASET-RAM-RECHECKED')
+        admission_ms = (time.monotonic() - started) * 1000
+        first = timed('TIME-CONTENDER-FIRST', SECOND_SOURCE, False, 1)
+        warm = timed('TIME-CONTENDER-REPEAT', SECOND_SOURCE, promotion, 16)
+        print(f'LIVE-PEER-RAM {lab.opts.live_peer_admission} wait_ms={admission_ms:.3f} '
+              f'first_ms={first/1e6:.3f} repeat_total_ms={warm/1e6:.3f}', flush=True)
+    else:
+        probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
+    if lab.opts.live_peer_admission == 'minority':
+        for slot in (source, SUCCESSOR_SOURCE):
+            lab.take_down(slot, cut=True)
+        require(set(lab.vm) == {SECOND_SOURCE, 6}, 'test did not leave exactly one voter')
+        before, traffic = lab.roce.copy(), lab.traffic.copy()
+        command('CHECK-CONTENDER-MINORITY')
+        await_reader('CUT-DATASET-RAM-MINORITY-REFUSED')
+        require(lab.roce == before and lab.traffic[SECOND_SOURCE, 6] > traffic[SECOND_SOURCE, 6],
+                'no live minority refusal with an idle RDMA path')
+        command('STOP-MINORITY-CONTENDER')
+        lab.wait('minority reader guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
+        print('PASS: promoted reader refused its exact warm block in minority', flush=True)
+        return
     stop_source(source)
     if lab.opts.peer_ram_all_voters:
         command('RETURN-CONTENDER')
@@ -1455,11 +1482,11 @@ def same_dataset_peer_ram(lab, source):
     command('START-SUCCESSOR')
     await_reader('CUT-DATASET-RAM-REUSED')
     probe('READ-SUCCESSOR-COLD', SUCCESSOR_SOURCE, False)
-    probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, True)
+    probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, not promotion)
     if lab.opts.peer_ram_all_voters:
         command('RETURN-SUCCESSOR')
     else:
-        probe('READ-CONTENDER-AFTER-SUCCESSOR', SECOND_SOURCE, False)
+        probe('READ-CONTENDER-AFTER-SUCCESSOR', SECOND_SOURCE, promotion)
         command('RETURN-BOTH')
     lab.wait('all surviving reader returns', lambda: 6 not in lab.vm, 90, holders=(6,))
     require(lab.has(6, 'CUT-DATASET-RAM-DONE'), 'a surviving reader did not return')
@@ -2609,6 +2636,8 @@ def main():
                         help='stop the reader while its pre-device source check is pending')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
+    parser.add_argument('--live-peer-admission', choices=('promote', 'bypass', 'minority'),
+                        help='compare opt-in or unchanged contender after dataset cache credit returns')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
@@ -2641,6 +2670,9 @@ def main():
             '--mixed-zero-head needs two blocks with --source-return --zero-blocks local or --minority-read')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
+    require(not opts.live_peer_admission or (opts.same_dataset_peer_ram and not (
+            opts.peer_ram_timing or opts.peer_ram_all_voters or opts.peer_ram_process_loss or opts.peer_ram_replace_limit)),
+            '--live-peer-admission requires the clean same-dataset reader fixture')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
     if opts.reader_acquire_cut:

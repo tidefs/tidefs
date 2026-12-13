@@ -177,7 +177,12 @@ pub fn observe_writer_recall<T>(
     shutdown: Arc<AtomicBool>,
     serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
 ) -> io::Result<T> {
-    observe_recall(client, h, o, first, shutdown, || {}, serve)
+    observe_recall(client, h, o, first, shutdown, |_| {}, serve)
+}
+
+pub enum RecallEvent {
+    NoRecall,
+    Retired,
 }
 
 fn observe_recall<T>(
@@ -186,7 +191,7 @@ fn observe_recall<T>(
     o: GrantOffer,
     first: u64,
     shutdown: Arc<AtomicBool>,
-    on_recall: impl FnOnce() + Send,
+    mut observe: impl FnMut(RecallEvent) + Send,
     serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
 ) -> io::Result<T> {
     let mut routes = client.route_slots(first)?.cycle();
@@ -205,7 +210,7 @@ fn observe_recall<T>(
                 // gate too; only a clean teardown can discharge the pin.
                 match h.is_retired(o.serial) {
                     Ok(true) => {
-                        on_recall();
+                        observe(RecallEvent::Retired);
                         signal.store(true, Ordering::Release);
                         break;
                     }
@@ -216,9 +221,13 @@ fn observe_recall<T>(
                     Ok(false) => (),
                 }
                 match observer.block_on(client.poll_recall(id, h, o.serial)) {
-                    Ok(RecallPoll::NoRecall) => (),
+                    Ok(RecallPoll::NoRecall) => {
+                        if !signal.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
+                            observe(RecallEvent::NoRecall);
+                        }
+                    }
                     Ok(_) => {
-                        on_recall();
+                        observe(RecallEvent::Retired);
                         eprintln!("delegated block device: quorum recall observed");
                         signal.store(true, Ordering::Release);
                         break;

@@ -38,3 +38,22 @@ Proof. now destruct clear. Qed.
 
 Print Assumptions released_cell_cannot_refill.
 Print Assumptions freed_cell_is_not_drain_evidence.
+
+(* The outstanding contender is not a cache owner. A retry spends the
+   same exclusive dataset lock and one cell before enabling retention. *)
+Definition promote waiting retired same_policy dataset_lock cell :=
+  waiting && negb retired && same_policy && dataset_lock && cell.
+
+Theorem promotion_requires_both_locks waiting retired same_policy dataset_lock cell :
+  promote waiting retired same_policy dataset_lock cell = true ->
+  same_policy = true /\ dataset_lock = true /\ cell = true.
+Proof.
+ unfold promote. intros H. repeat rewrite andb_true_iff in H. tauto.
+Qed.
+
+Theorem recall_refuses_promotion waiting policy dataset cell :
+  promote waiting true policy dataset cell = false.
+Proof. now destruct waiting. Qed.
+
+Print Assumptions promotion_requires_both_locks.
+Print Assumptions recall_refuses_promotion.

@@ -115,6 +115,14 @@ pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
 pub struct PeerReadReservation {
     state: Admission,
     _dataset: Option<File>,
+    waiting: Option<PeerReadWait>,
+}
+
+struct PeerReadWait {
+    policy: File,
+    slots: Vec<File>,
+    key: File,
+    offset: libc::off_t,
 }
 
 impl PeerReadReservation {
@@ -122,8 +130,8 @@ impl PeerReadReservation {
 
     /// Reserve a small part of a host slot and the exact dataset's allowance.
     #[must_use]
-    pub fn on_host(pool: [u8; 16], dataset: [u8; 16]) -> Self {
-        match Self::open(Path::new(RUNTIME_ANCHOR), pool, dataset) {
+    pub fn on_host(pool: [u8; 16], dataset: [u8; 16], wait_on_dataset: bool) -> Self {
+        match Self::admit(Path::new(RUNTIME_ANCHOR), pool, dataset, wait_on_dataset) {
             Ok(admitted) => admitted,
             Err(error) => {
                 eprintln!("peer read cache: /run/tidefs/cache-ram: {error}; retention disabled");
@@ -146,11 +154,21 @@ impl PeerReadReservation {
         !matches!(self.state, Admission::Full)
     }
 
-    fn without_slot(state: Admission) -> Self {
-        Self { state, _dataset: None }
+    #[must_use]
+    pub fn waiting_on_dataset(&self) -> bool {
+        self.waiting.is_some()
     }
 
+    fn without_slot(state: Admission) -> Self {
+        Self { state, _dataset: None, waiting: None }
+    }
+
+    #[cfg(test)]
     fn open(anchor: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
+        Self::admit(anchor, pool, dataset, false)
+    }
+
+    fn admit(anchor: &Path, pool: [u8; 16], dataset: [u8; 16], wait_on_dataset: bool) -> io::Result<Self> {
         let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else {
             return Ok(Self::without_slot(Admission::Unconfigured));
         };
@@ -174,8 +192,43 @@ impl PeerReadReservation {
         let offset = (u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1)
             as libc::off_t;
         if !try_cell(&key, PEER_CELLS + offset)? {
-            return Ok(Self::without_slot(Admission::Full));
+            let mut denied = Self::without_slot(Admission::Full);
+            if wait_on_dataset {
+                denied.waiting = Some(PeerReadWait { policy, slots, key, offset });
+            }
+            return Ok(denied);
         }
+        Self::claim_cell(policy, slots, key, offset)
+    }
+
+    /// Retry an outstanding dataset conflict; never admit through a replacement
+    /// policy. A waiter holds no cell. An absent, broken or full policy does
+    /// not queue another retry once the dataset lock becomes available.
+    #[must_use]
+    pub fn retry_on_host(&mut self) -> bool {
+        self.retry(Path::new(RUNTIME_ANCHOR)).unwrap_or(false)
+    }
+
+    fn retry(&mut self, anchor: &Path) -> io::Result<bool> {
+        let Some(wait) = self.waiting.take() else { return Ok(false) };
+        if !try_cell(&wait.key, PEER_CELLS + wait.offset)? {
+            self.waiting = Some(wait);
+            return Ok(false);
+        }
+        let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else { return Ok(false) };
+        if !same_inode(&policy, &wait.policy)? || slots.len() != wait.slots.len() {
+            return Ok(false);
+        }
+        for (now, before) in slots.iter().zip(&wait.slots) {
+            if !same_inode(now, before)? {
+                return Ok(false);
+            }
+        }
+        *self = Self::claim_cell(policy, slots, wait.key, wait.offset)?;
+        Ok(matches!(self.state, Admission::Reserved(_)))
+    }
+
+    fn claim_cell(policy: File, slots: Vec<File>, key: File, offset: libc::off_t) -> io::Result<Self> {
         for slot in slots {
             // Whole Pools use an exclusive flock. Peer readers share that
             // outer lock and reserve disjoint bytes with OFD range locks.
@@ -193,12 +246,18 @@ impl PeerReadReservation {
                     return Ok(Self {
                         state: Admission::Reserved(Reservation { _slot: slot, _policy: policy }),
                         _dataset: Some(key),
+                        waiting: None,
                     });
                 }
             }
         }
         Ok(Self::without_slot(Admission::Full))
     }
+}
+
+fn same_inode(a: &File, b: &File) -> io::Result<bool> {
+    let (a, b) = (a.metadata()?, b.metadata()?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
@@ -219,6 +278,39 @@ fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn waiting_peer_rechecks_the_roster_and_takes_both_locks() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path();
+        let dir = path.join("tidefs/cache-ram");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("limit"), b"1\n").unwrap();
+        let slot = dir.join("slot-0");
+        File::create(&slot).unwrap();
+        let open = || PeerReadReservation::admit(path, [1; 16], [2; 16], true).unwrap();
+        let owner = open();
+        assert_eq!(owner.status(), "reserved");
+        let mut next = open();
+        let mut other = open();
+        assert!(next.waiting_on_dataset() && other.waiting_on_dataset());
+        assert!(!next.retry(path).unwrap());
+        let next_limit = dir.join("next-limit");
+        std::fs::write(&next_limit, b"1\n").unwrap();
+        std::fs::rename(next_limit, dir.join("limit")).unwrap();
+        drop(owner);
+        assert!(next.retry(path).unwrap());
+        assert_eq!(next.status(), "reserved");
+        assert!(!other.retry(path).unwrap());
+        drop(next);
+        let replacement = dir.join("replacement");
+        File::create(&replacement).unwrap();
+        std::fs::rename(replacement, slot).unwrap();
+        assert!(!other.retry(path).unwrap());
+        assert!(!other.waiting_on_dataset());
+        assert!(matches!(reserve(path).unwrap(), Admission::Reserved(_)));
+    }
 
     #[test]
     #[ignore = "requires root ownership of a disposable cache policy"]

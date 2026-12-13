@@ -762,10 +762,34 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     reader "$reader_4_holder" 4 /state/reader4 "$second_source" >/contender.log 2>&1 &
                     contender=$!
                     wait_reader "$contender" /contender.log bypassed ublkb1
+                    contender_identity="$(stat -Lc '%d:%i' "$second_socket") $(cat /sys/class/block/ublkb1/diskseq)"
                     echo 'CUT-DATASET-RAM-BYPASSED';;
                 RETURN-OWNER)
                     stop_reader "$pid" /holder.log "$socket" ublkb0
                     echo 'CUT-DATASET-RAM-OWNER-RETURNED';;
+                CHECK-CONTENDER-ADMISSION)
+                    i=0
+                    if [ "$live_peer_admission" != bypass ]; then
+                        until grep -Fq 'cache host admission promoted' /contender.log; do
+                            if ! kill -0 "$contender" || [ "$i" = 100 ]; then cat /contender.log; fail 'contender did not promote'; fi
+                            i=$((i+1))
+                            sleep 0.1
+                        done
+                    else
+                        ! grep -Fq 'cache host admission promoted' /contender.log || fail 'control promoted'
+                    fi
+                    kill -0 "$contender" && [ "$contender_identity" = "$(stat -Lc '%d:%i' "$second_socket") $(cat /sys/class/block/ublkb1/diskseq)" ] ||
+                        fail 'contender changed attachment'
+                    echo 'CUT-DATASET-RAM-RECHECKED';;
+                CHECK-CONTENDER-MINORITY)
+                    [ "$live_peer_admission" = minority ] || fail 'unexpected minority command'
+                    busybox dmesg -n 3 || fail 'set console log level'
+                    consumer direct-refuse-eio /dev/ublkb1 "$count" || { cat /contender.log; fail 'promoted read did not return EIO'; }
+                    ! grep -Fq 'reader grant returned' /contender.log || fail 'promoted reader returned without quorum'
+                    echo 'CUT-DATASET-RAM-MINORITY-REFUSED';;
+                STOP-MINORITY-CONTENDER)
+                    [ "$live_peer_admission" = minority ] || fail 'unexpected minority shutdown'
+                    poweroff -f;;
                 KILL-CACHE-OWNER)
                     grant_view
                     kill -KILL "$pid" || fail 'kill cached reader'
@@ -805,7 +829,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                         successor_device=${entry##*/}
                     done
                     [ -n "$successor_device" ] || { cat /successor.log; fail 'missing successor disk'; }
-                    wait_reader "$successor" /successor.log reserved "$successor_device"
+                    expected=reserved
+                    [ "$live_peer_admission" != promote ] || expected=bypassed
+                    wait_reader "$successor" /successor.log "$expected" "$successor_device"
                     [ -b "/dev/$successor_device" ] && [ "$(cat "/sys/class/block/$successor_device/size")" = 131072 ] ||
                         { cat /successor.log; fail 'wrong successor Linux disk size'; }
                     echo "CUT-DATASET-RAM-SUCCESSOR-DISK $successor_device"

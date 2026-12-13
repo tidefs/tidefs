@@ -10,7 +10,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, atomic::{AtomicBool, Ordering}},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tidefs_block_volume_adapter_daemon::{
     delegated_device::ManagedEndpoint, signal_shutdown::install_signal_shutdown_thread,
@@ -114,11 +114,13 @@ struct ReaderRoute {
     source_gid: std::net::Ipv6Addr,
     local_gid: std::net::Ipv6Addr,
     cache_frames: Option<usize>,
+    #[serde(default)]
+    retry_dataset_cache: bool,
 }
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
-    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerReaderStop, PeerSource, ReaderDevice};
+    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerReaderStop, PeerSource, ReaderDevice, RecallEvent};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
@@ -185,8 +187,9 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            let host_cell = (config.cache_frames != Some(0))
-                .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
+            let host_cell = (config.cache_frames != Some(0)).then(|| {
+                PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset, config.retry_dataset_cache)
+            });
             if let Some(admission) = &host_cell {
                 if !admission.permits_retention() {
                     cache.set_frame_limit(0).map_err(|error| {
@@ -199,6 +202,9 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 );
             }
             reservation = host_cell;
+            let retry_interval = Duration::from_secs(1);
+            let mut next_retry = Instant::now() + retry_interval;
+            let frame_limit = config.cache_frames.unwrap_or(VolumeCache::MAX_RETAINED_FRAMES);
             match endpoint.run_peer_reader(
                 ReaderDevice {
                     client: &client,
@@ -208,12 +214,30 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 },
                 sink,
                 stop,
-                || {
-                    // The retired grant cannot publish even a prepared read.
-                    // Discard retained bytes before releasing their cell. The
-                    // queue, receive and residency pins still must drain.
-                    if reservation.is_some() && cache.set_frame_limit(0).is_ok() {
-                        drop(reservation.take());
+                |event| match event {
+                    RecallEvent::Retired => {
+                        // Drop retained bytes before releasing their cell.
+                        // The device and provider still have to drain.
+                        if reservation.is_some() && cache.set_frame_limit(0).is_ok() {
+                            drop(reservation.take());
+                        }
+                    }
+                    RecallEvent::NoRecall => {
+                        let Some(cell) = reservation.as_mut().filter(|cell| cell.waiting_on_dataset()) else { return };
+                        let now = Instant::now();
+                        if now < next_retry {
+                            return;
+                        }
+                        next_retry = now + retry_interval;
+                        if cell.retry_on_host() {
+                            if cache.enable_retention(&residency, frame_limit).is_ok() {
+                                super::super::quorum_holder::handoff_message(format_args!(
+                                    "cluster block attach-reader: cache host admission promoted"
+                                ));
+                            } else {
+                                drop(reservation.take());
+                            }
+                        }
                     }
                 },
             ) {

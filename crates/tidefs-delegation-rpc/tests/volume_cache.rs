@@ -471,7 +471,8 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     // Both misses were observed with retention disabled. Raising the
     // budget before publication must not reveal hidden cache copies.
     let bypassed = small.prepare_witnessed_block(&h, o, refs, fill).unwrap();
-    small.set_frame_limit(2).unwrap();
+    let (retention, _) = h.begin_read_view(o.serial).unwrap();
+    small.enable_retention(&retention, 2).unwrap();
     assert_eq!(bypassed.publish_owned().unwrap(), block);
     let mut fetched = Vec::new();
     let exact = small
@@ -525,6 +526,9 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     assert_eq!(PAYLOAD.replace(None), Some((0, 0)));
     assert_eq!(dst, [0x11; 4096]);
     assert!(matches!(zero_pending.publish_owned(), Err(CacheReadError::Gate(GateError::Retired))));
+    small.set_frame_limit(0).unwrap();
+    assert!(matches!(small.enable_retention(&retention, 2), Err(CacheReadError::Gate(GateError::Retired))));
+    retention.complete().unwrap();
     assert!(
         h.recall(&recall).unwrap().is_some(),
         "no work remains after attempted publication"

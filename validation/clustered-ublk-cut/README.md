@@ -777,6 +777,29 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Reuse a dataset RAM cell on the same live reader (experiment)
+
+On the `experiment/peer-ram-live-admission` branch, add
+`--live-peer-admission promote` to `--same-dataset-peer-ram --blocks 3`
+with `--rxe-root`. Use `bypass` as the control on the same build. Use
+`minority` to cut two voters after the promoted reader proves a warm hit.
+
+The opt-in contender starts without retention and keeps the same Linux
+disk sequence and socket inode. After the first reader returns, the
+contender takes the vacant node RAM cell on the existing recall poll. It
+still fetches its first 4 KiB read and confirms each read with voters. On
+Linux `7.0.0-44-generic` with software RXE, sixteen exact repeat reads sent
+0/0 forward/reverse payload datagrams with promotion and 512/32 with
+bypass. A third reader still fetched while the promoted contender kept
+its cell across a voter restart. A separate run returned `EIO` without
+changing the caller's buffer or sending peer payload in minority.
+
+The control and promoted repeat batches took 2.385 s and 0.127 s on the
+same build; the unchanged build's control took 5.396 s. These are single
+batches in different guest boots, not a latency or throughput qualification.
+The node-cap experiment does not change cluster-wide accounting, and it
+does not qualify current behavior against kernel RBD.
+
 ### Check the dataset lock across count-file replacement
 
 Add `--peer-ram-replace-limit` to `--same-dataset-peer-ram`. After the first

@@ -4949,6 +4949,21 @@ only one of four matched pairs reduced caller wait without a p95
 regression in both windows, despite heavy pack use. That does not
 supply a conservative benefit bound for automatic retention or movement.
 
+A managed ublk reader can start without RAM when another attachment holds
+the node's exact dataset lock. Test one alternative to requiring a remount:
+an opt-in contender retries only that lock, once a second on the existing
+recall observer. When it wins, it must also reserve a cell from the admitted
+host policy before enabling fills. A bad or absent policy, a zero-frame
+reader, or a full host without a conflicting dataset lock does not wait.
+Do not introduce a new watcher, poll per read, or request a new grant.
+Compare identical direct reads on the same live device before and after the
+other reader releases credit. Reject the design if both readers retain at
+once, recall can enable a fill, or a late hit can bypass fresh authority.
+Count the periodic lock attempts and measure time to the first warm hit.
+The useful outcome is live reuse, not a smaller warm-hit latency than the
+shipped already-admitted reader. A release still needs the applicable RBD
+comparison; this experiment does not promote the ordered cluster cap.
+
 | Optional action | When to propose it | Authority that still decides |
 | --- | --- | --- |
 | Retain a clean immutable copy | Demand reuse pays for fill, verification, and eviction. | An exact authorized view and reference decide whether a hit can serve. Losing the copy is a miss. |
