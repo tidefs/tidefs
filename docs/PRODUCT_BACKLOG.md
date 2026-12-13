@@ -3231,6 +3231,10 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, filesystem-only block admin refusals.** Test the
+current attachment routes at the filesystem engine boundary, separate from
+retired block send/receive names and the daemon that handles attachment.
+
 **Mounted volume create tests verify reports and exact roots after reopen.**
 Human output uses KiB; the JSON report gives exact byte geometry and the
 catalog ID. Reopen resolves both created volumes to the same typed roots
