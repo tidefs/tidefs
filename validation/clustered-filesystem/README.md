@@ -156,6 +156,14 @@ append or republish the already committed rename. For rename, this sync
 uses the retained directory descriptor and must fail if only one voter
 remains.
 
+On the exact-capture experiment, run `--mounted --shared-directories
+--capture-wire reuse`. Run the same fixture with `--capture-wire control`
+and the preceding CLI to compare 24 opens with one capture already held.
+The relay counts TLS reply bytes; it does not change authentication or
+count only the decoded payload. Cold opens and a changed root must still
+send the full listing. Held captures cannot authorize a new open or a
+listing in minority. This loopback workload does not qualify performance.
+
 Use `--mounted --reply-cut syncfs` to recover the same lost reply through
 the mount-wide barrier. Run as root on a kernel that offers `FUSE_HAS_SYNCFS`
 (tested on Linux `7.4.0-070400rc6-generic`). The first read on the retained

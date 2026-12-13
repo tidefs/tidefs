@@ -153,6 +153,8 @@ def main():
     edit.add_argument('--truncate-open', action='store_true', help='lose the reply to open with O_TRUNC')
     p.add_argument('--rename-preflight', action='store_true', help='check alias, occupied target and writes after name reuse')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
+    p.add_argument('--capture-wire', choices=('reuse', 'control'),
+                   help='measure observation traffic for rooted directory captures under --shared-directories')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--trace-overwrite', action='store_true',
@@ -272,6 +274,9 @@ def main():
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
+    if args.capture_wire and (not args.shared_directories or args.observe_stream or args.rename_preflight
+                              or args.read_siblings or waiter or cut_leader):
+        p.error('--capture-wire requires an isolated --mounted --shared-directories run')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -300,6 +305,9 @@ def main():
     protected = 104 if timed or args.journal_cut else 7
     writes = protected - args.one_short
     siblings = {f'sibling-{n:02}': bytes([n + 1]) * 4032 for n in range(args.read_siblings)}
+    if args.capture_wire:
+        siblings = {f'neighbor-{n:02}-' + 'x' * 200: bytes([n + 1]) for n in range(10)}
+
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
@@ -776,7 +784,7 @@ def main():
 
     cutting = Event()
     dropped = Queue()
-    streams = ObservationStreams() if args.observe_stream else None
+    streams = ObservationStreams() if args.observe_stream or args.capture_wire else None
     hold = HeldReply(RETURN_REPLIES[args.return_cut]) if args.return_cut in RETURN_REPLIES else None
     if refill:
         hold = HeldReply(EDIT)
@@ -1709,16 +1717,41 @@ def main():
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)
             return
-        guards = ['alias', 'occupied'] if args.rename_preflight else []
+        guards = ['alias', 'occupied'] if args.rename_preflight else list(siblings) if args.capture_wire else []
         initial = sorted([*guards, 'source'])
         rename = not (args.overwrite or args.resize)
         renamed = sorted([*guards, 'destination']) if rename else initial
         captured = None
+        def opens(label, how_many, *, anchor=None):
+            previous = streams.received()
+            start = time.monotonic_ns()
+            with ExitStack() as opened_directories:
+                for _ in range(how_many):
+                    fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                    opened_directories.callback(os.close, fd)
+            received = streams.received() - previous
+            elapsed = time.monotonic_ns() - start
+            print(f'{label}: {how_many} opens, {received} TLS reply bytes, {elapsed / 1e6:.3f} ms', flush=True)
+            if anchor is not None:
+                require(os.listdir(anchor) == initial, 'the previous capture changed')
+            return received
+
+        if args.capture_wire:
+            # With no surviving handle, every open captures the full listing.
+            cold_bytes = opens('cold capture', 1)
+            require(cold_bytes > 2100, 'cold capture did not send the long names')
         if rename or (args.truncate_open and not reopen):
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
             require(os.listdir(captured) == initial, 'wrong initial open capture')
+            if args.capture_wire:
+                warm_bytes = opens('held exact capture', 24, anchor=captured)
+                if args.capture_wire == 'reuse':
+                    require(24 * 75 <= warm_bytes < 24 * 1000, 'equal captures still sent the long names')
+                else:
+                    require(warm_bytes > 24 * 2100, 'control unexpectedly reused the exact capture')
+
             if args.shared_directories:
                 # Leave one handle free for fresh listings after the rename.
                 for _ in range(63):
@@ -1727,6 +1760,9 @@ def main():
                     os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY))
                 fail_with(errno.EMFILE, check_full, 'directory handle limit was not enforced')
                 os.close(extra_directories.pop())
+                if args.capture_wire:
+                    # Leave room for both the current-root anchor and a fresh open.
+                    os.close(extra_directories.pop())
         if args.rename_preflight:
             guard = os.open(mount / 'occupied', os.O_RDONLY)
             directory.callback(os.close, guard)
@@ -1784,7 +1820,7 @@ def main():
                 names = sorted([*siblings, 'source'])
                 measure_observation('listings', lambda: os.listdir(mount), names, traces.values())
                 measure_observation('syncs', lambda: os.fsync(fd), None, traces.values())
-            if streams is not None:
+            if args.observe_stream:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.
                 starting = streams.count()
@@ -2089,6 +2125,13 @@ def main():
                 os.fsync(captured)
                 require(os.listdir(mount) == renamed, 'unexpected fresh directory listing')
                 require(os.listdir(captured) == initial, 'open directory changed its capture')
+                if args.capture_wire:
+                    require(opens('changed root', 1, anchor=captured) > 2100,
+                            'an open at the renamed root did not verify fresh rows')
+                    current_capture = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                    directory.callback(os.close, current_capture)
+                    require(os.listdir(current_capture) == renamed, 'wrong current capture before quorum loss')
+
             if rename:
                 require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
@@ -2138,6 +2181,10 @@ def main():
                 fail_with(errno.EIO, lambda: os.fsync(captured), 'minority acknowledged directory fsync')
                 fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
                 fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
+                if args.capture_wire:
+                    fail_with(errno.EIO, lambda: os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY)),
+                              'minority admitted a new open with retained rows')
+
         # Preserve the mounted client across a full process restart; do not
         # acquire a fresh grant until an authenticated return has committed.
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)

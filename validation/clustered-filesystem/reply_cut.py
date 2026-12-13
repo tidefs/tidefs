@@ -33,6 +33,7 @@ class ObservationStreams:
         self.lock = Lock()
         self.live = set()
         self.accepted = 0
+        self.reply_bytes = 0
         self.close_once = set()
         self.closed_until = 0
         self.prefix = {}
@@ -87,6 +88,14 @@ class ObservationStreams:
         with self.lock:
             self.live.discard(conn)
             self.prefix.pop(conn, None)
+
+    def receive(self, size):
+        with self.lock:
+            self.reply_bytes += size
+
+    def received(self):
+        with self.lock:
+            return self.reply_bytes
 
     def count(self):
         with self.lock:
@@ -183,6 +192,8 @@ class Exchange(BaseRequestHandler):
                         if selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:
+                            if stream is not None and protected.is_set():
+                                stream.receive(len(data))
                             client.sendall(data)
                     if dropped and relay.hold:
                         # The voter finished its reply. Let the test stop it
