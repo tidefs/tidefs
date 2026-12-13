@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Compare a trusted archive on fresh file members in a disposable Linux guest."""
+"""Compare a trusted archive on fresh members in a disposable Linux guest."""
 
 import argparse
 import json
@@ -44,16 +44,18 @@ def compare(args, arm, pair, cut=False):
         root = Path(temporary)
         point = root / 'mount'
         point.mkdir()
-        member = root / 'member'
-        with member.open('xb') as f:
+        image = root / 'member'
+        with image.open('xb') as f:
             os.posix_fallocate(f.fileno(), 0, args.member_mib << 20)
             os.fsync(f.fileno())
-        if member.stat().st_blocks * 512 < member.stat().st_size:
+        if image.stat().st_blocks * 512 < image.stat().st_size:
             raise RuntimeError('member was not preallocated')
         env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
         env.update(TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32,
                    TIDEFS_CONTENT_CHUNK_SIZE=str(128 << 10))
-        cli = args.stock if arm == 'stock' else args.candidate
+        loop = arm == 'stock-loop'
+        cli = args.stock if arm in ('stock', 'stock-loop') else args.candidate
+        member = image
         owner = writer = None
         zfs_created = False
         zfs = arm == 'zfs'
@@ -65,7 +67,7 @@ def compare(args, arm, pair, cut=False):
             nonlocal owner
             flags = ['--read-only'] if readonly else []
             options = env.copy()
-            if arm not in ('stock', 'zfs') and not readonly:
+            if arm in ('inline', 'hosted') and not readonly:
                 options.update(TIDEFS_QA_DETACHED_FILE_ROOT='1', TIDEFS_QA_DETACHED_FILE_SLOTS='4096')
                 if arm == 'hosted':
                     options['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(root / 'lane')
@@ -104,7 +106,24 @@ def compare(args, arm, pair, cut=False):
                     assert props == dict(atime='off', checksum='blake3', compression='off', dedup='off',
                                          recordsize='131072', sync='standard'), props
                 else:
-                    ctl('create', name, '--file-devices', '--no-mount', '--devices', member)
+                    if loop:
+                        member = Path(command('losetup', '--find', '--show', '--direct-io=on', image))
+                        assert command('losetup', '-nO', 'DIO', member) == '1', member
+                    flags = ['--zero'] if loop else ['--file-devices']
+                    if loop:
+                        command('udevadm', 'settle')
+                        # Automatic device probes can briefly lock a fresh loop.
+                        # This create failure occurs before any member write.
+                        for attempt in range(10):
+                            created = sp.run([cli, 'pool', 'create', name, *flags, '--no-mount', '--devices', member],
+                                             env=env, text=True, capture_output=True, timeout=60, stdin=sp.DEVNULL)
+                            if created.returncode == 0:
+                                break
+                            if created.stderr.strip() != f'tidefsctl: pool create failed: device {member} is locked by another holder' or attempt == 9:
+                                raise RuntimeError(created.stderr.strip())
+                            time.sleep(.1)
+                    else:
+                        ctl('create', name, *flags, '--no-mount', '--devices', member)
                     if arm == 'hosted':
                         lane = root / 'lane'
                         lane.mkdir(mode=0o700)
@@ -121,10 +140,12 @@ def compare(args, arm, pair, cut=False):
                 before = [int(field) for field in disk.read_text().split()]
                 total, steal = cpu()
                 checker('extract')
-                if cut:
+                if cut and not args.loop_pairs:
                     checker('sync-cut', '--owner-pid', str(owner.pid), '--tidefsctl', cli, '--member-file', member)
                 else:
                     checker('sync')
+                    if cut:
+                        owner.kill()
                 after = [int(field) for field in disk.read_text().split()]
                 delta, late = cpu()
                 print(json.dumps(dict(pair=pair, arm=arm, cut=cut, phase='io-through-sync',
@@ -176,6 +197,13 @@ def compare(args, arm, pair, cut=False):
                     writer.kill()
                     writer.wait(timeout=10)
             assert not point.is_mount()
+            if member != image:
+                # Detach only the loop mapping created from this private file.
+                if command('losetup', '-j', image).split(':', 1)[0] != str(member):
+                    raise RuntimeError(f'not detaching unexpected loop mapping: {member}')
+                command('losetup', '--detach', member)
+                command('udevadm', 'settle')
+                assert not command('losetup', '-j', image)
 
 
 def main():
@@ -184,6 +212,8 @@ def main():
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('--member-mib', type=int, default=2048)
     parser.add_argument('--pairs', type=int, choices=range(1, 4), default=3)
+    parser.add_argument('--loop-pairs', action='store_true',
+                        help='compare stock regular file vs direct-I/O loop over the same ext4 backing')
     parser.add_argument('--owner-cuts', action='store_true', help='also kill the stock and hosted TideFS owners after sync')
     parser.add_argument('--trace', type=lambda s: Path(s).resolve(strict=True),
                         help='trace one stock owner-cut run with hosted-singleton/trace.c')
@@ -198,6 +228,14 @@ def main():
         parser.error('TideFS runtime directory is not empty')
     if any(p.is_relative_to(args.scratch) for p in (args.archive, args.oracle, args.stock, args.candidate, args.writer)):
         parser.error('inputs and binaries must be outside scratch')
+    if args.loop_pairs:
+        if args.trace or args.trace_dir:
+            parser.error('loop pairs do not use the attribution interposer')
+        for pair in range(1, args.pairs + 1):
+            arms = ('stock', 'stock-loop')
+            for arm in (arms if pair % 2 else reversed(arms)):
+                compare(args, arm, pair, cut=args.owner_cuts)
+        return 0
     if args.trace or args.trace_dir:
         if (not args.trace or not args.trace_dir or args.trace_dir.is_relative_to(args.scratch)
                 or not args.trace_dir.is_dir() or any(args.trace_dir.iterdir())):

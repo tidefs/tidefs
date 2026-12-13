@@ -338,7 +338,9 @@ Ready-close grouping cannot remove the serial wait on this workload.
 A [member-shaped replay](../../validation/source-tree-slice/ssd-archive-comparison.md#a-synchronous-positioned-write-did-not-remove-the-flush)
 found that substituting `RWF_DSYNC` for write plus `fdatasync` left about
 one guest flush per request and no material latency gain on the same
-ext4 file-backed carrier. Do not change the default on syscall counts.
+ext4 file-backed carrier. The [mounted loop control](../../validation/source-tree-slice/ssd-archive-comparison.md#a-direct-io-loop-member-retained-the-close-flushes)
+also kept the same median flush count despite writing fewer sectors.
+Neither change addresses the serial per-close durability wait.
 
 The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
 persisted both a complete append and a torn prefix, then killed the

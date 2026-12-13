@@ -172,3 +172,39 @@ python3 validation/source-tree-slice/positioned-seal.py "$SCRATCH" "$LENGTHS"
 | --- | --- |
 | Extracted close write lengths | `b07824761748fbd4f12fa9f2b93db70d1c5560609d0c2793d745085e8d46f6a8` |
 | Paired positioned-write run | `470b4d3488cd66434c5d1bfac65e6b716fae1790e561890b322d84db35eddb25` |
+
+## A direct-I/O loop member retained the close flushes
+
+Three alternating pairs ran the same stock TideFS release, archive,
+mount policy, and 2 GiB preallocated ext4 backing on the dedicated
+SSD-backed guest. One arm opened the file as a TideFS member. The other
+created a fresh loop mapping of its file, verified that direct I/O was
+enabled on the mapping, and opened it as a block member. Both arms killed
+their own mount process after file and directory `fsync`. All six
+read-only reopens verified names, attributes, and all 2,483 files twice.
+
+| Pair | Regular file through sync (s) | Direct-I/O loop through sync (s) | Regular file / loop guest flushes |
+| --- | ---: | ---: | ---: |
+| 1 | 10.507 | 11.380 | 2,514 / 2,514 |
+| 2 | 10.479 | 11.411 | 2,514 / 2,514 |
+| 3 | 10.535 | 11.322 | 2,516 / 2,514 |
+
+The loop arms wrote about 4% fewer sectors during the measured window,
+but took longer in every pair. The block interface kept the same flush
+count on this backing. Both arms used ext4 on the same virtual disk;
+this test does not isolate native block hardware or prove physical
+power-loss durability. A separate setup attempt stopped on a device
+lock before the first loop Pool was created. That attempt is excluded
+from the table. The runner now waits for device discovery and retries
+only a create refusal that occurs before any member write.
+
+In the same disposable environment used for the main matrix, add
+`--loop-pairs --owner-cuts` to `compare.py`. The runner creates and
+releases its own loop mappings. It does not initialize an existing block
+device supplied by the caller.
+
+| Item | Pin |
+| --- | --- |
+| Stock TideFS revision | `tidefs/tidefs@1fdea4732` |
+| Mounted three-pair log SHA-256 | `9feec344a161863966b3529e64b1aa2367fc1d4f9e266da1616afa5ba85fb2e3` |
+| Earlier setup refusal log SHA-256 | `46e50008d9ac8e0533a34c0c6bc48712fd7dd8b2e38e1f3dcd1c86792fede996` |
