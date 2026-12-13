@@ -5135,6 +5135,33 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
     }
+    for (key, reason) in [
+        (None, "root authentication key is required"),
+        (Some("not-a-key"), "must be 64 lowercase or uppercase hex characters"),
+    ] {
+        let get_with_key = || {
+            let mut command = get(&target);
+            match key {
+                Some(key) => { command.env(KEY, key); }
+                None => { command.env_remove(KEY); }
+            }
+            command
+        };
+        let output = get_with_key().arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON key refusal: {error}: {output:?}"));
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "filesystem get", "{report}");
+        assert_eq!(report["operation"], "get", "{report}");
+        let diagnostic = report["error"].as_str().unwrap();
+        assert!(diagnostic.contains(reason) && diagnostic.contains(KEY), "{report}");
+        assert!(!diagnostic.contains("not-a-key"), "{report}");
+        let text = get_with_key().output().unwrap();
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert_eq!(String::from_utf8_lossy(&text.stderr).trim_end(), diagnostic);
+    }
     let members = std::slice::from_ref(&pool.member);
     let config = tidefs_pool_scan::PoolAssembler::assemble(
         &tidefs_pool_scan::scan_labels(members).unwrap(),
