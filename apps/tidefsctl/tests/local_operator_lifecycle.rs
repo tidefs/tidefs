@@ -4995,6 +4995,105 @@ fn rm_alias_preserves_live_volume_removal_and_refusals() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_device_commands_refuse_two_owners_with_the_same_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "device-first");
+    let mut second = Pool::new(work.path(), "device-second");
+    second.name.clone_from(&first.name);
+    let mirrors = [work.path().join("mirror-first.img"), work.path().join("mirror-second.img")];
+    let mount = |pool: &Pool<'_>, mirror: &Path| {
+        File::create(mirror).unwrap().set_len(256 << 20).unwrap();
+        json(pool.create().arg(mirror).args(["--redundancy", "replicated=2", "--no-mount"]));
+        let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
+            .arg(&pool.member).arg(mirror).arg("--mountpoint").arg(&pool.mount));
+        let witness = pool.mount.join("witness");
+        fs::write(&witness, pool.member.as_os_str().as_encoded_bytes()).unwrap();
+        File::open(&witness).unwrap().sync_all().unwrap();
+        let report = json(ctl().args(["pool", "status", &pool.name, "--devices"])
+            .arg(&pool.member).arg(mirror));
+        let guid = report["members"][0]["guid"].as_str().unwrap().to_owned();
+        (imported["pool_uuid"].as_str().unwrap().to_owned(), guid)
+    };
+    let device = |operation: &str| {
+        let mut command = ctl();
+        command.args(["device", operation, &first.name]);
+        command
+    };
+    let check_unique = |guid: &str| {
+        let status = json(&mut device("status"));
+        let member = status["members"].as_array().unwrap().iter()
+            .find(|member| member["device_guid"] == guid).unwrap();
+        let locator = member["runtime_locator"].as_str().unwrap();
+        for selector in [guid, locator] {
+            assert_eq!(json(device("get").args([selector, "identity.guid"]))["value"], guid);
+        }
+    };
+    let (first_uuid, first_guid) = mount(&first, &mirrors[0]);
+    check_unique(&first_guid);
+    assert_eq!(json(device("offline").arg(&first_guid))["operational_state"], "Offline");
+    assert_eq!(json(device("online").arg(&first_guid))["operational_state"], "Online");
+    let (second_uuid, second_guid) = mount(&second, &mirrors[1]);
+    assert_ne!(first_uuid, second_uuid);
+    assert_ne!(first_guid, second_guid);
+    let claims = || [&first_uuid, &second_uuid]
+        .map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
+    let replacement = work.path().join("blank-replacement.img");
+    File::create(&replacement).unwrap().set_len(256 << 20).unwrap();
+    let unknown = work.path().join("not-a-member.img");
+    let fingerprints = || [&first.member, &second.member, &mirrors[0], &mirrors[1], &replacement]
+        .map(|path| {
+            let file = File::open(path).unwrap();
+            (file.metadata().unwrap().modified().unwrap(),
+             blake3::Hasher::new().update_reader(file).unwrap().finalize())
+        });
+    let before = (claims(), fingerprints());
+    let mut refusals = vec![("status", device("status").arg("--json").output().unwrap())];
+    refusals.push(("replace", device("replace").arg(&unknown).arg(&replacement).arg("--json").output().unwrap()));
+    for guid in [&first_guid, &second_guid] {
+        // The baseline can reach either owner; both GUIDs are real members.
+        refusals.push(("get", device("get").args([guid.as_str(), "identity.guid", "--json"]).output().unwrap()));
+        refusals.push(("rebuild", device("rebuild").arg(guid).arg(&replacement).arg("--json").output().unwrap()));
+        for operation in ["online", "offline"] {
+            refusals.push((operation, device(operation).arg(guid).arg("--json").output().unwrap()));
+        }
+    }
+    let text = device("status").output().unwrap();
+    let after = (claims(), fingerprints());
+    for pool in [&first, &second] {
+        assert_eq!(fs::read(pool.mount.join("witness")).unwrap(), pool.member.as_os_str().as_encoded_bytes());
+    }
+    success(ctl().args(["pool", "export", &first.name, "--devices"])
+        .arg(&first.member).arg(&mirrors[0]).output().unwrap());
+    check_unique(&second_guid);
+    second.export();
+    let observation = refusals.iter().map(|(operation, output)| {
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (*operation, output.status.code(), report["error"].as_str().is_some_and(|error| {
+            error.contains("ambiguous live-owner identity") && error.contains(&first_uuid)
+                && error.contains(&second_uuid)
+        }), report["operational_state"].as_str().map(str::to_owned))
+    }).collect::<Vec<_>>();
+    assert_eq!(observation, refusals.iter().map(|(op, _)| (*op, Some(1), true, None)).collect::<Vec<_>>());
+    for (operation, output) in refusals {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "device", "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        for field in ["pool_uuid", "members", "value", "operational_state"] {
+            assert!(report.get(field).is_none(), "{report}");
+        }
+    }
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    let diagnostic = String::from_utf8_lossy(&text.stderr);
+    assert!(diagnostic.contains("ambiguous live-owner identity")
+        && diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+    assert_eq!(after, before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn administrative_mirror_member_survives_export_and_returns_online() {
     use std::io::Write;
 
