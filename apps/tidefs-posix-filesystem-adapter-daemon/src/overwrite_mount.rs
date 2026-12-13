@@ -22,6 +22,8 @@ pub struct Mount {
     pub key: [u8; 32],
 }
 
+use tidefs_local_member::overwrite_selector::trace_mark;
+
 const ROOT: u64 = 1;
 const MAX_HANDLES: usize = 64;
 const WRITE_LIMIT: usize = 2;
@@ -96,7 +98,10 @@ impl Arena {
                 HostOutcome::Busy(done) => (done, true), HostOutcome::Terminal(done) => (done, false),
             };
             match self.owner_mut().collect(completion) {
-                Ok(Some(placed)) => self.writes[index].as_mut().expect("collected write").placed = Some(placed),
+                Ok(Some(placed)) => {
+                    trace_mark("placement_collected", placed.birth.1);
+                    self.writes[index].as_mut().expect("collected write").placed = Some(placed);
+                },
                 Ok(None) => {
                     let write = self.writes[index].take().expect("collected write");
                     self.fail_write(write.mapping.0.0, write.reply, if busy { libc::EAGAIN } else { libc::EIO });
@@ -118,7 +123,10 @@ impl Arena {
         match selecting {
             Selecting::Write(index) => {
                 let write = self.writes[index].take().expect("selected write");
-                if result.is_ok() { write.reply.written(GRAIN_BYTES as u32); }
+                if result.is_ok() {
+                    trace_mark("write_reply", write.placed.expect("selected placement").birth.1);
+                    write.reply.written(GRAIN_BYTES as u32);
+                }
                 else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
             }
             Selecting::Retire => {}
@@ -152,6 +160,7 @@ impl Arena {
             Some((index, job.mapping, job.placed?))
         }) {
             let work = self.owner_mut().begin_overwrite(mapping, placed, now_ns()).map_err(|e| io::Error::other(e.to_string()))?;
+            trace_mark("publish_submit", placed.birth.1);
             self.control.submit(work)?;
             self.selecting = Some(Selecting::Write(index));
             return Ok(());
@@ -205,7 +214,11 @@ impl Arena {
     }
 
     fn reply_sync(&self, reply: ReplyEmpty) {
-        if !self.broken && self.owner().verify_sync().is_ok() { reply.ok(); }
+        trace_mark("fsync_start", 0);
+        if !self.broken && self.owner().verify_sync().is_ok() {
+            trace_mark("fsync_reply", 0);
+            reply.ok();
+        }
         else { reply.error(libc::EIO); }
     }
 
@@ -355,6 +368,7 @@ impl Filesystem for Arena {
         if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == ino) {
             reply.error(libc::EAGAIN); return;
         }
+        trace_mark("write_ingress", 0);
         self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), reply });
         if let Err(error) = self.drive_writes() {
             eprintln!("arena drive writes: {error}");

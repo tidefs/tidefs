@@ -164,6 +164,9 @@ impl Publication {
     }
 
     fn select(&mut self) -> Result<Selected> {
+        use tidefs_local_member::overwrite_selector::trace_mark;
+        let birth = match &self.edit { Mutation::Overwrite { placed, .. } => placed.birth.1, _ => 0 };
+        trace_mark("publish_start", birth);
         let old = self.publisher.head().map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
         if old.choice() != self.predecessor { return Err(refusal("arena selector differs from its owner")); }
         let member = &self.member;
@@ -176,6 +179,7 @@ impl Publication {
             return Err(refusal("verify arena predecessor root"));
         }
         fresh_retirement(member, root.dataset, root.retirement, &self.retired)?;
+        trace_mark("publish_predecessor", birth);
         let generation = self.predecessor.generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;
         let epoch = self.predecessor.root.epoch;
         let mut choice = Choice { generation, root: ArenaRef { slot: 0, epoch, sequence: 0, digest: [0; 32] }, predecessor: old.tag() };
@@ -211,7 +215,9 @@ impl Publication {
             member.write_all_at(frame.as_slice(), page_offset(*reference)?)
                 .map_err(|error| refusal(format!("stage arena publication: {error}")))?;
         }
+        trace_mark("publish_staged", birth);
         self.publisher.publish(choice, |_| {
+            trace_mark("publish_readback", birth);
             use tidefs_local_member::overwrite_selector::Error;
             let mut observed = [0; FRAME_BYTES];
             for (reference, frame) in staged.values().filter(|(r, _)| !replaced.contains(&r.slot)) {
@@ -223,8 +229,10 @@ impl Publication {
                 member.read_exact_at(&mut bytes, geometry.data_offset(locator.grain).ok_or(Error::UnverifiedClosure)?)?;
                 if *blake3::hash(&bytes).as_bytes() != locator.digest { return Err(Error::UnverifiedClosure); }
             }
+            trace_mark("publish_verified", birth);
             Ok(())
         }).map_err(|error| refusal(format!("select arena update: {error:?}")))?;
+        trace_mark("publish_sealed", birth);
         replaced.insert(self.predecessor.root.slot);
         Ok(Selected { choice, root, pages: staged, replaced })
     }

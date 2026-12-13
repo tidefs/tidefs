@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use tidefs_local_member::overwrite_selector::trace_mark;
 use super::{flags, invalid, io_grain, private_directory, receive, Lane, Ticket, RESPONSE};
 use crate::{hex_uuid, ImportProcess};
 use rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::{flock, FlockOperation},
@@ -22,7 +23,7 @@ struct Job {
     body: File,
 }
 
-struct Active { socket: OwnedFd, pool: [u8; 16] }
+struct Active { socket: OwnedFd, pool: [u8; 16], birth: u64 }
 
 fn custody(locks: &Path, pid: Pid, ticket: Ticket, supplied: &File) -> io::Result<File> {
     let path = locks.join(hex_uuid(&ticket.identity.pool));
@@ -93,7 +94,9 @@ pub(super) fn serve_with(
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };
+                    if lane == Lane::Write { trace_mark("host_start", job.ticket.birth.1); }
                     let result = execute(lane, job.ticket, &job.member, &job.body, &mut bytes);
+                    if lane == Lane::Write { trace_mark("host_done", job.ticket.birth.1); }
                     drop(job);
                     if complete.send((slot, result)).is_err() { return; }
                     let _ = wake_send.send(&[1]);
@@ -133,6 +136,7 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let used = per_pool_use.get_mut(&done.pool).expect("charged Pool lane");
             *used -= 1;
             if *used == 0 { per_pool_use.remove(&done.pool); }
+            if lane == Lane::Write { trace_mark("host_reply", done.birth); }
             match result {
                 Ok(()) => reply(done.socket, 1, 0),
                 Err(error) => reply(done.socket, 3, error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error())),
@@ -152,7 +156,8 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
             let Some(slot) = available else { reply(arrival.socket, 2, 0); continue; };
             *per_pool_use.entry(pool).or_default() += 1;
-            active[slot] = Some(Active { socket: arrival.socket, pool });
+            if lane == Lane::Write { trace_mark("host_admitted", ticket.birth.1); }
+            active[slot] = Some(Active { socket: arrival.socket, pool, birth: ticket.birth.1 });
             issue.try_send((slot, Job { ticket, member, _custody: custody, body }))
                 .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
         }

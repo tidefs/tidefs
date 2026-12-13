@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{Completion, Placement};
+use tidefs_local_member::overwrite_selector::trace_mark;
 use crate::overwrite_arena::host::{self, Lane, Status, Ticket};
 use std::{io, os::fd::BorrowedFd, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
@@ -47,15 +48,19 @@ impl Placement {
         if self.owner.load(Ordering::Acquire) {
             return Dispatch::Unsent(self, io::Error::other("arena host outcome uncertain"));
         }
+        trace_mark("placement_begin", self.grant.birth.1);
         let digest = *blake3::hash(&self.input).as_bytes();
+        trace_mark("placement_digest", self.grant.birth.1);
         let ticket = Ticket { identity: self.identity, serial: self.grant.birth.1, birth: self.grant.birth,
             grain: self.grant.grain, digest,
         };
         let pending = host::buffer(Some(&self.input)).and_then(|body| {
+            trace_mark("placement_sealed", ticket.birth.1);
             host::submit(directory, Lane::Write, ticket, &self.member, &self.custody, &body)
         });
         match pending {
             Ok(pending) => {
+                trace_mark("placement_posted", ticket.birth.1);
                 // The worker has the sealed copy. No second dirty buffer
                 // stays resident in the posting process.
                 self.input = Box::default();

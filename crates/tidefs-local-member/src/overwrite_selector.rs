@@ -105,6 +105,16 @@ pub struct Publisher {
     fenced: bool,
 }
 
+// Experiment only: one bounded line to a guest tmpfs per observation.
+#[doc(hidden)]
+pub fn trace_mark(stage: &str, birth: u64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("TIDEFS_ARENA_WRITE_PHASES").is_some()) { return; }
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let ns = ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+    eprintln!("ARENA_PHASE {ns} {birth} {stage}");
+}
+
 impl Publisher {
     pub fn head(&self) -> Result<VerifiedChoice> {
         if self.fenced { return Err(Error::Fenced); }
@@ -125,7 +135,9 @@ impl Publisher {
         self.fenced = true;
         selector.require_converged(old)?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[WITNESS])?;
+        trace_mark("witness_sync", 0);
         member.sync_data()?;
+        trace_mark("witness_synced", 0);
         selector.require_copy(WITNESS, candidate)?;
         verify_prepared(next)?;
         selector.require_copy(0, old)?;
@@ -134,7 +146,9 @@ impl Publisher {
         let first = (next.generation & 1) as usize;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first])?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first ^ 1])?;
+        trace_mark("normal_sync", 0);
         member.sync_data()?;
+        trace_mark("normal_synced", 0);
         selector.require_converged(candidate)?;
         self.head = candidate;
         self.fenced = false;
