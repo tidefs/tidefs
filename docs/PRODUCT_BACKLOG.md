@@ -3285,11 +3285,12 @@ member path, and damaged metadata as one JSON error without inventory rows.
 Text errors, successful filesystem and volume inventory, and member bytes
 are unchanged. Ordinary snapshot listing is unchanged.
 
-**Taken — snajpagent 1c37, canonical Pool repair refusal JSON.**
-Make `pool repair --canonical-member … --json` report descriptor-repair
-refusals without pretending any copy was repaired. Verify wrong-root refusal
-and an exact repair retry on disposable media. Leave success output, repair
-selection, live repair, and canonical Pool status unchanged.
+**Canonical Pool descriptor repair reports JSON failures.** A wrong root
+digest, busy member, damaged data, or interrupted rotation returns an error
+without a repair receipt. On Linux, those refusals left the member unchanged.
+An interrupted write returns the existing confirmed-copy diagnostic without a
+success receipt; the test verified the remaining repair on retry. Successful
+repair output, plain-text errors, and live repair are unchanged.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
