@@ -41453,6 +41453,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify clean mounted mirror reads within one flat map leaf (snajpagent).**
+Use the pinned two-copy map verifier while a mounted ublk read is held.
+An unrelated FUSE file must sync. Keep the payload read guarded and leave
+larger or deeper shapes, standalone admission, and installed teardown alone.
+
 **Clean standalone mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, a sibling write synced during held cold leaf reads in flat and
 six-level maps. The matched baselines waited, including the second-leaf
