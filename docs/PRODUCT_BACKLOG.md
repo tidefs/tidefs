@@ -41978,6 +41978,16 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
+**Taken — session four: reuse the same commit's selected reclaim queue.**
+Test removing the foreground drain's separate queue preparation and
+ordering sync only when this complete raw mirror's canonical filesystem
+commit already verified and selected the exact queue under the same owner,
+and no deferred trim added an obligation after selection. Retain the
+ordinary pre-drain path for all other cases, exact protected-root and
+object checks, redirect/refcount ordering, and the final carrier sync.
+Verify mounted file sync, cuts and cold recovery, and file/mixed throughput.
+This does not change retirement budgets, write admission or map protection.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
