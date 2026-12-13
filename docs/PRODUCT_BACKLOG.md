@@ -2575,8 +2575,9 @@ earlier evidence; it does not combine partial passes into release acceptance.
 
 **Taken — session four: local ublk corrupt-read teardown and reattach.**
 Reproduce the installed shutdown timeout with the original verify-to-corrupt
-boot order. Separate clean process exit and device removal from the new
-writable attach, which must refuse without changing the damaged member.
+boot order. The original guest copied the read-only log after `wait`
+returned. It did not report the process status or device-removal check,
+or confirm that writable attach refused the unchanged damaged member.
 Do not treat successful repeats as a fix or change clustered handback.
 
 | Operator journey | Installed evidence | What still blocks acceptance |

@@ -345,9 +345,12 @@ The disconnected install of `tidefs/tidefs@dad3def963bb7b32ae1cab51b9e76bdfdeef6
 closure paths and rejected all eight invalid bundles on December 13,
 2026. A second run with identical receiver runtime hashes passed the
 three local crash, corruption, and native handoff gates. The first run
-returned the expected `EIO` on a corrupted volume but timed out after
-read-only ublk drained and before the next writable attachment refused
-the damaged member. The second run completed both checks. One pass does
+returned the expected `EIO` on a corrupted volume. The guest printed the
+read-only process log after its shell's `wait` returned, but printed
+neither a marker for refusal of a fresh writable attachment nor a guest
+exit marker. The console does not show whether the read-only process
+exited successfully, whether the device had disappeared, or whether the
+next attach started. The second run completed both checks. One pass does
 not explain the first timeout or qualify shutdown reliability.
 
 | Artifact | SHA-256 |
@@ -397,6 +400,15 @@ but did not satisfy the exact console check: the kernel's block I/O log
 interleaved with the user-space `EIO` marker on both revisions. Those
 boots do not count as passes. The first end-to-end timeout remains unexplained.
 Timing summary SHA-256: `f0fffaa03c6989369d8b10039277a201b5730a26c72bd7d6a1d655d8098f3359`.
+
+The original failing initramfs redirected the read-only CLI output to a
+file and copied it to the console only after `wait` returned. This rules
+out a read-only process still stuck in drain or device deletion at the
+last observed line. It does not show the result of the following device
+check. The repeats above omitted the intervening verification boot that
+preceded corruption in the original run; they are not full replays.
+Original failing console SHA-256:
+`711c0af3b0d9f9e0864eb78308b3a9f356f6d71c9f0171f659183e1e4b11d3c0`.
 
 <a id="offline-verified-5466ee2c"></a>
 
