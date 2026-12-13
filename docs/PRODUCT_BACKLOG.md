@@ -16693,9 +16693,11 @@ selection, retained the dirty overwrite, and left both cold imports exact
 after retry. At most one frame can delay collection. This does not promise
 priority for interrupts that are not yet readable or change production dispatch.
 
-**Taken — snajpagent, stop a cancelled private reclaim wave at a page boundary.**
-Hold one member read in a two-page wave. Check that the worker drains
-the issued page but does not start the next page after cancellation.
+**Private FUSE stops a cancelled reclaim wave at a page boundary.**
+After the kernel interrupt, the worker finished the held page and reread
+its receipt without issuing the second page. The worker slot and import
+claim remained held until collection. No root was selected; retry and
+both cold imports preserved the overwrite. Production dispatch is unchanged.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

@@ -175,6 +175,19 @@ Print Assumptions foreign_wave_preserves_pending.
 Print Assumptions select_needs_current_owner_boundaries.
 Print Assumptions stale_wave_cannot_report_damage.
 
+(* Cancellation is sampled at a page boundary. An already issued pair
+   drains before observing that bit; its result cannot authorize selection. *)
+Definition next_wave_read (cancelled : bool) (remaining : nat) :=
+  if cancelled then None else
+  match remaining with 0 => None | S suffix => Some suffix end.
+
+Theorem cancelled_wave_does_not_issue_suffix id root queue dirty outcome remaining :
+  next_wave_read true remaining = None /\
+  collect_checkpoint id id true root queue dirty outcome = Discard.
+Proof. split; [reflexivity | unfold collect_checkpoint; now rewrite Nat.eqb_refl]. Qed.
+
+Print Assumptions cancelled_wave_does_not_issue_suffix.
+
 (* Preparation and completion share the same undo. An already fenced
    owner must not restore it; a selected root can only be fenced. *)
 Inductive commit_failure := AlreadyFenced | FenceSelected | RestorePreparation.

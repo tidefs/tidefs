@@ -263,6 +263,15 @@ descriptor completed; fresh read-only and writable imports verified the
 overwrite and, when retained, the snapshot's original contents. This is
 not a bound on ordinary mounted queue size or retirement work.
 
+Two-page cancellation run log SHA-256:
+`79c4098f978ded49cdae469be4f9a79914624a95ee16a089871fc52f0fe74b05`.
+In three runs of `mounted_checked_reclaim_page_discards_provisional_inode_cache`,
+the kernel interrupt arrived while the first page body read was held.
+After release, the worker completed only that body and its receipt reread;
+it issued no read for the second page. The import claim and worker slot
+remained held until collection. Same-descriptor retry and both cold
+imports passed. This stops further submissions, not an in-flight syscall.
+
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
 an empty scratch directory. The intent run log SHA-256 is

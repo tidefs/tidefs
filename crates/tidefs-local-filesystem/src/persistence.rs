@@ -2050,7 +2050,7 @@ mod prior_manifest_tests {
             };
             // Both the sealed candidate and the check are owned; the live
             // queue need not hold a guard while the member read is in flight.
-            (Some(parked), move || std::thread::spawn(move || Completion(id, wave.finish(&source))))
+            (Some(parked), move || std::thread::spawn(move || Completion(id, wave.finish(&source, || false))))
         };
 
         let selection = fs.store.pool().raw_canonical_selection();

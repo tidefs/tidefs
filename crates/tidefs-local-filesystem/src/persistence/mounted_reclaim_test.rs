@@ -640,7 +640,14 @@ impl Filesystem for ReclaimMount {
         assert!(self.lane.start_with_member_io(
             || self.budget.try_reserve(1),
             Some(member_io),
-            move |_| Ok(WorkResult(work_id, wave.finish(&source))),
+            move |cancelled| {
+                Ok(WorkResult(
+                    work_id,
+                    wave.finish(&source, || {
+                        cancelled.load(std::sync::atomic::Ordering::Acquire)
+                    }),
+                ))
+            },
         ));
         self.parked = Some(Pending {
             id,
@@ -849,6 +856,9 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let keyspace = fs.object_keyspace();
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
+    if exit == ParkedExit::Interrupt {
+        queue.insert(entry(2));
+    }
     let selected = reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue)
         .unwrap()
         .unwrap();
@@ -857,6 +867,10 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let reclaim_persistence::PendingQueue::Paged { index, pages } = selected else {
         unreachable!()
     };
+    assert_eq!(
+        pages.len(),
+        if exit == ParkedExit::Interrupt { 2 } else { 1 }
+    );
     let page = fs
         .store
         .pool()
@@ -1313,10 +1327,22 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     } else {
         libc::EINTR
     };
+    let before_release = fs.borrow().store.pool().stats().total_read_ops;
     std::fs::write(area.join("release"), b"release").unwrap();
     ready
         .recv_timeout(WAIT)
         .expect("cancelled result ready before owner collection");
+    if exit == ParkedExit::Interrupt {
+        // The first receipt was read before the shim held the page. Only
+        // its body and closing receipt may complete after release.
+        assert_eq!(
+            fs.borrow().store.pool().stats().total_read_ops - before_release,
+            2
+        );
+        eprintln!(
+            "cancelled reclaim drained its held page and receipt without issuing the second page"
+        );
+    }
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);

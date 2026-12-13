@@ -260,19 +260,26 @@ pub(super) mod tests {
 
     impl ReclaimReadWave {
         pub(crate) fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
-            Ok(self.verify(source)?.then_some(CheckedReclaimReadWave(self)))
+            Ok(self.verify(source, || false)?.then_some(CheckedReclaimReadWave(self)))
         }
 
         // Retain the capture on failure so the owner can distinguish a
         // failed current check from a late error against a retired root.
-        pub(crate) fn finish(self, source: &ReplacementReadSource) -> FinishedReclaimReadWave {
-            let result = self.verify(source);
+        pub(crate) fn finish(
+            self, source: &ReplacementReadSource, cancelled: impl Fn() -> bool,
+        ) -> FinishedReclaimReadWave {
+            let result = self.verify(source, cancelled);
             FinishedReclaimReadWave { wave: self, result }
         }
 
-        fn verify(&self, source: &ReplacementReadSource) -> Result<bool> {
+        fn verify(&self, source: &ReplacementReadSource, cancelled: impl Fn() -> bool) -> Result<bool> {
             let mut budget = self.budget;
             for (digest, quote) in &self.pages {
+                // Once admitted, the page read and receipt reread drain as a
+                // unit. Check for cancellation before issuing the next pair.
+                if cancelled() {
+                    return Ok(false);
+                }
                 let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
                     return Ok(false);
                 };
