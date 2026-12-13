@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only snapshot export sessions.
 
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
-use crate::records::RootCommitRecord;
+use crate::records::{ContentLayout, RootCommitRecord};
 use crate::recovery::{
     load_state_from_transaction_pool_for_dataset, root_commit_from_summary,
     scrub_pool_transaction_for_dataset,
@@ -214,7 +214,7 @@ impl LocalFileSystem {
         read_result
     }
 
-    /// Stage a retained file in bounded payload windows on the output filesystem.
+    /// Stage a retained file one authenticated chunk at a time, keeping holes sparse.
     /// The caller must retain the offline Pool claim until this returns and
     /// release it before publishing the returned stage.
     pub fn stage_snapshot_file(
@@ -247,13 +247,30 @@ impl LocalFileSystem {
             operation: "stage snapshot output", path: destination.to_owned(), source,
         };
         let mut output = StagedSnapshotOutput::new(destination).map_err(output_error)?;
-        const COPY_WINDOW: u64 = 1024 * 1024;
-        let mut offset = 0;
-        while offset < record.size {
-            let len = (record.size - offset).min(COPY_WINDOW) as usize;
-            let bytes = reader.read_range(&layout, offset, len)?;
-            output.file.write_all(&bytes).map_err(output_error)?;
-            offset += len as u64;
+        match layout {
+            ContentLayout::Inline(content) => output.file.write_all(&content.bytes).map_err(output_error)?,
+            ContentLayout::Chunked(manifest) => {
+                // read_layout checked the manifest's ordering, ranges and size.
+                // Omitted and explicit hole rows need no reads or writes.
+                let mut position = 0;
+                for reference in manifest.chunks.iter().filter(|row| !row.is_hole()) {
+                    let chunk = reader.read_chunk(inode, reference)?;
+                    if chunk.bytes.len() != reference.len as usize {
+                        return Err(FileSystemError::CorruptState {
+                            reason: "content frame length differs from manifest",
+                        });
+                    }
+                    let offset = reference.chunk_index * u64::from(manifest.chunk_size);
+                    if position != offset {
+                        output.file.seek(SeekFrom::Start(offset)).map_err(output_error)?;
+                    }
+                    output.file.write_all(&chunk.bytes).map_err(output_error)?;
+                    position = offset + u64::from(reference.len);
+                }
+                if position < manifest.file_size {
+                    output.file.as_file().set_len(manifest.file_size).map_err(output_error)?;
+                }
+            }
         }
         Ok(output)
     }

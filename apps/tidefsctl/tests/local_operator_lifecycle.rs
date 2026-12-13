@@ -8587,15 +8587,17 @@ fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
 #[test]
 fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() {
     use std::io::{Read, Seek};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
 
-    const SIZE: u64 = (256 << 20) + 71;
+    const DATA_END: u64 = (256 << 20) + 71;
+    const SIZE: u64 = DATA_END + (16 << 20);
     const MARKERS: [(u64, &[u8]); 3] = [
         (0, b"retained head"),
         ((1 << 20) - 4, b"across the copy window"),
-        (SIZE - 8, b"snapshot"),
+        (DATA_END - 8, b"snapshot"),
     ];
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "extract-bounded");
@@ -8613,6 +8615,8 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
             fs.write_file("/large", offset, marker).unwrap();
             fs.sync_all().unwrap();
         }
+        fs.truncate_file("/large", SIZE).unwrap();
+        fs.sync_all().unwrap();
         assert_eq!(fs.stat("/large").unwrap().size, SIZE);
         fs.create_snapshot("saved").unwrap();
         fs.write_file("/large", 0, b"different live bytes").unwrap();
@@ -8649,17 +8653,22 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
     };
     assert!(success(run(false)).is_empty());
     let mut recovered = File::open(&destination).unwrap();
-    assert_eq!(recovered.metadata().unwrap().len(), SIZE);
+    let metadata = recovered.metadata().unwrap();
+    assert_eq!(metadata.len(), SIZE);
     for (offset, marker) in MARKERS {
         recovered.seek(std::io::SeekFrom::Start(offset)).unwrap();
         let mut got = vec![0; marker.len()];
         recovered.read_exact(&mut got).unwrap();
         assert_eq!(got, marker, "marker at {offset}");
     }
-    recovered.seek(std::io::SeekFrom::Start(128 << 20)).unwrap();
-    let mut hole = [1; 4096];
-    recovered.read_exact(&mut hole).unwrap();
-    assert_eq!(hole, [0; 4096]);
+    for offset in [128 << 20, SIZE - 4096] {
+        recovered.seek(std::io::SeekFrom::Start(offset)).unwrap();
+        let mut hole = [1; 4096];
+        recovered.read_exact(&mut hole).unwrap();
+        assert_eq!(hole, [0; 4096], "hole at {offset}");
+    }
+    let allocated = metadata.blocks() * 512;
+    assert!(allocated < SIZE / 16, "snapshot output materialized holes: {allocated} allocated bytes for {SIZE} logical bytes");
     assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
     fs::remove_file(&destination).unwrap();
     let limited = run(true);

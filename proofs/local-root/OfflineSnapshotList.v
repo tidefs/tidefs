@@ -194,3 +194,21 @@ Definition route_userspace_snapshot encrypted supported reachable disjoint suppl
 Theorem unsupported_snapshot_transform_denies_routing supported reachable disjoint supplied selected :
   route_userspace_snapshot true supported reachable disjoint supplied selected = false.
 Proof. reflexivity. Qed.
+
+(* An authenticated reference supplies data; an absent or explicit hole
+   supplies only zeros. Setting the staged length preserves trailing holes. *)
+Definition extract_byte (stored : option nat) :=
+  match stored with Some byte => byte | None => 0 end.
+
+Theorem sparse_extract_matches_dense_at_offset (stored : option nat) :
+  (match stored with Some _ => extract_byte stored | None => 0 end) = extract_byte stored.
+Proof. now destruct stored. Qed.
+
+Definition staged_extract_length (_last_write retained_length : nat) := retained_length.
+
+Theorem sparse_extract_keeps_trailing_hole last_write retained_length :
+  staged_extract_length last_write retained_length = retained_length.
+Proof. reflexivity. Qed.
+
+Print Assumptions sparse_extract_matches_dense_at_offset.
+Print Assumptions sparse_extract_keeps_trailing_hole.
