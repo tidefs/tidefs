@@ -26328,6 +26328,106 @@ mod tests {
         assert_eq!(opened.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_writers_refuse_guarded_format_fixture_without_writes() {
+        use std::os::unix::fs::FileTypeExt;
+
+        // Fixture format only. Leave the legacy selectors and root intact.
+        const FORMAT_AT: u64 = 270_336;
+        const GUARD_BYTES: usize = 4096;
+        const CAPACITY: u64 = 64 << 20;
+        const UNKNOWN_FEATURE: u64 = 1 << 63;
+        let backup_at = CAPACITY - pool_label::POOL_LABEL_SIZE as u64;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "guard-format-fixture", CAPACITY);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_FORMAT_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let member = &config.devices[0];
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, Pool::canonical_root_key(), b"legacy root").unwrap();
+        pool.sync_all().unwrap();
+        pool.export().unwrap();
+        drop(pool);
+
+        let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let copies = read_pool_label_copies(member).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(copies[0].bytes, copies[1].bytes);
+        let legacy = &copies[0];
+        let mut label = legacy.label.clone();
+        assert_eq!((&file).seek(SeekFrom::End(0)).unwrap(), CAPACITY);
+        assert_eq!(label.features_incompat & UNKNOWN_FEATURE, 0);
+        label.features_incompat |= UNKNOWN_FEATURE;
+        let layout = pool_label::decode_device_layout_v1_bytes(&legacy.bytes).unwrap().unwrap();
+        let layout = decode_device_layout_v1(&layout).unwrap();
+        let marked = encode_pool_label_with_lifecycle(
+            label, Some(&layout), legacy.topology_roster.as_ref().unwrap(), legacy.lifecycle.as_ref(),
+        ).unwrap();
+        let blank = vec![0; pool_label::POOL_LABEL_SIZE];
+        let mut header = [0; 80];
+        file.read_exact_at(&mut header, FORMAT_AT).unwrap();
+        assert_eq!(&header[..8], b"TFSBLK2\0");
+        let mut guarded = header;
+        guarded[..8].copy_from_slice(b"TFSRBQA\0");
+        let mut digest = blake3::Hasher::new_derive_key("TideFS QA guarded format fixture");
+        digest.update(&guarded[..48]);
+        guarded[48..].copy_from_slice(digest.finalize().as_bytes());
+        file.write_all_at(&[0x5a; GUARD_BYTES], backup_at - GUARD_BYTES as u64).unwrap();
+
+        let set = |raw: &[u8], primary: &[u8], secondary: &[u8]| {
+            file.write_all_at(raw, FORMAT_AT).unwrap();
+            file.write_all_at(primary, 0).unwrap();
+            file.write_all_at(secondary, backup_at).unwrap();
+            file.sync_all().unwrap();
+        };
+        let image = || {
+            let mut hash = blake3::Hasher::new();
+            let mut block = [0; 64 << 10];
+            for offset in (0..CAPACITY).step_by(block.len()) {
+                file.read_exact_at(&mut block, offset).unwrap();
+                hash.update(&block);
+            }
+            hash.finalize()
+        };
+        let open = || Pool::open(config.clone(), properties.clone(), &options);
+        let open_raw = || LocalObjectStore::open_block_device_writable_unbound(&member.path, options.clone());
+        // The guard-shaped bytes alone do not account for a refusal.
+        set(&header, &legacy.bytes, &legacy.bytes);
+        let pool = open().unwrap();
+        let (root, _) = pool.read_canonical_root_for_open().unwrap();
+        assert_eq!(root.as_deref(), Some(b"legacy root".as_slice()));
+        drop(pool);
+        open_raw().unwrap();
+
+        let raw_error = "block-device store format header has invalid or retired magic";
+        let feature_error = "unknown incompat pool feature bits";
+        for (case, raw, primary, secondary, expected) in [
+            ("label-only", &header, &marked, &marked, feature_error),
+            ("labeled guarded", &guarded, &marked, &marked, feature_error),
+            ("legacy labels with guarded header", &guarded, &legacy.bytes, &legacy.bytes, raw_error),
+            ("mixed labels", &guarded, &legacy.bytes, &marked, "conflicting complete pool topology"),
+            ("only legacy label survives", &guarded, &legacy.bytes, &blank, raw_error),
+        ] {
+            set(raw, primary, secondary);
+            let before = image();
+            assert_invalid_options_reason_contains(open(), expected);
+            assert_eq!(image(), before, "{case}: writable Pool open changed the member");
+            eprintln!("{case}: refused without writes {before}");
+        }
+        set(&guarded, &blank, &blank);
+        let before = image();
+        assert_invalid_options_reason_contains(open_raw(), raw_error);
+        assert_eq!(image(), before, "label-free writable Store open changed the member");
+        eprintln!("label-free: refused without writes {before}");
+    }
+
     #[test]
     fn pool_delete_recreated_key_advances_physical_reclaim_receipt() {
         let root = temp_dir("delete-recreated-key-reclaim-receipt");

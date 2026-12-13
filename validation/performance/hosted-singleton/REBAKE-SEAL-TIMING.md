@@ -429,6 +429,29 @@ funded signed selection on a fresh loop member also passed at
 case was not run. Log SHA-256:
 `c6893104bc6508d074e81fc277e18392004aa3c8eeed7ecef40a4a1ffba1ef6b`.
 
+## Legacy userspace refuses guarded-format fixtures
+
+On Linux, `legacy_writers_refuse_guarded_format_fixture_without_writes`
+ran on a regular file and a 64 MiB loop block device. The test binary used
+`tidefs/tidefs@d49d12a6f` with only the test added; the Pool and raw Store
+admission code was unchanged. It isolated the label feature and raw header
+checks, tried mixed labels and a lone surviving legacy label, and tried
+label-free writable Store open. Whole-image BLAKE3 hashes matched before and
+after each refusal. The legacy-format control recovered the expected root,
+and the existing pending-deletion refusal test passed.
+
+The unknown label bit, unfamiliar magic, and tail sentinel are fixture
+bytes, not a production format or a valid guard. This run did not exercise
+native admission, creation retries, or label-only administration. Log
+SHA-256: `4b6328517f73a88d6234cef90684ef03e074bd97ea8025cb50993e9f01937177`.
+
+The focused checks also passed on `tidefs/tidefs@37cd494be` in a temporary
+QA copy. The unmodified baseline test target did not compile: ten unrelated
+`begin_raw_named_retirement` test calls omitted the new argument. The QA copy
+supplied `None` at those sites. No production code or retirement tests were
+changed in the delivered commit. QA log SHA-256:
+`b68338d254877689a0377213b37e858d1700e9b1d25a44781617a377a30c5010`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

@@ -24330,12 +24330,14 @@ enabling inventory writes. No media or native behavior changed.
 The [layout design](design/deferred-service-budget.md#put-the-guard-before-the-trailing-discovery-label)
 keeps selector and span origins fixed and reduces the guarded log end by
 4 KiB. Guarded creation must persist the format and guard before labels.
-Implementation and legacy-binary refusal tests are still open.
+Implementation and end-to-end compatibility tests are still open.
 
-**Taken — snajpagent, exercise legacy write refusal for guarded raw media.**
-Use disposable Linux media to isolate each format check, including the
-label-free Store open, and verify complete image equality after refusal.
-No production format acceptance or native and export changes.
+**Legacy userspace refuses guarded-format fixtures without writes.**
+A pinned build refused both the test-only unknown label feature and the
+distinct raw header on a 64 MiB Linux loop device, including a label-free
+writable Store open. Whole-image hashes matched before and after each
+refusal. This does not qualify production format, native, or label-only
+administration paths.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
