@@ -4660,10 +4660,13 @@ change before writing, naming the member and selected copy. Neither image
 changes, the claim is released, and the original image still exports.
 Owner-managed export is unchanged.
 
-**Taken — snajpagent deeb, committed-root extent before explicit offline Pool export.**
-Validate the selected label's extent under the offline export claim before
-ordinary or forced export can publish labels. Keep destroy and owner-managed
-export unchanged.
+**Explicit offline Pool export checks the selected committed-root extent.**
+On Linux, ordinary and forced export reported success on a mirror whose
+selected label had a valid checksum and layout but placed its committed-root
+extent outside the system area. Both now refuse under the offline claim
+before changing either member. The error identifies the member and label
+offset; the claim is released. Forced export still works after restoring the
+label. Destroy and owner-managed export are unchanged.
 
 **Explicit offline Pool export refuses shortened members.** Linux reproduced
 successful export after one member image was cut in half. Ordinary and forced
