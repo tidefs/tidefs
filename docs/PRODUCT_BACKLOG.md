@@ -22526,6 +22526,12 @@ evidence manifest SHA-256
 Guest staging directory `loop-sibling.neVJLh` retains the log and member
 hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
 
+**Taken — session b851, real-loop lifecycle under the packaged kernel.**
+Run the live refusal and cold recovery rows on the signed package's Linux
+7.3.8, not the QA host's stock kernel. Check whether a baseline spanning an
+owner maintenance interval distinguishes startup writes from the first
+postimage without suppressing maintenance or retrying any command.
+
 **Signed package repeat: disjoint replacement and rebuild pass; the whole
 live-image check remains timing-sensitive.** The offline, signature-verified
 `tidefs/tidefs@67e854024` package ran the six rows independently on the QA
