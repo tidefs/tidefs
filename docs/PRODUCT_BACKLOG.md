@@ -3424,6 +3424,10 @@ previously received a live owner receipt. Both device orders now return a
 JSON refusal without changing the supplied images or the owner's claim. The
 actual mirror members still reuse the same owner and read their synced data.
 
+**Taken — snajpagent bb61, label feature agreement before background Pool import reuse.**
+Refuse explicit members whose selected labels advertise different feature
+words, even if each word is supported. Verify against a live mirror on Linux.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
