@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -14,7 +15,8 @@ static ssize_t (*real_pwrite64)(int, const void *, size_t, off64_t);
 static int (*real_fsync)(int);
 static int (*real_fdatasync)(int);
 static struct stat member;
-static bool fail_barrier;
+enum fault_mode { WRITE_ERROR, BARRIER_ERROR, COMPLETE_CUT, TORN_CUT };
+static enum fault_mode mode;
 enum fault_state { WAITING, APPENDED, INJECTED };
 static _Atomic enum fault_state state;
 static const char marker[] = "s8-raw-member-fail-this-one-append-only";
@@ -29,9 +31,11 @@ __attribute__((constructor)) static void setup(void)
     if (!real_pwrite64 || !real_fsync || !real_fdatasync || !path || !stage ||
         stat(path, &member) || !S_ISREG(member.st_mode))
         _exit(80);
-    fail_barrier = !strcmp(stage, "barrier");
-    if (!fail_barrier && strcmp(stage, "write"))
-        _exit(80);
+    if (!strcmp(stage, "write")) mode = WRITE_ERROR;
+    else if (!strcmp(stage, "barrier")) mode = BARRIER_ERROR;
+    else if (!strcmp(stage, "complete-cut")) mode = COMPLETE_CUT;
+    else if (!strcmp(stage, "torn-cut")) mode = TORN_CUT;
+    else _exit(80);
 }
 
 static bool is_member(int fd)
@@ -49,7 +53,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     bool target = atomic_load(&state) == WAITING &&
         memmem(buf, count, marker, sizeof marker - 1) && is_member(fd);
     enum fault_state expected = WAITING;
-    if (target && !fail_barrier && atomic_compare_exchange_strong(&state, &expected, INJECTED)) {
+    if (target && mode == WRITE_ERROR && atomic_compare_exchange_strong(&state, &expected, INJECTED)) {
         char line[128];
         int len = snprintf(line, sizeof line, "S8_INJECTED_PWRITE64 offset=%lld count=%zu err=ENOSPC\n",
                            (long long)offset, count);
@@ -58,8 +62,24 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         errno = ENOSPC;
         return -1;
     }
+    if (target && (mode == COMPLETE_CUT || mode == TORN_CUT) &&
+        atomic_compare_exchange_strong(&state, &expected, INJECTED)) {
+        // Force a specific persisted image before losing the owner. This is
+        // not an emulation of the device's cache or of atomic sector writes.
+        size_t length = mode == COMPLETE_CUT ? count : 4096;
+        if (count <= 4096 || real_pwrite64(fd, buf, length, offset) != (ssize_t)length ||
+            real_fdatasync(fd))
+            _exit(82);
+        char line[160];
+        int len = snprintf(line, sizeof line, "S8_INJECTED_CLOSE_CUT offset=%lld wrote=%zu requested=%zu\n",
+                           (long long)offset, length, count);
+        if (len <= 0 || (size_t)len >= sizeof line || write(STDERR_FILENO, line, (size_t)len) != len)
+            _exit(81);
+        kill(getpid(), SIGKILL);
+        _exit(83);
+    }
     ssize_t actual = real_pwrite64(fd, buf, count, offset);
-    if (target && fail_barrier && actual >= 0 && (size_t)actual == count)
+    if (target && mode == BARRIER_ERROR && actual >= 0 && (size_t)actual == count)
         atomic_compare_exchange_strong(&state, &expected, APPENDED);
     return actual;
 }

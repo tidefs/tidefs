@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 stage, kind, mount, *owner = sys.argv[1:]
-assert stage in {'write', 'barrier'}
+assert stage in {'write', 'barrier', 'complete-cut', 'torn-cut'}
+cut = stage in {'complete-cut', 'torn-cut'}
 root = Path(mount)
 assert root.is_mount()
 marker = b's8-raw-member-fail-this-one-append-only'
@@ -34,7 +35,14 @@ def expect_eio(operation, call):
         raise AssertionError(f'{operation} succeeded despite member failure')
 
 
-if kind == 'write':
+if kind == 'rewrite':
+    assert cut
+    assert (root/'fault').read_bytes() == b''
+    (root/'fault').write_bytes(contents['next'])
+    sync(root/'fault')
+    sync(root, os.O_RDONLY | os.O_DIRECTORY)
+    os.kill(int(owner[0]), signal.SIGKILL)
+elif kind == 'write':
     guard, fault, nxt = (root/name for name in ('guard', 'fault', 'next'))
     guard.write_bytes(contents['guard'])
     sync(guard)
@@ -43,8 +51,23 @@ if kind == 'write':
         # Open before injection so the probes exercise the actual sync calls.
         guard_fd = os.open(guard, os.O_RDONLY)
         dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    fd = os.open(fault, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    if cut:
+        fault.touch(exist_ok=False)
+        sync(fault)
+        sync(root, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(fault, os.O_WRONLY)
+    else:
+        fd = os.open(fault, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     assert os.write(fd, contents['fault']) == 4096
+    if cut:
+        try:
+            os.close(fd)
+        except OSError as error:
+            assert error.errno in {errno.ECONNABORTED, errno.ENOTCONN}, error
+            print(f'target close: {errno.errorcode[error.errno]}', flush=True)
+        else:
+            raise AssertionError('target close acknowledged before member cut')
+        sys.exit(0)
     expect_eio('target close', lambda: os.close(fd))
     if stage == 'write':
         assert fault.read_bytes() == contents['fault']
@@ -60,11 +83,13 @@ if kind == 'write':
                    lambda: os.open(nxt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
     os.kill(int(owner[0]), signal.SIGKILL)
 else:
-    assert kind == 'verify'
+    assert kind == 'verify' or (cut and kind == 'verify-rewrite')
     expected = contents if stage == 'write' else {'guard': contents['guard']}
+    if cut:
+        expected['fault'] = b'' if kind == 'verify' else contents['next']
     for i in range(2):
         names = {p.name for p in root.iterdir()}
-        if stage == 'write':
+        if stage == 'write' or cut:
             assert names == set(expected), names
         else:
             # The fault entry itself never had successful synchronization.

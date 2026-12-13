@@ -329,6 +329,32 @@ explicit sync, daemon kill, and remount.
 Attribution run log SHA-256:
 `51c0bb3a02503feb8ebdac46fd40d22c75c3be22994de3f7a7bdd9d500c13c6e`.
 
+### Preserve the close failure boundary before moving the seal
+
+On the SSD archive, 2,495 member sync calls came from sealing content
+and its manifest inside `FLUSH`. The explicit sync phase issued five.
+Ready-close grouping cannot remove the serial wait on this workload.
+[See the stock archive trace](../../validation/source-tree-slice/ssd-archive-comparison.md#attribute-the-stock-close-barrier).
+
+The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
+persisted both a complete append and a torn prefix, then killed the
+owner before it could finish `FLUSH`. Neither cut exposed the new file
+through recovery. A fresh writer could replace and sync the same file.
+Failing the actual member barrier produced a different result: close
+reported `EIO` and the owner fenced following work. A recovered old
+root does not make these two failure policies interchangeable.
+
+A candidate must carry the exact leaf/manifest dependencies to one
+Pool-selected root, without presenting them as durable receipts before
+its barrier. The close reply must still report immediate write, space
+and verification errors. If the design moves the storage barrier past
+close, it changes which operation can report a failed barrier. Keep the
+current default unless the changed contract has its own acceptance and
+real consumer tests. Do not elide the barrier in the existing receipt
+path; its checked result is used as durability evidence by other paths.
+Compare a separately selected close policy against the stock cut
+controls, then measure through file and directory sync and cold reopen.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,
