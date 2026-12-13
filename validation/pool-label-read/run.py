@@ -99,6 +99,40 @@ def main():
         flip_checksum(backup_offset)
         assert (digest(blank), digest(member)) == before
 
+        # A V1 field rejected before checksum verification is still label
+        # evidence, but only a verified copy can supply an identity.
+        pool_state_offset = 297
+        for offset in (0, backup_offset):
+            with member.open('r+b') as image:
+                image.seek(offset + pool_state_offset)
+                assert image.read(1) == b'\x01'  # Exported
+                image.seek(offset + pool_state_offset)
+                image.write(b'\xff')
+            if offset == 0:
+                damaged = (digest(blank), digest(member))
+                assert healthy_scan() == expected_guid
+                assert (digest(blank), digest(member)) == damaged
+
+        damaged = (digest(blank), digest(member))
+        invalid = 'invalid TideFS label at offset 0: bad pool state 255'
+        text = run('pool', 'scan', '--devices', member)
+        assert text.returncode == 0 and f'label: {invalid}' in text.stdout, text
+        assert 'pool_guid=' not in text.stdout and 'device_guid=' not in text.stdout, text
+        scan = run('pool', 'scan', '--json', '--devices', blank, member)
+        assert scan.returncode == 0, scan
+        rows = {r['device_path']: r for r in json.loads(scan.stdout)['devices']}
+        assert rows[str(blank)]['label_status'] == 'no label', rows
+        rejected = rows[str(member)]
+        assert rejected['label_status'] == invalid and not rejected['label_valid'], rejected
+        assert not rejected['has_tidefs_label'], rejected
+        assert rejected['pool_guid'] is None and rejected['device_guid'] is None, rejected
+        assert (digest(blank), digest(member)) == damaged
+        with member.open('r+b') as image:
+            for offset in (0, backup_offset):
+                image.seek(offset + pool_state_offset)
+                image.write(b'\x01')
+        assert (digest(blank), digest(member)) == before
+
         # A recognizable header in an unknown format must not be discarded
         # in favor of a current-format copy or read using V1 feature offsets.
         version_offset = 4
@@ -127,7 +161,7 @@ def main():
         before = (digest(blank), digest(member))
         assert healthy_scan() == expected_guid
         assert (digest(blank), digest(member)) == before
-        print('Pool label scan distinguished read failures, unsupported versions, invalid checksums, blank media, and a valid backup.')
+        print('Pool label scan distinguished read failures, unsupported versions, invalid labels, blank media, and a valid backup.')
 
 
 if __name__ == '__main__':

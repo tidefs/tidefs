@@ -833,7 +833,7 @@ pub struct PoolLabelReader;
 
 struct ScannedMemberLabels {
     verified: Vec<ScannedLabelCopy>,
-    first_checksum_mismatch: Option<u64>,
+    first_invalid_label: Option<(u64, LabelError)>,
 }
 
 #[derive(Clone, Debug)]
@@ -975,7 +975,7 @@ impl PoolLabelReader {
 
         let mut labels = ScannedMemberLabels {
             verified: Vec::with_capacity(2),
-            first_checksum_mismatch: None,
+            first_invalid_label: None,
         };
         // A short file cannot hold even a base label. Once a label read is
         // in bounds, failure to read it is not evidence that it is absent.
@@ -989,8 +989,14 @@ impl PoolLabelReader {
             match Self::try_read_at(file, device_path, offset) {
                 Ok(Some(label)) => labels.verified.push(label),
                 Ok(None) => (),
-                Err(ScanError::Label(LabelError::ChecksumMismatch)) => {
-                    labels.first_checksum_mismatch.get_or_insert(offset);
+                Err(ScanError::Label(
+                    error @ (LabelError::ChecksumMismatch
+                    | LabelError::NameTooLong
+                    | LabelError::BadPoolState(_)
+                    | LabelError::BadDeviceClass(_)
+                    | LabelError::BadRedundancyPolicy { .. }),
+                )) => {
+                    labels.first_invalid_label.get_or_insert((offset, error));
                 }
                 Err(error) => return Err(error),
             }
@@ -1111,6 +1117,10 @@ impl PoolLabelReader {
             }
             Err(
                 error @ (LabelError::ChecksumMismatch
+                | LabelError::NameTooLong
+                | LabelError::BadPoolState(_)
+                | LabelError::BadDeviceClass(_)
+                | LabelError::BadRedundancyPolicy { .. }
                 | LabelError::BadPoolLifecycle
                 | LabelError::UnsupportedPoolLifecycleVersion(_)
                 | LabelError::PoolLifecycleChecksumMismatch),
@@ -1152,13 +1162,13 @@ impl PoolLabelReader {
     fn scan_device_with_copy(
         info: &DeviceInfo,
         copy: Option<ScannedLabelCopy>,
-        first_checksum_mismatch: Option<u64>,
+        first_invalid_label: Option<(u64, LabelError)>,
     ) -> DeviceScanEntry {
         let mut entry = Self::empty_scan_entry(info);
         let Some(copy) = copy else {
-            entry.label_status = first_checksum_mismatch.map_or_else(
+            entry.label_status = first_invalid_label.map_or_else(
                 || "no label".into(),
-                |offset| format!("invalid TideFS label at offset {offset}: checksum mismatch"),
+                |(offset, error)| format!("invalid TideFS label at offset {offset}: {error}"),
             );
             return entry;
         };
@@ -1190,7 +1200,7 @@ impl PoolLabelReader {
             Ok(labels) => Self::scan_device_with_copy(
                 info,
                 labels.verified.into_iter().next(),
-                labels.first_checksum_mismatch,
+                labels.first_invalid_label,
             ),
             Err(ref e) => {
                 let mut entry = Self::empty_scan_entry(info);
@@ -1361,7 +1371,7 @@ fn select_scanned_labels(
                 entry.label_status = "TideFS label excluded from selected Pool topology".into();
                 return entry;
             }
-            PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_checksum_mismatch)
+            PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
     Ok(SelectedLabels { entries, offsets })
