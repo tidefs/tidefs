@@ -238,8 +238,41 @@ name. Do not copy the new leaf over the original roster leaf.
 
 This is a restart, not a live reload. It preserves the same private key;
 use membership replacement, not reissue, for a compromised key. It is not
-supported for new enrollment, a promoted successor service or CA
-replacement. Renew consensus separately.
+supported for new enrollment or CA replacement. Renew consensus separately.
+For a promoted service, use the procedure below.
+
+### Renew the promoted block holder-service certificate
+
+After replacement commits, keep the exact saved replacement operands,
+including the original service address, name and DER, and keep the promoted
+voter's original keys and journal. Update holders, operators and frame-source
+hosts to a build that supports promoted service renewal. Save and distribute
+the published `.successor` route while an original service is reachable.
+That file continues to carry the original leaf, even after it expires.
+
+1. On the offline issuer, issue from the original CA using the promoted
+   service's original CSR and exact server name:
+
+   ```sh
+   tidefsctl cluster volume-credentials issue /offline/promoted-service-next \
+     --ca /offline/volume-ca --request /offline/promoted-service.request.der \
+     --role service --name promoted-service.example.internal --days 30
+   ```
+
+2. Stop slot 4. With the same consensus credential, journal, devices, service
+   address, name and private key, restart its usual `cluster volume-learner
+   --deployment … serve` command. Keep `--service-certificate` pointing to
+   the original DER and add `--service-certificate-reissue
+   /etc/tidefs/promoted-service-next.der`. Do not replace the original file.
+3. Confirm `volume-status` through a successor majority before relying on
+   the reopened service. A lone promoted voter still cannot confirm status,
+   resume a hold, or grant a writer.
+
+Reissue requires the final replacement in the local journal. It cannot be
+used during learner enrollment, joint membership, or offline member rebuild.
+It does not renew the promoted consensus leaf, replace keys or rotate a CA.
+If the key is lost or compromised, do not reissue it. The current carrier
+supports only one membership replacement.
 
 ### Reopen a voter with an expired optional frame route
 

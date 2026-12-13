@@ -914,8 +914,7 @@ it directly under the original CA, and the presented leaf must match the
 key, issuer and subject of the sealed row and permit client, not server,
 authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
-operands. Promoted service endpoints and ordinary holder requests still use
-exact leaves.
+operands. Ordinary holder requests still use exact leaves.
 
 An original holder service can restart with a current direct server-only
 leaf from the deployment's original CA for the same key and subject. TLS
@@ -946,7 +945,7 @@ original CA, public key, issuer, subject and configured server name must
 validate a current direct leaf allowing both TLS client and server use.
 An original peer can authenticate as either side of the same consensus
 slot, including as the caller to the promoted endpoint's replacement probe.
-The candidate itself, its service, and filesystem peers remain exact pins.
+The candidate consensus identity and filesystem peers remain exact pins.
 Every Raft exchange on a retained stream still checks the earlier expiry of
 its two *presented* leaves. The authenticated slot and incarnation, quorum
 and replacement rules, and stored journal are unchanged.
@@ -963,6 +962,25 @@ write and return with the third kept offline. A separate replacement run
 must receive the promoted service proof through an active reissue and still
 require the actual successor quorum. An expiry-stream control must still
 refuse a stale authenticated session.
+
+A stopped promoted voter may renew its holder-service leaf only after its
+local journal applies the final replacement. The restarted server checks
+the replacement's exact saved address, name and original leaf, then proves
+possession of the same key with a current direct server-only leaf from the
+original CA. The original leaf remains the serialized route and must not be
+replaced on disk. A renewed listener cannot supply the initial candidate
+service proof. Original and joint membership never enable a reissued slot 4
+listener. Do not change the candidate consensus identity, journal seal,
+original replacement receipt, or holder role.
+
+Clients still learn the exact published route from an authenticated original
+or recover their trusted saved copy by checking the same complete final
+route at slot 4. Once they have that original leaf, current TLS with the
+same authorized service identity can reach slot 4. No extra wire field,
+server-name lookup, persistent write or per-message authorization check is
+required. The route alone does not grant authority: a promoted voter alone
+must refuse confirmed status and attach, and an original plus the promoted
+voter must still confirm the successor quorum before serving exact data.
 
 An original voter's optional colocated source does not own voter restart.
 An otherwise valid route whose source or sink leaf verifies historically

@@ -328,9 +328,11 @@ impl Client {
         let conn = s.get_ref().1;
         let pinned = match conn.peer_certificates() {
             Some([leaf, ..]) if leaf == &p.leaf => true,
-            Some([leaf]) if self.domain.canonical_volume() => index(id).is_ok_and(|slot| {
-                p.leaf == self.peers[slot].leaf && tls::matches_server_reissue(&p.leaf, leaf, tls::ServerRole::HolderService)
-            }),
+            // Slot 4's pin comes only from the published or saved final route.
+            Some([leaf]) if self.domain.canonical_volume()
+                && (id == crate::block_learner::LEARNER
+                    || index(id).is_ok_and(|slot| p.leaf == self.peers[slot].leaf)) =>
+                tls::matches_server_reissue(&p.leaf, leaf, tls::ServerRole::HolderService),
             _ => false,
         };
         if conn.alpn_protocol() != Some(alpn) || !pinned {
@@ -440,11 +442,31 @@ pub struct Server {
     enrollment: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
-    replacement_identity: Option<BlockLearner>,
+    replacement_service: Option<LocalReplacementService>,
     replacement_probe_net: Option<VoterNet>,
     block_membership: Option<BlockMembership>,
     roster: Option<[u8; 32]>,
 }
+#[derive(Clone)]
+pub(super) struct LocalReplacementService {
+    pub(super) original: BlockLearner,
+    pub(super) reissued: bool,
+}
+
+fn check_service_reissue(
+    original: &CertificateDer<'_>, active: &CertificateDer<'_>,
+    name: &tokio_rustls::rustls::pki_types::ServerName<'_>, roots: Arc<RootCertStore>,
+) -> io::Result<()> {
+    use tokio_rustls::rustls::{client::danger::ServerCertVerifier, pki_types::UnixTime};
+    if !tls::matches_server_reissue(original, active, tls::ServerRole::HolderService) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+            "expected the original service key and subject with server-only authentication"));
+    }
+    tls::server_verifier(roots)?.verify_server_cert(active, &[], name, &[], UnixTime::now())
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
 struct BlockMembership {
     net: VoterNet,
     roster: BlockRoster,
@@ -469,8 +491,8 @@ impl Server {
         })
     }
 
-    pub(super) fn replacement_identity(&self) -> Option<&BlockLearner> {
-        self.replacement_identity.as_ref()
+    pub(super) fn replacement_service(&self) -> Option<&LocalReplacementService> {
+        self.replacement_service.as_ref()
     }
 
     /// End of the active canonical block service certificate, in Unix seconds.
@@ -508,18 +530,8 @@ impl Server {
         }
         let trust = Arc::new(roots.clone());
         if chain.first() != Some(&service.leaf) {
-            use tokio_rustls::rustls::{
-                client::danger::ServerCertVerifier,
-                pki_types::UnixTime,
-            };
             let [leaf] = chain.as_slice() else { return Err(denied()) };
-            if !tls::matches_server_reissue(&service.leaf, leaf, tls::ServerRole::HolderService) {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                    "expected the original service key and subject with server-only authentication"));
-            }
-            tls::server_verifier(trust.clone())?
-                .verify_server_cert(leaf, &[], &service.name, &[], UnixTime::now())
-                .map_err(io::Error::other)?;
+            check_service_reissue(&service.leaf, leaf, &service.name, trust.clone())?;
         }
         let mut server = Self::configure(roster.domain().clone(), id, service.incarnation, roots, chain, key)?;
         server.enrollment = roster.holders().to_vec();
@@ -531,19 +543,29 @@ impl Server {
 
     pub fn for_replacement(
         roster: BlockRoster, net: VoterNet, addr: std::net::SocketAddr, name: String,
-        roots: RootCertStore, chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>,
+        roots: RootCertStore, original: CertificateDer<'static>, reissue: Option<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         use crate::transport::CanonicalNetwork;
-        let identity = BlockLearner::verified_service(addr, name, chain.first().ok_or_else(denied)?, &roster, Arc::new(roots.clone()))?;
         let slot = crate::block_learner::LEARNER;
         let local = net.roster_for(roster.domain(), slot)?;
         if net.genesis_seal() != Some(roster.seal()) { return Err(denied()); }
-        let mut server = Self::configure(roster.domain().clone(), slot, Nz::MIN, roots, chain, key)?;
+        let trust = Arc::new(roots.clone());
+        let reissued = reissue.is_some();
+        let (original, active) = if let Some(active) = reissue {
+            let dns = tokio_rustls::rustls::pki_types::ServerName::try_from(name.clone()).map_err(io::Error::other)?;
+            check_service_reissue(&original, &active, &dns, trust)?;
+            (BlockLearner::service_identity(addr, name, &original, &roster)?, active)
+        } else {
+            (BlockLearner::verified_service(addr, name, &original, &roster, trust)?, original)
+        };
+        let mut server = Self::configure(roster.domain().clone(), slot, Nz::MIN, roots, vec![active], key)?;
         server.enrollment = roster.holders().to_vec();
         server.operator = roster.operator().cloned();
         server.roster = Some(local);
-        server.replacement_identity = Some(identity);
-        server.replacement_probe_net = Some(net);
+        server.replacement_service = Some(LocalReplacementService { original, reissued });
+        // Pre-promotion proof has always required the exact candidate leaf.
+        server.replacement_probe_net = (!reissued).then_some(net);
         Ok(server)
     }
 
@@ -585,7 +607,7 @@ impl Server {
             block_membership: None,
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
-            replacement_identity: None,
+            replacement_service: None,
             replacement_probe_net: None,
             tls: tls::server(protocols, roots, chain, key)?,
         })
@@ -622,8 +644,8 @@ impl Server {
             s.write_all(&ready.encode()).await?;
             return s.shutdown().await;
         }
-        if self.replacement_identity.as_ref().is_some_and(|identity| {
-            !v.published_replacement().is_some_and(|(_, p)| p.matches_service(identity))
+        if self.replacement_service.as_ref().is_some_and(|service| {
+            !v.published_replacement().is_some_and(|(_, p)| p.matches_service(&service.original))
         }) { return Err(denied()); }
         if self.domain.filesystem {
             return match protocol {

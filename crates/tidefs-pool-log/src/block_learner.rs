@@ -54,6 +54,22 @@ impl BlockLearner {
         addr: SocketAddr, name: String, leaf: &CertificateDer<'_>, roster: &BlockRoster,
         roots: Arc<RootCertStore>,
     ) -> io::Result<Self> {
+        let candidate = Self::service_identity(addr, name, leaf, roster)?;
+        let name = ServerName::try_from(candidate.name.as_str()).map_err(io::Error::other)?;
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let now = UnixTime::now();
+        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
+            .build().map_err(io::Error::other)?
+            .verify_server_cert(leaf, &[], &name, &[], now)
+            .map_err(io::Error::other)?;
+        Ok(candidate)
+    }
+
+    /// Check route and role separation independently of the active TLS leaf.
+    /// A promoted reissue must still match this exact descriptor in the log.
+    pub(crate) fn service_identity(
+        addr: SocketAddr, name: String, leaf: &CertificateDer<'_>, roster: &BlockRoster,
+    ) -> io::Result<Self> {
         let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
         if leaf.is_empty() || leaf.len() > MAX_LEAF || roster.operator().is_none() {
             return Err(invalid("missing operator or invalid learner leaf length"));
@@ -72,13 +88,6 @@ impl BlockLearner {
                 return Err(invalid("learner key belongs to an existing identity"));
             }
         }
-        let name = ServerName::try_from(candidate.name.as_str()).map_err(io::Error::other)?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let now = UnixTime::now();
-        WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
-            .build().map_err(io::Error::other)?
-            .verify_server_cert(leaf, &[], &name, &[], now)
-            .map_err(io::Error::other)?;
         Ok(candidate)
     }
 

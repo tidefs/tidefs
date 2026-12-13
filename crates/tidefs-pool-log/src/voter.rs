@@ -72,7 +72,7 @@ pub struct Voter {
     filesystem_bootstrap: Option<transport::VoterNet>,
     filesystem_origin: Option<FilesystemSeat>,
     block_replacement: Arc<Mutex<()>>,
-    replacement_service: Option<crate::BlockLearner>,
+    replacement_service: Option<crate::write_rpc::LocalReplacementService>,
 }
 impl Voter {
     pub async fn create(
@@ -141,7 +141,7 @@ impl Voter {
             canonical::Canonical::open(open_member, path, &domain, dir, node, roster, mode)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
-        let replacement_service = replacement_server.and_then(|server| server.replacement_identity());
+        let replacement_service = replacement_server.and_then(|server| server.replacement_service());
         if node == block_learner::LEARNER {
             applied.check_learner_consensus(network.learner_identity())?;
             applied.check_candidate_service(replacement_service)?;

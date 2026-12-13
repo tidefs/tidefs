@@ -247,6 +247,9 @@ struct LocalServiceArgs {
     service_name: Option<String>,
     #[arg(long, requires = "service_address")]
     service_certificate: Option<PathBuf>,
+    /// Current server-only DER reissue for the final promoted service
+    #[arg(long, requires = "service_address", conflicts_with_all = ["create", "rebuild_member"])]
+    service_certificate_reissue: Option<PathBuf>,
     #[arg(long, requires = "service_address")]
     service_private_key: Option<PathBuf>,
 }
@@ -1329,7 +1332,9 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
                 let server = Server::for_replacement(roster, net.clone(), addr,
                     service.service_name.expect("checked service name"), deploy.roots,
-                    vec![svc], key(&service.service_private_key.expect("checked service key"))?)?;
+                    svc, service.service_certificate_reissue.as_deref().map(leaf).transpose()?,
+                    key(&service.service_private_key.expect("checked service key"))?)
+                    .map_err(|e| configuration_error("local replacement holder-service identity", e))?;
                 Some((addr, server))
             } else { None };
             let metadata_dir = state_dir.parent().expect("checked state parent");

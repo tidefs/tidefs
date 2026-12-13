@@ -304,15 +304,20 @@ impl Machine {
 
     /// Once the intent commits, slot 4 must keep the endpoint that proved
     /// the service key. Pure learners can still run without one.
-    pub(super) fn check_candidate_service(&self, service: Option<&crate::BlockLearner>) -> std::io::Result<bool> {
+    pub(super) fn check_candidate_service(&self, service: Option<&crate::write_rpc::LocalReplacementService>) -> std::io::Result<bool> {
         let s = self.0.lock().unwrap();
+        let final_membership = matches!(s.voting, BlockVoting::Successor(_));
+        if service.is_some_and(|local| local.reissued) && (!final_membership || s.replacement.is_none()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+                "a holder-service reissue requires the final replacement in this journal"));
+        }
         if s.replacement.as_ref().is_some_and(|(_, plan)| {
-            !service.is_some_and(|local| plan.matches_service(local))
+            !service.is_some_and(|local| plan.matches_service(&local.original))
         }) {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
                 "slot 4 requires the committed holder-service identity (address, name, certificate and key)"));
         }
-        Ok(matches!(s.voting, BlockVoting::Successor(_)))
+        Ok(final_membership)
     }
 
     pub(super) fn candidate_can_vote(&self) -> bool {
