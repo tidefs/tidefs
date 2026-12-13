@@ -3,7 +3,8 @@
 //! mask intentionally does not allow this format, including on read-only opens.
 
 use super::{
-    acquire_import_lock, hex_uuid, read_member_label_from_file, release_import_lock,
+    acquire_import_lock, hex_uuid, lock_import_directory, lock_import_record,
+    read_member_label_from_file, release_import_lock,
     DeviceHandle, ImportClaim, ImportError, ImportedPool, OwnedLabels, PoolImportOwner,
     PoolImportStats,
 };
@@ -33,6 +34,7 @@ pub struct AdmittedMember {
     identity: Identity,
     geometry: Geometry,
     read_only: bool,
+    handoff_attempted: bool,
 }
 
 impl AdmittedMember {
@@ -83,6 +85,22 @@ impl AdmittedMember {
     pub fn begin_writable_epoch<'a>(&'a mut self, key: &'a [u8; 32]) -> Result<WritableEpoch<'a>> {
         use tidefs_canonical_frame::overwrite_arena::{ArenaRef, Choice, ARENA_SLOTS};
         if self.read_only { return Err(refusal("read-only arena cannot begin a writable epoch")); }
+        if self.handoff_attempted {
+            return Err(refusal("arena handoff was already attempted; reopen under a new import claim"));
+        }
+        // Drain even this claim's delegated I/O before repairing choices or
+        // selecting an epoch. Keep the import-record lock through handoff.
+        let pool = self.identity.pool;
+        let path = self.owner.lock_dir.join(hex_uuid(&pool));
+        let takeover = {
+            let _admission = lock_import_directory(&self.owner.lock_dir)?;
+            let record = self.owner.open_current_record(&path)?;
+            lock_import_record(&record, &path, pool, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            record
+        };
+        // A failed attempt can have prepared a witness or started writing
+        // normal copies. Do not recover around uncertainty in this owner.
+        self.handoff_attempted = true;
         let mut observed = None;
         let mut failure = None;
         let mut publisher = Selector::new(self.member(), key, self.identity).repair(|choice| {
@@ -115,6 +133,7 @@ impl AdmittedMember {
                 .map_err(|_| overwrite_selector::Error::UnverifiedClosure)?;
             Ok(())
         }).map_err(|error| refusal(format!("select arena handoff: {error:?}")))?;
+        drop(takeover);
         // Both normal copies and the witness now exclude the former root.
         Ok(WritableEpoch { _publisher: publisher, choice, occupied_pages: census.pages, retired_grains: census.retired })
     }
@@ -177,7 +196,7 @@ pub fn admit(path: &Path, lock_dir: &Path, expected: Identity, read_only: bool) 
         import_record: record,
         persistent_carrier: false,
     };
-    Ok(AdmittedMember { owner, identity: expected, geometry, read_only })
+    Ok(AdmittedMember { owner, identity: expected, geometry, read_only, handoff_attempted: false })
 }
 
 fn identify(
@@ -370,6 +389,8 @@ mod tests {
         assert_eq!(unchanged, frame);
         member.export().unwrap();
     }
+
+    mod graph;
 
     #[test]
     fn delegated_io_prevents_release_of_the_exact_claim() {

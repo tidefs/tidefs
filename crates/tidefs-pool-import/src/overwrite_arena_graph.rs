@@ -139,20 +139,22 @@ impl Walk<'_> {
         })?;
         if !names.is_empty() { return Err(Error::Corrupt("namespace inode missing")); }
         let mut mappings = BTreeMap::new();
-        self.tree(logical, Tree::LogicalGrain, parent, |_, row| {
+        self.tree(logical, Tree::LogicalGrain, parent, |page, row| {
             let key = InodeKey(u64_at(row, 0), u64_at(row, 8));
             let logical = u64_at(row, 16);
             let physical = u64_at(row, 24);
+            let birth = (u64_at(row, 32), u64_at(row, 40));
             let len = u32::from_le_bytes(row[48..52].try_into().unwrap());
             let Some((next, total)) = inodes.get_mut(&key) else {
                 return Err(Error::Corrupt("logical grain has no matching inode"));
             };
             if logical != *next || logical >= *total || physical >= geometry.grains()
+                || birth >= (page.epoch, page.sequence)
                 || u64::from(len) != GRAIN_BYTES || row[52..56] != [0; 4]
             { return Err(Error::Corrupt("invalid initialized logical grain")); }
             *next += 1;
             mappings.insert((key, logical), Locator { grain: physical,
-                birth: (u64_at(row, 32), u64_at(row, 40)), digest: row[56..88].try_into().unwrap() });
+                birth, digest: row[56..88].try_into().unwrap() });
             Ok(())
         })?;
         if inodes.values().any(|(next, total)| next != total) { return Err(Error::Corrupt("initialized file is sparse")); }
