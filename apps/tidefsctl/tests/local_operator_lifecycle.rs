@@ -3606,6 +3606,7 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
     fs::create_dir(&pool.mount).unwrap();
     let check_import = || {
         let imported = json(ctl()
+            .current_dir(work.path())
             .args(["pool", "import", &pool.name, "--devices"])
             .arg(&pool.member)
             .arg("--mountpoint")
@@ -3639,6 +3640,27 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
     let exact = json(&mut repeat_at(&pool.mount));
     assert_eq!(exact["already_owned"], true);
     assert_eq!(exact["pid"], pid);
+
+    let relative = Path::new(pool.mount.file_name().unwrap());
+    let same = json(repeat_at(relative).current_dir(work.path()));
+    assert_eq!(same["already_owned"], true);
+    assert_eq!(same["pid"], pid);
+    let other_cwd = work.path().join("other-caller");
+    let other_mount = other_cwd.join(relative);
+    fs::create_dir_all(&other_mount).unwrap();
+    let marker = other_mount.join("guard");
+    fs::write(&marker, b"caller directory, not the Pool mount").unwrap();
+    let refused = repeat_at(relative).current_dir(&other_cwd).arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("import does not move its mount"), "{report}");
+    assert_eq!(fs::read(marker).unwrap(), b"caller directory, not the Pool mount");
+    let through_parent = json(repeat_at(&Path::new("..").join(relative)).current_dir(&other_cwd));
+    assert_eq!(through_parent["already_owned"], true);
+    assert_eq!(through_parent["pid"], pid);
 
     let other = work.path().join(std::ffi::OsStr::from_bytes(b"mount-\xff"));
     fs::create_dir(&other).unwrap();
