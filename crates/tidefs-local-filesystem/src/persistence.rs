@@ -609,7 +609,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue, keyspace } => {
-            let pending = crate::reclaim_persistence::pending_checkpoint(
+            let pending = crate::reclaim_persistence::pending_combined_checkpoint(
                 runtime, keyspace, &checkpoint.candidate,
             )?;
             checkpoint.select(runtime, &mut queue, pending)
@@ -715,6 +715,10 @@ fn stage_filesystem_checkpoint<'q>(
         && mounted_reclaim_queue.is_some()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    #[cfg(feature = "reclaim-ticket-trial")]
+    if std::env::var_os("TIDEFS_TRACE_RECLAIM_TICKET").is_some() {
+        eprintln!("combined checkpoint route probe eligible={} source={:?} queue={} retirement={} protect_root={}", try_combined, source_dataset_id, mounted_reclaim_queue.is_some(), crate::checkpoint_retirement_enabled(runtime.pool()), runtime.can_protect_ordinary_root());
+    }
     #[cfg(all(test, target_os = "linux"))]
     if capture_combined && !try_combined {
         return Err(FileSystemError::Unsupported {
@@ -1929,17 +1933,17 @@ mod prior_manifest_tests {
     #[test]
     fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {
         use crate::reclaim_persistence::{
-            self, tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave},
+            self, prepare_bounded_pages, CheckedQueue, FinishedReclaimPages, ReclaimReadTicket,
         };
         use crate::{LocalFileSystem, ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily, RecoveryPolicy};
         use std::{fs::OpenOptions, os::unix::fs::FileExt, sync::Arc};
         use tidefs_local_object_store::StoreOptions;
         use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, ReplacementReadCredit, ROOT_DATASET_ID};
 
-        struct Completion(Arc<()>, FinishedReclaimReadWave);
+        struct Completion(FinishedReclaimPages);
 
         struct Parked {
-            id: Arc<()>,
+            ticket: ReclaimReadTicket,
             dirty: Arc<()>,
             queue: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
             checkpoint: CombinedFilesystemCheckpoint,
@@ -1949,20 +1953,20 @@ mod prior_manifest_tests {
         // mutation gate. This fixture uses a token, not dirty-range equality.
         fn collect(
             slot: &mut Option<Parked>,
-            Completion(id, wave): Completion,
+            Completion(wave): Completion,
             cancelled: bool,
             dirty: &Arc<()>,
             runtime: &mut PoolRuntime,
             queue: &mut BPlusTreeReclaimQueue,
         ) -> Result<Option<FilesystemStatePublication>> {
-            if !slot.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.id, &id)) {
+            if !slot.as_ref().is_some_and(|pending| pending.ticket.matches(&wave)) {
                 return Ok(None);
             }
             let pending = slot.take().unwrap();
             if cancelled || !Arc::ptr_eq(dirty, &pending.dirty) || queue.entries() != pending.queue {
                 return Ok(None);
             }
-            match wave.collect(runtime, &pending.checkpoint.candidate)? {
+            match pending.ticket.collect(wave, runtime, &pending.checkpoint.candidate)? {
                 CheckedQueue::Stale => Ok(None),
                 CheckedQueue::Current(reclaim) => pending.checkpoint.select(runtime, queue, reclaim).map(Some),
             }
@@ -2038,19 +2042,18 @@ mod prior_manifest_tests {
         let dirty = Arc::new(());
         let park = |runtime: &PoolRuntime| {
             let mut credit = ReplacementReadCredit { reads: 16, bytes: 32 << 10 };
-            let wave = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096).unwrap().unwrap();
+            let (ticket, work) = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096).unwrap().unwrap();
             let source = runtime.pool().replacement_read_source().unwrap().unwrap();
-            let id = Arc::new(());
             let queue_snapshot = queue.lock().unwrap().entries();
             let parked = Parked {
-                id: Arc::clone(&id),
+                ticket,
                 dirty: Arc::clone(&dirty),
                 queue: queue_snapshot,
                 checkpoint: stage(runtime),
             };
             // Both the sealed candidate and the check are owned; the live
             // queue need not hold a guard while the member read is in flight.
-            (Some(parked), move || std::thread::spawn(move || Completion(id, wave.finish(&source))))
+            (Some(parked), move || std::thread::spawn(move || Completion(work.finish(&source))))
         };
 
         let selection = fs.store.pool().raw_canonical_selection();

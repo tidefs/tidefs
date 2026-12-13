@@ -2,7 +2,13 @@
 use tidefs_pool_runtime::filesystem_reclaim_index::{
     MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, page_key, rows as index_rows,
 };
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+use std::sync::Arc;
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
 use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, PoolRuntime};
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
 
 use crate::{
     filesystem_reclaim_queue_object_key, BPlusTreeReclaimQueue, DeviceIoClass, FileSystemError,
@@ -148,6 +154,34 @@ pub(crate) fn pending_checkpoint(
     pending_queue(runtime, keyspace, queue, true)
 }
 
+pub(super) fn pending_combined_checkpoint(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+) -> Result<Option<PendingQueue>> {
+    #[cfg(feature = "reclaim-ticket-trial")]
+    {
+        let mut credit = ReplacementReadCredit { reads: 16, bytes: 32 << 10 };
+        let trace = std::env::var_os("TIDEFS_TRACE_RECLAIM_TICKET").is_some();
+        let source = runtime.pool().replacement_read_source()?;
+        if trace {
+            eprintln!("combined checkpoint ticket probe source={} selected_index={} queue={}B", source.is_some(), runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()).is_some(), queue.encoded_len());
+        }
+        if let Some(source) = source {
+            if let Some((ticket, work)) = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096)? {
+                let result = work.finish(&source);
+                if let CheckedQueue::Current(pending) = ticket.collect(result, runtime, queue)? {
+                    if std::env::var_os("TIDEFS_TRACE_RECLAIM_TICKET").is_some() {
+                        eprintln!("combined checkpoint used exact reclaim ticket");
+                    }
+                    return Ok(pending);
+                }
+            }
+        }
+    }
+    pending_checkpoint(runtime, keyspace, queue)
+}
+
 fn pending_queue(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
@@ -231,48 +265,45 @@ fn encode_paged_from_checked_index(
     (current != Some(&index)).then_some(PendingQueue::Paged { index, pages })
 }
 
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use crate::{
-        LocalFileSystem, ReclaimObjectKey, ReclaimQueueFamily, RecoveryPolicy,
-        RootAuthenticationKey, StoreOptions,
-    };
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+/// The owner retains the selected root and index. The work token can read
+/// quoted pages but cannot build a queue update or select a checkpoint.
+pub(super) struct ReclaimReadTicket {
+    predecessor: FilesystemRootReplacement,
+    index: RawDependencyReadQuote,
+    index_bytes: Vec<u8>,
+    keyspace: FilesystemObjectKeyspace,
+    pages: Arc<ReclaimPagePlan>,
+}
 
-    use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
-    use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+struct ReclaimPagePlan {
+    quotes: Vec<([u8; 32], RawDependencyReadQuote)>,
+    budget: ReplacementReadCredit,
+}
 
-    pub(crate) struct ReclaimReadWave {
-        predecessor: FilesystemRootReplacement,
-        index: RawDependencyReadQuote,
-        index_bytes: Vec<u8>,
-        keyspace: FilesystemObjectKeyspace,
-        pages: Vec<([u8; 32], RawDependencyReadQuote)>,
-        budget: ReplacementReadCredit,
-    }
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+pub(super) struct ReclaimPageWork(Arc<ReclaimPagePlan>);
 
-    pub(crate) struct CheckedReclaimReadWave(ReclaimReadWave);
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+pub(super) struct FinishedReclaimPages {
+    plan: Arc<ReclaimPagePlan>,
+    result: Result<bool>,
+}
 
-    pub(crate) enum CheckedQueue {
-        Stale,
-        Current(Option<PendingQueue>),
-    }
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+pub(super) enum CheckedQueue {
+    Stale,
+    Current(Option<PendingQueue>),
+}
 
-    impl ReclaimReadWave {
-        pub(crate) fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
-            Ok(self.verify(source)?.then_some(CheckedReclaimReadWave(self)))
-        }
-
-        // Retain the capture on failure so the owner can distinguish a
-        // failed current check from a late error against a retired root.
-        pub(crate) fn finish(self, source: &ReplacementReadSource) -> FinishedReclaimReadWave {
-            let result = self.verify(source);
-            FinishedReclaimReadWave { wave: self, result }
-        }
-
-        fn verify(&self, source: &ReplacementReadSource) -> Result<bool> {
-            let mut budget = self.budget;
-            for (digest, quote) in &self.pages {
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+impl ReclaimPageWork {
+    pub(super) fn finish(self, source: &ReplacementReadSource) -> FinishedReclaimPages {
+        let plan = self.0;
+        let result = (|| {
+            let mut budget = plan.budget;
+            for (digest, quote) in &plan.quotes {
                 let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
                     return Ok(false);
                 };
@@ -281,117 +312,109 @@ pub(super) mod tests {
                 }
             }
             Ok(true)
-        }
+        })();
+        FinishedReclaimPages { plan, result }
+    }
+}
 
-        fn is_current(&self, runtime: &PoolRuntime) -> bool {
-            let pool = runtime.pool();
-            runtime.filesystem_replacement_source(&self.predecessor).is_some()
-                && pool.raw_dependency_quote_is_current(&self.index)
-                && self.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
-        }
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+impl ReclaimReadTicket {
+    pub(super) fn matches(&self, finished: &FinishedReclaimPages) -> bool {
+        Arc::ptr_eq(&self.pages, &finished.plan)
     }
 
-    pub(crate) struct FinishedReclaimReadWave {
-        wave: ReclaimReadWave,
-        result: Result<bool>,
-    }
-
-    impl FinishedReclaimReadWave {
-        pub(crate) fn collect(
-            self,
-            runtime: &PoolRuntime,
-            queue: &BPlusTreeReclaimQueue,
-        ) -> Result<CheckedQueue> {
-            if !self.wave.is_current(runtime) {
-                return Ok(CheckedQueue::Stale);
-            }
-            if !self.result? {
-                return Ok(CheckedQueue::Stale);
-            }
-            Ok(CheckedQueue::Current(CheckedReclaimReadWave(self.wave).encode_checked(queue)))
-        }
-    }
-
-    impl CheckedReclaimReadWave {
-        pub(crate) fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
-            if !self.0.is_current(runtime) {
-                return CheckedQueue::Stale;
-            }
-            CheckedQueue::Current(self.encode_checked(queue))
-        }
-
-        fn encode_checked(self, queue: &BPlusTreeReclaimQueue) -> Option<PendingQueue> {
-            let Self(wave) = self;
-            encode_paged_from_checked_index(
-                wave.keyspace,
-                queue,
-                Some(&wave.index_bytes),
-                wave.pages.into_iter().map(|(digest, _)| digest).collect(),
-            )
-        }
-    }
-
-    // Admission fixture, not a publication ticket or fallback.
-    pub(crate) fn prepare_bounded_pages(
-        runtime: &PoolRuntime,
-        keyspace: FilesystemObjectKeyspace,
-        credit: &mut ReplacementReadCredit,
-        max_pages: usize,
-        max_page_body: u64,
-    ) -> Result<Option<ReclaimReadWave>> {
-        if max_pages > 256 {
-            return Ok(None);
-        }
-        let Some((key, digest)) = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()) else {
-            return Ok(None);
-        };
+    fn is_current(&self, runtime: &PoolRuntime) -> bool {
         let pool = runtime.pool();
-        let max_index = tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(max_pages).unwrap();
-        let Some(index_quote) = pool.quote_raw_dependency_read(key, max_index as u64) else {
-            return Ok(None);
-        };
-        let predecessor = runtime.capture_filesystem_root_replacement(keyspace.dataset_id())?;
-        let Some((index, receipt)) = pool.read_quoted_raw_dependency(&index_quote, credit)? else {
-            return Ok(None);
-        };
-        if receipt.payload_digest != digest {
-            return Err(corrupt("selected mounted reclaim index digest differs"));
-        }
-        let mut plan: Vec<([u8; 32], RawDependencyReadQuote)> = Vec::new();
-        let mut remaining = *credit;
-        for (count, digest) in index_rows(&index)? {
-            let len = (count * ENTRY_BYTES) as u64;
-            if len > max_page_body {
-                return Ok(None);
-            }
-            let Some(quote) = pool.quote_raw_dependency_read(page_key(keyspace.dataset_id(), digest), len) else {
-                return Ok(None);
-            };
-            if quote.payload_len() != len {
-                return Err(corrupt("selected mounted reclaim page differs from its index"));
-            }
-            if plan.iter().any(|(prior, _)| prior == digest) {
-                return Err(corrupt("duplicate page in selected mounted reclaim index"));
-            }
-            let cost = quote.credit();
-            let (Some(reads), Some(bytes)) = (remaining.reads.checked_sub(cost.reads), remaining.bytes.checked_sub(cost.bytes)) else {
-                return Ok(None);
-            };
-            remaining = ReplacementReadCredit { reads, bytes };
-            plan.push((*digest, quote));
-        }
-        // Charge every page before the first page read can fail.
-        let budget = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
-        *credit = remaining;
-        Ok(Some(ReclaimReadWave {
-            predecessor,
-            index: index_quote,
-            index_bytes: index,
-            keyspace,
-            pages: plan,
-            budget,
-        }))
+        runtime.filesystem_replacement_source(&self.predecessor).is_some()
+            && pool.raw_dependency_quote_is_current(&self.index)
+            && self.pages.quotes.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
     }
+
+    pub(super) fn collect(
+        self,
+        finished: FinishedReclaimPages,
+        runtime: &PoolRuntime,
+        queue: &BPlusTreeReclaimQueue,
+    ) -> Result<CheckedQueue> {
+        if !self.matches(&finished) || !self.is_current(runtime) || !finished.result? {
+            return Ok(CheckedQueue::Stale);
+        }
+        Ok(CheckedQueue::Current(encode_paged_from_checked_index(
+            self.keyspace,
+            queue,
+            Some(&self.index_bytes),
+            self.pages.quotes.iter().map(|(digest, _)| *digest).collect(),
+        )))
+    }
+}
+
+// Quote and charge a bounded wave before the worker can read any pages.
+#[cfg(any(test, feature = "reclaim-ticket-trial"))]
+pub(super) fn prepare_bounded_pages(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    credit: &mut ReplacementReadCredit,
+    max_pages: usize,
+    max_page_body: u64,
+) -> Result<Option<(ReclaimReadTicket, ReclaimPageWork)>> {
+    if max_pages > 256 {
+        return Ok(None);
+    }
+    let Some((key, digest)) = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()) else {
+        return Ok(None);
+    };
+    let pool = runtime.pool();
+    let max_index = tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(max_pages).unwrap();
+    let Some(index_quote) = pool.quote_raw_dependency_read(key, max_index as u64) else {
+        return Ok(None);
+    };
+    let predecessor = runtime.capture_filesystem_root_replacement(keyspace.dataset_id())?;
+    let Some((index, receipt)) = pool.read_quoted_raw_dependency(&index_quote, credit)? else {
+        return Ok(None);
+    };
+    if receipt.payload_digest != digest {
+        return Err(corrupt("selected mounted reclaim index digest differs"));
+    }
+    let mut plan: Vec<([u8; 32], RawDependencyReadQuote)> = Vec::new();
+    let mut remaining = *credit;
+    for (count, digest) in index_rows(&index)? {
+        let len = (count * ENTRY_BYTES) as u64;
+        if len > max_page_body {
+            return Ok(None);
+        }
+        let Some(quote) = pool.quote_raw_dependency_read(page_key(keyspace.dataset_id(), digest), len) else {
+            return Ok(None);
+        };
+        if quote.payload_len() != len {
+            return Err(corrupt("selected mounted reclaim page differs from its index"));
+        }
+        if plan.iter().any(|(prior, _)| prior == digest) {
+            return Err(corrupt("duplicate page in selected mounted reclaim index"));
+        }
+        let cost = quote.credit();
+        let (Some(reads), Some(bytes)) = (remaining.reads.checked_sub(cost.reads), remaining.bytes.checked_sub(cost.bytes)) else {
+            return Ok(None);
+        };
+        remaining = ReplacementReadCredit { reads, bytes };
+        plan.push((*digest, quote));
+    }
+    // Charge every page before the first page read can fail.
+    let budget = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
+    *credit = remaining;
+    let pages = Arc::new(ReclaimPagePlan { quotes: plan, budget });
+    let ticket = ReclaimReadTicket {
+        predecessor, index: index_quote, index_bytes: index, keyspace, pages: Arc::clone(&pages),
+    };
+    Ok(Some((ticket, ReclaimPageWork(pages))))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::{
+        LocalFileSystem, ReclaimObjectKey, ReclaimQueueFamily, RecoveryPolicy,
+        RootAuthenticationKey, StoreOptions,
+    };
 
     #[test]
     fn checked_reclaim_wave_encodes_the_same_update_without_owner_reads() {
@@ -428,29 +451,29 @@ pub(super) mod tests {
 
         let prepare = |store: &PoolRuntime| {
             let mut credit = ReplacementReadCredit { reads: 12, bytes: 16 << 10 };
-            let wave = prepare_bounded_pages(store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
+            let (ticket, work) = prepare_bounded_pages(store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
                 .unwrap().unwrap();
             let source = store.pool().replacement_read_source().unwrap().unwrap();
-            std::thread::spawn(move || wave.read(&source)).join().unwrap().unwrap().unwrap()
+            (ticket, std::thread::spawn(move || work.finish(&source)).join().unwrap())
         };
         let start = stats();
-        let checked = prepare(&fs.store);
+        let (ticket, checked) = prepare(&fs.store);
         let ready = stats();
         let CheckedQueue::Current(Some(PendingQueue::Paged { index: got_index, pages: got_pages })) =
-            checked.encode(&fs.store, &candidate)
+            ticket.collect(checked, &fs.store, &candidate).unwrap()
         else { panic!("current update") };
         assert_eq!((got_index, got_pages), (want_index, want_pages));
         assert_eq!(ready.total_read_ops - start.total_read_ops, reference_reads);
         assert_eq!(stats().total_read_ops, ready.total_read_ops);
         assert_eq!(stats().total_write_ops, start.total_write_ops);
 
-        let checked = prepare(&fs.store);
-        assert!(matches!(checked.encode(&fs.store, &old), CheckedQueue::Current(None)));
-        let stale = prepare(&fs.store);
+        let (ticket, checked) = prepare(&fs.store);
+        assert!(matches!(ticket.collect(checked, &fs.store, &old).unwrap(), CheckedQueue::Current(None)));
+        let (ticket, stale) = prepare(&fs.store);
         fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
             dataset_id: keyspace.dataset_id(), index: &index, pages: &[],
         }).unwrap();
-        assert!(matches!(stale.encode(&fs.store, &old), CheckedQueue::Stale));
+        assert!(matches!(ticket.collect(stale, &fs.store, &old).unwrap(), CheckedQueue::Stale));
     }
 
     #[test]
@@ -500,38 +523,39 @@ pub(super) mod tests {
         }
         let mut credit = total;
         let start = stats();
-        let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
+        let (wave, work) = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
         assert_eq!(credit, ReplacementReadCredit::default());
         let source = pool.replacement_read_source().unwrap().unwrap();
-        let checked = std::thread::scope(|scope| scope.spawn(move || wave.read(&source)).join().unwrap())
-            .unwrap().unwrap();
-        assert!(checked.0.is_current(&fs.store));
+        let checked = std::thread::scope(|scope| scope.spawn(move || work.finish(&source)).join().unwrap());
+        assert!(wave.is_current(&fs.store));
+        assert!(matches!(checked.result, Ok(true)));
         assert_eq!(stats().total_read_ops - start.total_read_ops, total.reads);
         assert_eq!(stats().total_write_ops, before.total_write_ops);
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
 
         let mut credit = total;
-        let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
+        let (wave, work) = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
         let source = pool.replacement_read_source().unwrap().unwrap();
         let generation = fs.store.generation();
         let checked = std::thread::scope(|scope| {
             let (start, go) = std::sync::mpsc::sync_channel(0);
             let work = scope.spawn(move || {
                 go.recv().unwrap();
-                wave.read(&source)
+                work.finish(&source)
             });
             let publish = fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
                 dataset_id: keyspace.dataset_id(), index: &index, pages: &[],
             });
             start.send(()).unwrap();
-            let checked = work.join().unwrap().unwrap().unwrap();
+            let checked = work.join().unwrap();
             publish.unwrap();
             checked
         });
         assert!(fs.store.generation() > generation);
         assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
-        assert!(!checked.0.is_current(&fs.store));
+        assert!(matches!(checked.result, Ok(true)));
+        assert!(!wave.is_current(&fs.store));
     }
 
     #[cfg(target_os = "linux")]
@@ -571,7 +595,7 @@ pub(super) mod tests {
             encode_paged(&fs.store, keyspace, &queue, None).unwrap().unwrap().persist(&mut fs.store, keyspace).unwrap();
 
             let mut credit = ReplacementReadCredit { reads: 6, bytes: 8 << 10 };
-            let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 1, ENTRY_BYTES as u64).unwrap().unwrap();
+            let (_ticket, work) = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 1, ENTRY_BYTES as u64).unwrap().unwrap();
             let source = fs.store.pool().replacement_read_source().unwrap().unwrap();
             let selection = fs.store.pool().raw_canonical_selection().unwrap();
             let reads = fs.store.pool().stats().total_read_ops;
@@ -584,9 +608,9 @@ pub(super) mod tests {
                 || worker_budget.try_reserve(1), Some(import.retain_member_io().unwrap()), move |_| {
                     entered.send(()).unwrap();
                     proceed.recv_timeout(timeout).unwrap();
-                    let result = wave.read(&source);
-                    observed.send(result.as_ref().is_ok_and(Option::is_some)).unwrap();
-                    result
+                    let result = work.finish(&source);
+                    observed.send(matches!(result.result, Ok(true))).unwrap();
+                    Ok(result)
                 },
             ));
             wait.recv_timeout(timeout).unwrap();
@@ -686,9 +710,9 @@ pub(super) mod tests {
         let mut observations = Vec::new();
         for faults in [&[0][..], &[1], &[2], &[3], &[0, 3], &[1, 2]] {
             let mut credit = ReplacementReadCredit { reads: 32, bytes: 32 << 10 };
-            let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
+            let (_ticket, work) = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
                 .unwrap().unwrap();
-            assert_eq!(wave.budget.reads, 9);
+            assert_eq!(work.0.budget.reads, 9);
             assert_eq!(credit.reads, 20);
             let source = pool.replacement_read_source().unwrap().unwrap();
 
@@ -699,7 +723,7 @@ pub(super) mod tests {
             let before = pool.stats().total_read_ops;
             let owner = pending_checkpoint(&fs.store, keyspace, &queue).err().expect("damaged queue must refuse preparation");
             let middle = pool.stats().total_read_ops;
-            let worker = std::thread::scope(|scope| scope.spawn(move || wave.read(&source)).join().unwrap())
+            let worker = std::thread::scope(|scope| scope.spawn(move || work.finish(&source)).join().unwrap()).result
                 .err().expect("damaged queue cannot return a checked wave");
             let end = pool.stats().total_read_ops;
             for &i in faults {

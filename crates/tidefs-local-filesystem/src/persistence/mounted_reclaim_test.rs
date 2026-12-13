@@ -12,7 +12,7 @@ use fuser::{
 use nix::fcntl::{flock, FlockArg};
 use nix::poll::{poll, PollFd, PollFlags};
 use nix::sys::{pthread::pthread_kill, signal::Signal};
-use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
+use reclaim_persistence::{prepare_bounded_pages, CheckedQueue, FinishedReclaimPages, ReclaimReadTicket};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
@@ -45,10 +45,8 @@ const NEW: [u8; 4096] = [0x4c; 4096];
 const INTENT_OLD: &[u8] = b"before durable replay";
 const INTENT_NEW: &[u8] = b"from a durable intent";
 
-struct WorkResult(Arc<()>, FinishedReclaimReadWave);
-
 struct Pending {
-    id: Arc<()>,
+    ticket: ReclaimReadTicket,
     abort: AbortHandle,
     reply: ReplyEmpty,
     checkpoint: CombinedFilesystemCheckpoint,
@@ -97,7 +95,7 @@ struct ReclaimMount {
     wake: UnixDatagram,
     import: Arc<PoolImportOwner>,
     budget: WorkerBudget,
-    lane: PreparationLane<WorkResult>,
+    lane: PreparationLane<FinishedReclaimPages>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     settled: SyncSender<Result<crate::CommittedRootSummary>>,
     interrupted: Option<SyncSender<()>>,
@@ -188,7 +186,7 @@ impl ReclaimMount {
             .try_collect()
             .ok_or_else(|| io::Error::other("wake before result"))?;
         let Pending {
-            id,
+            ticket,
             reply,
             abort,
             checkpoint,
@@ -222,8 +220,8 @@ impl ReclaimMount {
                     reason: "uncancelled request lost its reclaim result",
                 });
             };
-            let WorkResult(work_id, wave) = result?;
-            if !Arc::ptr_eq(&id, &work_id) {
+            let finished = result?;
+            if !ticket.matches(&finished) {
                 return Err(FileSystemError::CorruptState {
                     reason: "foreign reclaim result",
                 });
@@ -235,7 +233,7 @@ impl ReclaimMount {
                     reason: "parked queue changed",
                 });
             }
-            let CheckedQueue::Current(reclaim) = wave.collect(&fs.store, &checkpoint.candidate)?
+            let CheckedQueue::Current(reclaim) = ticket.collect(finished, &fs.store, &checkpoint.candidate)?
             else {
                 return Err(FileSystemError::CorruptState {
                     reason: "parked reclaim check is stale",
@@ -544,21 +542,19 @@ impl Filesystem for ReclaimMount {
             reads: 16,
             bytes: 32 << 10,
         };
-        let wave = prepare_bounded_pages(&fs.store, fs.object_keyspace(), &mut credit, 2, 4096)
+        let (ticket, work) = prepare_bounded_pages(&fs.store, fs.object_keyspace(), &mut credit, 2, 4096)
             .unwrap()
             .unwrap();
         let source = fs.store.pool().replacement_read_source().unwrap().unwrap();
         drop(guard);
-        let id = Arc::new(());
-        let work_id = Arc::clone(&id);
         let member_io = self.import.retain_member_io().unwrap();
         assert!(self.lane.start_with_member_io(
             || self.budget.try_reserve(1),
             Some(member_io),
-            move |_| Ok(WorkResult(work_id, wave.finish(&source))),
+            move |_| Ok(work.finish(&source)),
         ));
         self.parked = Some(Pending {
-            id,
+            ticket,
             abort: req
                 .abort_handle()
                 .expect("private session registers fsync interrupts"),
