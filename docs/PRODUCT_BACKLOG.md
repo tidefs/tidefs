@@ -19612,6 +19612,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, skip disabled slow-request timing on mounted hits.**
+FUSE reads the clock on each request even when slow-request diagnostics
+are off. Keep the read histogram and enabled watchdog. Count clock calls
+on mounted cache hits and compare the warm read workload.
+
 **Noatime cache hits skip the caller group lookup.** A non-root reader
 caused four process status opens for four misses and 64 hits, down
 from 68 opens. The [mounted comparison](../validation/mounted-ram-admission/README.md#non-root-reader)
