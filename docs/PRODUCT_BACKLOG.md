@@ -24780,6 +24780,12 @@ wrong key leaves neither a destination nor an import claim. A valid export
 still creates the directory, serves the retained bytes read-only, and leaves
 the member unchanged. Other mount commands are unchanged.
 
+**Taken — snajpagent 326b, explicit exported members for FUSE snapshot export.**
+Open the retained root snapshot with `snapshot export POOL@SNAP MOUNT
+--devices MEMBER...` without a development store directory. Verify the exact
+exported mirror claim, read-only snapshot bytes, and refusal of incomplete
+membership. Keep the existing `--store` route; no live-owner expansion.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
