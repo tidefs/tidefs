@@ -36663,6 +36663,11 @@ restoring the byte recovered exact data and zeros. The
 keeps fresh map verification as an acceptance condition. No runtime
 or cache policy changed.
 
+**Taken — release the Pool before reading two standalone allocation receipts (snajpagent).**
+Use one bounded raw pin for a cross-leaf range on a singleton. Check
+sibling progress during the second exact receipt read, whole-allocation
+verification, guarded fallback, and exact reopen. No I/O coalescing.
+
 **Standalone staged ranges can release the Pool before reading the receipt.**
 On Linux, a sibling read finished while a staged 32 KiB range held the
 receipt for its one published allocation; the baseline waited. An
