@@ -207,6 +207,22 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Build the read caller context only when consumed
+
+At `tidefs/tidefs@d4b99d0a8` the FUSE callback built a group vector
+before checking the read handle. For non-root callers it also read the
+requesting process's status file. A cached reply on a `noatime` mount
+used neither. Defer that work within this request. Do not retain or
+share caller identity across requests.
+
+Request admission, classification, handle and flag checks, alignment,
+and cache generation checks still precede any hit. On a miss or bypass,
+build the full context before entering the engine. A nonempty hit with
+an active access-time policy still supplies the caller to that policy.
+Resolve groups outside the handle and payload locks. Check lookup counts
+in dispatch and compare the same non-root reader before and after the
+change. Root reads avoid the process lookup on both builds.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock

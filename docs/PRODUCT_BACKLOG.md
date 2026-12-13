@@ -19608,10 +19608,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, skip unused caller group work on FUSE read hits.**
-Defer per-request group lookup until a read needs the engine or access
-time accounting. Preserve admission, handle checks and fresh caller
-context when needed. Compare non-root readers on the mounted path.
+**Noatime cache hits skip the caller group lookup.** A non-root reader
+caused four process status opens for four misses and 64 hits, down
+from 68 opens. The [mounted comparison](../validation/mounted-ram-admission/README.md#non-root-reader)
+measured 9,374 reads/s versus 7,033 before and 82,036.5 on OpenZFS.
+The two run orders disagreed on the size and direction of the gain.
 
 **Mounted reads resolve the cache flags and file handle together.**
 Release can no longer erase the direct-I/O decision between lookups.

@@ -74,20 +74,43 @@ def read_batch(fd, drop, count):
                 pread_p95_ns=sorted(durations)[(95 * count - 1) // 100])
 
 
-def compare(pool, other):
+@contextmanager
+def reader_identity(non_root):
+    # The harness opens both files as root. Change only the reader for
+    # the batch, outside the timer. Status and cleanup still run as root.
+    if not non_root:
+        yield
+        return
+    gid, groups = os.getegid(), os.getgroups()
+    try:
+        os.setgroups([])
+        os.setegid(65534)
+        os.seteuid(65534)
+        assert os.geteuid() == os.getegid() == 65534 and not os.getgroups()
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(gid)
+        os.setgroups(groups)
+
+
+def compare(pool, other, non_root):
     with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
         readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
         for _, fd in readers:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
-            read_batch(fd, True, 8)
+            with reader_identity(non_root):
+                read_batch(fd, True, 8)
         pool.activity(window_fills=2, window_hits=4, misses=4)
         pool.payload_residency(windows=2, window_bytes=2 * PAGE)
         for drop, count in [(False, 65536), (True, 4096)]:
             for run in range(4):
                 for name, fd in readers if run % 2 == 0 else reversed(readers):
-                    read_batch(fd, drop, 64)
+                    with reader_identity(non_root):
+                        read_batch(fd, drop, 64)
                     before = pool.activity() if name == 'fuse' else arc()
-                    result = read_batch(fd, drop, count)
+                    with reader_identity(non_root):
+                        result = read_batch(fd, drop, count)
                     after = pool.activity() if name == 'fuse' else arc()
                     if name == 'fuse':
                         assert after['window_hits'] - before['window_hits'] == (count if drop else 0)
@@ -96,12 +119,12 @@ def compare(pool, other):
                         assert after['demand_data_misses'] == before['demand_data_misses']
                         assert after['demand_data_hits'] - before['demand_data_hits'] == count
                     changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
-                    print(json.dumps(dict(run=run, fs=name, drop=drop, activity=changed, **result)), flush=True)
+                    print(json.dumps(dict(run=run, fs=name, drop=drop, non_root=non_root, activity=changed, **result)), flush=True)
         pool.payload_residency(windows=2, window_bytes=2 * PAGE)
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
-def main(cli, scratch):
+def main(cli, scratch, non_root):
     if not __debug__:
         raise ValueError('run with assertions enabled')
     require_private_runtime()
@@ -117,8 +140,8 @@ def main(cli, scratch):
         pool.payload = PAYLOAD
         pool.seed()
         other = stack.enter_context(reference(work))
-        pool.mount('warm', '--options', 'noatime')
-        compare(pool, other)
+        pool.mount('warm', '--options', 'noatime,allow_other' if non_root else 'noatime')
+        compare(pool, other, non_root)
         pool.export()
 
 
@@ -126,5 +149,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root)

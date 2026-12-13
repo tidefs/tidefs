@@ -497,3 +497,29 @@ Proof.
     + split; [reflexivity|]. unfold range. now rewrite length_firstn, length_skipn.
 Qed.
 Print Assumptions unplaced_read_preserves_data_and_eof.
+
+(* The caller context is consumed by an engine read or by atime on a
+   nonempty hit. Do not retain it in a payload entry. *)
+Inductive read_path := Rejected | EngineRead | Hit (served : nat).
+Definition needs_caller path (active : bool) :=
+  match path with
+  | Rejected => false
+  | EngineRead => true
+  | Hit n => negb (n =? 0) && active
+  end.
+Definition observed_caller path (active : bool) (ctx : option (list nat)) :=
+  match path with
+  | Rejected | Hit 0 => None
+  | EngineRead => ctx
+  | Hit (S _) => if active then ctx else None
+  end.
+
+Theorem deferred_caller_preserves_consumers path active caller :
+  observed_caller path active (if needs_caller path active then Some caller else None) =
+  observed_caller path active (Some caller).
+Proof. destruct path as [| |[|n]], active; reflexivity. Qed.
+
+Theorem passive_hit_needs_no_caller n : needs_caller (Hit n) false = false.
+Proof. destruct n; reflexivity. Qed.
+Print Assumptions deferred_caller_preserves_consumers.
+Print Assumptions passive_hit_needs_no_caller.

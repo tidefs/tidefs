@@ -443,6 +443,66 @@ Relative to OpenZFS, advised throughput went from 0.120× to 0.113×
 and p95 from 5.91× to 7.58×. Warm throughput went from 2.35× to
 2.45× and p95 from 0.26× to 0.15×. Neither case isolates lock cost.
 
+### Non-root reader
+
+On `tidefs/tidefs@d4b99d0a8`, a non-root reader caused the owner to open
+its process status file on each `noatime` read. After deferring group
+resolution, the owner opened it four times instead of 68 for four misses
+and 64 window hits. To check this outside the timed runs, trace the
+mounted owner with `strace -f -e trace=openat -P /proc/$reader/status -p "$owner"`
+after opening the file. Start with cold windows and run 68 advised reads.
+
+Append `--non-root` to the command above for both release builds. Use
+this version of the script with the parent binary too. The harness adds
+`allow_other`, opens both files as root, then runs the read batches as
+UID and GID 65534 without supplementary groups. This checks reads on open
+handles, not permission to open a file. The owner resolves the caller
+within each request that needs it. Its read histogram now includes that
+work on misses. The table measures `pread` from the client.
+
+Run the parent then the change, then reverse the order. Each invocation
+alternates TideFS and OpenZFS four times under the guest settings above.
+In the first set, advised TideFS throughput fell from 6,695 to 4,983.5
+reads/s. In the reverse set it rose from 7,177.5 to 10,510.5. Both
+filesystems had slow warm runs in the first set. The eight-run medians
+below include them. The lookup count is more conclusive than the timing.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs |
+|---|---|---:|---:|
+| Before, warm | TideFS FUSE | 230330.5 | 4.8160 |
+| Before, warm | OpenZFS | 98224.0 | 15.9395 |
+| Before, advised | TideFS FUSE | 7033.0 | 177.1615 |
+| Before, advised | OpenZFS | 82809.0 | 16.7375 |
+| After, warm | TideFS FUSE | 216472.5 | 5.4180 |
+| After, warm | OpenZFS | 79006.0 | 22.1960 |
+| After, advised | TideFS FUSE | 9374.0 | 140.4920 |
+| After, advised | OpenZFS | 82036.5 | 16.5865 |
+
+Relative to OpenZFS, advised throughput went from 0.085× to 0.114×
+and p95 from 10.58× to 8.47×. Warm throughput went from 2.34× to
+2.74× and p95 from 0.30× to 0.24×. Linux served those warm TideFS
+reads without calling the owner. Each advised batch had 4,096 window
+hits and no misses.
+
+| Build, case | Filesystem | Runs | Batch ms | Reads/s | p95 µs |
+|---|---|---|---|---|---|
+| Before, warm | TideFS FUSE | 1–4 | 320.665, 295.078, 336.911, 313.838 | 204375, 222097, 194520, 208821 | 5.899, 4.774, 6.553, 5.489 |
+| Before, warm | TideFS FUSE | 5–8 | 274.347, 268.205, 268.903, 274.710 | 238880, 244350, 243716, 238564 | 4.625, 4.508, 4.379, 4.858 |
+| Before, warm | OpenZFS | 1–4 | 648.349, 635.843, 756.095, 705.869 | 101081, 103070, 86677, 92844 | 10.889, 10.871, 20.465, 16.707 |
+| Before, warm | OpenZFS | 5–8 | 658.339, 676.326, 650.795, 698.806 | 99548, 96900, 100701, 93783 | 15.353, 16.140, 15.739, 16.682 |
+| Before, advised | TideFS FUSE | 1–4 | 651.229, 598.991, 592.629, 625.118 | 6290, 6838, 6912, 6552 | 211.161, 190.784, 182.745, 195.857 |
+| Before, advised | TideFS FUSE | 5–8 | 569.397, 572.002, 572.515, 565.059 | 7194, 7161, 7154, 7249 | 170.415, 171.578, 170.093, 168.674 |
+| Before, advised | OpenZFS | 1–4 | 48.263, 49.217, 51.698, 51.668 | 84869, 83223, 79230, 79276 | 10.478, 11.954, 19.972, 19.950 |
+| Before, advised | OpenZFS | 5–8 | 49.711, 45.299, 45.759, 51.072 | 82395, 90422, 89512, 80200 | 17.663, 14.379, 15.812, 20.006 |
+| After, warm | TideFS FUSE | 1–4 | 298.608, 1674.414, 2411.604, 724.010 | 219472, 39140, 27175, 90518 | 5.272, 30.222, 27.122, 15.770 |
+| After, warm | TideFS FUSE | 5–8 | 254.607, 306.999, 268.300, 271.590 | 257401, 213473, 244263, 241305 | 2.563, 5.564, 4.152, 4.669 |
+| After, warm | OpenZFS | 1–4 | 949.610, 2760.905, 1013.121, 958.080 | 69014, 23737, 64687, 68403 | 26.270, 68.542, 29.735, 28.695 |
+| After, warm | OpenZFS | 5–8 | 677.389, 736.378, 590.572, 594.736 | 96748, 88998, 110970, 110193 | 16.484, 18.122, 13.595, 12.763 |
+| After, advised | TideFS FUSE | 1–4 | 951.883, 950.920, 723.635, 481.282 | 4303, 4307, 5660, 8511 | 465.415, 195.361, 165.030, 161.447 |
+| After, advised | TideFS FUSE | 5–8 | 367.624, 385.510, 394.007, 400.112 | 11142, 10625, 10396, 10237 | 103.726, 115.465, 119.537, 119.045 |
+| After, advised | OpenZFS | 1–4 | 50.545, 135.265, 43.814, 45.706 | 81036, 30281, 93487, 89617 | 17.540, 78.590, 8.977, 10.940 |
+| After, advised | OpenZFS | 5–8 | 47.324, 53.938, 59.088, 49.327 | 86552, 75940, 69320, 83037 | 12.155, 18.095, 17.141, 16.032 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

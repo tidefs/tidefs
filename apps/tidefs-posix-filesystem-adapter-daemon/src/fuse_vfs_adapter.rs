@@ -5918,10 +5918,24 @@ impl FuseVfsAdapter {
         }
     }
 
-    #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
     pub fn dispatch_read(
         &self,
         ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        size: u32,
+        lock_owner: Option<u64>,
+    ) -> Result<Vec<u8>, Errno> {
+        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, lock_owner)
+    }
+
+    // Non-root group resolution reads the caller's process status. Keep it
+    // local to one request and outside the handle and payload locks.
+    #[tracing::instrument(name = "dispatch_read", skip(self, caller), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
+    fn dispatch_read_with_context<C: std::borrow::Borrow<RequestCtx>>(
+        &self,
+        caller: impl FnOnce() -> C,
         ino: u64,
         fh: u64,
         offset: i64,
@@ -6000,13 +6014,15 @@ impl FuseVfsAdapter {
                 }
             });
             if let Some(data) = cached {
-                if !data.is_empty() {
-                    self.finish_successful_read_atime(ino, ctx);
+                if !data.is_empty() && self.active_read_atime_policy() {
+                    self.finish_successful_read_atime(ino, caller().borrow());
                 }
                 return Ok(data);
             }
         }
 
+        let caller = caller();
+        let ctx = caller.borrow();
         let mut has_block_volume = false;
         if !writeback_write_only_cache_fill {
             if let Ok(bv_guard) = self.block_volume.lock() {
@@ -10214,7 +10230,6 @@ impl Filesystem for FuseVfsAdapter {
             reply.reply_errno(errno);
             return;
         }
-        let ctx = Self::ctx_from_req(req);
         // P5-02 classification (issue #3478): classify the incoming read
         // request for the multi-pool dispatch seam.  The classified context
         // is available for observability through the request-context mirror.
@@ -10238,7 +10253,9 @@ impl Filesystem for FuseVfsAdapter {
                 self.signature_cache.refresh(stats);
             }
         }
-        match self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner) {
+        match self.dispatch_read_with_context(
+            || Self::ctx_from_req(req), ino, fh, offset, size, lock_owner,
+        ) {
             Ok(data) => reply.data(&data),
             Err(errno) => reply.reply_errno(errno),
         }
@@ -12637,6 +12654,40 @@ mod tests {
         }
         assert_eq!(fixture.adapter.page_cache.lock().unwrap().used_bytes(), 0);
         assert_eq!(budget.total_used(), 0);
+    }
+
+    #[test]
+    fn vfs_adapter_dispatch_read_resolves_caller_only_for_engine_or_atime() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
+        let (inode, fh) = create_file_with_data_and_open(
+            &fixture,
+            b"read-caller.txt",
+            b"data",
+            libc::O_RDONLY as u32,
+        );
+        let ino = inode.get();
+        let calls = std::cell::Cell::new(0);
+        let caller = || {
+            calls.set(calls.get() + 1);
+            root_ctx()
+        };
+        let adapter = &mut fixture.adapter;
+        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, None), Err(Errno::EBADF));
+        assert_eq!(calls.get(), 0);
+        // A miss consumes one context. A noatime hit consumes none.
+        for _ in 0..2 {
+            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None).unwrap();
+            assert_eq!(data, b"data");
+            assert_eq!(calls.get(), 1);
+        }
+        adapter.timestamp_policy = TimestampPolicy::StrictAtime;
+        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, None).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(calls.get(), 1);
+        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None).unwrap();
+        assert_eq!(data, b"data");
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
