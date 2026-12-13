@@ -23333,12 +23333,21 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
-**Taken — session b851, reset a held write on ordinary named virtiofs.**
-Use an actual Linux virtiofs mount on the unchanged signed package. Hold a
-named file write at the member, overlap QMP reset, and check queue stop,
-owner fencing and fresh host recovery. Check replacement guest admission
-without reusing old completions. The pinned virtiofs reset is not a
-substitute for this named path.
+**Ordinary named virtiofs reset.** On the same installed signed
+`tidefs/tidefs@67e854024`, the second write was held at the member after
+an acknowledged file and directory sync. QMP reset requested queue disable
+without receiving a stop reply while the write was held. After release,
+both queues reported their cursors before reboot and the named backend
+refused clean detach. The old guest reported no result for the held write.
+Fresh host FUSE verified its exact drained bytes. A new guest reused the
+scrubbed RAM after both old processes exited, verified those bytes, and
+synced a new file. Host FUSE verified both files after clean detach.
+
+Evidence: `m4-named-virtiofs-held.ktw9UQ`, manifest SHA-256
+`a1716056d17d54f934f61fbd961dad08765b24412d821096af92d81fd5512aac`.
+This [in-flight reset history](../validation/guest-virtiofs/README.md#ordinary-named-pool-filesystem-handback)
+checks drain and fenced replacement. QEMU 8.2.2 did not restart virtiofs
+on the old connection. No post-stop callback was injected.
 
 The signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
 package from the M2 and M3 runs passed six guest rows after import into an
@@ -23358,9 +23367,8 @@ Evidence: `m4-exact-guest-faults.MBf6dz`, manifest SHA-256
 The original fixture missed the direct member sync and expected a barrier
 between normal selector writes; both injections then missed and the guest
 writes succeeded. The corrected fixture uses the actual publication order
-without adding a sync or changing the installed binaries. Named virtiofs
-VMM loss does not cover an in-flight reset on that named path. This run
-also does not qualify performance, physical loss, or FPGA behavior.
+without adding a sync or changing the installed binaries. The VMM-loss row is distinct from the in-flight reset above. Neither run
+qualifies performance, physical loss, or FPGA behavior.
 
 #### Earlier installed package
 

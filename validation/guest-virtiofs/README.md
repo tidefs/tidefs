@@ -313,3 +313,19 @@ both syncs, checks that the backend refuses clean export, then cold-opens
 the filesystem with `pool import --foreground` and verifies the writes.
 This tests VMM process loss, not an interrupted storage barrier, physical
 power loss, or a full guest POSIX/performance qualification.
+
+Add `--inflight-reset` to run a second, distinct history with the same
+installed CLI. A test-only interposer holds the second guest write at the
+member after a file and directory sync. The runner requests a QMP reset,
+observes queue disable, then releases the write. It requires both queue
+stop replies and a Linux reboot, with no second write result reported by
+the old guest and no new ring on the old connection. The old backend must
+exit and refuse clean detach because it did not receive `FUSE_DESTROY`.
+
+A fresh host FUSE import verifies the entire changed file and unchanged
+neighbors. After host export, a new QEMU and backend use the same zeroed
+RAM memfd. The replacement guest verifies the drained file and syncs a
+new one, then unmounts. A second host FUSE reopen checks both files.
+This covers fenced replacement, not same-connection restart or an injected
+post-stop callback. QEMU 8.2.2 reports vhost restart errors on the old
+connection after reset; the fixture does not expect it to remount there.

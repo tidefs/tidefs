@@ -19,6 +19,38 @@ static void verify(const char *path, const char *expected, mode_t mode) {
     req(n == (ssize_t)strlen(expected) && !memcmp(buf, expected, (size_t)n), "exact bytes");
     req(close(fd) == 0, "close verified file");
 }
+static void verify_reset(int successor) {
+    const char *path = "/mnt/subdir/reset";
+    unsigned char expected[128], actual[128];
+    memset(expected, 'A', sizeof(expected));
+    memset(expected + 32, 0xcb, 64);
+    if (successor) {
+        int fd = open(path, O_RDONLY);
+        req(fd >= 0, "open drained file");
+        req(read(fd, actual, sizeof(actual)) == sizeof(actual) &&
+            !memcmp(expected, actual, sizeof(actual)) && read(fd, actual, 1) == 0,
+            "exact drained file");
+        req(close(fd) == 0, "close drained file");
+        fd = open("/mnt/subdir/successor", O_WRONLY | O_CREAT | O_EXCL, 0620);
+        req(fd >= 0 && write(fd, "replacement\n", 12) == 12 && fsync(fd) == 0 && close(fd) == 0,
+            "sync replacement file");
+    } else {
+        memset(actual, 'A', sizeof(actual));
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0620);
+        req(fd >= 0 && write(fd, actual, sizeof(actual)) == sizeof(actual) &&
+            fsync(fd) == 0 && close(fd) == 0, "sync before held write");
+    }
+    int dfd = open("/mnt/subdir", O_RDONLY | O_DIRECTORY);
+    req(dfd >= 0 && fsync(dfd) == 0 && close(dfd) == 0, "sync directory");
+    if (!successor) {
+        puts("m4:named-before-reset-synced");
+        fflush(stdout);
+        int fd = open(path, O_WRONLY | O_DSYNC);
+        req(fd >= 0 && pwrite(fd, expected + 32, 64, 32) == 64,
+            "held synchronous write");
+        req(close(fd) == 0, "close held file");
+    }
+}
 int main(int argc, char **argv) {
     req(argc == 2, "mode argument");
     const char *base = "/mnt/subdir/ordinary";
@@ -28,6 +60,10 @@ int main(int argc, char **argv) {
     struct stat st;
     req(stat("/mnt/subdir", &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0701, "nested directory mode");
     verify(base, "ordinary named filesystem\n", 0640);
+    if (!strcmp(argv[1], "reset") || !strcmp(argv[1], "successor")) {
+        verify_reset(!strcmp(argv[1], "successor"));
+        return 0;
+    }
     const int cut = !strcmp(argv[1], "cut");
     if (!strcmp(argv[1], "rw") || cut) {
         if (cut) {
