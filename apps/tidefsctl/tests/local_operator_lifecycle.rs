@@ -227,6 +227,74 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn background_import_waits_for_provider_custody_after_owner_loss() {
+    use rustix::fs::{flock, FlockOperation};
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "background-recovery");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    pool.mount_again(&[]);
+    let witness = pool.mount.join("synced");
+    let payload: Vec<u8> = (0..256 * 1024 + 171).map(|i| (i % 251) as u8).collect();
+    fs::write(&witness, &payload).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+
+    let provider = File::open(&claim).unwrap();
+    flock(&provider, FlockOperation::NonBlockingLockShared).unwrap();
+    let old_inode = provider.metadata().unwrap().ino();
+    let old_record = fs::read(&claim).unwrap();
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    success(Command::new("umount").arg(&pool.mount).output().unwrap());
+
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    let import = |read_only| {
+        let mut cmd = ctl();
+        cmd.args(["pool", "import", &pool.name, "--json", "--mountpoint"]).arg(&pool.mount);
+        if read_only {
+            cmd.arg("--read-only");
+        }
+        cmd.arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    let refusals = [false, true].map(|read_only| {
+        let output = import(read_only);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(fs::metadata(&claim).unwrap().ino(), old_inode);
+        assert_eq!(fs::read(&claim).unwrap(), old_record);
+        assert_eq!(digest(), before);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    });
+    drop(provider);
+
+    let recovered = import(true);
+    assert!(recovered.status.success(), "background recovery after provider release: {recovered:?}");
+    let recovered: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(recovered["pool_uuid"], uuid, "{recovered}");
+    assert_ne!(fs::metadata(&claim).unwrap().ino(), old_inode);
+    assert_eq!(fs::read(&witness).unwrap(), payload);
+    pool.export();
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+
+    for refusal in refusals {
+        let error = refusal["error"].as_str().unwrap();
+        let (_, log) = error.rsplit_once("; log: ").expect("launched child log");
+        let log = fs::read_to_string(log).unwrap();
+        assert!(log.contains("delegated member I/O in flight"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "supervised-import");
