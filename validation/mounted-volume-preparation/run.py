@@ -549,9 +549,11 @@ def scenario(cli, work, mode):
     six_level_edit = mode.startswith('plan-wide-committed-leaf-six-level-')
     split_outer = mode.startswith(('plan-wide-committed-leaf-cross-outer-',
                                    'plan-wide-committed-leaf-five-level-shared-',
-                                   'plan-wide-committed-leaf-six-level-over-budget-'))
+                                   'plan-wide-committed-leaf-six-level-over-budget-',
+                                   'plan-wide-committed-leaf-six-level-outer-'))
     split_deep = mode.startswith(('plan-wide-committed-leaf-cross-deep-',
-                                  'plan-wide-committed-leaf-five-level-over-budget-'))
+                                  'plan-wide-committed-leaf-five-level-over-budget-',
+                                  'plan-wide-committed-leaf-six-level-deep-'))
     split_edit_branch = (split_deep or split_outer or six_level_edit
                          or mode.startswith('plan-wide-committed-leaf-cross-branch-'))
     wide_kind = ('plan-wide-deep-fresh' if split_deep else
@@ -1766,6 +1768,8 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-six-level-shared-serial',
                                              'plan-wide-committed-leaf-six-level-shared-overlap',
                                              'plan-wide-committed-leaf-six-level-over-budget-serial',
+                                             'plan-wide-committed-leaf-six-level-outer-overlap',
+                                             'plan-wide-committed-leaf-six-level-deep-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
