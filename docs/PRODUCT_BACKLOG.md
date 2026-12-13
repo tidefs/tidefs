@@ -2836,6 +2836,11 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent deeb, offline strategy with no edits.** Remove the
+last writable fallback for `filesystem set-strategy` without a requested
+edit. Preserve quiet success for an initialized root, and verify that a
+fresh member is never initialized by this invocation.
+
 **Offline strategy mutations validate the whole edit before writer activation.**
 Previously an invalid class could initialize a fresh filesystem before the
 command refused. Linux checks now verify that a missing root, an invalid
