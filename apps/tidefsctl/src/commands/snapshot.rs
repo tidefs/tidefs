@@ -2415,7 +2415,7 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
         )
         .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot",
             "clone-create",
             &pool,
@@ -2445,7 +2445,7 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
             PoolRuntime::destroy_volume_clone,
         )
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot",
             "clone-delete",
             &pool,
@@ -2475,7 +2475,7 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
             PoolRuntime::promote_volume_clone,
         )
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot",
             "clone-promote",
             &pool,
