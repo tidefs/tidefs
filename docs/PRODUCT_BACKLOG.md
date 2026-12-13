@@ -15966,9 +15966,14 @@ cold reopen modes verified the checkpoint and file. This is a
 [carrier test](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#private-mounted-reclaim-check),
 not the production dirty-file `fsync` path.
 
-**Taken — snajpagent, exercise a dirty overwrite in the parked FUSE trial.**
-Extend the private singleton fixture from a committed-file checkpoint to
-materializing a real buffered overwrite and checking it on cold reopen.
+**A buffered overwrite survived the parked FUSE trial.**
+A 4 KiB write entered the real filesystem write buffer through the mount.
+The sync drained that buffer before parking; metadata stayed dirty and
+the selector stayed unchanged while the independent read completed.
+The owner completed the scoped file sync and then cleared metadata dirty
+tracking. Both cold reopen modes read the exact overwrite. The fixture
+does not run the full `do_commit` continuation or the adapter's dirty
+range cleanup.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

@@ -123,11 +123,18 @@ was still pending. On release the owner collected the result, used the
 ordinary combined selector, and synced before replying. Both cold reopen
 modes verified the signed root, the reclaim queue, and the file bytes.
 
-This test bypasses the production adapter's dirty-file sync callback. Its
-mount admits no writes and stages a checkpoint from already committed
-file data. It does not qualify dirty-state cleanup, interrupt or export
-while the worker is held, or untraced performance. The private receive
-gate is not enabled by the production build.
+The fixture now accepts a 4 KiB overwrite through the mount. `fsync`
+drains the real filesystem write buffer and stages from the resulting
+live state. During the held page read, the write buffer is drained but
+metadata tracking is still dirty. The owner uses the scoped file-sync
+barrier before clearing metadata dirty tracking. Both cold reopen modes
+recover the exact overwrite and the independent file.
+
+This test bypasses the production adapter's dirty-file sync callback and
+does not run the full `do_commit` continuation. It does not cover intent
+replay, adapter dirty mirrors, interruption or export while held, or
+untraced performance. The production build does not enable the private
+receive gate.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -143,8 +150,8 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
   -- --ignored --nocapture --test-threads=1
 ```
 
-First successful run log SHA-256:
-`45e09152c4b47eb3037cb9dd5e39c20307c10f1f9734a28f6f9130996616b2dd`.
+Dirty overwrite run log SHA-256:
+`373a2e631f18fd184a2cb6afafa9791f69571c60488ed843f5819ed63872c1b6`.
 
 ## Next design check
 

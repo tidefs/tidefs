@@ -3,12 +3,12 @@ use super::*;
 use crate::{reclaim_persistence, LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner};
 use fuser::{
     FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
-    Request,
+    ReplyWrite, Request,
 };
 use nix::poll::{poll, PollFd, PollFlags};
 use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -16,12 +16,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tidefs_local_object_store::StoreOptions;
-use tidefs_pool_runtime::{ReplacementReadCredit, ROOT_DATASET_ID};
+use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit, ROOT_DATASET_ID};
 
 const SPAN: usize = 256 << 10;
 const DIRECT: u64 = 3;
 const SYNC: u64 = 2;
 const WAIT: Duration = Duration::from_secs(8);
+const OLD: [u8; 4096] = [0x93; 4096];
+const NEW: [u8; 4096] = [0x4c; 4096];
 
 struct WorkResult(Arc<()>, FinishedReclaimReadWave);
 
@@ -29,12 +31,14 @@ struct Pending {
     id: Arc<()>,
     reply: ReplyEmpty,
     checkpoint: CombinedFilesystemCheckpoint,
+    boundary: LocalFileSyncStart,
     worker: thread::JoinHandle<()>,
 }
 
 struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
+    sync_inode: InodeId,
     queue: BPlusTreeReclaimQueue,
     parked: Option<Pending>,
     wake: UnixDatagram,
@@ -47,7 +51,11 @@ struct ReclaimMount {
 fn attr(ino: u64) -> FileAttr {
     FileAttr {
         ino,
-        size: if ino == DIRECT { (SPAN * 2) as u64 } else { 0 },
+        size: match ino {
+            DIRECT => (SPAN * 2) as u64,
+            SYNC => OLD.len() as u64,
+            _ => 0,
+        },
         blocks: 1,
         atime: UNIX_EPOCH,
         mtime: UNIX_EPOCH,
@@ -68,15 +76,18 @@ fn attr(ino: u64) -> FileAttr {
     }
 }
 
-fn stage(runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CombinedFilesystemCheckpoint {
-    let auth = RootAuthenticationKey::demo_key();
-    let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
-    let (state, root) =
-        crate::recovery::load_canonical_committed_state_for_dataset(runtime, ROOT_DATASET_ID, auth)
-            .unwrap();
-    let tx = next_mounted_commit_transaction_id(state.generation, &root.summary()).unwrap();
+fn stage(fs: &mut LocalFileSystem, queue: &BPlusTreeReclaimQueue) -> CombinedFilesystemCheckpoint {
+    let root = fs.selected_committed_root_summary().unwrap();
+    let mut state = fs.filesystem.state.clone();
+    state
+        .space_accounting
+        .commit_pending(fs.derive_dataset_capacity_counters())
+        .unwrap();
+    let auth = fs.filesystem.root_authentication_key;
+    let (prior, _) = load_authenticated_runtime_manifest(&fs.store, ROOT_DATASET_ID, auth).unwrap();
+    let tx = next_mounted_commit_transaction_id(state.generation, &root).unwrap();
     let (sealed, entries) = stage_state_with_pool_at_transaction(
-        runtime.pool(),
+        fs.store.pool(),
         &state,
         TransactionIdentity::VacantRingSuccessor(tx),
         auth,
@@ -122,14 +133,15 @@ impl ReclaimMount {
         let Pending {
             reply,
             checkpoint,
+            boundary,
             worker,
             ..
         } = self.parked.take().unwrap();
         worker
             .join()
             .map_err(|_| io::Error::other("reclaim worker panicked"))?;
-        // Only this owner owns writes; the fixture provides no mutation or
-        // background entry point while the request is parked. It does not
+        // The only write callback refuses mutation while parked, and there
+        // is no background entry point in the fixture. This does not
         // stand in for the production adapter's admission/dirty guards.
         let mut fs = self.fs.borrow_mut();
         match wave.collect(&fs.store, &checkpoint.candidate) {
@@ -137,7 +149,17 @@ impl ReclaimMount {
                 let result = checkpoint
                     .select(&mut fs.store, &mut self.queue, reclaim)
                     .and_then(|publication| {
-                        fs.store.pool_mut().sync_all()?;
+                        if let Err(error) = fs.store.finish_local_file_sync(Some(boundary)) {
+                            fs.arm_mutation_reopen_fence();
+                            return Err(error.into());
+                        }
+                        fs.mark_metalogue_committed(
+                            publication.root.transaction_id,
+                            &publication.inode_writes,
+                            &publication.directory_write_ids,
+                            &publication.extent_map_write_ids,
+                        )?;
+                        assert!(fs.filesystem.dirty_set.is_clean());
                         Ok(publication)
                     });
                 match result {
@@ -236,8 +258,21 @@ impl Filesystem for ReclaimMount {
         if ino != SYNC || fh != SYNC || datasync || self.parked.is_some() {
             return reply.error(libc::EBUSY);
         }
-        let fs = self.fs.borrow();
-        let checkpoint = stage(&fs.store, &self.queue);
+        // This fixture owns the only mutation entry point and has one dirty
+        // inode. Generic mutable deref would withdraw even the disjoint view.
+        let mut guard = self.fs.borrow();
+        let fs = &mut *guard.owner;
+        assert!(fs.filesystem.write_buffers.contains_key(&self.sync_inode));
+        fs.flush_write_buffer(self.sync_inode).unwrap();
+        assert!(!fs.filesystem.write_buffers.contains_key(&self.sync_inode));
+        assert!(fs.inode_has_pending_sync_work(self.sync_inode));
+        assert!(
+            fs.filesystem.intent_log.is_empty(),
+            "fixture does not replay intents"
+        );
+        let boundary = fs.store.local_file_sync_start();
+        fs.sync_extent_allocator_to_state().unwrap();
+        let checkpoint = stage(fs, &self.queue);
         let mut credit = ReplacementReadCredit {
             reads: 16,
             bytes: 32 << 10,
@@ -246,7 +281,7 @@ impl Filesystem for ReclaimMount {
             .unwrap()
             .unwrap();
         let source = fs.store.pool().replacement_read_source().unwrap().unwrap();
-        drop(fs);
+        drop(guard);
         let id = Arc::new(());
         let work_id = Arc::clone(&id);
         let send = self.send.clone();
@@ -261,8 +296,39 @@ impl Filesystem for ReclaimMount {
             id,
             reply,
             checkpoint,
+            boundary,
             worker,
         });
+    }
+
+    fn write(
+        &mut self,
+        _: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        bytes: &[u8],
+        _: u32,
+        _: i32,
+        _: Option<u64>,
+        reply: ReplyWrite,
+    ) {
+        if self.parked.is_some() {
+            return reply.error(libc::EBUSY);
+        }
+        if ino != SYNC || fh != SYNC || offset != 0 || bytes.len() != NEW.len() {
+            return reply.error(libc::EINVAL);
+        }
+        self.fs
+            .write_open_handle(
+                self.sync_inode,
+                &mut 0,
+                false,
+                bytes,
+                tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime,
+            )
+            .unwrap();
+        reply.written(bytes.len() as u32);
     }
 }
 
@@ -298,7 +364,10 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .collect();
     let read_inode = fs.create_file("/read", 0o640).unwrap().inode_id;
     fs.write_file("/read", 0, &data).unwrap();
+    let sync_inode = fs.create_file("/sync", 0o640).unwrap().inode_id;
+    fs.write_file("/sync", 0, &OLD).unwrap();
     fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
     let keyspace = fs.object_keyspace();
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
@@ -317,7 +386,6 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .unwrap()
         .record_offset;
     let before = fs.store.pool().raw_canonical_selection().unwrap();
-    let writes = fs.store.pool().stats().total_write_ops;
     // Drop the fixture with its live cache never mistakenly used for a commit.
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
     let fs = SharedPoolDatasetOwner::new(fs);
@@ -335,6 +403,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     let fixture = ReclaimMount {
         fs: fs.clone(),
         read_inode,
+        sync_inode,
         queue,
         parked: None,
         wake,
@@ -345,11 +414,17 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
     let owner = thread::spawn(move || session.run_with_test_receive_gate(ReclaimMount::wait));
-    let sync = std::fs::OpenOptions::new()
+    let mut sync = std::fs::OpenOptions::new()
         .write(true)
         .open(mount.join("sync"))
         .unwrap();
     let mut reader = std::fs::File::open(mount.join("read")).unwrap();
+    sync.write_all(&NEW).unwrap();
+    {
+        let fs = fs.borrow();
+        assert!(fs.filesystem.write_buffers.contains_key(&sync_inode));
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+    }
     let (done, reply) = mpsc::sync_channel(1);
     std::fs::write(area.join("armed"), format!("{page}\n")).unwrap();
     let sync_task = thread::spawn(move || done.send(sync.sync_all()).unwrap());
@@ -366,14 +441,22 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         selected.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
+    let writes = {
+        let fs = fs.borrow();
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        assert!(!fs.filesystem.write_buffers.contains_key(&sync_inode));
+        assert!(!fs.filesystem.dirty_set.is_clean());
+        fs.store.pool().stats().total_write_ops
+    };
+    let mut bytes = vec![0; SPAN];
+    reader.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, data[..SPAN]);
     {
         let fs = fs.borrow();
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
         assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+        assert!(!fs.filesystem.dirty_set.is_clean());
     }
-    let mut bytes = vec![0; SPAN];
-    reader.read_exact(&mut bytes).unwrap();
-    assert_eq!(bytes, data[..SPAN]);
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(
         selected.try_recv(),
@@ -402,6 +485,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
             root.summary()
         );
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
+        assert_eq!(cold.read_file("/sync").unwrap(), NEW);
         assert_eq!(
             reclaim_persistence::load(&cold.store, keyspace)
                 .unwrap()
