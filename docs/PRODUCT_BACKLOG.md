@@ -2863,11 +2863,13 @@ without rows under another claim or a wrong key, and the exact persisted
 `posix_acl` row after release. Both member images and their modification times
 stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
-**Taken — snajpagent 1c37, explicit-device dataset key sealing.** Check
-whether `filesystem seal-key` and `volume seal-key` can acknowledge a key
-written outside the selected Pool. Verify the claim and cold key readback (or
-refusal where unsupported). Leave live sealing, Pool creation envelopes, and
-key rotation separate.
+**Dataset key sealing requires a live Pool owner.** The previous
+explicit-device `filesystem seal-key` and `volume seal-key` commands reported
+success after writing a separate host keystore; the selected member did not
+change. On Linux, both now refuse without a live owner, emit no success or
+salt, leave member bytes and modification time unchanged, and create no host
+keystore. Explicit devices can still identify a live owner. Pool creation
+envelopes, key rotation, and the live seal implementation are unchanged.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
