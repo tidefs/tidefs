@@ -366,3 +366,36 @@ media parity. Keep the wire format on the experiment branch.
 | Linux CLI | `e3736fdb85b053a0b99bd77a742cae0267867378fb037a485eedd79333aa91ec` |
 | Release build, cuts, corruption, mounted controls and four archive runs | `b4b331140bb13a25d57414c12b1181aeb70be0e522a4706ead4aba0b545c7895` |
 | Rocq, 24 closed theorems | `6b7b81e9e9e6411935565ab1c384e9fc7be3d37426a327e71ddd049a612bd5f5` |
+
+## Apply live allocation edits without rebuilding all rows
+
+The Pool binds this path to the exact snapshot-free predecessor selected
+by the current owner. The filesystem compares signed parent and child
+rows and includes every pending body. The Pool copies rows only for
+changed groups, then applies the body edits after root selection. The
+first publish after import and snapshot changes still use the full
+projection. Manifest comparison and directory index work remain.
+
+With 34 live bodies, an unrelated commit visited no allocation rows.
+Removal and subsequent reuse each visited one, and read-only import
+verified the replacement and an unchanged file. The mounted page
+corruption, selector cuts, held-worker cases, and all four stock tar
+reopens passed. The tar runs verified 2,483 files and 63,987,953 bytes
+after explicit sync and owner loss. Keep the candidate off master.
+
+| Arm | Extraction, s |
+| --- | ---: |
+| Hosted detached | 6.736, 7.138 |
+| Stock TideFS | 7.390 |
+| Inline detached | 7.844 |
+
+These tmpfs timings used one run for each control. Both controls were
+slower than in the previous trial. This is a recovery result and a
+verified reduction in allocation visits, not a qualified speedup.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Implementation | `3b8e376c67b483103d0670cff3baf5b1ef78e266` |
+| Linux CLI | `4d381694e220857b0ea74184479c0b4a86053af18b4ba198c6883f0b8efeefbb` |
+| Linux build, mounted recovery, archive, and focused Rust tests | `0215751f9bbbc70d8c210cc01c9ecb9357638f2f591487cd9dac9215dd28a883` |
+| Rocq, 26 closed theorems | `ce2cd03e43cfa2a303cc35200b76da55fc24c690f86534806f3ec92b0bdf3608` |

@@ -19,6 +19,8 @@ pub(crate) struct ParentEvidence {
     edges: usize,
     #[cfg(test)]
     strict_checks: usize,
+    #[cfg(test)]
+    edit_visits: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -110,6 +112,8 @@ pub(super) fn project_live_edits(
             || prior.content_parent(entry.object_key) != successor.content_parent(entry.object_key))
         { add(entry.object_key); }
     }
+    #[cfg(test)]
+    evidence.edit_visits.push(tracked.len());
     let live = protected_births(pool, FilesystemObjectKeyspace::new(dataset), successor, &tracked, evidence)?;
     Ok((tracked.into_keys().collect(), live))
 }
@@ -384,6 +388,56 @@ mod tests {
         assert_eq!(evidence(&fs), checked + 1, "the changed live parent must be read exactly once");
         assert_eq!(fs.read_file("/file").unwrap(), second);
         assert_eq!(fs.extract_snapshot_file_from_open_pool("hold", "/file").unwrap(), first);
+    }
+
+    #[test]
+    fn wide_live_projection_visits_only_edited_bodies() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(128 << 20).unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), std::slice::from_ref(&member), "tidefs", Default::default(),
+                StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs.enable_idle_reclaim();
+            fs
+        };
+        let last = |fs: &LocalFileSystem| fs.filesystem.publication_chunk_evidence
+            .detached_parents.edit_visits.last().copied();
+        let body = |i| vec![i; 4096];
+        let mut fs = open(RecoveryPolicy::default());
+        fs.set_auto_commit(false).unwrap();
+        fs.enable_detached_filesystem_trial(64).unwrap();
+        for i in 1..=34 {
+            let path = format!("/file-{i}");
+            fs.create_file(&path, crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+            fs.write_file(&path, 0, &body(i)).unwrap();
+            fs.sync_inode(fs.stat(&path).unwrap().inode_id).unwrap();
+        }
+        assert_eq!(fs.pool_runtime().pool().trial_file_bodies().count(), 34);
+        assert_eq!(last(&fs), Some(1));
+        fs.create_file("/empty", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(last(&fs), Some(0));
+        let original = fs.pool_runtime().pool().trial_file_bodies().find(|row| row.slot == 0).unwrap();
+        fs.unlink("/file-1").unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(last(&fs), Some(1));
+        assert!(fs.pool_runtime().pool().trial_file_body(original.key).is_none());
+        fs.create_file("/replacement", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.write_file("/replacement", 0, &body(0x71)).unwrap();
+        fs.sync_inode(fs.stat("/replacement").unwrap().inode_id).unwrap();
+        assert_eq!(last(&fs), Some(1));
+        let replaced = fs.pool_runtime().pool().trial_file_bodies().find(|row| row.slot == 0).unwrap();
+        assert!(replaced.birth > original.birth);
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(last(&fs), None);
+        assert!(fs.stat("/file-1").is_err());
+        assert_eq!(fs.read_file("/file-34").unwrap(), body(34));
+        assert_eq!(fs.read_file("/replacement").unwrap(), body(0x71));
     }
 
     #[test]
