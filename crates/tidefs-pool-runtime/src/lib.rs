@@ -4533,7 +4533,13 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 let range = self.within..self.within + self.len;
                 let read = match (left, right) {
                     (Some([left]), Some([right])) => self.volume.prepare_padded_pair(
-                        pool, range, [left, right], VOLUME_CHUNK_SIZE,
+                        pool, range, [left, right], [0, VOLUME_CHUNK_SIZE],
+                    )?,
+                    (Some([left, right]), None | Some([])) => self.volume.prepare_padded_pair(
+                        pool, range, [left, right], [0; 2],
+                    )?,
+                    (None | Some([]), Some([left, right])) => self.volume.prepare_padded_pair(
+                        pool, range, [left, right], [VOLUME_CHUNK_SIZE; 2],
                     )?,
                     (Some([span]), None) => self.volume.prepare_padded_span(pool, range, span, 0)?,
                     (None, Some([span])) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
@@ -5564,7 +5570,7 @@ impl PoolVolume {
         match spans {
             [span] => self.prepare_padded_span(pool, within..end, span, 0),
             [left, right] if len > PAYLOAD_BLOCKS * BLOCK => {
-                self.prepare_padded_pair(pool, within..end, [left, right], 0)
+                self.prepare_padded_pair(pool, within..end, [left, right], [0; 2])
             }
             _ => Ok(None),
         }
@@ -5592,7 +5598,7 @@ impl PoolVolume {
         pool: &Pool,
         range: std::ops::Range<usize>,
         [left, right]: [&volume_ranges::Span; 2],
-        right_leaf: usize,
+        [left_leaf, right_leaf]: [usize; 2],
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::BLOCK;
         let (Some(a), Some(b)) = (volume_span_read_binding(left), volume_span_read_binding(right))
@@ -5600,11 +5606,11 @@ impl PoolVolume {
         if a.0 == b.0 { return Ok(None); }
         let Some(plan) = pool.prepare_published_member_reads_by_digest(&[a, b])?
         else { return Ok(None); };
-        // Both ordered, disjoint spans overlap the request. Translate the
-        // right span from its leaf coordinates before placing the holes.
-        let left_origin = usize::from(left.start) * BLOCK;
+        // Both ordered, disjoint spans overlap the request. Translate from
+        // their leaf coordinates before placing the holes.
+        let left_origin = left_leaf + usize::from(left.start) * BLOCK;
         let left_start = range.start.max(left_origin);
-        let left_end = usize::from(left.end()) * BLOCK;
+        let left_end = left_leaf + usize::from(left.end()) * BLOCK;
         let right_start = right_leaf + usize::from(right.start) * BLOCK;
         let right_end = range.end.min(right_leaf + usize::from(right.end()) * BLOCK);
         let first = usize::from(left.offset) * BLOCK + left_start - left_origin;
@@ -11918,6 +11924,49 @@ mod tests {
         let map = volume.prepare_volume_map_read(&pool, count / 2, count, true)
             .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_full_cross_leaf_pair_beside_a_hole() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let count = u64::from(BLOCKS);
+        let start = count / 2;
+        for (id, name, first, last, outside, third) in [
+            (5, "left", start + 1, count - 2, start + count, count + 1),
+            (6, "right", count + 1, start + count - 2, start - 1, count - 2),
+        ] {
+            create_volume(&mut pool, name, id);
+            let mut volume = pool.open_volume_export(name).unwrap();
+            volume.write_blocks(&pool, first, &[7; BLOCK]).unwrap();
+            volume.write_blocks(&pool, last, &[8; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+            let map = volume.prepare_volume_map_read(&pool, start, count, true)
+                .unwrap().unwrap().read().unwrap();
+            // One flush can put both spans in the same allocation. The pair
+            // plan requires distinct keys.
+            assert!(map.finish(&pool, true).unwrap().is_none());
+            volume.write_blocks(&pool, last, &[11; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+            for mapped_neighbor in [false, true] {
+                if mapped_neighbor {
+                    volume.write_blocks(&pool, outside, &[9; BLOCK]).unwrap();
+                    volume.flush(&mut pool).unwrap();
+                }
+                let map = volume.prepare_volume_map_read(&pool, start, count, true)
+                    .unwrap().unwrap().read().unwrap();
+                let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                    panic!("expected a pinned pair and a verified hole");
+                };
+                assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+            }
+            volume.write_blocks(&pool, third, &[10; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+            let map = volume.prepare_volume_map_read(&pool, start, count, true)
+                .unwrap().unwrap().read().unwrap();
+            assert!(map.finish(&pool, true).unwrap().is_none());
+        }
     }
 
     #[test]

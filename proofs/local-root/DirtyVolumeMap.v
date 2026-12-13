@@ -1063,3 +1063,14 @@ Proof.
     + now rewrite (Hright block Hin).
   - induction (left ++ right); simpl; congruence.
 Qed.
+
+(* Translate both slices from the same leaf. The translation changes the
+   outer padding, not the verified slices or the hole between them. *)
+Theorem same_leaf_pair_in_cross_leaf_reply
+    (start origin first_start first_end second_start second_end stop : nat) :
+  start <= origin + first_start -> first_start <= first_end ->
+  first_end <= second_start -> second_start <= second_end -> origin + second_end <= stop ->
+  (origin + first_start - start) + (first_end - first_start) +
+  (second_start - first_end) + (second_end - second_start) +
+  (stop - (origin + second_end)) = stop - start.
+Proof. lia. Qed.
