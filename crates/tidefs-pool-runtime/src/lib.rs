@@ -11,7 +11,7 @@
 
 pub mod filesystem_reclaim_index;
 mod pending_payload;
-pub use pending_payload::{ParkedFileWriteSlot, PayloadClaim, StagedFileCheckpoint};
+pub use pending_payload::{ParkedFileWrite, ParkedFileWriteSlot, PayloadClaim, StagedFileCheckpoint};
 use pending_payload::{ParkedAppendHold, PendingPayload};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2082,16 +2082,16 @@ impl PoolRuntime {
         match self.try_select_shared_checkpoint(&mut next, len, &entries, protection, false, &mut || {}) {
             Ok(true) => {}
             Ok(false) => {
-                hold.settle();
+                hold.decline();
                 return Ok(false);
             }
             Err(error) => {
-                if !self.publication_requires_reopen() { hold.settle(); }
+                if !self.publication_requires_reopen() { hold.decline(); }
                 return Err(error);
             }
         }
         self.finish_root_publication(next, len, true)?;
-        hold.settle();
+        hold.install();
         Ok(true)
     }
 
@@ -15128,6 +15128,8 @@ mod tests {
         assert!(owner.publish_parked_filesystem_checkpoint(parked).unwrap());
         assert_eq!(owner.pending_payload.total(), successor.reserved_bytes());
         assert_eq!(owner.generation(), generation + 1);
+        let successor = successor.into_payload(&owner).expect("settled turn hands off the original claim");
+        assert_eq!(owner.pending_payload.total(), successor.reserved_bytes());
         drop(successor);
         let owner = reopen(owner);
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");

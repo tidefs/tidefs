@@ -2,6 +2,7 @@
 //! Unpublished dataset payload on one imported pool. These are transient debits,
 //! not allocator receipts, memory limits or durable acknowledgements.
 use super::{DatasetId, PoolRuntime, PoolRuntimeError, Result};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Keep each writer's private costs separate from the price of its next
@@ -72,8 +73,8 @@ impl PendingPayload {
             return Ok(None);
         }
         ledger.total().checked_add(bytes).ok_or(PoolRuntimeError::Bounds)?;
-        let id = Arc::new(());
-        ledger.parked = Some(ParkedAppend { id: Arc::clone(&id), bytes, fenced: false });
+        let id = Arc::new(AtomicU8::new(ParkPhase::Ready as u8));
+        ledger.parked = Some(ParkedAppend { id: Arc::clone(&id), bytes });
         Ok(Some(ParkedAppendHold { owner: Arc::clone(owner), id, started: false }))
     }
 
@@ -82,16 +83,25 @@ impl PendingPayload {
     }
 
     pub(super) fn parked_requires_reopen(&self) -> bool {
-        self.lock().parked.as_ref().is_some_and(|p| p.fenced)
+        self.lock().parked.as_ref().is_some_and(|p| p.phase_is(ParkPhase::Fenced))
     }
 
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum ParkPhase { Ready, Installed, Canceled, Fenced }
+
 #[derive(Debug)]
 struct ParkedAppend {
-    id: Arc<()>,
+    id: Arc<AtomicU8>,
     bytes: u64,
-    fenced: bool,
+}
+
+impl ParkedAppend {
+    fn phase_is(&self, phase: ParkPhase) -> bool {
+        self.id.load(Ordering::Acquire) == phase as u8
+    }
 }
 
 /// The prepared checkpoint's debit stays in the ledger through selection.
@@ -100,7 +110,7 @@ struct ParkedAppend {
 #[derive(Debug)]
 pub(super) struct ParkedAppendHold {
     owner: Arc<PendingPayload>,
-    id: Arc<()>,
+    id: Arc<AtomicU8>,
     started: bool,
 }
 
@@ -117,8 +127,14 @@ impl ParkedAppendHold {
         self.started = true;
     }
 
-    pub(super) fn settle(mut self) {
+    pub(super) fn decline(mut self) {
         self.started = false;
+    }
+
+    pub(super) fn install(self) {
+        let mut ledger = self.owner.lock();
+        ledger.parked = None;
+        self.id.store(ParkPhase::Installed as u8, Ordering::Release);
     }
 }
 
@@ -128,8 +144,9 @@ impl Drop for ParkedAppendHold {
         if let Some(parked) = &mut ledger.parked {
             if Arc::ptr_eq(&parked.id, &self.id) {
                 if self.started {
-                    parked.fenced = true;
+                    self.id.store(ParkPhase::Fenced as u8, Ordering::Release);
                 } else {
+                    self.id.store(ParkPhase::Canceled as u8, Ordering::Release);
                     ledger.parked = None;
                 }
             }
@@ -142,19 +159,44 @@ impl Drop for ParkedAppendHold {
 /// A claim alone does not permit a filesystem mutation or a write reply.
 #[derive(Debug)]
 pub struct ParkedFileWriteSlot {
-    id: Arc<()>,
+    id: Arc<AtomicU8>,
     claim: PayloadClaim,
 }
 
 impl ParkedFileWriteSlot {
-    pub fn take(self, cost: u64) -> Option<PayloadClaim> {
+    pub fn take(self, cost: u64) -> Option<ParkedFileWrite> {
         let ledger = self.claim.owner.lock();
         if cost == 0 || cost > self.claim.cost(&ledger)
-            || !ledger.parked.as_ref().is_some_and(|p| !p.fenced && Arc::ptr_eq(&p.id, &self.id))
+            || !ledger.parked.as_ref().is_some_and(|p| p.phase_is(ParkPhase::Ready) && Arc::ptr_eq(&p.id, &self.id))
         {
             return None;
         }
         drop(ledger);
+        Some(ParkedFileWrite { id: self.id, claim: self.claim })
+    }
+}
+
+/// The slot was accepted while the turn was parked. Its original debit
+/// moves into normal buffering only after this exact turn has installed.
+#[must_use]
+#[derive(Debug)]
+pub struct ParkedFileWrite {
+    id: Arc<AtomicU8>,
+    claim: PayloadClaim,
+}
+
+impl ParkedFileWrite {
+    pub fn reserved_bytes(&self) -> u64 {
+        self.claim.reserved_bytes()
+    }
+
+    pub fn into_payload(self, runtime: &PoolRuntime) -> Option<PayloadClaim> {
+        if self.id.load(Ordering::Acquire) != ParkPhase::Installed as u8
+            || !Arc::ptr_eq(&self.claim.owner, &runtime.pending_payload)
+            || runtime.publication_requires_reopen()
+        {
+            return None;
+        }
         Some(self.claim)
     }
 }
@@ -253,7 +295,7 @@ impl PayloadClaim {
         let roots = ledger.roots - u64::from(self.rooted) + u64::from(rooted);
         if next > old {
             if let Some(parked) = &ledger.parked {
-                return Err(if parked.fenced { PoolRuntimeError::PublicationRequiresReopen } else {
+                return Err(if parked.phase_is(ParkPhase::Fenced) { PoolRuntimeError::PublicationRequiresReopen } else {
                     PoolRuntimeError::PhysicalNoSpace { requested_bytes: request, available_bytes: 0 }
                 });
             }
