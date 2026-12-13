@@ -19648,9 +19648,23 @@ also kept an earlier dirty write on the same inode through refusal and
 reopen, and admitted the extension after deleting the snapshot. No new cache
 admission policy or performance claim.
 
-**Taken — Pool cache delivery:** measure whether a bounded retained-root allocation
-cache can check current and snapshot content capacity without rebuilding a tree
-on a hit. Match exact refusals and reopen bytes through Linux FUSE against `master`.
+**Experimental — scan the retained allocation union without rebuilding a tree.**
+The bounded cache in `tidefs/tidefs@c2134ad20` reads sorted rows directly
+and counts each shared key once at the greater width. Focused checks covered
+shared keys, overflow, and denied RAM retention. Linux FUSE returned the
+same `ENOSPC` and reopened with exact bytes in all six matched runs against
+unmodified admission (`tidefs/tidefs@e6b69d124`). Each run timed 1,024 warm
+requests over 128 snapshot entries; mount and reopen were outside the timed
+interval.
+
+| Build | Requests/s by run | p95 by run (µs) | Retained inode bytes |
+| --- | --- | --- | ---: |
+| Control | 1,817 / 2,864 / 2,923 | 617 / 389 / 369 | 1,600 |
+| Sorted scan | 2,877 / 2,887 / 2,488 | 390 / 362 / 461 | 6,912 |
+
+Control throughput varied more than 35% from its median. This diagnostic
+neither establishes a speedup nor compares against OpenZFS. The runtime
+remains on `experiment/retained-allocation-union`.
 
 **Experimental — account for retained-root allocation summaries in mounted inode RAM.**
 `tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
