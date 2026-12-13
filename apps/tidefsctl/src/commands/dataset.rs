@@ -17,7 +17,9 @@ use tidefs_dataset_properties::{self, PropertyKey, PropertySet, PropertyValue};
 #[cfg(test)]
 use tidefs_local_filesystem::FileSystemStatfs;
 use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy};
-use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+#[cfg(test)]
+use tidefs_local_object_store::PoolRedundancyPolicy;
+use tidefs_local_object_store::StoreOptions;
 use tidefs_pool_runtime::{PoolRuntime, VolumeReclaimOutcome};
 use tidefs_types_dataset_feature_flags_core::{get_feature_class, FeatureClass, FeatureName};
 use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
@@ -949,57 +951,7 @@ fn resize_exported_volume(
     }
 }
 
-fn with_offline_pool_runtime<T>(
-    pool: &str,
-    devices: &[PathBuf],
-    operation: &str,
-    surface: &str,
-    json: bool,
-    live_args: &LivePoolAdminArgs,
-    mutate: impl FnOnce(&mut PoolRuntime) -> Result<T, String>,
-) -> T {
-    let config = scan_device_pool_config(pool, devices, surface);
-    let lock_dir = PathBuf::from("/run/tidefs/import");
-    let import_owner = match tidefs_pool_import::pool_import_owned(devices, &lock_dir, false, None)
-    {
-        Ok(owner) => owner,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            super::live_owner::route_imported_with_format_and_args(
-                "dataset",
-                operation,
-                pool,
-                pool_uuid,
-                json,
-                live_args.clone(),
-            )
-        }
-        Err(err) => exit_dataset_error(surface, format!("pool import failed: {err}"), json),
-    };
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-    let result = (|| -> Result<T, String> {
-        let mut runtime = open_offline_pool_runtime(
-            &metadata_dir,
-            devices,
-            pool,
-            PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-        )?;
-        mutate(&mut runtime)
-    })();
-    let export_result = import_owner
-        .export()
-        .map_err(|err| format!("failed to export Pool after {surface}: {err}"));
-    match (result, export_result) {
-        (Ok(value), Ok(())) => value,
-        (Err(error), Ok(())) => exit_dataset_error(surface, error, json),
-        (Ok(_), Err(export_error)) => exit_dataset_error(surface, export_error, json),
-        (Err(error), Err(export_error)) => exit_dataset_error(
-            surface,
-            format!("{error}; additionally {export_error}"),
-            json,
-        ),
-    }
-}
-
+#[cfg(test)]
 fn open_offline_pool_runtime(
     metadata_dir: &std::path::Path,
     devices: &[PathBuf],
