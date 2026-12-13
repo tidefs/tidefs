@@ -13,6 +13,8 @@ use tidefs_canonical_frame::verify;
 
 #[path = "pack_retire.rs"]
 mod retire;
+#[path = "pack_custody.rs"]
+mod custody;
 pub use retire::Retirement;
 use retire::{PackPin, Pending};
 use std::sync::{Arc, Mutex};
@@ -72,6 +74,7 @@ pub struct PackDirectory {
     pending: Arc<Pending>,
     reaper: Mutex<()>,
     pid: u32,
+    custody: Option<Arc<custody::Budget>>,
     #[cfg(target_os = "linux")]
     quota: Option<PackQuotaIdentity>,
     #[cfg(target_os = "linux")]
@@ -336,6 +339,7 @@ impl PackDirectory {
             pending: Arc::default(),
             reaper: Mutex::new(()),
             pid: std::process::id(),
+            custody: None,
             #[cfg(target_os = "linux")]
             quota: None,
             #[cfg(target_os = "linux")]
@@ -345,6 +349,18 @@ impl PackDirectory {
             #[cfg(target_os = "linux")]
             quota_owner: None,
         }
+    }
+
+    /// Limit logical bytes of packs held by this directory session, including
+    /// staging, installed pins and retirement. This does not set a disk quota.
+    #[must_use]
+    pub fn with_custody_limit(mut self, bytes: u64) -> Self {
+        self.custody = Some(Arc::new(custody::Budget::new(bytes)));
+        self
+    }
+
+    pub(crate) fn peak_custody_bytes(&self) -> u64 {
+        self.custody.as_ref().map_or(0, |budget| budget.peak())
     }
 
     /// Check the marked owner, quota IDs and optional ceilings on the same
@@ -515,6 +531,10 @@ impl PackDirectory {
             return Err(Error::InvalidPackTarget);
         }
         let count = frames.len() as u32;
+        let bytes = (u64::from(count) + 1) * BLOCK;
+        // Declare the lease before opening any FD. Before linking, unwind
+        // closes all staging FDs before returning these bytes.
+        let charge = self.custody.as_ref().map(|budget| budget.reserve(bytes)).transpose()?;
         let mut nonce = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let h = crate::pack_header::encode(pool, nonce, frames)?;
@@ -605,7 +625,7 @@ impl PackDirectory {
             drop(f);
             custody.expect("linked auxiliary pack has read-only custody")
         };
-        let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK, identity);
+        let pin = self.pin(id, f, bytes, identity, charge);
         self.dir.sync_all().map_err(Error::LinkedPackSync)?;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
