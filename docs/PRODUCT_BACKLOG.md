@@ -17307,10 +17307,15 @@ exact bytes, and both cold imports verified the acknowledged overwrite.
 Keep the refusal control; this does not qualify span reuse or change
 production dispatch.
 
-**Taken — snajpagent, refuse the serial publisher when a read is pinned.**
-Trial the shared combined checkpoint only. Force a real decline on the
-private mount and check that no fallback writes, the pin stays valid,
-and the same descriptor can retry after drain.
+**Private FUSE refuses serial checkpoint fallback while a read is pinned.**
+On `experiment/parked-shared-only` (`tidefs/tidefs@818311085`), setting a
+nonzero low watermark made the shared publisher decline. The mount
+returned `EAGAIN` before any fallback write. The root, append frontier,
+and read's payload and receipt identities stayed unchanged. With the
+same watermark after the read drained, retry on the same descriptor
+succeeded and both cold imports verified the overwrite. The eligible
+shared path still succeeded with the read pinned. Keep this experiment
+off `master`; it does not qualify span reuse or post-selection work.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member

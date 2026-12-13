@@ -1483,6 +1483,17 @@ publisher nor its fallback can relocate or replace a pinned dependency.
 Otherwise keep the clean refusal. `MountedFinalSync.v` models this
 condition; it does not prove that the ordinary publisher establishes it.
 
+The [shared-only trial](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#decline-the-shared-publisher-without-serial-fallback)
+removes the serial fallback from this decision. Its low-watermark case
+refuses without writing and then succeeds at the same watermark after
+the read drains. This is a useful distinction on a small member: do not
+spend write bandwidth on a fallback that cannot preserve a live pin.
+It does not close the whole `fsync` boundary. The shared path can still
+enter a broader barrier, and ordinary post-selection maintenance can
+still issue writes. Qualify those paths or defer them before using
+shared-only selection as production admission. Keep uncertainty fenced;
+an attempted write is not a clean decline.
+
 A file-backed singleton test compared the worker result with the strict
 queue encoder on a candidate that retained, removed, and added pages.
 The two produced identical index bytes and page writes. Revalidating

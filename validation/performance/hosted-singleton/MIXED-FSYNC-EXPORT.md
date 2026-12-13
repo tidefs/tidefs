@@ -316,6 +316,21 @@ tests passed. The fixture did not force span reuse, and this result does
 not promote the private dispatch path. Linux run log SHA-256:
 `2c7bae4bea2a9ac12b037b5d811c72cc4c0a872f36edf03fccdecfd273d10edc`.
 
+#### Decline the shared publisher without serial fallback
+
+On `experiment/parked-shared-only` (`tidefs/tidefs@818311085`), run
+`mounted_reclaim_declines_serial_fallback_with_a_disjoint_read_pin` with
+the same two holds. A nonzero low watermark makes the shared publisher
+ineligible without exhausting the member. While the read is held, `fsync`
+returns `EAGAIN` with no change to the write count, append frontier,
+selected root, or pinned file's payload and receipt identities. After
+drain, the same descriptor succeeds with the watermark still set. Both
+cold imports verify exact data. Three refusal runs, two eligible live-pin
+runs, eight other mounted cases, and nine reclaim-persistence tests
+passed. This isolates a shared-publisher refusal, not span exhaustion.
+Linux run log SHA-256:
+`db165e0e2bf8de9836540831c88c48791a5317d6b78ecf4a82a24492e1154c63`.
+
 #### Other private cases
 
 On the experiment branch, use the same command with
