@@ -4179,7 +4179,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     assert_eq!(get_workers(None)["value"], 2);
     let unknown = "unsupported feature flags 0x8000000000000000";
     let layout = layout.unwrap();
-    let refuse = |label, layout: &DeviceLayoutV1Bytes, reason: &str| {
+    let refuse = |label: tidefs_types_pool_label_core::PoolLabelV1, layout: &DeviceLayoutV1Bytes, reason: &str| {
+        let rejects_snapshot = reason == unknown || label.features_incompat & features::ENCRYPTION_INCOMPAT != 0;
         let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
         let mut bytes = vec![0; POOL_LABEL_SIZE];
         encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
@@ -4187,12 +4188,15 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             file.write_all_at(&bytes, offset).unwrap();
         }
         file.sync_all().unwrap();
-        if reason == unknown {
+        if rejects_snapshot {
+            let before = [&pool.member, &altered].map(|path| fingerprint(path));
             for (command, output) in [("list", list_snapshots(&altered)), ("hold", hold_snapshot(&altered))] {
-                assert_eq!(output.status.code(), Some(1), "snapshot {command}: {output:?}");
+                assert_eq!(output.status.code(), Some(1), "snapshot {command}: expected {reason}: {output:?}");
                 assert!(output.stdout.is_empty(), "snapshot {command}: {output:?}");
                 assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
             }
+            assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
+            assert_eq!(fs::read(&claim).unwrap(), held);
         }
         let output = import(&altered).arg("--json").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "expected {reason}: {output:?}");
