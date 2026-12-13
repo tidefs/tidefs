@@ -10042,6 +10042,157 @@ fn offline_integrity_selects_an_exact_filesystem_without_a_default_root() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
+fn offline_integrity_refuses_a_name_changed_after_discovery() {
+    use rustix::fs::{flock, FlockOperation};
+    use std::os::unix::fs::{symlink, FileExt};
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions,
+        seal_label_with_all_extensions, POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "integrity-name");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    json(
+        ctl()
+            .args(["filesystem", "create", &pool.name, "--devices"])
+            .arg(&pool.member),
+    );
+
+    let replacement = work.path().join("renamed.img");
+    fs::copy(&pool.member, &replacement).unwrap();
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(&replacement)
+        .unwrap();
+    let other = "reopened-pool-name";
+    for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut bytes, offset).unwrap();
+        let mut label = decode_label(&bytes).unwrap();
+        let layout = decode_device_layout_v1_bytes(&bytes).unwrap();
+        let roster = decode_topology_roster_v1(&bytes).unwrap().map(|roster| {
+            (0..roster.len())
+                .map(|index| roster.member_guid(index).unwrap())
+                .collect::<Vec<_>>()
+        });
+        let lifecycle = decode_pool_lifecycle_v1(&bytes).unwrap();
+        label.pool_name.fill(0);
+        label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
+        label.pool_name_len = other.len() as u16;
+        let label =
+            seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle)
+                .unwrap();
+        let mut changed = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(
+            &label,
+            layout.as_ref(),
+            roster.as_deref(),
+            lifecycle,
+            &mut changed,
+        )
+        .unwrap();
+        file.write_all_at(&changed, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+
+    let selected = work.path().join("selected");
+    let next = work.path().join("next");
+    symlink(&pool.member, &selected).unwrap();
+    symlink(&replacement, &next).unwrap();
+    let check = |name| {
+        let mut command = ctl();
+        command
+            .args(["pool", "integrity-check", name, "--devices"])
+            .arg(&selected);
+        command
+    };
+    assert_eq!(json(&mut check(&pool.name))["pass"], true);
+    let digest = |path| {
+        blake3::Hasher::new()
+            .update_reader(File::open(path).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = [digest(&pool.member), digest(&replacement)];
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let gate = File::open(lock_dir).unwrap();
+    flock(&gate, FlockOperation::LockExclusive).unwrap();
+    let mut child = check(&pool.name)
+        .arg("--json")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let fds = format!("/proc/{}/fd", child.id());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_dir(&fds).is_ok_and(|fds| {
+        fds.flatten()
+            .any(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == lock_dir))
+    }) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!(
+                "integrity check did not reach import admission: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let swapped = fs::rename(&next, &selected);
+    drop(gate);
+    if let Err(error) = swapped {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("substitute the relabeled member: {error}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!(
+                "integrity check did not return after admission: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!claim.exists(), "{output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "reselected Pool name was not refused: {output:?}"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["pass"], false, "{report}");
+    assert!(report.get("verifier").is_none(), "{report}");
+    assert!(
+        report["error"].as_str().unwrap().contains(&format!(
+            "opened members belong to Pool '{other}', not '{}'",
+            pool.name
+        )),
+        "{report}"
+    );
+    let control = json(&mut check(other));
+    assert_eq!(control["pass"], true, "{control}");
+    assert_eq!(control["pool"], other);
+    assert!(!claim.exists());
+    assert_eq!([digest(&pool.member), digest(&replacement)], before);
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_integrity_refuses_missing_raw_mirror_selectors_without_writing() {
     use std::os::unix::fs::FileExt;
