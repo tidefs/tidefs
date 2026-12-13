@@ -841,3 +841,26 @@ performance. The same build missed the local matched performance gate.
 | Combined run log | `8c3e3b3df7cefc49cebcb3b40a7dfbdb77f0076b7cba0ca8dadffaed28c66c18` |
 | Six carrier log manifest | `784e299cc04aa8a5d9f401992f43e15fd727e8735682452a196ecc50d3df036f` |
 | Rocq recheck | `f77af63cdb663d659a1c410d5da580281a4ee7bc8802fc29b003f7997500aa04` |
+
+### Combined install and recovery after the compact mirror change
+
+The signed default install from `tidefs/tidefs@9ea3b7418` verified 28
+closure paths and rejected all eight invalid bundle controls. The
+packaged Linux `7.3.8` receiver passed the local M2 cut and the native
+filesystem and block gates.
+
+The same CLI passed four clustered FUSE handback cases on Linux `6.8`
+(lost ticket, interrupted waiter during election, unused grant during
+election, and unused-grant retention after minority refusal). On packaged
+Linux `7.3.8` with built-in ublk, a successor verified 1,024 blocks after
+all three voters restarted. The separate direct minority-write case
+refused the write and recovered the original grant with a majority.
+These checks do not qualify RXE, expiry, or sustained performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `c93b27215ae9059ae1226597f394ab49eca2ca22a8edd7600cc6bf9907c72ed9` |
+| Receiver runtime manifest | `350e137471c3aa6d013077e0c46a1a59298b2fa6894a7c1ad5c7bb26d1291583` |
+| Offline install and local gates | `c16c4059e13cc9630d0883a0fe81ca722cc68ea7eacf339f31671a693d44281c` |
+| Clustered run | `c602778d6e67dbbb79d47443ac54c055e2102f906963878af8dacfe1720ee6e9` |
+| Clustered Rocq check | `f77af63cdb663d659a1c410d5da580281a4ee7bc8802fc29b003f7997500aa04` |
