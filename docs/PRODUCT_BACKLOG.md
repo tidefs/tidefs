@@ -4225,6 +4225,10 @@ refuses without rows; restoring the root restores the same report. Healthy
 live and exported property queries still work. This checks an ordinary read
 of the referenced root, not every copy or its file data.
 
+**Taken — snajpagent, validate the captured volume root for every snapshot property.**
+Use the same committed volume root check for identity and generation that
+already guards geometry queries, through live and exported `snapshot get`.
+
 **Exported Pools can scrub one retained filesystem snapshot without mounting.**
 On Linux, `snapshot scrub --devices` reported the same authenticated
 transactions as live scrub. After damage confined to the root filesystem’s
