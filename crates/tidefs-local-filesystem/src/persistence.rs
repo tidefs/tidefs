@@ -55,7 +55,7 @@ impl TransactionMetadataStore for LocalObjectStore {
 
 mod manifest_pages;
 #[cfg(feature = "root-bound-allocation-trial")]
-mod detached_protection;
+pub(crate) mod detached_protection;
 use manifest_pages::VerifiedPages;
 
 pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;
@@ -555,7 +555,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
     mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
-    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
 ) -> Result<FilesystemStatePublication> {
@@ -577,7 +577,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         identity,
         root_authentication_key,
         Some(&prior),
-        chunk_evidence,
+        chunk_evidence.as_deref_mut(),
         retain_reclaim_evidence,
     )?;
     let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
@@ -756,8 +756,11 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         if source_dataset_id != tidefs_pool_runtime::ROOT_DATASET_ID || !crate::checkpoint_retirement_enabled(runtime.pool()) {
             return Err(FileSystemError::CorruptState { reason: "detached file trial cannot protect alternate roots" });
         }
+        let mut uncached = detached_protection::ParentEvidence::default();
+        let evidence = chunk_evidence.map_or(&mut uncached, |evidence| &mut evidence.detached_parents);
         let protection = detached_protection::project(runtime, source_dataset_id, &updates,
-            &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key)?;
+            &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key,
+            evidence)?;
         runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &protection.live, &protection.retained)?;
     }
     if !trial {

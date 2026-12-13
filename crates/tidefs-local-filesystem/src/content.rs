@@ -993,6 +993,8 @@ impl MountedPatchPredecessor {
 pub(crate) struct PublicationChunkEvidence {
     verified: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
     sealed: HashMap<ObjectKey, (ContentChunkRef, RawReceiptIdentity)>,
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) detached_parents: crate::persistence::detached_protection::ParentEvidence,
 }
 
 const MAX_VERIFIED_CHUNKS: usize = 8_192;

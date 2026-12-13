@@ -217,3 +217,32 @@ Proof. intros Free Held At; apply Free; exists b; auto. Qed.
 Print Assumptions bounded_group_slots_are_disjoint.
 Print Assumptions bounded_group_slot_stays_in_reserved_span.
 Print Assumptions group_free_excludes_selected_and_in_flight.
+
+(* A cached edge belongs to one checked receipt/payload witness, one
+   authenticated parent checksum, and one exact child birth and checksum.
+   Authentication of the new manifest and physical witness freshness are
+   obligations of the caller; this rule does not check the member bytes. *)
+Record parent_edge := ParentEdge {
+  parent_witness : nat;
+  parent_checksum : nat;
+  child_key : nat;
+  child_generation : nat;
+  child_checksum : nat
+}.
+
+Definition may_reuse_edge (checked current : parent_edge) : bool :=
+  Nat.eqb (parent_witness checked) (parent_witness current) &&
+  Nat.eqb (parent_checksum checked) (parent_checksum current) &&
+  Nat.eqb (child_key checked) (child_key current) &&
+  Nat.eqb (child_generation checked) (child_generation current) &&
+  Nat.eqb (child_checksum checked) (child_checksum current).
+
+Theorem reuse_requires_exact_checked_parent_edge checked current :
+  may_reuse_edge checked current = true -> checked = current.
+Proof.
+  destruct checked, current; unfold may_reuse_edge; simpl.
+  repeat rewrite andb_true_iff. repeat rewrite Nat.eqb_eq.
+  intuition congruence.
+Qed.
+
+Print Assumptions reuse_requires_exact_checked_parent_edge.

@@ -3,10 +3,44 @@
 //! allocator supplies the only keys of interest. The authenticated file
 //! root supplies reachability, including its typed snapshot sources.
 use super::*;
-use tidefs_local_object_store::pool::PrepublicationLeaf;
+use tidefs_local_object_store::pool::{PrepublicationLeaf, RawReceiptIdentity};
+use tidefs_local_object_store::IntegrityDigest64;
 
 // A production release must use a bounded delta, not scan each snapshot.
 const MAX_ENTRIES: u64 = 4096;
+
+const MAX_CACHED_EDGES: usize = 8192;
+
+/// Live-owner publication evidence, not a read cache. A new import starts
+/// empty. A changed receipt or payload location forces strict verification.
+#[derive(Debug, Default)]
+pub(crate) struct ParentEvidence {
+    parents: BTreeMap<ObjectKey, VerifiedParent>,
+    edges: usize,
+    #[cfg(test)]
+    strict_checks: usize,
+}
+
+#[derive(Debug)]
+struct VerifiedParent {
+    witness: RawReceiptIdentity,
+    signed_checksum: IntegrityDigest64,
+    children: BTreeMap<ObjectKey, PrepublicationLeaf>,
+}
+
+impl ParentEvidence {
+    fn remember(&mut self, key: ObjectKey, parent: VerifiedParent) {
+        if let Some(old) = self.parents.remove(&key) { self.edges -= old.children.len(); }
+        if self.edges + parent.children.len() > MAX_CACHED_EDGES {
+            self.parents.clear();
+            self.edges = 0;
+        }
+        if parent.children.len() <= MAX_CACHED_EDGES {
+            self.edges += parent.children.len();
+            self.parents.insert(key, parent);
+        }
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Protection {
@@ -21,13 +55,14 @@ pub(super) fn project(
     successor: &IndexedTransactionManifest,
     tracked: &BTreeMap<ObjectKey, PrepublicationLeaf>,
     auth_key: RootAuthenticationKey,
+    evidence: &mut ParentEvidence,
 ) -> Result<Protection> {
     if tracked.is_empty() {
         return Ok(Protection::default());
     }
     let keyspace = FilesystemObjectKeyspace::new(dataset);
     let mut protection = Protection {
-        live: protected_births(runtime.pool(), keyspace, successor, tracked)?,
+        live: protected_births(runtime.pool(), keyspace, successor, tracked, evidence)?,
         retained: BTreeSet::new(),
     };
     for source in runtime.trial_filesystem_snapshot_sources(dataset, updates)? {
@@ -44,7 +79,7 @@ pub(super) fn project(
         let bytes = read_transaction_manifest_payload(keyspace, root.transaction_id, marker,
             Some(root.manifest_entry_count), |key| get_pool_transaction_metadata(runtime.pool(), key))?;
         let manifest = crate::recovery::validate_indexed_root_transaction_manifest_bytes(&root, &auth, &bytes)?;
-        protection.retained.extend(protected_births(runtime.pool(), keyspace, &manifest, tracked)?);
+        protection.retained.extend(protected_births(runtime.pool(), keyspace, &manifest, tracked, evidence)?);
     }
     Ok(protection)
 }
@@ -54,6 +89,7 @@ fn protected_births(
     keyspace: FilesystemObjectKeyspace,
     manifest: &IndexedTransactionManifest,
     tracked: &BTreeMap<ObjectKey, PrepublicationLeaf>,
+    evidence: &mut ParentEvidence,
 ) -> Result<BTreeSet<ObjectKey>> {
     let invalid = || FileSystemError::CorruptState {
         reason: "detached allocation differs from authenticated chunk reference",
@@ -72,6 +108,17 @@ fn protected_births(
     let mut protected = BTreeSet::new();
     for (parent, children) in parents {
         let object = &entries[parent];
+        let witness = pool.raw_receipt_identity(DeviceIoClass::Data, object.object_key);
+        if let Some(known) = evidence.parents.get(&object.object_key) {
+            if Some(known.witness) == witness && known.signed_checksum == object.checksum
+                && children.iter().all(|(key, birth)| known.children.get(key) == Some(birth))
+            {
+                protected.extend(children.into_iter().map(|(key, _)| key));
+                continue;
+            }
+        }
+        #[cfg(test)]
+        { evidence.strict_checks += 1; }
         // Bound transfer before reading the affected layout. The strict read
         // must agree with this exact receipt and the signed parent row.
         let receipt = pool.placement_receipt_for_key(DeviceIoClass::Data, object.object_key)?
@@ -85,19 +132,24 @@ fn protected_births(
         if keyspace.content(layout.inode_id, layout.data_version) != object.object_key {
             return Err(invalid());
         }
-        let mut children: BTreeMap<_, _> = children.into_iter().collect();
+        let expected: BTreeMap<_, _> = children.into_iter().collect();
+        let mut remaining = expected.len();
         for chunk in layout.chunks {
             if chunk.is_hole() { continue; }
             let key = keyspace.content_chunk(layout.inode_id, chunk.data_version, chunk.chunk_index);
-            let Some(birth) = children.remove(&key) else { continue; };
+            let Some(birth) = expected.get(&key) else { continue; };
             if birth.generation == 0 || chunk.placement_receipt_generation != birth.generation
                 || chunk.checksum != birth.checksum || !protected.insert(key)
             {
                 return Err(invalid());
             }
+            remaining -= 1;
         }
-        if !children.is_empty() {
-            return Err(invalid());
+        if remaining != 0 { return Err(invalid()); }
+        if let Some(witness) = witness {
+            evidence.remember(object.object_key, VerifiedParent {
+                witness, signed_checksum: object.checksum, children: expected,
+            });
         }
     }
     Ok(protected)
@@ -364,7 +416,7 @@ mod tests {
         let keys: BTreeSet<_> = tracked.keys().copied().collect();
         let check = |fs: &LocalFileSystem, live: bool, retained: bool| {
             let projected = project(fs.pool_runtime(), ROOT_DATASET_ID, &[],
-                &read_manifest(fs), &tracked, key).unwrap();
+                &read_manifest(fs), &tracked, key, &mut ParentEvidence::default()).unwrap();
             assert_eq!(projected.live, if live { keys.clone() } else { BTreeSet::new() });
             assert_eq!(projected.retained, if retained { keys.clone() } else { BTreeSet::new() });
         };
@@ -383,12 +435,12 @@ mod tests {
         assert_eq!(source.len(), 1);
         let mut wrong = tracked.clone();
         wrong.values_mut().next().unwrap().checksum.0 ^= 1;
-        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &wrong, key).is_err());
+        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &wrong, key, &mut ParentEvidence::default()).is_err());
         let mut stale = tracked.clone();
         stale.values_mut().next().unwrap().generation += 1;
-        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &stale, key).is_err());
+        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &stale, key, &mut ParentEvidence::default()).is_err());
         assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &tracked,
-            RootAuthenticationKey::from_bytes32([19; 32])).is_err());
+            RootAuthenticationKey::from_bytes32([19; 32]), &mut ParentEvidence::default()).is_err());
 
         let path = format!("{}@last", fs.mounted_dataset_path());
         let clone = runtime.dataset_catalog().lookup(&path).unwrap();
