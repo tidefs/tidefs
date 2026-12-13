@@ -29442,11 +29442,17 @@ back exactly on the same devices and after read-only reopen. The
 [carrier test](../validation/auxiliary-project-quota/README.md) checks an
 external kernel limit, not a TideFS quota option or NVMe.
 
-**Taken — Pool cache delivery:** test explicitly named recovery of one
-complete local auxiliary pack after canonical ublk owner loss. Require the
-marked quota directory, exact current member rows and the same charged
-inode. Do not scan the directory, adopt unlink custody, or change named
-authoritative packs or S3.
+**Experimental — reuse one auxiliary pack after canonical ublk owner loss.**
+On `experiment/explicit-aux-pack-recovery` (`tidefs/tidefs@7d9045fcb`),
+the replacement attachment used an explicitly named pack in a marked,
+full 20 KiB ext4 project. It verified the complete pack against the live
+member rows before installing a read pin, without allocating or taking
+permission to unlink. The control reported `EDQUOT` and read from the
+member. Stale and damaged packs also fell back without serving old or
+corrupt bytes. All four Linux runs preserved the original inode and its
+charge, let the sibling refresh, and reopened both members exactly. The
+experiment does not establish a performance benefit, power-loss recovery,
+or physical NVMe behavior. No runtime change landed on `master`.
 
 After a process kill left the 16 KiB project full, a fresh canonical
 ublk attachment served exact member bytes with zero pack hits and zero
