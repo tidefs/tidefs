@@ -2814,6 +2814,11 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent deeb, offline filesystem strategy mutations.** Keep
+exact member custody through `filesystem set-strategy --enable/--disable`.
+Validate the entire change under the authenticated read-only claim before
+writable recovery. Keep listing and live-owner handling separate.
+
 **Offline filesystem upgrade holds the exact Pool claim through export.**
 The old CLI changed a fresh member even when the requested filesystem was
 missing. Upgrade now requires an authenticated, existing root filesystem
