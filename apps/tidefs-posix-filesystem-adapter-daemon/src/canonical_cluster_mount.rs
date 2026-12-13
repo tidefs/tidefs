@@ -130,7 +130,12 @@ impl Adapter<'_, '_> {
         if size > tidefs_canonical_frame::MAX_PAYLOAD as u64 {
             return Err(libc::EFBIG);
         }
-        let (mut file, _) = self.read_file(node, 0, 0)?;
+        let inode = file_inode(node).ok_or(libc::ENOENT)?;
+        let mut file = self
+            .runtime
+            .block_on(self.queue.inode_before_edit(inode))
+            .map_err(|_| libc::EIO)?
+            .ok_or(libc::ENOENT)?;
         // The fresh quorum read verified the inode and its contents. This
         // mount has no timestamp or mode change to commit at equal length.
         if u64::from(file.size) == size {
@@ -333,11 +338,8 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(inode) = file_inode(node) else {
             return reply.error(libc::ENOENT);
         };
-        let size = match self
-            .runtime
-            .block_on(self.queue.size_before_overwrite(inode))
-        {
-            Ok(Some(size)) => size,
+        let size = match self.runtime.block_on(self.queue.inode_before_edit(inode)) {
+            Ok(Some(file)) => file.size,
             Ok(None) => return reply.error(libc::ENOENT),
             Err(_) => {
                 // A previous unresolved request can also block this check.

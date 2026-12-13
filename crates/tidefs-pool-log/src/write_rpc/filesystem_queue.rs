@@ -5,6 +5,7 @@ use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
     GrantOffer, Holder, Use,
 };
+use tidefs_local_member::NamedFile;
 use tokio::time::{sleep_until, timeout_at, Instant};
 
 struct SweepFailure {
@@ -276,9 +277,9 @@ impl FilesystemQueue<'_> {
             .map(|_| ())
     }
 
-    /// Check the current size before one overwrite. No operation ID or
+    /// Check the inode before an overwrite or resize. No operation ID or
     /// pending edit is created while waiting for a verified inode.
-    pub async fn size_before_overwrite(&mut self, inode: Nz) -> io::Result<Option<u32>> {
+    pub async fn inode_before_edit(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
         let request = FilesystemObservation::Inode {
             inode,
             offset: 0,
@@ -288,7 +289,7 @@ impl FilesystemQueue<'_> {
             .observe_through_election(Instant::now(), request)
             .await?
         {
-            FilesystemResult::File(file, _) => Ok(Some(file.size)),
+            FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
             FilesystemResult::Directory(_) => Err(denied()),
         }

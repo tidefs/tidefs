@@ -280,12 +280,38 @@ the size comparison and submit the edit once, outside the wait. The
 existing exact-request rule still applies if the leader disappears
 *during* the edit. Do not retry an uncertain mutation as a new write.
 
-Ordinary reads, attribute lookups and resize keep their original wait.
+Ordinary reads and attribute lookups keep their original wait.
 The healthy write still needs one observation and one edit. An election
 can delay other calls on this serial mount. Reject the change if the
 surviving journals do not contain exactly the original edit and the one
 new overwrite, if the retained descriptor changes identity or bytes, or
 if a lone voter admits a write.
+
+### Resize an open file after leader loss
+
+At `tidefs/tidefs@8706b013f`, `ftruncate` on the clustered mount has
+the same need for a fresh inode as `pwrite`, but `resize_file` tries
+only one sweep. If the leader stops just before the call, both survivors
+can close without an answer while they elect a successor. Neither the
+kernel's old size nor two closed connections can authorize a resize.
+
+Use the overwrite's bounded election wait for the zero-byte inode read
+in `resize_file`, including when the same helper serves `O_TRUNC`.
+Return the verified inode, size and link count to build the attribute
+reply. Keep the handle and size fence checks before the read. An equal
+length needs no edit; submit a changed length once, after the read.
+Never retry the whole syscall: a failed edit can already be committed.
+The pending request, exact sync recovery and remount rule stay the same.
+
+This costs one observation on a healthy mount, with no second read or
+new cache. Up to three rechecks can delay other calls on this serial
+mount. They use the existing deadline and require the same evidence of
+interruption as overwrite. Ordinary lookup, open and getattr can still
+fail before reaching resize. Compare the first `ftruncate` through a
+leader cut with the same cut before the change. Reject success before a
+new term commits, a lost or duplicate edit, a changed inode, nonzero
+extension bytes or any successful truncate in a minority. Check the
+same history after cold restart and exercise lost resize replies.
 
 ### Read an inode from the verified filesystem
 
