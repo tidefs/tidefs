@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Check volume snapshot identity across recreation or source rename."""
+"""Check volume snapshot identity across recreation, rename or clone promotion."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -15,6 +15,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary', type=Path)
 case = parser.add_mutually_exclusive_group()
 case.add_argument('--expect-name-reuse', action='store_true', help='negative control on the old package')
+case.add_argument('--promote-mirror', action='store_true',
+                  help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
 args = parser.parse_args()
@@ -61,7 +63,14 @@ def history(root, member):
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
     members = ('--devices', member)
-    ctl('pool', 'create', pool, '--no-mount', '--file-devices', *members)
+    redundancy = ()
+    if args.promote_mirror:
+        peer = root / 'peer'
+        with peer.open('xb') as f:
+            f.truncate(member.stat().st_size)
+        members += (peer,)
+        redundancy = ('--redundancy', 'replicated=2')
+    ctl('pool', 'create', pool, '--no-mount', '--file-devices', *redundancy, *members)
     source_id = json.loads(ctl('volume', 'create', source, '--size', '8M', '--json', *members).stdout)['id']
 
     @contextmanager
@@ -108,8 +117,9 @@ def history(root, member):
         finally:
             stop(proc)
 
-    def write(disk, data):
+    def write(disk, data, offset=0):
         with disk.open('r+b', buffering=0) as f:
+            f.seek(offset)
             assert f.write(data) == len(data)
             os.fsync(f.fileno())
 
@@ -132,13 +142,63 @@ def history(root, member):
         ctl('snapshot', 'create', target)
         return describe(target)
 
+    def catalog():
+        listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
+        return sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
+
+    if args.promote_mirror:
+        clone = f'{pool}/copy'
+        far = 4 << 20  # Separate chunk from the page overwritten by the clone.
+        saved, later = b'A' * 4096, b'B' * 4096
+
+        def verify_pages(disk, first, distant):
+            check(first, disk)
+            with disk.open('rb', buffering=0) as f:
+                f.seek(far)
+                assert f.read(8192) == distant + bytes(4096), disk
+
+        with imported('promote'):
+            with attach(source) as disk:
+                write(disk, original)
+                write(disk, saved, far)
+            captured = cut(snapshot)
+            ctl('snapshot', 'clone', 'create', clone, snapshot)
+            rows = catalog()
+            clone_id, = [ident for name, ident in rows if name == clone]
+            assert len({clone_id, source_id, captured['identity.guid']}) == 3
+            survivors = sorted([(clone, clone_id), (source, source_id)])
+            assert rows == sorted(survivors + [(snapshot, captured['identity.guid'])]), rows
+            with attach(clone) as disk:
+                verify_pages(disk, original, saved)
+                write(disk, modified)
+                p = ctl('snapshot', 'clone', 'promote', clone, expected=1)
+                assert 'actively exported' in p.stderr, p
+            with attach(source) as disk:
+                verify_pages(disk, original, saved)
+                write(disk, later, far)
+            p = ctl('snapshot', 'destroy', snapshot, expected=1)
+            assert 'retained by published clone or snapshot lineage' in p.stderr, p
+            assert catalog() == rows and describe(snapshot) == captured
+            ctl('snapshot', 'clone', 'promote', clone)
+            assert catalog() == rows
+            ctl('snapshot', 'destroy', snapshot)
+            assert catalog() == survivors
+
+        with imported('reopened'):
+            assert catalog() == survivors
+            with attach(source) as disk:
+                verify_pages(disk, original, later)
+            with attach(clone) as disk:
+                verify_pages(disk, modified, saved)
+        print('MIRROR-CLONE-PROMOTION-PASS', source_id, clone_id, flush=True)
+        return
+
     if args.rename_boundary:
         offline = args.rename_boundary == 'offline'
         tag = 's' * 247  # renamed@tag fits in 255 bytes; renamed2@tag does not.
 
         def verify(target):
-            listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
-            rows = sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
+            rows = catalog()
             expected = [(target, source_id)]
             for suffix, report in (('@saved', first), ('@' + tag, second)):
                 expected.append((target + suffix, report['identity.guid']))

@@ -17,6 +17,38 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Reopen a promoted clone after deleting its source snapshot
+
+Run the [same fixture](run.py) with `--promote-mirror` in the isolated
+guest above. It creates a `replicated=2` Pool on two fresh 128 MiB files.
+Each write below is a 4 KiB page followed by `fsync` on a ublk device.
+
+1. Write two distinct pages to the source at offsets 0 and 4 MiB. Detach,
+   take a snapshot, create a clone and read both pages through the clone.
+2. Replace the first page in the clone. Promotion must fail while the
+   clone is attached. Detach it. Verify the source is unchanged, then
+   replace its page at 4 MiB. Now the clone must retain the saved page
+   even after the snapshot disappears.
+3. Require snapshot destruction to fail because the clone still depends
+   on it. Check the catalog IDs and snapshot properties. Promote the
+   detached clone, destroy the snapshot and verify both surviving IDs.
+4. Export, wait for the owner to exit and import again. Require the same
+   two names and IDs, with no snapshot. Read both pages and adjacent
+   zeroes through new attachments. The source must have only the second
+   change and the clone only the first. Detach and export cleanly.
+
+The mirror and default identity cases passed on Linux `7.0.0-44-generic`
+with the installed `1fcd0f3c5` CLI. The mirror run checks logical data and
+identity. It does not show which physical objects were shared or prove
+[mixed-policy protection](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-shared-bytes-protected-after-promotion-or-rollback),
+repair or crash recovery.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad` |
+| Mirror log | `ba2b54368a49ec384138ea23989eff35fb301dbf3704fd343efd5b6480443da0` |
+| Default log | `4bd933e6f4e37179804aed8e310498ff47a4f73bdb6105f8aeb4144b9c04718e` |
+
 ## Refuse an overlong snapshot name on source rename
 
 Run both [catalog rename](../../docs/design/bounded-metadata-publication.md#a-dataset-move-has-different-costs)
