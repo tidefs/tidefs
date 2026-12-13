@@ -1011,7 +1011,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             PoolVolumeOwner::Standalone(runtime) => 'local: {
                 if self.clustered_authority.is_none() {
                     if let Some(payload) = volume
-                        .read_empty_export_blocks(start_block, block_count)
+                        .read_mapless_export_blocks(start_block, block_count)
                         .map_err(map_pool_runtime_error)?
                     {
                         break 'local payload;

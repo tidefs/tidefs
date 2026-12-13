@@ -813,3 +813,9 @@ Theorem untouched_empty_export_read {Block : Type} (zero : Block) blocks :
   empty_export_read zero (fun _ => None) (fun _ => None) blocks =
   repeat zero (length blocks).
 Proof. induction blocks; simpl; congruence. Qed.
+
+Theorem mapless_export_read_uses_staged_or_zero {Block : Type}
+    (zero : Block) (staged : nat -> option Block) blocks :
+  empty_export_read zero (fun _ => None) staged blocks =
+  map (fun b => match staged b with Some v => v | None => zero end) blocks.
+Proof. reflexivity. Qed.

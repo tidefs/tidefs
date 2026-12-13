@@ -4984,18 +4984,43 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
-    /// The caller holds this standalone export exclusively. An authenticated
-    /// empty root without staged edits needs no member reads.
-    pub fn read_empty_export_blocks(
+    /// The caller holds this standalone export exclusively. With no committed
+    /// map, staged blocks and zeros supply the whole read without member I/O.
+    pub fn read_mapless_export_blocks(
         &self,
         start_block: u64,
         block_count: u64,
     ) -> Result<Option<Vec<u8>>> {
-        if self.export_pin.is_none() || self.root.map_root.is_some() || !self.dirty_ranges.is_empty() {
+        use volume_ranges::BLOCK;
+        if self.export_pin.is_none() || self.root.map_root.is_some() {
             return Ok(None);
         }
-        let (_, len) = self.read_bounds(start_block, block_count)?;
-        Ok((len != 0 && len <= 128 * 1024).then(|| vec![0; len]))
+        let (offset, len) = self.read_bounds(start_block, block_count)?;
+        if len == 0 || len > 128 * 1024 {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; len];
+        if !self.dirty_ranges.is_empty() {
+            let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+            let within = offset % VOLUME_CHUNK_SIZE;
+            let (left, right) = bytes.split_at_mut(len.min(VOLUME_CHUNK_SIZE - within));
+            for (index, within, output) in [(chunk, within, left), (chunk + 1, 0, right)] {
+                if output.is_empty() {
+                    break;
+                }
+                let Some(dirty) = self.dirty_ranges.get(&index) else { continue; };
+                debug_assert!(dirty.base.is_empty());
+                let start = (within / BLOCK) as u16;
+                let end = start + (output.len() / BLOCK) as u16;
+                for (&block, data) in dirty.edits.range(start..end) {
+                    if let Some(data) = data {
+                        let at = usize::from(block - start) * BLOCK;
+                        output[at..at + BLOCK].copy_from_slice(data);
+                    }
+                }
+            }
+        }
+        Ok(Some(bytes))
     }
 
     /// Read a bounded range in up to two leaves using this live export's admitted
@@ -11268,22 +11293,27 @@ mod tests {
     }
 
     #[test]
-    fn prepared_volume_read_uses_only_an_empty_export() {
+    fn prepared_volume_read_uses_mapless_export_and_staged_edits() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "vol", 5);
         let plain = pool.open_volume("vol").unwrap();
-        assert!(plain.read_empty_export_blocks(1, 1).unwrap().is_none());
+        assert!(plain.read_mapless_export_blocks(1, 1).unwrap().is_none());
         drop(plain);
         let mut volume = pool.open_volume_export("vol").unwrap();
-        assert_eq!(volume.read_empty_export_blocks(3, 32).unwrap().unwrap(), vec![0; 32 * BLOCK]);
-        assert!(volume.read_empty_export_blocks(3, 33).unwrap().is_none());
-        assert!(volume.read_empty_export_blocks(u64::MAX, 1).is_err());
-        volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
-        assert!(volume.read_empty_export_blocks(4, 1).unwrap().is_none());
+        assert_eq!(volume.read_mapless_export_blocks(3, 32).unwrap().unwrap(), vec![0; 32 * BLOCK]);
+        assert!(volume.read_mapless_export_blocks(3, 33).unwrap().is_none());
+        assert!(volume.read_mapless_export_blocks(u64::MAX, 1).is_err());
+        let boundary = (VOLUME_CHUNK_SIZE / BLOCK) as u64;
+        volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary + 2, &[3; BLOCK]).unwrap();
+        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().unwrap(),
+                   [[2; BLOCK], [0; BLOCK], [0; BLOCK], [3; BLOCK]].concat());
+        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().unwrap(),
+                   volume.read_blocks(&pool, boundary - 1, 4).unwrap());
         volume.flush(&mut pool).unwrap();
-        assert!(volume.read_empty_export_blocks(4, 1).unwrap().is_none());
+        assert!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().is_none());
     }
 
     #[test]
