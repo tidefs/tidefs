@@ -38464,6 +38464,11 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
+**Taken — prepare the first singleton FLUSH follower before owner admission (snajpagent).**
+Use the existing ready slot for an empty predecessor. Hold the member sync
+and compare follower packing, joint selection, refusal and exact reopen.
+Keep populated singleton preparation and publication authority unchanged.
+
 **The standalone mirror follower packs before owner admission.** On Linux,
 follower packing overlapped the held member sync; the baseline waited.
 Two later FLUSHes still completed while the follower was paused. The
