@@ -8485,10 +8485,12 @@ command reports that both members are required, makes no member writes, and
 leaves survivor reads unchanged. Retained scrub passes on the full mirror
 before degradation and after rebuild.
 
-**Taken — snajpagent, retained filesystem scrub on a present but damaged mirror.**
-Verify both exact copies of the retained transaction’s metadata on offline and
-mounted scrub. Keep ordinary recovery, extraction, property reads, and repair
-unchanged. This is separate from missing-member admission.
+**Retained filesystem scrub detects a damaged copy on a present mirror.** On
+Linux, offline scrub previously passed with both members present and one corrupt
+copy of the retained superblock. The corrected offline and mounted scrubs fail
+without changing either member. Extraction still returns the exact retained
+bytes, property reads still work, and scrub passes again after the copy is
+restored. The separate missing-member rebuild check still passes.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
