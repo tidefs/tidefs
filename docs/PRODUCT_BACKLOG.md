@@ -22272,6 +22272,11 @@ blocking seal as mounted idle work. It specifies exact-member custody,
 uncertain-outcome recovery, and a separate release result. No command
 or serving path changed.
 
+**Taken — snajpagent, resolve the exported rebake inode within the signed read grant.**
+Use the authenticated inline manifest instead of loading the whole
+filesystem to obtain the source inode and object key. Keep mounted capture
+and intent-log admission separate.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
