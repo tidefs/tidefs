@@ -663,6 +663,76 @@ fn offline_volume_rename_selector_failure_releases_the_claim_without_export() {
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_dataset_create_export_label_failure_releases_the_claim_after_commit() {
+    use tidefs_dataset_lifecycle::DatasetType;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let faults = tempfile::tempdir().unwrap();
+    let fault = compile_selector_fault(faults.path());
+    for (kind, expected_type) in [
+        ("filesystem", DatasetType::Filesystem),
+        ("volume", DatasetType::Volume),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let pool = format!("cli-{}-create-fault", work.path().file_name().unwrap().to_string_lossy());
+        let members = [work.path().join("left.img"), work.path().join("right.img")];
+        for member in &members {
+            File::create(member).unwrap().set_len(64 << 20).unwrap();
+        }
+        let created = json(ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"]).args(&members));
+        assert_eq!(created["state"], "EXPORTED");
+        let mut command = ctl();
+        command.args([kind, "create", &format!("{pool}/data"), "--json"]);
+        if expected_type == DatasetType::Volume {
+            command.args(["--size", "4MiB"]);
+        }
+        let failure = command.arg("--devices").args(&members)
+            .env("LD_PRELOAD", &fault)
+            .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1])
+            .output().unwrap();
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], format!("{kind} create"), "{report}");
+        assert!(report["error"].as_str().unwrap().contains("dataset creation committed but Pool export failed"), "{report}");
+        assert!(String::from_utf8_lossy(&failure.stderr).contains("injected mirrored export label EIO"), "{failure:?}");
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
+        assert!(matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "failed {kind} create left an import claim after exit: {probe:?}");
+        let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+        let labels = scan["devices"].as_array().unwrap();
+        assert_eq!(labels.len(), 2, "{scan}");
+        assert!(labels.iter().all(|member| member["pool_state"] == "ACTIVE"), "{scan}");
+
+        let options = StoreOptions::default();
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            work.path(), &members, &pool, PoolRedundancyPolicy::Replicated { copies: 2 }, &options,
+        ).unwrap();
+        let catalog = runtime.dataset_catalog();
+        assert_eq!(catalog.dataset_type("data").unwrap(), expected_type);
+        let id = catalog.lookup("data").unwrap();
+        assert!(!catalog.contains("root"));
+        if expected_type == DatasetType::Volume {
+            let volume = runtime.open_volume("data").unwrap();
+            assert_eq!(volume.geometry().capacity_bytes, 4 << 20);
+            assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), [0; 4096]);
+        } else {
+            let filesystem = LocalFileSystem::open_mounted_on_pool(
+                runtime.into_pool(), "data", options, Default::default(),
+                RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::ReadOnly,
+            ).unwrap();
+            assert_eq!(filesystem.mounted_dataset_id(), *id.as_bytes());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit() {
     use tidefs_dataset_properties::{PropertyKey, PropertyValue};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
