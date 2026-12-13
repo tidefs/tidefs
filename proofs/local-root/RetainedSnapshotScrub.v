@@ -269,3 +269,21 @@ Proof. reflexivity. Qed.
 
 Print Assumptions singleton_verified_volume_requires_receipted_target.
 Print Assumptions singleton_readable_bytes_do_not_hide_missing_receipt.
+
+(* A degraded two-member mirror can serve a readable snapshot, but cannot
+   report the copy that was not observed as verified. *)
+Definition scrub_filesystem_on_roster (two_member_mirror missing : bool)
+    mounted source retained verify : Report :=
+  if two_member_mirror && missing then Failed
+  else scrub mounted source retained verify.
+
+Theorem no_verified_filesystem_snapshot_on_one_member_of_two
+    mounted source retained verify :
+  scrub_filesystem_on_roster true true mounted source retained verify = Failed.
+Proof. reflexivity. Qed.
+
+Theorem complete_roster_does_not_change_the_selected_transaction
+    mirror mounted source retained verify :
+  scrub_filesystem_on_roster mirror false mounted source retained verify =
+  scrub mounted source retained verify.
+Proof. now destruct mirror. Qed.

@@ -5,6 +5,7 @@ use std::mem;
 use std::path::Path;
 
 use tidefs_inode_attributes::timestamp::TimestampPolicy;
+use tidefs_local_object_store::pool::PoolRedundancyPolicy;
 use tidefs_recovery_loop::RecoveryPolicy;
 use tidefs_types_vfs_core::InodeId;
 
@@ -202,6 +203,16 @@ impl LocalFileSystem {
                 .ok_or_else(|| FileSystemError::SnapshotNotFound {
                     name: name.to_string(),
                 })?;
+        let pool = self.store.pool();
+        if pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 2 }) {
+            let topology = pool.topology_status();
+            if topology.expected_members == 2 && topology.missing_members != 0 {
+                return Err(FileSystemError::Unsupported {
+                    operation: "snapshot scrub",
+                    reason: "both mirror members must be present to verify the retained snapshot",
+                });
+            }
+        }
         self.ensure_snapshot_record_authority(record)?;
         let summary = record.summary();
         let root = root_commit_from_summary(&summary.source_root);
