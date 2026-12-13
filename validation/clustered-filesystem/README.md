@@ -319,6 +319,15 @@ contained a filesystem write command. Establish a common command baseline
 before arming the cut and repeat both arms. This result neither identifies
 an accidental replay nor qualifies the lost-reply case.
 
+The corrected fixture waits for the same exact committed and uncommitted
+command sequence on all three voters before arming the cut. It still
+compares both sequences after the failed write and after sync. Both
+arms then passed with the same signed CLI. In the combined arm, sync
+and the next read refused while all edit connections failed. After
+12 refused connections, the next sync recovered the committed overwrite
+without publishing it twice. Both arms passed cold readback and grant
+return.
+
 The `FilesystemMount` theorems check when an interrupted edit can create
 a pending request and that it cannot replace an older one. The Linux run
 checks the actual caller and retained journals separately.
@@ -328,6 +337,8 @@ checks the actual caller and retained journals separately.
 | Unsent-write arm | `04a7473a9cd80691fffa2511f415d1e9ddc20fddfe71e3c73188ae2c60ed7a73` |
 | Lost-reply arm, stopped before the reply cut | `09628200d970a9f4d6805d03cb211d96289e4c0451ee888b23af4addb4f2bf95` |
 | Combined Rocq check | `cf9fa3b039dce77bfb4d33e6fae8b34af4c739f3249c531892b5de5a6606ece7` |
+| Corrected fixture, unsent-write arm | `04a7473a9cd80691fffa2511f415d1e9ddc20fddfe71e3c73188ae2c60ed7a73` |
+| Corrected fixture, lost-reply arm | `12d2951e7418b1ed17bbc7255d535673f61767ee79761fa92e2e504196278baa` |
 
 <a id="write-timeout-after-truncation"></a>
 **Write timeout after truncation.** In one `--resize` run the first
