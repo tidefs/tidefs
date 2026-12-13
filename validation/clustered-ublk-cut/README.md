@@ -1131,6 +1131,17 @@ without changing the destination, then reads the warm block. After restoring
 the route it verifies the cold block and a hole over RXE on the same
 descriptor. This is a pre-receive refusal, not recovery of a posted receive.
 
+Use `--rxe-root`, `--blocks 2`, `--switch-trace`, and
+`--hold-source-recall independent` to hold one idle source recall poll while
+an attached reader issues one cold `O_DIRECT` read. The private switch holds
+only the source's recall TLS ClientHello, including retransmissions. It
+leaves pair lookup, voter traffic, and RXE reachable. The reader must
+complete with exact bytes over RXE before the switch releases the poll.
+Both grants must return at committed indexes. Use `--hold-source-recall
+serial` with a pre-fix binary: its single demand must wait for release and
+then complete without reattaching. This checks ordering under a fault, not
+steady-state throughput or a new quorum after voter replacement.
+
 With `--rxe-root` and `--blocks 2`, use `--source-return` to stop the
 source cleanly while the sink is still attached and the other two voters
 retain quorum. On the original `O_DIRECT` descriptor, two cold reads must

@@ -591,7 +591,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -925,6 +925,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = read-held-recall ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'held-recall reader is not read-only'
+        echo 'CUT-HELD-RECALL-ARM'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = READ-HELD-RECALL ] || fail 'missing held-recall read command'
+        consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact held-recall read'; }
+        echo 'CUT-HELD-RECALL-EXACT'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-READER ] || fail 'missing reader stop command'
+        kill -TERM "$pid" || fail 'signal held-recall reader'
+        wait "$pid" || { cat /holder.log; fail 'held-recall reader did not drain'; }
+        cat /holder.log
+        check_reader_return
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'held-recall reader left a socket or device'
+        echo 'CUT-HELD-RECALL-RETURNED'
+        poweroff -f
     fi
     if [ "$mode" = read-replacement ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'replacement reader is not read-only'

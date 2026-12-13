@@ -24344,22 +24344,17 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** hold one source recall poll in the private
-Linux ublk/RXE switch. Compare the serial source and independent acceptance
-against current `master`, with an exact uncached read and committed returns.
-Do not change voter routes, deadlines, or read authority.
-
-**Experimental — a pending recall poll no longer blocks frame acceptance.**
-The source trace recorded 3-second recall calls to unavailable voters
-before the source accepted peer connections. In `tidefs/tidefs@772a0f734`,
-a pending poll no longer prevents accepting a socket, and a ready recall
-takes priority. The source still checks a fresh pair, an exact witness and
-the send gate. Linux ublk/RXE served exact uncached reads and returned the
-grants in all four candidate runs that reached a restored majority. The
-source-return regression still refused cold reads and allowed writer
-takeover after drain. A run in each arm timed out before confirming the
-restored majority. The deterministic check covers socket ordering, not a
-held poll across a live RXE demand. No runtime change landed on `master`.
+**Integrated — idle recall no longer blocks peer frame acceptance.**
+The source keeps one read-only poll in flight and processes a ready recall
+before accepting another socket. A new demand still needs a fresh pair,
+an exact witness, and the same SEND gate. In the matched Linux ublk/RXE
+case, the serial source transferred no data while the switch held a poll
+for 905 ms. The candidate returned exact data before release in both runs
+(110 and 119 ms from the hold); both grants returned in every arm. The
+source-return and successor-majority read tests passed as well. This fixes
+acceptance under a slow poll, not quorum restoration or steady-state
+throughput. The clustered block attach parser test still fails on both
+the unchanged baseline and the candidate.
 
 **Diagnosed — the uncached recovery read stalled before a receive was posted.**
 On the diagnostics branch `tidefs/tidefs@5185c0fcb`, two Linux ublk/RXE

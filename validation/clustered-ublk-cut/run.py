@@ -400,6 +400,9 @@ class Lab:
         self.fragment_demands = set()
         self.frame_connects = 0
         self.frame_fault = None
+        self.hold_source_recall = False
+        self.held_recall = None
+        self.held_recall_demand = None
         self.frame_sessions = set()
         self.frame_selectors = set()
         self.frame_routes = set()
@@ -476,7 +479,7 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
-                                    'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority')
@@ -758,6 +761,18 @@ class Lab:
                             # read grant and before starting the Linux device.
                             self.attach_pair_slot = dest
                             continue
+                        if self.hold_source_recall and segment:
+                            if (slot == SOURCE_SLOT and tcp and tcp[1] == 19202 and
+                                    offers_alpn(tcp[3], b'tidefs-self-close/1')):
+                                flow = (dest, tcp[0])
+                                if self.held_recall is None:
+                                    self.held_recall = (flow, frame, time.monotonic())
+                                if flow == self.held_recall[0]:
+                                    self.trace_forward(slot, dest, segment, frame, 'held-source-recall')
+                                    continue
+                            if (slot == 6 and dest == SOURCE_SLOT and segment[1] == 19203 and
+                                    offers_alpn(segment[3], b'tidefs-rc-frame/1')):
+                                self.held_recall_demand = segment[0]
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
                         if ((self.opts.reader_cache_frames == 1 or self.opts.fragment_control_cut or self.opts.fragment_recall or
@@ -1299,6 +1314,51 @@ def block_learner(lab, votes, elected, expiry_window):
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 11, 'missing independent learner or voter kernel restart')
     print('PASS: exact nonvoting learner survived restart; wrong leaf and minority refused; successor recovered exact blocks', flush=True)
+
+
+def read_during_source_recall(lab, source):
+    lab.wait('cold reader mounted before its single demand',
+             lambda: lab.has(6, 'CUT-HELD-RECALL-ARM'), 60)
+    before = lab.roce.copy()
+    lab.hold_source_recall = True
+    lab.wait('source recall TLS hello held', lambda: lab.held_recall is not None, 10)
+    (voter, port), frame, start = lab.held_recall
+    print(f'HOST: holding source recall to voter {voter} on TCP port {port}', flush=True)
+    commands = lab.vm[6].stdin
+    commands.write(b'READ-HELD-RECALL\n')
+    commands.flush()
+    lab.wait('reader opened an authenticated frame protocol',
+             lambda: lab.held_recall_demand is not None, 1.5)
+    exact = lambda: lab.has(6, 'CUT-HELD-RECALL-EXACT')
+    if lab.opts.hold_source_recall == 'serial':
+        # Observe the outstanding socket while withholding just the recall.
+        lab.wait('serial source isolated from demand while poll is held',
+                 lambda: time.monotonic() >= start + 0.9, 1.6)
+        require(not exact() and lab.roce == before, 'serial source served during its held recall')
+    else:
+        lab.wait('exact cold read while the source recall is still held', exact, 1.8)
+        require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                'held-recall read did not use cross-kernel RXE')
+    elapsed = time.monotonic() - start
+    require(elapsed < 2.8, 'recall may already have expired before release')
+    print(f'HOST: releasing source recall after {elapsed:.3f}s; exact before release={exact()}', flush=True)
+    lab.hold_source_recall = False
+    lab.wire[voter].send(frame)
+    lab.trace_forward(source, voter, tcp_segment(frame), frame, 'released-source-recall')
+    lab.wait('single exact Linux read', exact, 20)
+    forward, reverse = (lab.roce[source, 6] - before[source, 6], lab.roce[6, source] - before[6, source])
+    require(forward and reverse, 'no exact data via RXE')
+    with commands:
+        commands.write(b'STOP-READER\n')
+    lab.wait('sink committed return', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, 'CUT-HELD-RECALL-RETURNED'), 'no exact sink return')
+    with lab.vm[source].stdin as commands:
+        commands.write(b'STOP-SOURCE\n')
+    lab.wait('source committed return', lambda: source not in lab.vm, 90, holders=(source,))
+    require(lab.has(source, 'CUT-SOURCE-DONE') and
+            lab.has(source, 'cluster frame source: grant returned at committed index'), 'no exact source return')
+    print(f'PASS: {lab.opts.hold_source_recall} held recall; exact Linux read, RXE {forward}/{reverse}, both grants returned',
+          flush=True)
 
 
 def replacement_reader(lab):
@@ -2140,11 +2200,16 @@ def run(opts, tmp, expiry_window):
             mode = 'read-fragment-recall'
         elif opts.source_return:
             mode = 'read-source-return'
+        elif opts.hold_source_recall:
+            mode = 'read-held-recall'
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
         elif opts.source_reply_cut or opts.sink_ready_cut:
             mode = 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
+        if opts.hold_source_recall:
+            read_during_source_recall(lab, source)
+            return
         if opts.same_dataset_peer_ram:
             same_dataset_peer_ram(lab, source)
             return
@@ -2961,6 +3026,8 @@ def main():
                         help='number of response streams to withhold from each follower in a read probe cut')
     parser.add_argument('--source-return', action='store_true',
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
+    parser.add_argument('--hold-source-recall', choices=('serial', 'independent'),
+                        help='hold a source recall TLS hello while one cold Linux reader issues a demand')
     parser.add_argument('--zero-blocks', choices=('local', 'peer'),
                         help='with --source-return, compare exact cold zero blocks and a fresh zero read after source return')
     parser.add_argument('--mixed-zero-tail', choices=('local', 'peer'),
@@ -3029,6 +3096,11 @@ def main():
             '--peer-ram-timing requires --same-dataset-peer-ram')
     require(not opts.replacement_expiry or (opts.block_replace and not opts.rebuild_promoted_member and not opts.replacement_reader),
             '--replacement-expiry requires --block-replace without another replacement scenario')
+    if opts.hold_source_recall:
+        require(opts.rxe_root and opts.switch_trace and opts.blocks == 2 and
+                not any(type(v) is bool and v for v in vars(opts).values()) and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--hold-source-recall requires RXE, --switch-trace and two blocks without other scenario or cache options')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
     if opts.saved_successor_route or opts.live_block_promotion:
