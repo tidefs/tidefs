@@ -408,9 +408,12 @@ For a clean standalone mirror read, run with `--pair-mirror
 use `--hold-volume-map --interior-read 5 --short-mirror-map` in place of
 the leaf hold. The sibling must be the only request to advance the
 selector on either member; the primary must not reply early. Both
-volumes must reopen with exact bytes. With `--cross-leaf-map split`
-instead of `--interior-read 5`, omit `--require-overlap`: the two-leaf
-mirror request still holds the owner during the read.
+volumes must reopen with exact bytes. To hold the second leaf, replace
+`--interior-read 5` with `--cross-leaf-map split`. Omit
+`--require-overlap` on the single-leaf-only baseline. On the two-leaf
+candidate, also test `flat` and `over-budget` (the 1 EiB split), and add
+`--short-mirror-map` to the 64 GiB split to shorten the peer's second
+leaf read.
 
 A separate 64 MiB raw Pool test held the shared pin with a due checkpoint.
 The checkpoint advanced neither the append frontier nor the usage
