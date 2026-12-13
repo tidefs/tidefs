@@ -127,13 +127,15 @@ def compare(pool, other, non_root):
 
 
 def compare_cycle(pool, other, mode):
-    region = mode in ('region-before', 'region')
+    shifted = mode in ('span-before', 'span')
+    region = shifted or mode in ('region-before', 'region')
     wide = region or mode in ('cold', 'loop', 'probe')
-    expect_hits = mode in ('cache', 'loop', 'probe', 'region')
+    expect_hits = mode in ('cache', 'loop', 'probe', 'region', 'span')
     offsets = (*OFFSETS, 61 * PAGE)
     if region:
         # An odd stride visits each bitmap position once, out of file order.
-        offsets = tuple((64 + (23 * i) % 64) * PAGE for i in range(64))
+        base = 96 if shifted else 64
+        offsets = tuple((base + (23 * i) % 64) * PAGE for i in range(64))
     elif wide:
         offsets += tuple(p * PAGE for p in (12, 31, 57, 14, 33))
     expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in offsets)
@@ -180,7 +182,7 @@ def compare_cycle(pool, other, mode):
                 print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
         if wide:
             # Scan different pages once. None should displace the loop.
-            start = 128 if region else 64
+            start = base + 64 if region else 64
             scan = tuple(p * PAGE for p in range(start, start + 192))
             data = tuple(PAYLOAD[pos:pos + PAGE] for pos in scan)
             before = pool.activity()
@@ -384,7 +386,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
-    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region'),
+    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
+                                          'span-before', 'span'),
                       help='loop over three, eight or 64 interior pages as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')

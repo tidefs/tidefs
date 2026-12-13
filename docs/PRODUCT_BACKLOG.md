@@ -20137,10 +20137,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, retain a read span across an alignment boundary.**
-Shift a 64-page loop by 32 pages and compare both placements under the
-same Pool and dataset credit. Preserve scans, gaps, generation checks
-and in-place replacement when growth cannot fit.
+**A repeated read span can cross a 256 KiB boundary.** Shifting the
+64-page loop by 32 pages used to cost 3,072 misses. The owner now serves
+[all 3,072 warm reads](../validation/mounted-ram-admission/README.md#a-span-across-a-256-kib-boundary)
+from one entry under the same payload budget.
 
 **The owner can retain all 64 pages in a bitmap region.** Including
 warmup, [two mounted trials](../validation/mounted-ram-admission/README.md#a-full-region-of-64-pages)

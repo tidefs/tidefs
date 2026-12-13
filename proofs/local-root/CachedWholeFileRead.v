@@ -868,8 +868,40 @@ Print Assumptions packed_run_exact.
 Print Assumptions packed_page_insertion.
 Print Assumptions cluster_growth_charged.
 
-(* The cold miss bitmap remembers distinct slots in one region. A hit
-   here is demand, not cached bytes. A new region resets the sample. *)
+(* Interpret the set bits in increasing absolute file-page order. Moving
+   the base discards only positions outside the new span. A resident
+   entry may move only if its population stays the same. *)
+Definition span_base old page := Nat.min page (Nat.max old (page - 63)).
+Definition span_bits base (pages : list nat) :=
+  filter (fun p => (base <=? p) && (p <? base + 64)) pages.
+Theorem span_includes_incoming old page :
+  span_base old page <= page < span_base old page + 64.
+Proof. unfold span_base. lia. Qed.
+Theorem shifted_demand_exact old page pages :
+  In page (span_bits (span_base old page) pages) <-> In page pages.
+Proof.
+  unfold span_bits. rewrite filter_In, Bool.andb_true_iff, Nat.leb_le, Nat.ltb_lt.
+  pose proof (span_includes_incoming old page). intuition.
+Qed.
+Theorem packed_shift_preserves_order base pages :
+  length (span_bits base pages) = length pages -> span_bits base pages = pages.
+Proof.
+  unfold span_bits. induction pages as [|p ps IH]; [reflexivity|].
+  cbn [filter]. destruct ((base <=? p) && (p <? base + 64)) eqn:E.
+  - simpl. intro H. f_equal. apply IH. lia.
+  - pose proof (filter_length_le (fun q => (base <=? q) && (q <? base + 64)) ps).
+    cbn [length]. lia.
+Qed.
+Theorem shifted_preference_exact base page :
+  base <= page < base + 64 -> page - base < 64 /\ base + (page - base) = page.
+Proof. lia. Qed.
+Print Assumptions span_includes_incoming.
+Print Assumptions shifted_demand_exact.
+Print Assumptions packed_shift_preserves_order.
+Print Assumptions shifted_preference_exact.
+
+(* After shifting to the incoming span, the cold miss bitmap remembers
+   distinct slots. A hit here is demand, not cached bytes. *)
 Definition cold_probe (same : bool) (page : nat) (seen : list nat) :=
   if same then
     if in_dec Nat.eq_dec page seen then (true, seen) else (false, page :: seen)

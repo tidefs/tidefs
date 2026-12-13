@@ -543,6 +543,23 @@ the loop, the owner exceeds its credit or growth costs more than the
 engine work saved on repeated reads. This addresses misses, not the
 transport cost of an owner hit.
 
+At `tidefs/tidefs@b83d61f4f`, a reader crossing a multiple of 256 KiB
+could lose the whole sample despite visiting just 64 adjacent pages.
+Let the 64-bit word follow demand. Move the base by the smallest distance
+that includes the incoming page. Drop demand outside the new interval.
+For a resident entry, refuse a shift that would lose a page. Translate
+both preferred slots with the bitmap before growing or replacing a page.
+Packed bytes stay in file order. Do not change the stored base until the
+fill succeeds. Wider sets retain the existing fallback to replacement.
+
+The base costs one extra 32-bit field in each demand hint (32 bytes per
+adapter including padding). A packed entry already stores a base. No
+extra allocation or lock on hits. Compare pages 96 through 159 with the
+aligned loop on mounted TideFS and OpenZFS. Check gaps, scan resistance,
+maximum offsets, pressure and reimport. Reject if a shifted bit aliases a
+different page, a one-pass scan earns storage, or crossing the boundary
+still loses the loop. The working set must fit in a 64-page span.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

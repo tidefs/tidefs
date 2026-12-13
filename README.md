@@ -347,10 +347,10 @@ files per mount, the daemon remembers misses on the header and up to
 three interior ranges of the same length. A fifth file can displace the
 oldest hint without evicting any payload.
 
-For 4 KiB reads, each hint can also track up to 64 distinct interior
-pages in one aligned 256 KiB region. On the first pass through those
-pages the daemon records the offsets. On the second pass it can retain
-the bytes. A change of region starts a new sample. These misses count as
+For 4 KiB reads, each hint can track up to 64 distinct interior pages
+within a 256 KiB span. The first pass records the offsets. On the second
+pass the daemon can retain the bytes. The span moves to include new
+misses and drops offsets that no longer fit. These misses count as
 `window_history_misses` only if the owner remembers displacing the page.
 
 Two disjoint ranges of equal length can share one entry. For two
@@ -382,11 +382,11 @@ generation or request length changes. A one-pass scan adds no offsets
 to this history.
 
 For repeated or displaced pages, an entry can grow from three to 64
-4 KiB pages within one aligned 256 KiB region. Each new page needs room
-in both budgets. The fourth page also needs eight bytes for a bitmap
-that tracks which pages the entry holds. Without that room, the daemon
-can replace a page in the existing buffer. A read across a gap still
-misses, even if the buffer holds the pages on both sides.
+4 KiB pages within a 256 KiB span starting on any page. Each new page
+needs room in both budgets. The fourth page also needs eight bytes for
+a bitmap that tracks which pages the entry holds. Without that room,
+the daemon can replace a page in the existing buffer. A read across a
+gap still misses, even if the buffer holds the pages on both sides.
 
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside

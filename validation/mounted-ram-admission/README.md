@@ -806,6 +806,38 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### A span across a 256 KiB boundary
+
+Moving the loop from pages 64–127 to 96–159 exposed an alignment limit
+at `tidefs/tidefs@b83d61f4f`. The owner missed all 3,072 warm reads on
+the shifted loop. With a movable span, all 3,072 hit. The aligned loop
+kept all its hits in both builds. A scan of 192 other pages added no
+fills and displaced nothing. Each span used the same 256 KiB of payload
+and eight-byte bitmap once full.
+
+Use the [64-page setup](#a-full-region-of-64-pages). Run
+`warm-reads.py --cycle span-before` with the old release build and
+`--cycle span` with the new one. Repeat in reverse order. Then run
+`--cycle region` in the same order as an aligned control. The shifted
+case scans pages 160–351 and overwrites three bytes in page 119. Both
+placements check the changed file before and after reimport.
+
+The totals include both warmup passes in both trials. One second pass
+on the shifted loop took 76.5 ms with the new build. The old build also
+had a 76 ms pass on the aligned loop. The short trials show the change
+in misses more clearly than small differences in hit throughput.
+
+| Pages | Build | Filesystem | Total ms | Warmup passes ms | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---|---:|---|---:|---:|---|---|---|
+| 96–159 | Before | TideFS FUSE | 2247.770 | 42.048, 44.036, 53.072, 43.332 | 1505.5 | 725.6350 | 254.461, 255.155, 257.867, 253.290, 254.924, 261.561, 249.211, 278.813 | 1509, 1505, 1489, 1516, 1506, 1468, 1541, 1377 | 702.010, 712.202, 735.783, 715.487, 755.467, 752.298, 675.879, 1052.651 |
+| 96–159 | Before | OpenZFS | 54.213 | 4.733, 1.827, 4.484, 1.848 | 77097.5 | 20.1670 | 6.192, 4.209, 5.659, 4.448, 6.022, 4.305, 6.099, 4.386 | 62019, 91225, 67862, 86333, 63764, 89192, 62960, 87543 | 24.151, 17.785, 21.241, 20.196, 20.724, 19.982, 20.138, 15.316 |
+| 96–159 | After | TideFS FUSE | 537.057 | 42.299, 76.502, 43.720, 48.185 | 9676.5 | 116.6515 | 37.703, 36.191, 44.985, 51.574, 41.886, 34.378, 43.493, 36.141 | 10185, 10610, 8536, 7446, 9168, 11170, 8829, 10625 | 116.254, 100.198, 157.624, 154.185, 120.043, 95.619, 117.049, 106.587 |
+| 96–159 | After | OpenZFS | 62.802 | 3.078, 3.514, 5.031, 2.200 | 73175.0 | 21.3010 | 8.015, 4.592, 8.200, 4.809, 5.774, 4.730, 8.306, 4.552 | 47912, 83625, 46830, 79848, 66502, 81183, 46231, 84350 | 28.166, 19.995, 23.762, 21.248, 20.071, 21.354, 27.623, 16.502 |
+| 64–127 | Before | TideFS FUSE | 506.268 | 48.534, 76.026, 48.473, 47.141 | 10854.5 | 102.8695 | 38.336, 38.235, 38.289, 34.825, 35.949, 33.157, 34.122, 33.181 | 10017, 10043, 10029, 11027, 10682, 11581, 11254, 11573 | 109.903, 110.639, 102.731, 107.527, 103.008, 89.721, 92.959, 86.765 |
+| 64–127 | Before | OpenZFS | 63.320 | 6.746, 4.987, 4.525, 2.815 | 67672.5 | 20.2205 | 6.729, 7.288, 5.762, 4.472, 5.589, 4.357, 5.803, 4.246 | 57064, 52690, 66639, 85872, 68706, 88142, 66167, 90431 | 31.468, 33.185, 21.103, 16.300, 20.135, 19.596, 20.306, 18.012 |
+| 64–127 | After | TideFS FUSE | 466.903 | 44.395, 44.111, 42.689, 45.022 | 10994.0 | 95.4575 | 36.945, 35.504, 45.520, 36.629, 33.620, 33.902, 34.197, 34.370 | 10394, 10816, 8436, 10484, 11422, 11327, 11229, 11172 | 123.983, 94.713, 123.957, 101.256, 96.202, 91.231, 91.855, 89.198 |
+| 64–127 | After | OpenZFS | 65.836 | 4.401, 1.744, 4.307, 1.598 | 65739.5 | 20.6680 | 5.481, 6.328, 11.819, 9.662, 6.252, 4.275, 5.357, 4.612 | 70057, 60687, 32489, 39745, 61422, 89818, 71687, 83258 | 20.559, 24.858, 33.638, 30.287, 20.434, 16.049, 20.777, 20.466 |
+
 ### A full region of 64 pages
 
 The owner served 3,072 warm reads from one entry. At
