@@ -218,6 +218,11 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
         thread::sleep(Duration::from_millis(5));
     }
     fs::rename(&next, &path).unwrap();
+    let moved_mountpoint = work.path().join("moved-mountpoint");
+    fs::rename(&pool.mount, &moved_mountpoint).unwrap();
+    fs::create_dir(&pool.mount).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let replacement_inode = fs::metadata(&pool.mount).unwrap().ino();
     let refused = child.wait_with_output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
@@ -226,6 +231,8 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     let log = fs::read_to_string(log).unwrap();
     assert_eq!([digest(&pool.member), digest(&replacement)], before, "substituted Pool was written: {log}");
     assert!(log.contains("selected Pool UUID") && log.contains("differs from opened Pool UUID"), "{log}");
+    assert_eq!(fs::metadata(&pool.mount).map(|metadata| metadata.ino()).ok(),
+        Some(replacement_inode), "failed launch removed the replacement mountpoint");
     for metadata in [selected, other] {
         let uuid = metadata["pool_guid"].as_str().unwrap().replace('-', "");
         assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
@@ -236,6 +243,16 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     assert_eq!(mounted["state"], "Active");
     assert!(pool.mount.is_dir());
     pool.export();
+
+    let refused = ctl().args(["pool", "import", &pool.name, "--json", "--devices"])
+        .arg(&pool.member).env_remove(KEY).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let error = report["error"].as_str().unwrap();
+    let (_, log) = error.rsplit_once("; log: ").expect("launched child log");
+    let log = Path::new(log);
+    assert!(fs::read_to_string(log).unwrap().contains(KEY), "{refused:?}");
+    assert!(!log.parent().unwrap().join("root").exists(), "private mountpoint was not cleaned up");
 }
 
 #[cfg(all(feature = "virtiofs", target_endian = "little"))]
