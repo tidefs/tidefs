@@ -3704,6 +3704,11 @@ on the same binary passed all 12 cases at 0.06% guest CPU steal.
 and 1.289×; `generic/057` passed at 0.921×. Do not retry the unchanged
 path as the performance fix.
 
+**Taken — session 926a, attribute the mirrored ext4 `generic/047` gap.**
+Compare the unchanged upstream row on ublk and zvol, including upper
+block request mix and both members' flush waits. Keep trace timings
+out of acceptance and leave durability unchanged.
+
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
