@@ -572,6 +572,68 @@ never split a real domain. `exact_partition` also rules out false refusals
 when they never merge domains either. Both assume verified identities and
 complete domain facts within one view, not proof of physical independence.
 
+### Check repeated keys before reserving receipt generations
+
+At `618f9092f`, [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+passes `(ObjectKey, bytes)` pairs to `try_select_shared_checkpoint` for
+both files and volumes. The [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+uses `prepare_prepublication_batch` to merge repeated keys with equal
+bytes. For an existing key it checks current bytes and takes the current
+receipt as the one to expect at readback. This detects a receipt change
+during preparation. It does not tell the Pool which dataset policy the
+caller expected on entry.
+
+For example, a stale preparation names key K under revision 4. A rebuilt
+batch incorrectly asks for the same key under revision 5. The bytes,
+width and ordered target list can match. One receipt cannot prove both
+births. Checking revision 4 at readback cannot recover a discarded request
+for revision 5.
+
+**Carry the binding into the existing keyed preflight.** Have the runtime
+attach the [immutable birth scope](design/mixed-dataset-recovery.md#bind-the-policy-once-and-verify-it-at-every-use)
+and required protection to each dependency before flattening it into a
+batch. Use a borrowed reference into the pinned plan. Give shared records
+their own binding. A [permitted clone share](#keep-shared-bytes-protected-after-promotion-or-rollback)
+retains the original birth. Check the right of each consumer to share it
+before merging, even when both references came from the same caller.
+
+1. Within one Pool and I/O class, require every occurrence of a key to
+   agree on bytes and binding. Refuse a conflict before any append,
+   including the marker that `refill_receipts_for_raw_checkpoint` can
+   write **before** the shared checkpoint call. The same check applies
+   to dependent parents as soon as their inputs are known. Do not retry
+   a conflict through the serial path or give it a second map entry.
+2. For an existing key, compare its verified receipt and payload against
+   the request before accepting reuse. Check physical birth, generation
+   and targets against current authority. A missing required receipt,
+   unreadable record or pending deletion is not evidence of a free key.
+   For a proven new key, use its binding for the quote, the funded target
+   slots and `receipt_from_decision`. A clean batch decline carries these
+   requirements into fallback. An uncertain publication requires recovery.
+3. Keep the existing barrier and strict readback checks. Return results in
+   original input order, including repeats. Recheck the selected view and
+   writer fence before publishing. A slot number from a previous batch
+   cannot identify a dependency after reopening or rebuilding a plan.
+
+For `n` references and `u` distinct keys, extend `expected_payloads` in
+place. The ordered map needs `O(u)` entries and `O(n log(u + 1))` key
+comparisons, plus the bytes compared. Do not copy payloads or build a
+second index for bindings. For a single key compare directly. For inputs
+already in key order, a checked adjacent run suffices to find conflicts.
+Keep the map for unordered input and for lookups needed by parents.
+
+[ReceiptBatch.one_per_key and verify_exact](../proofs/local-root/TargetDispatch.v)
+show that after checking duplicates, one receipt comparison per distinct
+key in a fixed view gives the same result as checking every request. The
+model assumes exact identities and verified observations. It does not
+remove a barrier or let a preflight read stand for a later readback.
+A separate check exhausted batches of length 0–4 over two keys, two byte
+values and two bindings. Each key could lack evidence or have any one
+of the four values. All 117,025 cases agreed. Keeping the first binding
+when bytes matched let 1,208 invalid cases through even with full receipt
+checks on retained requests. Checking bindings on merge but only bytes on
+reuse let 1,216 invalid cases through.
+
 ### Group writes without changing their targets
 
 At `ede500d6d` the [shared checkpoint](../crates/tidefs-local-object-store/src/pool/mod.rs)

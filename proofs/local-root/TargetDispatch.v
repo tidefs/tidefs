@@ -70,3 +70,96 @@ Example right_destinations_duplicate_slot :
 Proof. reflexivity. Qed.
 
 Print Assumptions dispatch_exact.
+
+Module ReceiptBatch.
+(* One Pool, I/O class and immutable view. Before expanding absent keys
+   into target slots, compare both bytes and birth binding. The naturals
+   denote exact identities, not checksums or attempt-local indices. *)
+Definition binding := (nat * nat)%type.
+Definition request := (nat * binding)%type.
+Definition same (a b : binding) := (fst a =? fst b) && (snd a =? snd b).
+Lemma same_exact a b : same a b = true <-> a = b.
+Proof.
+  destruct a, b. unfold same. cbn. rewrite andb_true_iff, !Nat.eqb_eq.
+  split; [intros [-> ->]|intro E; inversion E]; auto.
+Qed.
+
+(* Reference for keyed insertion. A conflict rejects the whole batch. *)
+Definition lookup key (work : list request) := find (fun r => fst r =? key) work.
+Fixpoint collect (xs : list request) : option (list request) :=
+  match xs with
+  | [] => Some []
+  | (key, b) :: rest =>
+    match collect rest with
+    | None => None
+    | Some work =>
+      match lookup key work with
+      | None => Some ((key, b) :: work)
+      | Some (_, old) => if same b old then Some work else None
+      end
+    end
+  end.
+
+Theorem one_per_key xs work : collect xs = Some work -> NoDup (map fst work).
+Proof.
+  revert work. induction xs as [|[k b] xs IH]; intros work C; cbn [collect] in C.
+  - inversion C. constructor.
+  - destruct (collect xs) as [tail|]; [|discriminate].
+    specialize (IH tail eq_refl). destruct (lookup k tail) as [[j old]|] eqn:F.
+    + destruct (same b old); [congruence|discriminate].
+    + inversion C; subst. constructor; [|exact IH].
+      intro H. apply in_map_iff in H. destruct H as [r [E I]].
+      unfold lookup in F. apply (find_none _ _ F) in I. rewrite E, Nat.eqb_refl in I. discriminate.
+Qed.
+
+(* Project the exact current evidence for a key only after checking the
+   receipt and placement. Unverified or missing evidence cannot pass. *)
+Section Readback.
+Variable observed : nat -> option binding.
+Definition matches (r : request) :=
+  match observed (fst r) with Some b => same (snd r) b | None => false end.
+Definition verify xs :=
+  match collect xs with Some work => forallb matches work | None => false end.
+
+Lemma check_once xs : verify xs = true <-> forallb matches xs = true.
+Proof.
+  unfold verify. induction xs as [|[k b] xs IH]; [reflexivity|].
+  cbn [collect forallb]. destruct (collect xs) as [work|].
+  2: { rewrite andb_true_iff, <- IH. intuition discriminate. }
+  destruct (lookup k work) as [[j old]|] eqn:F.
+  2: { cbn [forallb]. now rewrite !andb_true_iff, IH. }
+  unfold lookup in F. apply find_some in F. destruct F as [I E].
+  cbn in E. apply Nat.eqb_eq in E. subst j.
+  rewrite andb_true_iff, <- IH. destruct (same b old) eqn:S.
+  - apply same_exact in S. subst b. split; [|tauto].
+    intro H. split; [now apply (proj1 (forallb_forall _ _) H)|exact H].
+  - split; [discriminate|]. intros [H A].
+    apply (proj1 (forallb_forall _ _) A) in I. unfold matches in H, I. cbn in H, I.
+    destruct (observed k); [|discriminate]. apply same_exact in H, I.
+    assert (b = old) as E by congruence. apply same_exact in E. congruence.
+Qed.
+
+(* Returning by original position preserves every request, including repeats. *)
+Theorem verify_exact xs : verify xs = true <->
+  map (fun r => observed (fst r)) xs = map (fun r => Some (snd r)) xs.
+Proof.
+  rewrite check_once, forallb_forall, map_ext_in_iff.
+  assert (M : forall r, matches r = true <-> observed (fst r) = Some (snd r)).
+  { intro r. unfold matches. destruct (observed (fst r)).
+    - rewrite same_exact. split; congruence.
+    - split; discriminate. }
+  split; intros H r I; apply M; auto.
+Qed.
+End Readback.
+
+Example exact_repeat :
+  collect [(7,(3,1));(7,(3,1))] = Some [(7,(3,1))].
+Proof. reflexivity. Qed.
+Example conflicting_birth : collect [(7,(3,1));(7,(3,2))] = None.
+Proof. reflexivity. Qed.
+Example stale_retry : verify (fun _ => Some (3,1)) [(7,(3,2))] = false.
+Proof. reflexivity. Qed.
+End ReceiptBatch.
+
+Print Assumptions ReceiptBatch.one_per_key.
+Print Assumptions ReceiptBatch.verify_exact.

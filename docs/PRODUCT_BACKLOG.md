@@ -918,10 +918,13 @@ evidence that it used combined file preparation.
      settings. At cutover keep the roster fixed and exchange the file and
      volume policies. Require each selected payload receipt and its actual
      targets to follow the bound dataset, not the Pool or the root width.
-     **Taken — session six:** specify the binding check from the funded
-     file or volume plan to its receipt, including retries to the same
-     targets. Check it in `TargetDispatch.v` and the placement contract.
-     No changes to the runtime or receipt format.
+     [Check repeated keys](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-repeated-keys-before-reserving-receipt-generations)
+     in the shared preflight. Force a receipt refill with equal bytes and
+     targets but different birth revisions in both input orders. Require
+     refusal before the marker changes. Then retry one key against a
+     stale receipt after reopen. For an exact repeat require one physical
+     plan and both results in input order. Exercise combined and fallback
+     publication with the other carrier holding a pending write.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange
