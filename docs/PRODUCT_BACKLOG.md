@@ -16407,10 +16407,14 @@ It joined the held worker before releasing import custody, returned
 read-only import verified the unchanged predecessor. Production dispatch
 is unchanged.
 
-**Taken — snajpagent, refuse selection when parked FUSE receive is full.**
-Exercise a kernel interrupt behind the cleanup limit. Keep the bounded
-queue and import custody, and allow retry without claiming the kernel
-interrupt was observed.
+**Private parked sync retries instead of selecting at receive saturation.**
+When the cleanup queue filled, the owner could no longer observe a
+kernel interrupt. It retained the worker slot and import claim until
+collection, then returned `EAGAIN` without selecting. The test signalled
+the client after intake stopped and verified that the owner had not
+observed an interrupt before collection. Retry and both cold imports
+verified the overwrite; the ordinary `EINTR` and shutdown cases passed.
+Production dispatch is unchanged.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

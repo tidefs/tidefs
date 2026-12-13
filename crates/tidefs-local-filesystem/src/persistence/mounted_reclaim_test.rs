@@ -182,7 +182,7 @@ fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
 }
 
 impl ReclaimMount {
-    fn collect(&mut self) -> io::Result<()> {
+    fn collect(&mut self, intake_full: bool) -> io::Result<()> {
         let terminal = self
             .lane
             .try_collect()
@@ -199,15 +199,21 @@ impl ReclaimMount {
         } = self.parked.take().expect("terminal parked request");
         let mut guard = self.fs.borrow_mut();
         let fs = &mut *guard;
-        let cancelled = abort.is_aborted();
+        let refusal = if abort.is_aborted() {
+            Some((libc::EINTR, "collect interrupted filesystem sync"))
+        } else if intake_full {
+            Some((libc::EAGAIN, "collect filesystem sync with receive paused"))
+        } else {
+            None
+        };
         let result = (|| {
-            if cancelled {
+            if let Some((errno, operation)) = refusal {
                 assert!(matches!(terminal, PreparationResult::Cancelled));
                 return Err(FileSystemError::Store(
                     tidefs_local_object_store::StoreError::Io {
-                        operation: "collect interrupted filesystem sync",
+                        operation,
                         path: fs.store.pool().raw_primary_store().root().to_path_buf(),
-                        source: io::Error::from_raw_os_error(libc::EINTR),
+                        source: io::Error::from_raw_os_error(errno),
                     },
                 ));
             }
@@ -266,7 +272,7 @@ impl ReclaimMount {
             Err(error) => {
                 eprintln!("parked checkpoint: {error}");
                 self.settled.try_send(Err(error)).unwrap();
-                reply.error(if cancelled { libc::EINTR } else { libc::EIO });
+                reply.error(refusal.map_or(libc::EIO, |(errno, _)| errno));
             }
         }
         Ok(())
@@ -330,6 +336,12 @@ impl ReclaimMount {
             // Stop before receiving another frame, not after its reply
             // is ours. The independent worker wake stays armed at the limit.
             let receive = self.cleanup.len() < CLEANUP_LIMIT;
+            if !receive {
+                // We can no longer observe a kernel interrupt. Do not select
+                // from this attempt, even if its read succeeds. Collection
+                // still owns the worker slot and import claim.
+                self.lane.cancel();
+            }
             let mut fds = [
                 PollFd::new(
                     &fuse,
@@ -364,13 +376,13 @@ impl ReclaimMount {
                     self.lane.is_finished(),
                     "worker wakes only after sending its result"
                 );
-                if self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
+                if !receive || self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
                     if let Some((ready, proceed)) = self.hold_collection.take() {
                         ready.try_send(()).map_err(io::Error::other)?;
                         proceed.recv_timeout(WAIT).map_err(io::Error::other)?;
                     }
                 }
-                self.collect()?;
+                self.collect(!receive)?;
                 self.drain_cleanup();
             }
             if request_ready {
@@ -597,22 +609,29 @@ impl Filesystem for ReclaimMount {
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
-    mounted_checked_reclaim_page(false, false);
+    mounted_checked_reclaim_page(false, ParkedExit::Saturated);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_discards_provisional_inode_cache() {
-    mounted_checked_reclaim_page(true, false);
+    mounted_checked_reclaim_page(true, ParkedExit::Interrupt);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_reclaim_shutdown_drains_before_releasing_custody() {
-    mounted_checked_reclaim_page(false, true);
+    mounted_checked_reclaim_page(false, ParkedExit::Shutdown);
 }
 
-fn mounted_checked_reclaim_page(with_intent: bool, shutdown: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParkedExit {
+    Saturated,
+    Interrupt,
+    Shutdown,
+}
+
+fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
     let member = area.join("member.img");
@@ -966,16 +985,18 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         cache_provisional(&fs);
         fs.store.pool().stats().total_write_ops
     };
-    pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
-    intrusion
-        .recv_timeout(WAIT)
-        .expect("FUSE owner received the kernel interrupt before release");
+    if exit == ParkedExit::Interrupt {
+        pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
+        intrusion
+            .recv_timeout(WAIT)
+            .expect("FUSE owner received the kernel interrupt before release");
+    }
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(
         selected.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    // Admission remains closed even after the interrupt, until collection.
+    // Admission remains closed until collection, even after an interrupt.
     let rejected = std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -1011,7 +1032,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         pending.push(kind);
     }
     assert_eq!(pending.len(), CLEANUP_LIMIT, "fill the cleanup queue");
-    if shutdown {
+    if exit == ParkedExit::Shutdown {
         stop.send(&[2]).unwrap();
         teardown.recv_timeout(WAIT).unwrap();
         assert!(budget.try_reserve(1).is_none());
@@ -1087,6 +1108,16 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
+    let expected_errno = if exit == ParkedExit::Saturated {
+        pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
+        assert!(matches!(
+            intrusion.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        libc::EAGAIN
+    } else {
+        libc::EINTR
+    };
     std::fs::write(area.join("release"), b"release").unwrap();
     ready
         .recv_timeout(WAIT)
@@ -1094,6 +1125,12 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
+    if exit == ParkedExit::Saturated {
+        assert!(matches!(
+            intrusion.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
     collect.try_send(()).unwrap();
     assert_eq!(
         reply
@@ -1101,7 +1138,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             .unwrap()
             .unwrap_err()
             .raw_os_error(),
-        Some(libc::EINTR)
+        Some(expected_errno)
     );
     for &kind in &pending {
         assert_eq!(events.recv_timeout(WAIT).unwrap(), (true, kind));
@@ -1126,8 +1163,11 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     );
     sync_task.join().unwrap();
     assert!(
-        matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EINTR))
+        matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(expected_errno))
     );
+    if exit == ParkedExit::Saturated {
+        eprintln!("receive saturation returned EAGAIN without observing the client interrupt");
+    }
     {
         let fs = fs.borrow();
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));

@@ -191,9 +191,12 @@ until then. Both cold imports verify the overwrite through both names.
 The private receive loop stops at three retained cleanup frames; a
 batched forget uses one slot and records every lookup count. An extra
 close waits in the kernel, then completes after the owner collects the
-result and drains the queue. At capacity, only worker completion and
-the out-of-band shutdown control can advance the attempt; other kernel
-requests wait. The shutdown test stops receiving without waiting for a
+result and drains the queue. At capacity, the owner cannot observe a
+kernel interrupt, so it discards the read result after collection and
+returns `EAGAIN` without selecting. The test signals the client only
+after the queue fills, verifies the interrupt was not observed, and
+retries the pending write. An interrupt observed before capacity still
+returns `EINTR`. The shutdown test stops receiving without waiting for a
 kernel request, joins the worker, refuses the parked sync with `EINTR`,
 and drains the accepted cleanup. During the join the import lock and
 worker slot remain held. After export a read-only import selects the
@@ -226,6 +229,9 @@ Integrated alias truncation and deferred cleanup run log SHA-256:
 
 Integrated queue limit and shutdown run log SHA-256:
 `7aefe336c0b005e759932085141890e6769cabf49e091db3267ccec1df1b73ff`.
+
+Receive saturation, ordinary interrupt, and shutdown run log SHA-256:
+`ee8466be598adbe68532e45bfe30f6e6b8d8b3112fcf3f0d9bf252395f785066`.
 To run the shutdown case, use
 `mounted_reclaim_shutdown_drains_before_releasing_custody` and a fresh
 empty scratch directory.
