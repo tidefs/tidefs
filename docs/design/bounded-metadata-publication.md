@@ -133,6 +133,14 @@ filesystem envelope and namespace checks, 23.94 s in Pool admission,
 span rotations). These buckets exclude nested counters. Neither run
 establishes a three-run median or OpenZFS parity.
 
+On the exact signed `149c5fa8f` install, a separate three-pair diagnostic
+measured 91.15 active guest CPU-seconds in the 92.952 s native median.
+The ext4 median was 2.590 s. Two vCPUs can supply at most 6.475 CPU-seconds
+within that row's 1.25× limit. Use this budget to reject candidates that
+only move unchanged work to another core or speed up device waits. It is
+not a function profile: measure the candidate's end-to-end CPU cost and
+retain the uninstrumented matched wall-time comparison for acceptance.
+
 Each ordinary mutation walks the selected raw inventory and namespace,
 plans a successor, publishes it, then does another whole admission before
 exposing the result. Unchanged payload reuse cuts hashing but not that

@@ -8718,12 +8718,28 @@ justify removing required barriers. Guest b851
 `m3-signed-pending-alias-generic001.csdIpg` evidence manifest:
 `8869018a082ffbf9560139571c5f4f98085a4282382a35c0a93dfd09aa3bd526`.
 
-**Taken — session b851, separate native CPU and I/O in the failed signed row.**
-On the unchanged signed `generic/001` workload and matched ext4, measure
-CPU consumption inside the timed interval and compare it with the fixed
-two-vCPU gate budget. Separate runnable work from storage-service
-counters. Keep tracing or changed fixtures out of any release timing claim.
-This does not claim another publication design or change durability.
+**The signed native row spends more CPU time than the gate allows.**
+A separate attribution run on `tidefs/tidefs@149c5fa8f` bracketed the same
+six alternating `generic/001` runs with guest `/proc/stat` snapshots.
+All rows passed and unmounted before returning. The snapshots were taken
+just outside the timer; no tracing was enabled.
+
+| Median | ext4 | Native TideFS |
+| --- | ---: | ---: |
+| Wall time | 2.590 s | 92.952 s |
+| Active guest CPU time, both vCPUs | 2.58 s | 91.15 s |
+| Of that, system and interrupt CPU time | 0.94 s | 89.46 s |
+| Guest I/O wait accounting | 0.00 s | 1.45 s |
+
+At that ext4 reference the two-vCPU gate allows at most 6.475 CPU-seconds
+in 3.237 s. Even perfect use of both vCPUs would require cutting active
+CPU work by about 93% if the reference stays fixed. `/proc/stat` does not
+attribute time to individual functions or measure the caller's storage
+wait. Do not trade durability for fewer flushes: the shared-manifest
+candidate needs to remove full graph work and meet the total CPU budget
+with admission, publication, rotation, and teardown included.
+Guest b851 `m3-signed-pending-alias-cpu.xiPrK0` accounting manifest:
+`5333df60084b780c2cfb3f60200c460afdadae8c24a5776852f1dff0efe0e5a7`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
