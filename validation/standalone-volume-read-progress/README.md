@@ -350,9 +350,10 @@ target and stays off `master`.
 
 Use `--cross-leaf-map split --hold-volume-leaf --require-overlap` to hold
 the second leaf of a clean read across two map branches. Use `flat` to
-test two leaves under one map node. Use `over-budget` without
-`--require-overlap` to verify that a split beyond the existing walk budget
-still waits. Each case checks damage to the second leaf and exact reopen.
+test two leaves under one map node. The `over-budget` probe crosses 1 EiB
+and needs ten interior nodes. Omit `--require-overlap` on the six-slot
+baseline and add it on the ten-slot standalone build. Each case checks
+damage to the second leaf and exact reopen.
 
 Use `--hold-volume-leaf --primary-blocks 8` for a 32 KiB data read, or
 `--hold-volume-leaf --mapped-hole` for a 4 KiB hole in the existing leaf.
