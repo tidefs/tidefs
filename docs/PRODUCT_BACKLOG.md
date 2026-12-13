@@ -965,6 +965,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     append headroom and pending reclaim. Preserve both synced prefixes
     on refusal. Require both writers, cold checks, rollback and export
     to finish on this geometry, not only a larger mirror.
+    **Taken — session six:** locate the failed offline volume rollback
+    on copies of the two preserved 64 MiB mirror cuts. Compare the
+    failed and successful paths on `0c2830283` for the Pool recovery
+    task. No change to the allocator or live writer experiments.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
