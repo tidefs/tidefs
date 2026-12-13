@@ -3793,11 +3793,11 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — session e384, refuse unused paths before snapshot owner routing.**
-When ordinary snapshot commands supply members, require every path to select
-a member before allowing live owner routing. Verify that an unused file
-cannot return retained inventory or change a mounted filesystem's holds.
-Keep the exact opened-roster checks and canonical member paths unchanged.
+**Ordinary snapshot commands refuse unused paths before owner routing.**
+On Linux, `snapshot list` previously returned the mounted inventory despite
+an extra blank device. Listing and holding now refuse that device in either
+position. The exact roster still lists and changes holds, and the valid hold
+survives export. Canonical and opened-roster checks are unchanged.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
