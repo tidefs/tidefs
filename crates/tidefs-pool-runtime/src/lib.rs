@@ -4625,8 +4625,13 @@ pub enum CommittedVolumeBlockRead {
 struct VolumeReadPlan {
     plan: PreparedMemberReads,
     first: std::ops::Range<usize>,
-    second: Option<(usize, std::ops::Range<usize>)>,
+    second: Option<(usize, SecondVolumeSlice)>,
     padding: Option<ReadPadding>,
+}
+
+enum SecondVolumeSlice {
+    SameAllocation(std::ops::Range<usize>),
+    NextAllocation(std::ops::Range<usize>),
 }
 
 struct ReadPadding {
@@ -4723,9 +4728,23 @@ impl VolumeReadPlan {
                 "prepared volume read exceeds its authenticated allocation",
             ));
         }
+        if let Some((gap, SecondVolumeSlice::SameAllocation(ref range))) = self.second {
+            let second = payload.get(range.clone()).ok_or(PoolRuntimeError::InvalidVolume(
+                "prepared volume read exceeds its authenticated allocation",
+            ))?;
+            let ReadPadding { before, after } = self.padding.unwrap_or(ReadPadding { before: 0, after: 0 });
+            let len = before + self.first.len() + gap + second.len() + after;
+            let mut output = Vec::with_capacity(len);
+            output.resize(before, 0);
+            output.extend_from_slice(&payload[self.first]);
+            output.resize(output.len() + gap, 0);
+            output.extend_from_slice(second);
+            output.resize(len, 0);
+            return Ok(Some(output));
+        }
         payload.truncate(self.first.end);
         payload.drain(..self.first.start);
-        if let Some((gap, range)) = self.second {
+        if let Some((gap, SecondVolumeSlice::NextAllocation(range))) = self.second {
             let second = rows.next().expect("second prepared volume allocation")?;
             let bytes = second.get(range).ok_or(PoolRuntimeError::InvalidVolume(
                 "prepared volume read exceeds its authenticated allocation",
@@ -5551,7 +5570,7 @@ impl PoolVolume {
             read: VolumeReadPlan {
                 plan,
                 first: first..first + left_end - within,
-                second: Some((gap, second..second + right_len - right_start)),
+                second: Some((gap, SecondVolumeSlice::NextAllocation(second..second + right_len - right_start))),
                 padding: None,
             },
         }))
@@ -5603,8 +5622,10 @@ impl PoolVolume {
         use volume_ranges::BLOCK;
         let (Some(a), Some(b)) = (volume_span_read_binding(left), volume_span_read_binding(right))
         else { return Ok(None); };
-        if a.0 == b.0 { return Ok(None); }
-        let Some(plan) = pool.prepare_published_member_reads_by_digest(&[a, b])?
+        let keys = [a, b];
+        let shared = a.0 == b.0;
+        if shared && a != b { return Ok(None); }
+        let Some(plan) = pool.prepare_published_member_reads_by_digest(&keys[..if shared { 1 } else { 2 }])?
         else { return Ok(None); };
         // Both ordered, disjoint spans overlap the request. Translate from
         // their leaf coordinates before placing the holes.
@@ -5615,6 +5636,12 @@ impl PoolVolume {
         let right_end = range.end.min(right_leaf + usize::from(right.end()) * BLOCK);
         let first = usize::from(left.offset) * BLOCK + left_start - left_origin;
         let second = usize::from(right.offset) * BLOCK;
+        let second = second..second + right_end - right_start;
+        let second = if shared {
+            SecondVolumeSlice::SameAllocation(second)
+        } else {
+            SecondVolumeSlice::NextAllocation(second)
+        };
         Ok(Some(PreparedLocalVolumeRead {
             _volume: self,
             deferred_range_receipt: true,
@@ -5622,7 +5649,7 @@ impl PoolVolume {
             read: VolumeReadPlan {
                 plan,
                 first: first..first + left_end - left_start,
-                second: Some((right_start - left_end, second..second + right_end - right_start)),
+                second: Some((right_start - left_end, second)),
                 padding: Some(ReadPadding { before: left_start - range.start, after: range.end - right_end }),
             },
         }))
@@ -5708,7 +5735,7 @@ impl PoolVolume {
             };
             keys[1] = key;
             let offset = usize::from(span.offset) * BLOCK;
-            Some((gap, offset..offset + end - next_start))
+            Some((gap, SecondVolumeSlice::NextAllocation(offset..offset + end - next_start)))
         } else {
             None
         };
@@ -11954,9 +11981,11 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             let map = volume.prepare_volume_map_read(&pool, start, count, true)
                 .unwrap().unwrap().read().unwrap();
-            // One flush can put both spans in the same allocation. The pair
-            // plan requires distinct keys.
-            assert!(map.finish(&pool, true).unwrap().is_none());
+            let Some(LocalExportBlockRead::Detached(shared)) = map.finish(&pool, true).unwrap() else {
+                panic!("expected one pinned allocation for both spans");
+            };
+            assert!(matches!(shared.read.second, Some((_, SecondVolumeSlice::SameAllocation(_)))));
+            assert_eq!(shared.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
             volume.write_blocks(&pool, last, &[11; BLOCK]).unwrap();
             volume.flush(&mut pool).unwrap();
             for mapped_neighbor in [false, true] {

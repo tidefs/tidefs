@@ -1091,3 +1091,26 @@ Proof.
   apply padded_volume_read_requires_verified_slice in H.
   destruct H as [bytes [Hslice [Hresult _]]]. now exists bytes.
 Qed.
+
+(* One verified allocation can supply two slices. An equal key alone
+   does not establish that the spans bind the same bytes and length. *)
+Definition shared_allocation_pair {Block : Type} (zero : Block) (same_binding : bool)
+    before gap after first_start first_len second_start second_len verified :=
+  if same_binding then
+    option_map (fun bytes =>
+      repeat zero before ++ firstn first_len (skipn first_start bytes) ++ repeat zero gap ++
+      firstn second_len (skipn second_start bytes) ++ repeat zero after) verified
+  else None.
+
+Theorem shared_pair_matches_one_verified_allocation {Block : Type} (zero : Block)
+    (same_binding : bool) before gap after first_start first_len second_start second_len verified result :
+  shared_allocation_pair zero same_binding before gap after
+    first_start first_len second_start second_len verified = Some result ->
+  same_binding = true /\ exists bytes, verified = Some bytes /\
+    padded_volume_pair zero before gap after
+      (Some (firstn first_len (skipn first_start bytes)))
+      (Some (firstn second_len (skipn second_start bytes))) = Some result.
+Proof.
+  destruct same_binding, verified as [bytes|]; cbn [shared_allocation_pair option_map]; try discriminate.
+  intros H. split; [reflexivity|]. exists bytes. split; [reflexivity|exact H].
+Qed.
