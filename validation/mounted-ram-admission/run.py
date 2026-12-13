@@ -898,23 +898,35 @@ def sibling_budget(cli, scratch):
                 pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2,
                               evictions=1, evicted_bytes=size)
                 both = pool.payload_residency(count + 1, after_replace + len(quiet_data))
+                assert both['one_chance_bytes'] == len(quiet_data), both
 
             pool.ctl('fs', 'umount', target)
             assert not mounted(quiet) and mounted(pool.mnt)
             assert_locked(policy / 'slot-0', True)
-            retained({ROOT: after_replace})
+            assert retained({ROOT: after_replace}) == {ROOT: before[ROOT]}
             pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2)
             root = pool.payload_residency(count, after_replace)
             assert root['table_bytes'] < both['table_bytes'], (both, root)
             print('payload before and after detach:', json.dumps([both, root]))
             pool.ctl('fs', 'mount', target, quiet, '--read-only')
             assert mounted(quiet)
-            retained({ROOT: after_replace})
+            assert retained({ROOT: after_replace}) == {ROOT: before[ROOT]}
             with (quiet / 'keep').open('rb', buffering=0) as reopened:
                 assert reopened.read(len(quiet_data)) == quiet_data
-                pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 3)
-                assert pool.payload_residency(count + 1, after_replace + len(quiet_data)) == both
-                retained({ROOT: after_replace, dataset: len(quiet_data)})
+                pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 3,
+                              evictions=1, evicted_bytes=size)
+                cold = pool.payload_residency(count + 1, after_replace + len(quiet_data))
+                # The new entry has no second chance until a cache hit.
+                assert cold == dict(both, one_chance_bytes=0,
+                                    zero_chance_bytes=both['zero_chance_bytes'] + len(quiet_data)), (both, cold)
+                assert retained({ROOT: after_replace, dataset: len(quiet_data)}) == before
+                os.posix_fadvise(reopened.fileno(), 0, len(quiet_data), os.POSIX_FADV_DONTNEED)
+                assert os.pread(reopened.fileno(), len(quiet_data), 0) == quiet_data
+                pool.activity(hits=2, hit_bytes=2 * len(quiet_data), fills=count + 3,
+                              evictions=1, evicted_bytes=size)
+                warm = pool.payload_residency(count + 1, after_replace + len(quiet_data))
+                assert warm == both and retained({ROOT: after_replace, dataset: len(quiet_data)}) == before, (both, warm)
+                print('new child entry before and after hit:', json.dumps([cold, warm]), flush=True)
         pool.export()
         assert_locked(policy / 'slot-0', False)
     print(f'{count + 1} exact reads: noisy payload {count * size} -> {after_replace} bytes; '
