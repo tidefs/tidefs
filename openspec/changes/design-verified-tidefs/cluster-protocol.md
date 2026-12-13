@@ -850,15 +850,17 @@ authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
 operands. Voter endpoints and ordinary holder requests still use exact leaves.
 
-A canonical block writer with a saved drain can use a directly signed
+A canonical block writer or reader with a saved drain can use a directly signed
 client-only reissue for the same key, issuer and subject to replay its
 exact return. The checkpoint MAC still uses the original sealed leaf,
 key and scope, and the request still names the original grant and recall.
-The server authenticates the reissue against the enrolled writer's exact
+The server authenticates the reissue against the enrolled holder's exact
 scope and uses the original leaf for pending recall and committed receipt
 lookups. Refresh can only advance an already-closing grant after a fresh
 barrier, not start recall. The committed release continues to compare the
 full pending recall at apply; a historical receipt does not change state.
+A reader return removes only its exact grant; the frame source stays charged
+until its own return.
 The reissue can discover the published successor but cannot acquire,
 write, read, retire, or poll for a new grant. No key rotation, new durable
 record, edited roster or weakened fencing is needed. This trusts the

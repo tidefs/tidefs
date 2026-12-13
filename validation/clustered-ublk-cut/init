@@ -482,40 +482,44 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     fail 'unexpected clean voter exit'
     ;;
 recover-return)
+    recovery_holder=$writer_holder recovery_key=/cert/writer.key grant=1 wrong_grant=2
+    if [ "$reader_return_reissue" = 1 ]; then
+        recovery_holder=$reader_2_holder recovery_key=/cert/r2.key grant=3 wrong_grant=2
+    fi
     replay_call() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
-        --holder "$writer_holder" --private-key /cert/writer.key "$@"; }
+        --holder "$recovery_holder" --private-key "$recovery_key" "$@"; }
     replay() { replay_call --state-dir "$1" --grant "$2" \
         ${return_leaf:+--holder-certificate "$return_leaf"}; }
     return_leaf=
-    if [ "$return_reissue" = 1 ]; then
+    if [ "$return_reissue" = 1 ] || [ "$reader_return_reissue" = 1 ]; then
         rc=0
-        replay /state/private 1 >/wrong.log 2>&1 || rc=$?
+        replay /state/private "$grant" >/wrong.log 2>&1 || rc=$?
         [ "$rc" = 1 ] && grep -Fq 'selected holder certificate' /wrong.log &&
             grep -iq 'expired' /wrong.log || { cat /wrong.log; fail 'old holder leaf was not expired'; }
         cat /wrong.log
-        for credential in writer-other-key writer-other-role; do
+        for credential in return-other-key return-other-role; do
             rc=0
-            return_leaf=/cert/$credential.der replay /state/private 1 >/wrong.log 2>&1 || rc=$?
-            [ "$rc" = 1 ] && grep -Fq 'does not match the enrolled writer identity' /wrong.log ||
+            return_leaf=/cert/$credential.der replay /state/private "$grant" >/wrong.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Eq 'does not match the enrolled (holder|writer) identity' /wrong.log ||
                 { cat /wrong.log; fail "wrong reissue: $credential"; }
             cat /wrong.log
         done
-        return_leaf=/cert/writer-current.der
+        return_leaf=/cert/return-current.der
     fi
     mkdir -m 0700 /damaged || fail 'make scratch holder state'
     busybox cp /state/private/*.once /damaged/ || fail 'copy marker for refusal probes'
     rc=0
-    replay /damaged 1 >/wrong.log 2>&1 || rc=$?
-    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 1' /wrong.log || { cat /wrong.log; fail 'missing checkpoint replay'; }
+    replay /damaged "$grant" >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq "no valid checkpoint for grant $grant" /wrong.log || { cat /wrong.log; fail 'missing checkpoint replay'; }
     busybox cp /state/private/*.returned /damaged/ || fail 'copy checkpoint for refusal probe'
     set -- /damaged/*.returned
     busybox dd if=/dev/zero of="$1" bs=1 count=1 conv=notrunc 2>/dev/null || fail 'damage the scratch checkpoint'
     rc=0
-    replay /damaged 1 >/wrong.log 2>&1 || rc=$?
-    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 1' /wrong.log || { cat /wrong.log; fail 'damaged checkpoint replay'; }
+    replay /damaged "$grant" >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq "no valid checkpoint for grant $grant" /wrong.log || { cat /wrong.log; fail 'damaged checkpoint replay'; }
     rc=0
-    replay /state/private 2 >/wrong.log 2>&1 || rc=$?
-    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 2' /wrong.log || { cat /wrong.log; fail 'wrong grant replay'; }
+    replay /state/private "$wrong_grant" >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq "no valid checkpoint for grant $wrong_grant" /wrong.log || { cat /wrong.log; fail 'wrong grant replay'; }
     echo 'CUT-INVALID-RETURN-REFUSED'
     if [ "$return_reissue" = 1 ]; then
         echo CUT-RETURN-REISSUE-REFUSED
@@ -524,32 +528,41 @@ recover-return)
     fi
     set -- /state/private/*.returned
     busybox cp "$1" /saved-return || fail 'capture the original checkpoint'
-    rc=0
-    replay /state/private 1 >/unconfirmed.log 2>&1 || rc=$?
-    cat /unconfirmed.log
-    [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /unconfirmed.log || fail 'partitioned replay was not unknown'
-    if [ "$return_renewal" = 1 ]; then
-        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
-            --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no confirmed status before recovered return'; }
-        grep -Fq '"status":"confirmed"' /status.log &&
-            grep -Fq "\"holder\":\"$writer_holder\"" /status.log &&
-            grep -Fq '"recall_requested":true' /status.log &&
-            grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
-        echo 'CUT-RETURN-STILL-CHARGED'
+    if [ "$reader_return_reissue" != 1 ]; then
+        rc=0
+        replay /state/private "$grant" >/unconfirmed.log 2>&1 || rc=$?
+        cat /unconfirmed.log
+        [ "$rc" = 2 ] && grep -Fq 'return unconfirmed:' /unconfirmed.log || fail 'partitioned replay was not unknown'
+        if [ "$return_renewal" = 1 ]; then
+            tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no confirmed status before recovered return'; }
+            grep -Fq '"status":"confirmed"' /status.log &&
+                grep -Fq "\"holder\":\"$writer_holder\"" /status.log &&
+                grep -Fq '"recall_requested":true' /status.log &&
+                grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
+            echo 'CUT-RETURN-STILL-CHARGED'
+        fi
+        busybox cmp -s /saved-return "$1" || fail 'unconfirmed return rewrote its checkpoint'
+        echo 'CUT-RETURN-REPLAY-UNKNOWN'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
     fi
-    busybox cmp -s /saved-return "$1" || fail 'unconfirmed return rewrote its checkpoint'
-    echo 'CUT-RETURN-REPLAY-UNKNOWN'
-    IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
-    replay /state/private 1 >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
-    replay /state/private 1 >/repeat.log 2>&1 || { cat /repeat.log; fail 'exact retry did not confirm'; }
+    replay /state/private "$grant" >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
+    replay /state/private "$grant" >/repeat.log 2>&1 || { cat /repeat.log; fail 'exact retry did not confirm'; }
     cat /receipt.log /repeat.log
-    if [ "$return_renewal" = 1 ] || [ "$return_reissue" = 1 ]; then
+    if [ "$return_renewal" = 1 ] || [ "$return_reissue" = 1 ] || [ "$reader_return_reissue" = 1 ]; then
         ! busybox cmp -s /saved-return "$1" || fail 'return used the superseded recall round'
         echo 'CUT-RETURN-CHECKPOINT-RENEWED'
     else
         busybox cmp -s /saved-return "$1" || fail 'receipt replay rewrote a committed round'
     fi
     [ ! -S /state/private/block.sock ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replay reopened a device or socket'
+    if [ "$reader_return_reissue" = 1 ]; then
+        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 ||
+            { cat /status.log; fail 'no confirmed grants after reader return'; }
+        printf 'CUT-AFTER-READER-RETURN '
+        cat /status.log
+    fi
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
@@ -615,7 +628,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1598,6 +1611,23 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$action" = CLOSE-OPENER ] || fail 'invalid opener close command'
         exec 3<&-
         poweroff -f
+    fi
+    if [ "$mode" = read-return-crash ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        consumer direct-sweep /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact cold direct read'; }
+        kill -TERM "$pid" || fail 'signal reader drain'
+        if wait "$pid"; then cat /holder.log; fail 'reader return unexpectedly confirmed'; fi
+        cat /holder.log
+        grep -Fq 'cache drained before grant return' /holder.log &&
+            grep -Fq 'grant 3: confirm exact return unconfirmed' /holder.log ||
+            fail 'reader did not reach exact return after cache drain'
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'reader left a socket or disk'
+        set -- /state/private/*.returned
+        [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained reader checkpoint'
+        grant_view CUT-BEFORE-READER-RETURN
+        echo 'CUT-READER-RETURN-ARM'
+        IFS= read -r action </dev/ttyS0 || fail 'expected a reader kernel cut'
+        fail 'unexpected command instead of kernel cut'
     fi
     if [ "$mode" = read-handoff ] || [ "$mode" = read-issue-cut ] || [ "$mode" = read-source-return ] || [ "$mode" = read-minority ]; then
         if [ "$mode" = read-minority ]; then

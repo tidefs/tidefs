@@ -697,7 +697,19 @@ status shows the exact recalling grant and a distinct writer is refused.
 One voter cannot confirm the return. After electing a leader on the other
 two voter disks, the same-key reissue refreshes the old recall and replays
 the return. The same committed index is reported twice without reopening
-a device. A distinct writer verifies and extends the exact prior data. See the [operator procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-writer-return-after-certificate-expiry).
+a device. A distinct writer verifies and extends the exact prior data. See the [operator procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
+
+`--reader-return-reissue --blocks 2 --rxe-root <rxe-root>` checks the same
+recovery path for a Linux ublk reader. After two exact cold direct reads
+with bidirectional RXE traffic, it stops the reader, withholds the return
+after the saved drain, and cuts the reader and elected voter. The original
+state disk boots after the old leaf expires. Wrong key, wrong role, and
+missing, damaged, or wrong-serial checkpoints refuse. Two valid calls
+report the same committed reader return. The remaining source grant is
+unchanged and still blocks a competing writer. After the source returns
+separately, a distinct writer verifies both old blocks, syncs and reads a
+third, and returns its grant. This is software RXE, not physical RDMA or
+live credential rotation.
 
 ## Attach the initial writer
 

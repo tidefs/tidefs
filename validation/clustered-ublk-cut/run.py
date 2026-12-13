@@ -206,7 +206,7 @@ def stage(opts, report, tmp):
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
-    expiring_leaf = ('w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'o1' if opts.operator_expiry else
+    expiring_leaf = ('w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry else
@@ -225,13 +225,14 @@ def stage(opts, report, tmp):
                   '--role', role, '--days', '4')
             shutil.copyfile(offline / name / 'leaf.der', certs / f'{name}.der')
 
-    if opts.return_reissue:
+    if opts.return_reissue or opts.reader_return_reissue:
         offline = certs / 'offline'
-        for name, request, role in (('writer-current', 'w1', 'holder'),
-                                    ('writer-other-key', 'w2', 'holder'),
-                                    ('writer-other-role', 'w1', 'operator')):
+        request = 'r2' if opts.reader_return_reissue else 'w1'
+        for name, signer, role in (('return-current', request, 'holder'),
+                                   ('return-other-key', 'w2', 'holder'),
+                                   ('return-other-role', request, 'operator')):
             quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / name,
-                  '--ca', offline / 'ca', '--request', offline / f'{request}.request.der',
+                  '--ca', offline / 'ca', '--request', offline / f'{signer}.request.der',
                   '--role', role, '--days', '4')
             shutil.copyfile(offline / name / 'leaf.der', certs / f'{name}.der')
 
@@ -287,8 +288,8 @@ def stage(opts, report, tmp):
                 (role / 'reordered.toml').write_text('[[holders]]'.join([prefix, *reversed(holders)]))
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
-        if opts.return_reissue and slot == 4:
-            for name in ('writer-current', 'writer-other-key', 'writer-other-role'):
+        if (opts.return_reissue and slot == 4) or (opts.reader_return_reissue and slot == 6):
+            for name in ('return-current', 'return-other-key', 'return-other-role'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
         if operator and (slot == 4 or (opts.operator_expiry and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
@@ -320,6 +321,7 @@ def stage(opts, report, tmp):
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
+                                      f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -439,6 +441,7 @@ class Lab:
         self.dropped_returns = Counter()
         self.cut_all_returns = opts.return_recovery
         self.cut_return_requests = opts.return_renewal or opts.return_reissue
+        self.return_holder_slot = 6 if opts.reader_return_reissue else 4
         self.write_flows = set()
         self.write_calls = set()
         self.interrupted_write_routes = {}
@@ -495,7 +498,7 @@ class Lab:
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
+                'write-return-crash', 'read-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
@@ -564,7 +567,7 @@ class Lab:
 
     def cut_return_reply(self, slot, dest, tcp):
         src, dst, flags, payload = tcp
-        if slot == 4 and dest <= 3 and dst == 19202:
+        if slot == self.return_holder_slot and dest <= 3 and dst == 19202:
             if offers_alpn(payload, b'tidefs-return/1'):
                 self.return_flows.add((dest, src))
             flow = dest, src
@@ -578,7 +581,7 @@ class Lab:
                 # Drop the reply on the first three return submissions, not
                 # the earlier self-close or the subsequent receipt replay.
                 self.return_cut.add(flow)
-        if dest == 4 and slot <= 3 and src == 19202 and (slot, dst) in self.return_cut:
+        if dest == self.return_holder_slot and slot <= 3 and src == 19202 and (slot, dst) in self.return_cut:
             if payload:
                 self.dropped_returns[slot] += 1
             return bool(payload or flags & 5)
@@ -849,6 +852,7 @@ class Lab:
                                 self.opts.member_rebuild or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
+                                self.opts.reader_return_reissue or
                                 self.opts.idle_reader_return or self.opts.reader_start_stop or
                                 self.opts.reader_host_refusal or self.opts.late_reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
@@ -1511,6 +1515,66 @@ def roster_drift(lab, votes):
     print('PASS: wrong role and service incarnation refused without writes; reordered roster recovered exact blocks', flush=True)
 
 
+def reader_return_reissue(lab, source, elected, expiry_window):
+    def grants(slot, marker):
+        prefix = marker + ' '
+        line, = [line for line in lab.lines[slot] if line.startswith(prefix)]
+        report = json.loads(line.removeprefix(prefix))
+        require(report['status'] == 'confirmed' and report['source'] == 'quorum',
+                f'{marker}: no quorum-confirmed grant view')
+        return report['grants']
+
+    require(elected != source, 'need to keep the attached source alive across election')
+    lab.cut_return_requests = True
+    lab.spawn(6, 'read-return-crash', source)
+    lab.wait('exact cold RXE read and drained reader checkpoint',
+             lambda: lab.has(6, 'CUT-READER-RETURN-ARM'), 90, holders=(6,))
+    require(lab.has(6, 'CUT-EXACT direct-sweep 2') and lab.roce[source, 6] and lab.roce[6, source]
+            and lab.dropped_returns[elected], 'no exact cold RXE data or withheld reader return')
+    before = grants(6, 'CUT-BEFORE-READER-RETURN')
+    require({(row['holder'], row['serial'], row['mode'], row['recall_requested']) for row in before} ==
+            {(READERS[0], 2, 'read', False), (READERS[1], 3, 'read', True)},
+            'armed reader did not preserve its exact recalling grant and source')
+    lab.take_down(6, cut=True)
+    lab.take_down(elected, cut=True)
+    lab.wait('surviving majority with the source still attached',
+             lambda: any(lab.has(s, 'confirmed a fresh majority') for s in lab.vm), 90)
+    lab.cut_return_requests = False
+    lab.guest_expiry_window = expiry_window
+    lab.spawn(6, 'recover-return')
+    lab.wait('reader recovered its exact return twice without reopening',
+             lambda: 6 not in lab.vm, 90, holders=(6,))
+    after = grants(6, 'CUT-AFTER-READER-RETURN')
+    require(after == [row for row in before if row['holder'] == READERS[0]],
+            'reader recovery changed another grant')
+    indices = [m.group(1) for line in lab.lines[6]
+               if (m := re.match(r'return confirmed: .* incarnation 1 grant 3 committed at index (\d+)', line))]
+    require(len(indices) == 2 and indices[0] == indices[1]
+            and lab.has(6, 'CUT-RETURN-CHECKPOINT-RENEWED'), 'missing exact refreshed receipt')
+    # The source still blocks a different writer even after the sink returns.
+    lab.spawn(5, 'probe-lost-reader')
+    lab.wait('source still blocks a competing writer', lambda: 5 not in lab.vm, 90, holders=(5,))
+    require(lab.has(5, 'CUT-LOST-READER-BLOCKS-WRITER') and grants(5, 'CUT-CACHE-GRANTS') == after,
+            'writer did not observe the original source still charged')
+    lab.spawn(elected, 'reopen', log_label='reopen-before-source-return')
+    lab.wait('third voter reopened', lambda: lab.has(elected, 'holder service on'), 90)
+    with lab.vm[source].stdin as commands:
+        commands.write(b'STOP-SOURCE\n')
+    lab.wait('source confirms its own return', lambda: source not in lab.vm, 90, holders=(source,))
+    require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+            lab.has(source, 'CUT-SOURCE-DONE'), 'no clean committed source return')
+    # The source was also a voter. Reopen its exact journal before handoff.
+    lab.spawn(source, 'reopen', log_label='reopen-after-reader-recovery')
+    lab.wait('reopened source voter and fresh majority',
+             lambda: lab.has(source, 'holder service on') and any(lab.has(s, 'confirmed a fresh majority') for s in lab.vm), 90)
+    lab.spawn(7, 'after-idle-reader')
+    lab.wait('distinct writer reads exact blocks and safely returns',
+             lambda: 7 not in lab.vm, 120, holders=(7,))
+    check_successor(lab, 7, 'after-idle-reader', lab.opts.blocks)
+    require(len(lab.boot_ids) == 11, 'reader recovery did not use independent Linux boots')
+    print(f'PASS: exact reader receipt {indices[0]}, independent source return and exact successor', flush=True)
+
+
 def return_recovery(lab, original_leader, expiry_window):
     lab.spawn(4, 'write-return-crash')
     lab.wait('exact write, device retired and return reply lost',
@@ -2143,6 +2207,18 @@ def run(opts, tmp, expiry_window):
                          lambda: any(lab.has(s, 'confirmed a fresh majority') for s in survivors), 90)
             print(f'Lost second write reply: {lab.dropped_writes} payload packets; '
                   f'{len(lab.write_calls)} write submissions, {len(lab.receipt_calls)} receipt queries', flush=True)
+        if opts.reader_return_reissue:
+            # Keep the other two disks serving while the source restarts
+            # once to start its RDMA reader with a fresh enrollment.
+            source = SOURCE_SLOT
+            lab.take_down(source, cut=True)
+            lab.wait('majority before reader reissue source', lambda: leader() is not None, 90)
+            elected = leader()
+            lab.spawn(source, 'source')
+            lab.wait('source grant before reader recovery fault',
+                     lambda: lab.has(source, 'cluster frame source: grant '), 90)
+            reader_return_reissue(lab, source, elected, expiry_window)
+            return
         first = 1 if opts.rxe_root else leader()
         for s in votes:
             if s in lab.vm:
@@ -3042,6 +3118,8 @@ def main():
                         help='withhold a drained return, elect a different voter and recover from the original holder disk')
     parser.add_argument('--return-reissue', action='store_true',
                         help='recover an exact saved drain after writer certificate expiry and minority refusal')
+    parser.add_argument('--reader-return-reissue', action='store_true',
+                        help='recover a drained ublk reader after expiry and voter election')
     parser.add_argument('--planned-recall', action='store_true',
                         help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--roster-drift', action='store_true',
@@ -3361,7 +3439,13 @@ def main():
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
                 'geometry requires an isolated two-block case and 192 MiB members')
-    opts.guests = (3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    if opts.reader_return_reissue:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'reader_return_reissue'}
+        require(opts.blocks == 2 and opts.rxe_root and not conflicting and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--reader-return-reissue requires the isolated two-block RXE fixture')
+    opts.guests = (7 if opts.reader_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

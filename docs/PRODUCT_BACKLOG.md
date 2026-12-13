@@ -617,7 +617,7 @@ wrong hold, and resumed at revision 9. A new ublk writer verified the two
 previously acknowledged blocks, synced and verified a third, and returned
 its grant at index 13. See [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-an-expired-operator-certificate)
 and the [crash fixture](../validation/clustered-ublk-cut/README.md).
-Key rotation, holder and voter renewal, and CA replacement remain open.
+Key rotation, live holder and voter renewal, and CA replacement remain open.
 
 **Delivered — session nine, recover a drained writer return after certificate expiry:**
 `volume-recover-return --holder-certificate` accepts a direct same-key writer
@@ -626,16 +626,20 @@ fixture checks wrong credentials and invalid checkpoints, a conflicting writer
 refused before return, a one-voter attempt left unconfirmed, and the same exact
 receipt replayed after a different leader refreshes the recall. A distinct
 writer then verifies and extends the acknowledged data. See the
-[operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-writer-return-after-certificate-expiry)
+[operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry)
 and [crash fixture](../validation/clustered-ublk-cut/README.md).
 Live holder, reader, voter, and CA rotation remain open.
 
-**Taken — session nine, recover a drained ublk reader after certificate expiry:**
-Allow a current same-key reader reissue only for its original sealed, saved
-return. Exercise real cold RXE and Linux reader drain before losing the return,
-then replay without reopening the reader and verify a distinct writer can
-proceed only after the remaining grants return. No live reader attachment,
-source scheduler, voter, or CA rotation changes.
+**Delivered — session nine, recover a drained ublk reader after certificate expiry:**
+The installed Linux fixture read exact blocks over software RXE, drained the
+reader, and withheld its return before cutting the reader and elected voter.
+With the reader's old leaf expired, a current same-key leaf refreshed and
+replayed the exact return without reopening the device. Both replies named
+commit index 12. The source grant was unchanged and kept a competing writer
+out until it returned separately. A distinct writer then verified the old
+blocks, synced and verified a third, and returned its grant. See the
+[operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
+This does not rotate live credentials or qualify physical RDMA.
 
 ### Shared storage implementation
 

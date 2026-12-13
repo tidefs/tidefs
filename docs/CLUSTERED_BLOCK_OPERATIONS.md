@@ -102,37 +102,39 @@ original CA. It does not invalidate an older certificate that is still
 current. Do not reissue for a lost or compromised key. There is no operator
 key rotation, voter renewal, or CA replacement procedure here.
 
-### Recover a saved writer return after certificate expiry
+### Recover a saved holder return after certificate expiry
 
-If `volume-recover-return` refuses an expired writer certificate, keep the
-sealed deployment, original key, and original holder state directory. This
-procedure requires the **authenticated saved checkpoint for the drained
-grant**. A lost host, missing device, or expired leaf is not proof of drain.
-Issue a current holder leaf from the original public request and offline CA:
+If `volume-recover-return` refuses an expired writer or block-reader
+certificate, keep the sealed deployment, original key, and original state
+directory. A lost host, missing device, or expired leaf is not proof of
+drain. You need the authenticated checkpoint saved after the device and
+its accepted I/O drained. For a reader, its cache and in-flight receives
+must have drained too.
+
+Issue a current client-only holder leaf from the original public request
+and offline CA. Copy only `leaf.der` to the holder. Do not edit the roster.
 
 ```sh
-tidefsctl cluster volume-credentials issue /secure/writer-reissue \
-  --ca /secure/offline-ca --request /secure/writer.request.der \
+tidefsctl cluster volume-credentials issue /secure/holder-reissue \
+  --ca /secure/offline-ca --request /secure/holder.request.der \
   --role holder --days 90
-```
 
-Copy only the public `leaf.der` to the original holder. Do not edit the
-roster. Use the same key and the exact saved grant serial:
-
-```sh
 tidefsctl cluster volume-recover-return --deployment /secure/deployment.toml \
-  --holder "$HOLDER_ID" --private-key /secure/writer.key \
-  --holder-certificate /secure/writer-reissue.der \
-  --state-dir /secure/writer-state --grant "$GRANT_SERIAL"
+  --holder "$HOLDER_ID" --private-key /secure/holder.key \
+  --holder-certificate /secure/holder-reissue/leaf.der \
+  --state-dir /secure/holder-state --grant "$GRANT_SERIAL"
 ```
 
 A successful reply names the committed return, not just an accepted request.
 If the previous recall round is stale, a fresh quorum may refresh the
 already-closing grant before the command retries. If confirmation fails, keep
-the checkpoint and restore quorum; do not bypass the reservation. This
-option cannot attach a writer, start recall, replace a key, or recover an
-undrained grant. Use a distinct enrolled writer for the next attachment.
-Do not reissue for a lost or compromised key.
+the checkpoint and restore quorum; do not bypass the reservation. Recovering a
+reader return leaves the frame source's grant alone. The source must confirm
+its own return before a writer can acquire the volume.
+
+The reissue cannot attach a writer or reader, serve frames, start recall,
+replace a key, or recover an undrained grant. Use a distinct enrolled holder
+for the next attachment. Do not reissue for a lost or compromised key.
 
 ### Recover after a voter credential expires
 

@@ -76,7 +76,7 @@ impl Server {
         // Only a poll may use a reissue. The existing poll planner can
         // refresh an already-closing row, but cannot start its recall.
         let reissued = if direct && !voluntary {
-            self.reissued_block_writer(scope, leaf)
+            self.reissued_block_holder(scope, leaf)
         } else {
             None
         };
@@ -119,7 +119,7 @@ impl Server {
     }
     pub(super) async fn release(&self, s: &mut TlsStream<TcpStream>, v: &Voter) -> io::Result<()> {
         let mut incoming = IncomingReturn::receive(s).await?;
-        if let Some(row) = self.block_writer(incoming.binding().recall.scope) {
+        if let Some(row) = self.block_return_holder(incoming.binding().recall.scope) {
             incoming.bind_reissued_client(&row.holder);
         }
         let presented = incoming.binding();

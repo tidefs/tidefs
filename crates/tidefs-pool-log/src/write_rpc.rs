@@ -441,21 +441,19 @@ struct BlockMembership {
     roots: Arc<RootCertStore>,
 }
 impl Server {
-    fn block_writer(&self, scope: tidefs_delegation_rpc::Scope) -> Option<&Enrollment> {
+    fn block_return_holder(&self, scope: tidefs_delegation_rpc::Scope) -> Option<&Enrollment> {
         if !self.domain.canonical_volume() {
             return None;
         }
-        self.enrollment.iter().find(|row| {
-            row.maximum == tidefs_delegation_rpc::Access::Write && row.holder.scope == scope
-        })
+        self.enrollment.iter().find(|row| row.holder.scope == scope)
     }
 
-    fn reissued_block_writer(
+    fn reissued_block_holder(
         &self,
         scope: tidefs_delegation_rpc::Scope,
         leaf: &CertificateDer<'_>,
     ) -> Option<&Enrollment> {
-        self.block_writer(scope).filter(|row| {
+        self.block_return_holder(scope).filter(|row| {
             &row.holder.leaf != leaf
                 && tidefs_delegation_rpc::matches_client_reissue(&row.holder.leaf, leaf)
         })

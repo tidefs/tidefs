@@ -302,7 +302,7 @@ pub struct RetireHolderArgs {
 pub struct RecoverReturnArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
-    /// Current DER reissue for the same writer key and CA; only for a saved drain
+    /// Current DER reissue for the same holder key and CA; only for a saved drain
     #[arg(long)]
     holder_certificate: Option<PathBuf>,
     /// Original absolute owner-only holder state directory
@@ -1084,10 +1084,8 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
         let selected = leaf(&path)?;
         deploy.clients.verify_client_cert(&selected, &[], UnixTime::now())
             .map_err(|e| configuration_error("selected holder certificate", e))?;
-        if enrollment.maximum != Access::Write
-            || !matches_client_reissue(&enrollment.holder.leaf, &selected)
-        {
-            return Err(bad("selected holder certificate does not match the enrolled writer identity"));
+        if !matches_client_reissue(&enrollment.holder.leaf, &selected) {
+            return Err(bad("selected holder certificate does not match the enrolled holder identity"));
         }
         HolderIdentity {
             scope: enrollment.holder.scope,

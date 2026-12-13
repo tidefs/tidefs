@@ -163,7 +163,7 @@ impl Server {
         } else if let Some(e) = e {
             e.holder.scope
         } else if direct && self.domain.canonical_volume() {
-            // A reissued writer may learn the historical route, not use
+            // A reissued block holder may learn the historical route, not use
             // holder operations. Check the claimed scope against enrollment.
             Scope {
                 pool: self.domain.pool,
@@ -200,7 +200,7 @@ impl Server {
             return Err(bad());
         }
         if !is_operator && e.is_none()
-            && (b[40] != PUBLISHED_ROUTE || self.reissued_block_writer(scope, leaf).is_none())
+            && (b[40] != PUBLISHED_ROUTE || self.reissued_block_holder(scope, leaf).is_none())
         {
             return Err(denied());
         }

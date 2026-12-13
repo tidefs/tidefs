@@ -71,19 +71,19 @@ Qed.
    the original leaf, key, scope and grant; TLS cannot stand in for local drain.
    A new round can only refresh an already-closing row through fresh quorum.
    The current committed recall and release decision remain independent gates. *)
-Definition reissue_can_refresh (same_writer live_direct same_scope_grant closing quorum : bool) :=
-  same_writer && live_direct && same_scope_grant && closing && quorum.
+Definition reissue_can_refresh (same_holder live_direct same_scope_grant closing quorum : bool) :=
+  same_holder && live_direct && same_scope_grant && closing && quorum.
 
-Theorem reissued_return_cannot_start_recall writer live exact quorum :
-  reissue_can_refresh writer live exact false quorum = false.
+Theorem reissued_return_cannot_start_recall holder live exact quorum :
+  reissue_can_refresh holder live exact false quorum = false.
 Proof. unfold reissue_can_refresh. now rewrite andb_false_r. Qed.
 
-Definition reissue_can_release (same_writer live_direct saved exact_current committed : bool) :=
-  same_writer && live_direct && saved && exact_current && committed.
+Definition reissue_can_release (same_holder live_direct saved exact_current committed : bool) :=
+  same_holder && live_direct && saved && exact_current && committed.
 
-Theorem reissued_release_still_needs_saved_drain_exact_round_and_commit writer live saved current committed :
-  reissue_can_release writer live saved current committed = true ->
-  writer = true /\ live = true /\ saved = true /\ current = true /\ committed = true.
+Theorem reissued_release_still_needs_saved_drain_exact_round_and_commit holder live saved current committed :
+  reissue_can_release holder live saved current committed = true ->
+  holder = true /\ live = true /\ saved = true /\ current = true /\ committed = true.
 Proof. unfold reissue_can_release. now rewrite !andb_true_iff; intuition. Qed.
 
 (* The recovered leaf is only evidence in release/recall-refresh/routing.
@@ -92,3 +92,15 @@ Definition reissue_may_acquire (exact_enrolled_leaf : bool) := exact_enrolled_le
 
 Theorem reissue_does_not_authorize_acquisition : reissue_may_acquire false = false.
 Proof. reflexivity. Qed.
+
+(* Reader recovery has its own exact row. Releasing it must not remove the
+   source or a different reader, even if they shared the same bound view. *)
+Definition release_one serial (grants : list nat) :=
+  filter (fun other => negb (other =? serial)) grants.
+
+Theorem reissued_reader_return_preserves_other_grants serial other grants :
+  other <> serial -> In other grants -> In other (release_one serial grants).
+Proof.
+  intros distinct present. apply filter_In. split; [exact present|].
+  apply negb_true_iff, Nat.eqb_neq. exact distinct.
+Qed.
