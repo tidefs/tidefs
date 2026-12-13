@@ -8500,11 +8500,21 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
-**Taken — session b851, clustered virtiofs custody on the signed pending-alias package.**
-Run the clustered virtiofs minority, lost-reply retry, live recall, and
-held-grant reset histories with an ARM64 guest and the exact offline
-install of `tidefs/tidefs@149c5fa8f`. This covers local voter processes,
-not physical fencing or block voter restart.
+**The signed `149c5fa8f` package passes four clustered virtiofs histories.**
+An ARM64 Linux guest held a file open through overwrite, resize, and
+rename. A minority refused reads, uncached lookups, and sync with `EIO`;
+after healing the same guest and a fresh host FUSE holder read exact bytes.
+After a lost edit reply, `fsync` on the same guest descriptor recovered
+that edit without another commit or member publication. Live recall
+returned the drained grant before the host FUSE successor attached; the
+old guest made no further edit. After a lost reply and guest stop, voter
+restart preserved the original grant and refused the successor. This
+last case did not recover or return that grant.
+
+Guest b851 `m5-signed-pending-alias-virtiofs.RI4cAf` evidence manifest:
+`bd8d1beba549da5f3814dc71d4afbb8fcfd35a8578e6978c87139f527b289514`.
+The voters were separate processes on one host. This does not qualify
+physical fencing or clustered native access.
 
 **The signed `149c5fa8f` package passes two clustered FUSE voter-machine cuts.**
 The offline-installed CLI and Linux 7.3.8 kernel ran the mounted
