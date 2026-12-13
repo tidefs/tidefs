@@ -1068,6 +1068,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     cold readiness still missed the target. Recheck the published build
     and isolate the patch against its exact parent before attributing
     the timing gain. Active handoffs still verify the selected queue.
+    **Taken — session four: measure the remaining mounted volume sync.**
+    In the mixed FUSE/ublk workload, trace the installed volume `fsync`
+    after the last file sync. Separate owner-side map preparation, mirror
+    append and selection, and time outside the callback. Keep this separate
+    from the ext4 publisher trace and the combined file-sync staging work.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit
