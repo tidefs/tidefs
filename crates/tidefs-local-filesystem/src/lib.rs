@@ -3649,7 +3649,8 @@ impl SharedPoolDatasetOwner {
             let (ticket, permit) = credits.reserve();
             let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
-            let prepared = if volume.can_capture_local_flush_map() {
+            let can_capture = volume.can_capture_local_flush_map();
+            let prepared = if can_capture || volume.can_pin_local_flush_map() {
                 let mut owner = self.lock_selected();
                 let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
                 let pinned = volume.pin_local_flush_map(runtime)
@@ -3662,13 +3663,16 @@ impl SharedPoolDatasetOwner {
                 };
                 if let Some(read) = read {
                     read.prepare(volume)
-                } else {
+                } else if can_capture {
                     let mut owner = owner.unwrap_or_else(|| self.lock_selected());
                     let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
                     let captured = volume.capture_local_flush_map(runtime)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                     drop(owner);
                     captured.prepare()
+                } else {
+                    drop(owner);
+                    Ok(volume.prepare_local_flush().expect("unchanged flush image"))
                 }.inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?
             } else {
                 volume.prepare_local_flush().expect("unchanged flush image")

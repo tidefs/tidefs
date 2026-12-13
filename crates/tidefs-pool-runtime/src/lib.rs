@@ -6376,8 +6376,24 @@ impl PoolVolume {
         true
     }
 
+    /// Whether a published predecessor fits the mounted two-path pin.
+    /// A pin still requires a supported live member and preparation credit.
+    pub fn can_pin_local_flush_map(&self) -> bool {
+        let level = self.root.geometry.map_level();
+        if self.root.map_root.is_none() || level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
+            return false;
+        }
+        if level == 0 {
+            return true;
+        }
+        let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf & !0xff);
+        let Some(first) = prefixes.next() else { return false; };
+        let Some(second) = prefixes.find(|&prefix| prefix != first) else { return true; };
+        prefixes.all(|prefix| prefix == second)
+    }
+
     /// Select a bounded published map without reading member bytes.
-    /// A refusal stays on the guarded capture path.
+    /// If this refuses, the caller retains its existing guarded fallback.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         self.pin_flush_map(runtime, false)
     }
@@ -6388,7 +6404,7 @@ impl PoolVolume {
     }
 
     fn pin_flush_map(&self, runtime: &PoolRuntime, standalone: bool) -> Result<Option<PinnedLocalFlushMap>> {
-        if !self.can_prepare_local_flush() || (!standalone && !self.can_capture_local_flush_map()) {
+        if !self.can_prepare_local_flush() {
             return Ok(None);
         }
         let Some(map) = self.root.map_root else { return Ok(None); };
@@ -6410,9 +6426,10 @@ impl PoolVolume {
                     last = Some(prefix);
                 }
             }
-            budget = match (standalone, paths[2].is_some()) {
-                (true, false) => PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS,
-                _ => PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS,
+            budget = if paths[2].is_none() {
+                PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS
+            } else {
+                PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS
             };
             if !self.local_flush_map_fits_budget(level, budget) {
                 return Ok(None);
@@ -12968,7 +12985,7 @@ mod tests {
 
     #[test]
     fn prepared_committed_two_branches_reread_a_changed_second_child_before_publication() {
-        for (level, split) in [(1, 1), (2, 2), (3, 1), (4, 1), (4, 2), (5, 1), (5, 2), (5, 3)] {
+        for (level, split) in [(1, 1), (2, 2), (3, 1), (4, 1), (4, 2), (5, 1), (5, 2), (5, 3), (5, 4), (5, 5)] {
             check_flush_after_bottom_replacement(level, split, false);
         }
     }
@@ -12999,7 +13016,7 @@ mod tests {
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
         let pinned = if standalone {
-            assert_eq!(volume.pin_local_flush_map(&owner).unwrap().is_some(), level + split <= 8);
+            assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
             volume.pin_standalone_flush_map(&owner)
         } else {
             volume.pin_local_flush_map(&owner)
@@ -13053,7 +13070,8 @@ mod tests {
             assert_eq!(volume.dirty_ranges.len(), 1);
             volume.write_blocks(&owner, second_prefix, &[3; BLOCK]).unwrap();
             assert_eq!(volume.can_capture_local_flush_map(), level == 4);
-            assert_eq!(volume.pin_local_flush_map(&owner).unwrap().is_some(), level == 4);
+            assert!(volume.can_pin_local_flush_map());
+            assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
         }
     }
 

@@ -615,18 +615,28 @@ Theorem three_level_flush_uses_guarded_after_bottom_relocation
   (if three_level_edit_current root a b c (Some false) then detached else guarded) = guarded.
 Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
 
-(* Mounted uses the same eight-descendant ceiling for capture under
-   the owner and for two detached paths. Count distinct prefixes even
-   where the committed tree has an absent edge. *)
-Definition mounted_flush_descendants := 8.
+(* Detached two-path verification can use the full supported depth.
+   Guarded capture retains its smaller budget even after a read refusal. *)
+Definition mounted_guarded_flush_descendants := 8.
+Definition mounted_pinned_flush_descendants := 10.
 
-Theorem mounted_flush_paths_through_depth_four_fit depth shared :
-  depth <= 4 -> 2 * depth - shared <= mounted_flush_descendants.
-Proof. unfold mounted_flush_descendants. lia. Qed.
+Theorem mounted_flush_two_paths_fit depth shared :
+  depth <= 5 -> 2 * depth - shared <= mounted_pinned_flush_descendants.
+Proof. unfold mounted_pinned_flush_descendants. lia. Qed.
 
-Theorem mounted_flush_six_level_two_paths shared :
-  (10 - shared <= mounted_flush_descendants <-> 2 <= shared).
-Proof. unfold mounted_flush_descendants. lia. Qed.
+Inductive mounted_flush_source := PinnedMap | GuardedCapture | PackedLeaves.
+
+Definition mounted_flush_pick (pinned : bool) (descendants : nat) :=
+  if pinned then PinnedMap else
+  if descendants <=? mounted_guarded_flush_descendants then GuardedCapture else PackedLeaves.
+
+Theorem mounted_wide_flush_refusal_keeps_guarded_capture_bound descendants :
+  mounted_guarded_flush_descendants < descendants ->
+  mounted_flush_pick false descendants = PackedLeaves.
+Proof.
+  intros H. unfold mounted_flush_pick.
+  apply Nat.leb_gt in H. now rewrite H.
+Qed.
 
 (* The turn observes an event before checking the pin count. If the check
    still saw a pin, its release signals the closed turn. Decoding owned
