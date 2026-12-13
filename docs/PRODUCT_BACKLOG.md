@@ -710,6 +710,15 @@ The promoted consensus credential and membership are unchanged.
 - Installed CLI SHA-256: `8d490dbe631e502aa45e9360e520ec1150c84d13e9406044869229bb31a8b108`.
 - Promoted service renewal (23 Linux boots): `5c00882644d5398dc98f18c993252b76ae150595d6246e1a2da11b935b2ac2b3`.
 
+**Taken — session nine, renew a promoted block voter’s consensus leaf:**
+The final replacement journal pins the original consensus leaf digest. A
+voter that has applied final replacement should be able to authenticate a
+current same-key leaf using the original public DER as evidence for that
+exact digest. Keep original-only admission and joint transport unchanged;
+no re-pin, quorum change, new membership record or wire-format change.
+Verify expired startup, a fresh successor quorum through the renewed slot,
+and exact Linux ublk data with the other original voter offline.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
