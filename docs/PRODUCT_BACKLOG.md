@@ -30731,6 +30731,10 @@ exact bytes. The append, changed-pack, removed-pack and damaged-pack
 checks also passed. This covers local follow without S3 and does not
 qualify physical NVMe performance or a cluster-wide limit.
 
+**Taken — Pool cache delivery:** keep an already mirrored auxiliary pack
+when a disjoint append hits the local project quota. Verify exact ublk
+fallback for the new range and no remote publication of the incomplete view.
+
 **A stale pack allocation refusal cannot withdraw a live placement.**
 The [Linux ublk regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
 held a real ext4 `EDQUOT` across a synced write to the appended range.
