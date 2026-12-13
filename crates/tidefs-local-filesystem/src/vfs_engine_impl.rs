@@ -143,6 +143,8 @@ fn map_errno(err: &FileSystemError) -> Errno {
         FileSystemError::IsDirectory { .. } => Errno::EISDIR,
         FileSystemError::DirectoryNotEmpty { .. } => Errno::ENOTEMPTY,
         FileSystemError::NoSpace { .. } => Errno::ENOSPC,
+        #[cfg(feature = "reclaim-ingress-trial")]
+        FileSystemError::ReclaimAdmissionDeferred => Errno::EAGAIN,
         FileSystemError::NotFile { .. } => Errno::EINVAL,
         FileSystemError::QuotaExceeded {
             kind: crate::QuotaExceededKind::HardBytes | crate::QuotaExceededKind::HardInodes,

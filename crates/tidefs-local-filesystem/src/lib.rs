@@ -2704,6 +2704,63 @@ impl SharedPoolOwnerGuard<'_> {
         Ok(false)
     }
 
+    #[cfg(feature = "reclaim-ingress-trial")]
+    fn trial_reclaim_before_overwrite(&mut self, inode: InodeId, end: Option<u64>) -> Result<()> {
+        let owner = &mut self.owner;
+        let keyspace = owner.object_keyspace();
+        if !owner.idle_reclaim
+            || keyspace.dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID
+            || !checkpoint_retirement_enabled(owner.store.pool())
+            || !owner.store.can_protect_ordinary_root()
+            || !owner.get_inode_by_id(inode).is_some_and(|record| {
+                record.kind() == NodeKind::File && end.is_some_and(|end| end <= record.size)
+            })
+        {
+            return Ok(());
+        }
+        // Metadata-only quote: size for admission, never an integrity check
+        // or a reservation for the next successor. Fsync still verifies media.
+        fn index_len(owner: &PoolDatasetOwner) -> Option<u64> {
+            let id = owner.object_keyspace().dataset_id();
+            let Some((key, _)) = owner.store.filesystem_reclaim_index_reference(id) else {
+                return Some(0);
+            };
+            owner.store.pool().quote_raw_dependency_read(key, u64::MAX).map(|quote| quote.payload_len())
+        }
+        let allowance = |pages| tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(pages).unwrap() as u64;
+        let before = index_len(owner);
+        if before.is_some_and(|bytes| bytes <= allowance(32)) {
+            return Ok(());
+        }
+        owner.ensure_mutation_allowed("prepare overwrite under reclaim pressure")?;
+        let mut steps = 0;
+        let mut drained = 0;
+        if before.is_some_and(|bytes| bytes <= allowance(64)) {
+            let deadline = Instant::now() + Duration::from_millis(10);
+            let open_reads = self.open_reads;
+            // One existing protected retirement handoff, possibly preceded
+            // by bounded planning slices. Do not retry it within admission.
+            for _ in 0..8 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() { break; }
+                let turn = owner.idle_reclaim_slice_with_barrier(
+                    16, 256, 4096, remaining,
+                    || { open_reads.lock().unwrap().fill(None); },
+                )?;
+                steps += 1;
+                drained += turn.entries_drained;
+                if !turn.preparing { break; }
+            }
+        }
+        let after = index_len(owner);
+        let fits = after.is_some_and(|bytes| bytes <= allowance(32));
+        eprintln!("QA_RECLAIM_INGRESS {before:?} {after:?} {steps} {drained} {fits}");
+        if !fits {
+            return Err(FileSystemError::ReclaimAdmissionDeferred);
+        }
+        Ok(())
+    }
+
     fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
         let owner = &mut self.owner;
         if owner.filesystem.in_transaction
@@ -3134,6 +3191,10 @@ impl SharedPoolDatasetOwner {
             open_reads: &self.open_file_reads,
         };
         if !bytes.is_empty() {
+            #[cfg(feature = "reclaim-ingress-trial")]
+            if !append && std::env::var_os("TIDEFS_QA_RECLAIM_INGRESS").is_some() {
+                owner.trial_reclaim_before_overwrite(inode, offset.checked_add(bytes.len() as u64))?;
+            }
             owner.prepare_first_raw_file_write(inode)?;
         }
         let small = bytes.len() < 4096;
