@@ -671,6 +671,11 @@ read. Only the leader may publish before the follower's map is restored;
 the follower must get `EIO`, then flush its staged edit on the same
 descriptor. Both edits and the guard volume must reopen exactly.
 
+Add `--pair-refused-leader` to damage the leader instead and count the
+healthy follower's reads. Use `1` for the build that returns the verified
+pack with the follower's export, and `2` on the baseline. Only the
+follower may publish before the damaged map is restored.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable

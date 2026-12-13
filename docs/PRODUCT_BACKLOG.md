@@ -38710,10 +38710,13 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
-**Taken — return a verified standalone FLUSH follower's pack after clean pair refusal (snajpagent).**
-Return the pack with its exclusive export. Recheck it under the owner on
-the original queue; keep dirty-state retry and uncertain selection fencing.
-Compare exact follower map reads with a damaged leader on Linux.
+**A standalone FLUSH follower can reuse its verified pack after a clean pair refusal.**
+On Linux, the healthy follower read its map once instead of twice and
+published on its original queue. The damaged leader returned `EIO` and
+retried on the same descriptor after restoration. All three volumes
+reopened byte-for-byte. A map birth changed after handoff forced guarded
+validation without publishing or clearing the dirty edit. Uncertain
+selection still fenced both requests.
 
 **A standalone FLUSH leader can reuse its verified pack after a clean pair refusal.**
 On Linux, damaging the follower's map left only the leader eligible to
