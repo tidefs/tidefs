@@ -37221,6 +37221,16 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
+**Taken — session three, use one policy for the whole record trailer suffix.**
+Userspace accepts nonzero bytes 80–83 of the ordinary integrity trailer
+that native admission rejects. Audit the producers: EC placement labels
+live in Pool placement receipts, not in this trailer. If no active
+writer uses the fields, make the shared decoder reject them and remove
+the unused fields from the producers without moving either digest.
+Compare the same altered byte on the previous and candidate builds on
+real Strict and Writeback FUSE imports, including exact restoration.
+This does not change allocation or address the named-write timing gap.
+
 **Landed — refuse nonzero ordinary integrity-trailer padding.**
 The shared decoder checks bytes 84–111 before accepting a frame. Both
 production digests and the frame width are unchanged; native still checks
