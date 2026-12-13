@@ -108,6 +108,28 @@ pub(super) fn serve_with(
     })
 }
 
+// A packet already queued on a newly accepted socket needs no extra poll
+// pass. Only sockets without a packet use the bounded arrival queue.
+fn accept_packet(arrival: Arrival, locks: &Path, lane: Lane, per_pool: usize,
+    issue: &mpsc::SyncSender<(usize, Job)>, active: &mut [Option<Active>],
+    per_pool_use: &mut BTreeMap<[u8; 16], usize>,
+) -> io::Result<Option<Arrival>> {
+    let (ticket, [member, record, body]) = match receive(&arrival.socket, lane) {
+        Ok(packet) => packet,
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(Some(arrival)),
+        Err(_) => return Ok(None),
+    };
+    let pool = ticket.identity.pool;
+    let Ok(custody) = custody(locks, arrival.pid, ticket, &record) else { return Ok(None); };
+    let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
+    let Some(slot) = available else { reply(arrival.socket, 2, 0); return Ok(None); };
+    *per_pool_use.entry(pool).or_default() += 1;
+    active[slot] = Some(Active { socket: arrival.socket, pool });
+    issue.try_send((slot, Job { ticket, member, _custody: custody, body }))
+        .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
+    Ok(None)
+}
+
 fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, per_pool: usize,
     issue: &mpsc::SyncSender<(usize, Job)>, results: &mpsc::Receiver<(usize, io::Result<()>)>,
     active: &mut [Option<Active>],
@@ -146,24 +168,24 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 continue;
             }
             let arrival = arrivals.swap_remove(index);
-            let Ok((ticket, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
-            let pool = ticket.identity.pool;
-            let Ok(custody) = custody(locks, arrival.pid, ticket, &record) else { continue; };
-            let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
-            let Some(slot) = available else { reply(arrival.socket, 2, 0); continue; };
-            *per_pool_use.entry(pool).or_default() += 1;
-            active[slot] = Some(Active { socket: arrival.socket, pool });
-            issue.try_send((slot, Job { ticket, member, _custody: custody, body }))
-                .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
+            if let Some(waiting) = accept_packet(arrival, locks, lane, per_pool, issue, active, &mut per_pool_use)? {
+                if now < waiting.expires { arrivals.push(waiting); }
+            }
         }
         if ready {
-            while arrivals.len() < HANDSHAKES {
+            // Bound work per dispatch turn even when every packet is ready.
+            for _ in 0..HANDSHAKES - arrivals.len() {
                 let socket = match accept_with(listener, flags()) {
                     Ok(socket) => socket, Err(rustix::io::Errno::AGAIN) => break,
                     Err(rustix::io::Errno::INTR) => continue, Err(error) => return Err(error.into()),
                 };
                 if let Ok(peer) = socket_peercred(&socket) {
-                    if peer.uid.as_raw() == 0 { arrivals.push(Arrival { socket, pid: peer.pid, expires: now + HANDSHAKE_TIMEOUT }); }
+                    if peer.uid.as_raw() == 0 {
+                        let arrival = Arrival { socket, pid: peer.pid, expires: now + HANDSHAKE_TIMEOUT };
+                        if let Some(waiting) = accept_packet(arrival, locks, lane, per_pool, issue, active, &mut per_pool_use)? {
+                            arrivals.push(waiting);
+                        }
+                    }
                 }
             }
         }
