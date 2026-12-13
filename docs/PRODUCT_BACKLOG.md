@@ -42616,10 +42616,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, unresolved clustered FUSE unmount.**
-Report the pending edit kind and retained grant instead of a bare
-`WouldBlock` at `FilesystemQueue::finish_unmounted`. Verify the
-stopped mount and successor after lost replies, without naming files.
+**Clustered FUSE unmount with an unresolved edit.** The command now
+reports the operation and says it did not return the writer grant.
+After [lost replies](../validation/clustered-filesystem/README.md#unmount-with-an-unresolved-edit),
+all three voters restarted and still refused a replacement writer.
+Explicit sync before unmount let the original holder return the grant.
 
 **Clustered FUSE publication checks.** Each voter checks the old root
 before staging and the new root after publication, in separate passes.

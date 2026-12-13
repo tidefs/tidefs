@@ -1913,8 +1913,13 @@ def main():
                     opened.close()
                     directory.close()
                     sp.run(['umount', mount], timeout=10, check=True)
-                    require(client.wait(timeout=15) != 0 and 'operation would block' in log.read_text(),
-                            f'unresolved mount returned its grant: {log.read_text()}')
+                    require(client.wait(timeout=15) == 1, 'unresolved mount did not exit with status 1')
+                    edit = 'rename' if rename else 'resize' if args.resize else 'overwrite'
+                    errors = [line for line in log.read_text().splitlines()
+                              if line.startswith('cluster filesystem mount: ')]
+                    expected_error = (f'cluster filesystem mount: operation would block: {edit} '
+                                      'outcome unresolved; writer grant not returned')
+                    require(errors == [expected_error], f'wrong unresolved mount error: {errors}')
                     check_size_warning(log, 'file size change unresolved at unmount; writer grant not returned'
                                        if args.resize else None)
                     require(all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
@@ -2156,6 +2161,7 @@ def main():
         check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
         check_size_warning(log, 'kernel file size may be stale; writes were blocked until remount'
                            if args.resize and args.reply_cut else None)
         mount2, client2, log2 = start_mount(2)

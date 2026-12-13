@@ -415,6 +415,24 @@ three-voter mount. Reject if a fresh handle cannot recover the same
 edit, a minority can confirm sync, a page leaks, opening or closing a
 handle retries the edit, or a duplicate log entry or publication appears.
 
+### Explain a blocked return at unmount
+
+After a lost rename reply the stopped mount reported only `operation
+would block`. The queue still held the grant. Closing the last handle
+and restarting the voters did not let a second writer acquire it.
+
+When the stopped queue still has a pending edit, keep `WouldBlock` and
+report the operation kind and that the writer grant was not returned.
+Use only the pending variant, never the first write error or the edit
+operands. Do not retry at close or unmount. An idle queue still requires
+a committed receipt for a successful return. A failed return attempt
+must not claim an edit was pending.
+
+Check the final command error and the actual journal and member state
+after losing the reply. Reject the change if it leaks names or data,
+starts a return, changes the exit status or reports an already resolved
+edit as pending. The diagnostic adds no work to live requests.
+
 ### Report a size fence at unmount
 
 A successful `fsync` can settle a resize without repairing the file size

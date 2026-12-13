@@ -354,8 +354,19 @@ impl FilesystemQueue<'_> {
         self,
         return_grant: impl AsyncFnOnce(&Client, &Holder, GrantOffer, u64) -> io::Result<u64>,
     ) -> io::Result<()> {
-        if self.pending.is_some() {
-            return Err(io::ErrorKind::WouldBlock.into());
+        if let Some(pending) = &self.pending {
+            // Report the unresolved operation, not its operands or an
+            // earlier transport error. No grant return has started.
+            let edit = match &pending.edit {
+                PendingEdit::Rename(..) => "rename",
+                PendingEdit::Resize { .. } => "resize",
+                PendingEdit::Overwrite { .. } => "overwrite",
+            };
+            let kind = io::ErrorKind::WouldBlock;
+            return Err(io::Error::new(
+                kind,
+                format!("{kind}: {edit} outcome unresolved; writer grant not returned"),
+            ));
         }
         self.pin.retire_and_complete().map_err(|_| denied())?;
         return_grant(self.client, self.holder, self.offer, self.voter)

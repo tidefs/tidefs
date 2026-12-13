@@ -184,10 +184,23 @@ returning `EIO` with one voter. On the former, `syncfs` returned success
 but the retained read failed before name reuse, even in the plain rename
 control. Use directory `fsync` there.
 
-`--reply-cut abandon` unmounts without resolving the reply, restarts all
-three voters, and checks that the replacement is still refused. The error
-names the old holder,
-incarnation, grant, access mode, recall flag and the applied index. The test
+<a id="unmount-with-an-unresolved-edit"></a>
+**Unmount with an unresolved edit.** If the mount is still running,
+restore quorum and use file or directory `fsync` before unmounting.
+Closing the last descriptor does not resolve a lost reply. The edit
+may already have committed.
+
+Run `--mounted --reply-cut abandon` for rename. Add `--overwrite`,
+`--resize` or `--truncate-open` to test each file operation. In all four
+cases the mount command exited with status 1. Its final error named
+the pending operation (`O_TRUNC` is a resize) and said the writer grant
+was not returned. With `--reply-cut retry` instead, sync resolved the edit
+and the holder returned the grant without reporting a pending operation.
+
+After an unresolved unmount the test restarts all three voters and
+checks that they still refuse a replacement writer. The replacement's
+error names the old holder, incarnation, grant, access mode, recall flag
+and the applied index. The test
 checks that the only new entry was the refused attempt and that no member
 changed. The report is available only for the caller's own recorded `Busy`
 write attempt and only after a fresh leader read barrier. `unknown` is not
