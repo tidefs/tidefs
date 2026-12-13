@@ -53,6 +53,7 @@ Use the evidence you still have to choose the recovery procedure.
 | Stopped original or promoted voter lost only its member disk | Follow [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk). Use the verified seed and that slot's surviving journal, recorded journal ID, and original keys. Rebuild only the member, then restart and verify fresh quorum status. |
 | Status is `unknown` or attachment reports `grant unconfirmed` | Restore voter connectivity and check the deployment identities. An unknown result is neither an empty grant list nor evidence that a request did not commit. Do not reset holder state or attempt to replace the grant. |
 | An existing holder still owns a grant | [Request exact recall](../validation/clustered-ublk-cut/README.md#request-recall-of-a-live-block-grant) or use [orderly writer handoff](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff). Close users of the old device and wait for the committed return. A recall receipt alone does not confirm drain or return. |
+| A writer stopped after receiving a ticket but before attaching | [Cancel the exact pending writer ticket](#cancel-an-abandoned-writer-ticket) with that writer's credential. Return any existing grants separately. |
 | The holder drained but could not confirm return | [Recover the exact return](../validation/clustered-ublk-cut/README.md#recover-a-drained-block-grant-return) on the original holder with its key, state, and grant serial. This requires the valid saved checkpoint. |
 | The slot's journal was lost along with its member, or the journal no longer matches | Do not use member rebuild to replace the journal. Keep the remaining copies and check whether a live quorum is still available. |
 | No quorum can be restored, or a holder cannot prove drain | Preserve the remaining journals, member disks, and holder state. Do not reinitialize them, infer a return from process exit, or treat a disappeared device as a fence. The CLI has no force-release or lost-quorum recovery operation for this volume. |
@@ -68,6 +69,32 @@ from authenticating. Expiry does not release a grant, lift a maintenance hold,
 or fence a machine. Return grants before their holder certificates expire.
 Do not remove an expired row or replace its certificate in the deployment:
 either edit changes the roster seal.
+
+### Cancel an abandoned writer ticket
+
+A stopped writer can leave a ticket in the quorum even if no device ever
+attached and `volume-status` reports no grants. Confirm that the waiting
+process has stopped. Use the exact number from its `queued writer ticket`
+message, not a grant serial. Use the original enrolled writer's valid
+certificate and private key:
+
+```sh
+tidefsctl cluster volume-cancel-writer-ticket \
+  --deployment /secure/deployment.toml --holder "$HOLDER_ID" \
+  --private-key /secure/writer.key --ticket "$TICKET"
+```
+
+Exit `0` confirms cancellation or its retained receipt. Exit `2` means
+unconfirmed: restore quorum and retry the same ticket with the same
+credential. Exit `3` means there is no matching pending ticket or retained
+cancellation receipt for that writer. The grant may already have issued;
+check fresh reservation status. Exit `1` reports invalid local inputs.
+
+Cancellation does not undo recalls, return any grant, reset a holder's
+activation marker, or fence a host. Do not retry the old attachment; use a
+new enrolled holder after all existing grants have drained and returned.
+This command requires the logged ticket and the original, still-valid
+credential. It cannot cancel an unknown ticket or use a reissued leaf.
 
 ### Recover an expired operator certificate
 

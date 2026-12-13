@@ -41,6 +41,8 @@ set -- "$@" two_cut_offer_funds_edits two_cut_smallest_funds_each two_cut_offlin
 set -- "$@" pending_limits_fund_either append_renewal_gain append_renewal_total append_renewal_boundary
 set -- "$@" maintenance_enter_never_removes_reservations held_maintenance_blocks_both_acquisition_paths \
   maintenance_wrong_resume_preserves_hold delayed_enter_cannot_reopen_after_resume
+set -- "$@" ticket_recovery_removes_only_exact_pending ticket_recovery_preserves_grants \
+  ticket_recovery_without_pending_is_inert
 set -- "$@" unsupported_discard_does_not_change_volume ack_requires_writable_commit exact_cold_zero_and_guards
 set -- "$@" zero_reply_requires_both_references_and_gate mixed_zero_reply_requires_exact_fragment_and_verified_sibling
 set -- "$@" exhausted_routes_are_unconfirmed lost_routes_do_not_mask_a_decision \

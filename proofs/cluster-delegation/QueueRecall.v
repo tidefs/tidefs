@@ -23,6 +23,30 @@ Proof. destruct q as [b [[a n]|]]; simpl; try congruence. unfold cancel; simpl.
  destruct (_ && _) eqn:E; simpl; [|congruence]. apply andb_true_iff in E as [A B]. apply Nat.eqb_eq in A. apply Nat.eqb_eq in B. now subst. Qed.
 Theorem cancel_preserves_all_recalls q w t : reservations (cancel q w t)=reservations q.
 Proof. unfold cancel. destruct (waiter q) as [[a n]|]; auto. destruct (_ && _); reflexivity. Qed.
+(* The stopped-writer command can only remove an exact pending ticket with
+   the enrolled credential and a fresh majority. Replay may report a prior
+   cancellation of the same ticket; it does not change any reservations. *)
+Definition recover_ticket q w t enrolled majority :=
+ if enrolled && majority then cancel q w t else q.
+
+Theorem ticket_recovery_removes_only_exact_pending q w t enrolled majority :
+ waiter q <> None -> waiter (recover_ticket q w t enrolled majority) = None ->
+ enrolled = true /\ majority = true /\ waiter q = Some (w,t).
+Proof.
+ intros H R. unfold recover_ticket in R.
+ destruct (enrolled && majority) eqn:E; [|congruence].
+ apply andb_true_iff in E as [A B]. repeat split; auto.
+ now apply cancel_is_owner_and_ticket_bound in R.
+Qed.
+
+Theorem ticket_recovery_preserves_grants q w t enrolled majority :
+ reservations (recover_ticket q w t enrolled majority) = reservations q.
+Proof. unfold recover_ticket. destruct (_ && _); auto using cancel_preserves_all_recalls. Qed.
+
+Theorem ticket_recovery_without_pending_is_inert q w t enrolled majority :
+ waiter q = None -> recover_ticket q w t enrolled majority = q.
+Proof. intro H. unfold recover_ticket, cancel. now rewrite H; destruct (_ && _). Qed.
+
 Theorem queued_writer_still_needs_each_release b w t h g es : holds b h g ->
  Forall (fun e => ~discards h g e) es ->
  let after := fold_left (waiting_step w) es (reservations (enqueue b w t)) in

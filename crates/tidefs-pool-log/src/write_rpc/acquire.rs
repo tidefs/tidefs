@@ -317,6 +317,12 @@ impl Server {
             if len != ROSTER_REQUEST || !self.domain.canonical_volume() || seq != Nz::MIN {
                 return Err(denied());
             }
+        } else if b[40] == Op::Cancel.byte() && len == ROSTER_REQUEST {
+            if !self.domain.canonical_volume()
+                || v.block_genesis_seal() != Some(b[REQUEST..].try_into().unwrap())
+            {
+                return Err(denied());
+            }
         } else if len != REQUEST {
             return Err(bad());
         }
@@ -540,6 +546,30 @@ impl Client {
     pub async fn cancel_writer(&self, id: u64, h: &Holder, ticket: Nz) -> io::Result<QueueResult> {
         self.acquire_call(id, h, Op::Cancel, ticket).await
     }
+    /// Cancel an exact pending block writer ticket using its enrolled TLS
+    /// credential, without starting a holder or obtaining any I/O authority.
+    pub async fn cancel_block_writer_ticket(
+        &self,
+        id: u64,
+        scope: Scope,
+        roster: [u8; 32],
+        ticket: Nz,
+    ) -> io::Result<bool> {
+        if !self.domain.canonical_volume()
+            || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
+        {
+            return Err(bad());
+        }
+        let b = self
+            .acquire_exchange(id, scope, Op::Cancel.byte(), ticket.get(), Some(roster))
+            .await?;
+        match b[32] {
+            5 if b[33..].iter().all(|&x| x == 0) => Ok(true),
+            3 if b[33..].iter().all(|&x| x == 0) => Ok(false),
+            _ => Err(bad()),
+        }
+    }
+
     /// Withdraw the original queue sequence (not a ticket). An authenticated
     /// Cancelled response prevents a delayed copy from acquiring. Issued(g)
     /// identifies a decision already made and conveys no IO authority. Retry

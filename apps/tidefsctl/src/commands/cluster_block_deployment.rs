@@ -307,6 +307,16 @@ pub struct RecallArgs {
 
 #[cfg(feature = "block-volume")]
 #[derive(clap::Args, Debug)]
+pub struct CancelWriterTicketArgs {
+    #[command(flatten)]
+    identity: HolderIdentityArgs,
+    /// Exact ticket logged by the stopped writer; never a grant serial
+    #[arg(long)]
+    ticket: NonZeroU64,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(clap::Args, Debug)]
 pub struct RetireHolderArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
@@ -1107,6 +1117,45 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
 }
 
 #[cfg(feature = "block-volume")]
+pub(in crate::commands::cluster) fn cancel_writer_ticket(args: CancelWriterTicketArgs) -> io::Result<i32> {
+    use crate::commands::quorum_holder::route;
+
+    let _local = crate::commands::authz::require_local_only("cluster volume-cancel-writer-ticket");
+    let deploy = validate(&args.identity.deployment)?;
+    let HolderIdentity { scope, chain, key } = deploy.holder(
+        &args.identity.holder, &args.identity.private_key, Access::Write,
+    )?;
+    let roster = deploy.block_roster()?.seal();
+    let client = deploy.client(chain, key)?;
+    let ticket = args.ticket;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            client.discover_block_service(scope, roster).await;
+            route(&client, 1, async |slot| {
+                client.cancel_block_writer_ticket(slot, scope, roster, ticket).await
+            }).await
+        });
+    let holder = canonical_hex(scope.holder);
+    let inc = scope.incarnation;
+    Ok(match result {
+        Ok((slot, true)) => {
+            println!("writer ticket {ticket} cancellation confirmed: holder {holder} incarnation {inc} (voter {slot}); no grant returned");
+            0
+        }
+        Ok((_, false)) => {
+            eprintln!("writer ticket {ticket} cancellation refused: no matching pending ticket or cancellation receipt for holder {holder} incarnation {inc}; no grant returned");
+            3
+        }
+        Err(e) => {
+            eprintln!("writer ticket {ticket} cancellation unconfirmed: holder {holder} incarnation {inc}: {e}; retry the same ticket after restoring a quorum");
+            2
+        }
+    })
+}
+
+#[cfg(feature = "block-volume")]
 pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io::Result<i32> {
     use crate::commands::quorum_holder::route;
     use tidefs_pool_log::write_rpc::Retirement;
@@ -1132,7 +1181,7 @@ pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io:
             0
         }
         Ok((_, Retirement::Busy)) => {
-            eprintln!("retirement refused: holder {holder} incarnation {inc} still has a grant or queued writer; drain and return the grant or withdraw the ticket first");
+            eprintln!("retirement refused: holder {holder} incarnation {inc} still has a grant or queued writer; drain and return the grant or cancel the exact pending writer ticket first");
             3
         }
         Err(e) => {
@@ -1417,7 +1466,7 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
         Ok((_, MaintenanceReply::Busy)) => {
             match op {
                 MaintenanceOp::Resume(_) => eprintln!("maintenance refused: a committed voter replacement still owns the hold; retry the exact replacement"),
-                _ => eprintln!("maintenance refused: active grant or queued writer; drain and return or withdraw before entering"),
+                _ => eprintln!("maintenance refused: active grant or queued writer; drain and return the grant or cancel the exact pending writer ticket before entering"),
             }
             3
         }

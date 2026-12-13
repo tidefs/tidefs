@@ -1005,6 +1005,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     CommandSurface {
+        path: "cluster volume-cancel-writer-ticket",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "quorum-confirm exact writer ticket cancellation without opening holder state or returning a grant",
+    },
+    #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
         path: "cluster volume-retire-holder",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

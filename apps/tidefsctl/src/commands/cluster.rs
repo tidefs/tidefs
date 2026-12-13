@@ -81,6 +81,10 @@ pub enum ClusterCommand {
     #[cfg(feature = "block-volume")]
     VolumeRecall(quorum::block_deployment::RecallArgs),
 
+    /// Cancel one pending clustered block writer ticket with that writer's credential
+    #[cfg(feature = "block-volume")]
+    VolumeCancelWriterTicket(quorum::block_deployment::CancelWriterTicketArgs),
+
     /// Permanently retire this enrolled block holder after its grant and ticket are gone
     #[cfg(feature = "block-volume")]
     VolumeRetireHolder(quorum::block_deployment::RetireHolderArgs),
@@ -311,6 +315,17 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         },
+        #[cfg(feature = "block-volume")]
+        ClusterCommand::VolumeCancelWriterTicket(args) => {
+            match quorum::block_deployment::cancel_writer_ticket(args) {
+                Ok(0) => (),
+                Ok(code) => process::exit(code),
+                Err(e) => {
+                    eprintln!("cluster volume-cancel-writer-ticket: {e}");
+                    process::exit(1);
+                }
+            }
+        }
         #[cfg(feature = "block-volume")]
         ClusterCommand::VolumeRetireHolder(args) => match quorum::block_deployment::retire_holder(args) {
             Ok(0) => (),
