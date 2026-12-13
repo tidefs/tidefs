@@ -1690,11 +1690,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     already had 1,437 roots and receipts per member, beyond the limit of
     1,024. A private wider scan restored append credit and completed the
     workload and cold recovery; the live scan bound is unchanged.
-    **Taken — session 926a, bounded inventory handoff on the tight mixed mirror.**
-    Keep the reserve and physical geometry. Check whether an earlier
-    bounded turn can select a useful window before history outgrows the
-    scan. Do not copy the wider scan into the mounted path. Require both writers, cold checks, rollback and
-    export to finish on this geometry, not only a larger mirror.
+    **Fixed on `tidefs/tidefs@64af820b4`.** A settled mounted mirror can
+    select an inventory before the existing 1,024-birth scan limit.
+    [The shipped build](../validation/power-cut/README.md#bounded-inventory-handoff-on-the-tight-mirror)
+    completed both writers on the original handles and verified cold
+    recovery after all writes and at both edges of the first selector sync.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.

@@ -475,6 +475,44 @@ an OpenZFS comparison or a named-pack reclamation test.
 | Wider-scan writer console | `b45d3310bffd71b14254df9097e37f3773a84f853a47e52cffcb5cd3f768e418` |
 | Wider-scan cold console | `73a49ec63cffb3d9eb0442dcf176284bf6ccead69e50ef7dd2b1ba53e9f027a0` |
 
+#### Bounded inventory handoff on the tight mirror
+
+The mounted Pool checks both members' retained canonical roots and
+receipts, not the lifetime Pool generation. It can start the existing
+scan at 896 births without waiting for byte pressure. A failed early scan
+needs 32 more births in the same inventory and roster. The scan still
+stops at 1,024 births per history. An outstanding writer claim or an
+unrepaired Store selector does not grant an early turn. Both plans must
+fit before an early selection starts; the existing placement, reserve
+and selector rules still apply. `RawCheckpointRetry.v` checks the bound
+and retry rule; `RawCheckpointActivation.v` checks the selector repair
+gate under exact-copy and barrier assumptions.
+
+The release CLI built from `tidefs/tidefs@81f11d75e` completed 12,289
+volume and 1,536 file syncs on two 64 MiB members, including the new
+volume allocation and 627 file syncs observed during volume overwrites.
+The original writer descriptors stayed open. Both members reached
+inventory generation 20. After QEMU was killed, a separate boot verified
+the live file and volume, the saved file and clone, then verified rollback
+and exported cleanly.
+
+Run the same `--mixed-sustained concurrent --mixed-sustained-mirror
+--mixed-sustained-mirror-64m` test with `--mixed-sustained-inventory-cut
+before` or `first` to cut during the first inventory handoff. The before
+cut left both members at `2/2`; the first-sync cut left member A at `2/3`
+and member B at `2/2`. Each cold boot verified the two acknowledged
+streams (810 total syncs), allowing either whole value of the one
+in-flight page. Both verified snapshots, rollback and export. These are
+local FUSE/ublk crash tests, not timed OpenZFS or named-pack acceptance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `313cfd6351eedcd55af6b24e2c3330b090128f2158a24904f179f0da23ca9c12` |
+| Full run writer console | `45f1a3e68f76e0cb713c8b6a8cc75851e4c5a6f373a3a77cac020a42c30ee317` |
+| Full run cold console | `2849b732dc36ee01a7960eed7cfb06ef37de5aaecf13b97356bc7ef2a08fea9d` |
+| Before-first-write cold console | `4d92b46eb6c146a0149b56065ef801f19b02053d85bf76cec6396aa3e48a1626` |
+| After-first-sync cold console | `30a06eadb2c12eb1c4bf092cf22bab0052ee0db1a7ccd932ab82be562ac44647` |
+
 #### Why the mirror refused offline rollback
 
 **Each member was 338 bytes short in the ordinary data budget.** The
