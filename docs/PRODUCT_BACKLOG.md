@@ -8691,6 +8691,13 @@ justify removing required barriers. Guest b851
 `m3-signed-pending-alias-generic001.csdIpg` evidence manifest:
 `8869018a082ffbf9560139571c5f4f98085a4282382a35c0a93dfd09aa3bd526`.
 
+**Taken — session b851, separate native CPU and I/O in the failed signed row.**
+On the unchanged signed `generic/001` workload and matched ext4, measure
+CPU consumption inside the timed interval and compare it with the fixed
+two-vCPU gate budget. Separate runnable work from storage-service
+counters. Keep tracing or changed fixtures out of any release timing claim.
+This does not claim another publication design or change durability.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
