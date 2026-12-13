@@ -2954,9 +2954,12 @@ inventory, and unchanged media. A valid UTF-8 path with the literal
 replacement character is reported unchanged. Text and canonical scan
 behavior are unchanged.
 
-**Taken — snajpagent bb61, JSON refusals from Pool scan.**
-Return a JSON error without inventory when ordinary or canonical scan
-cannot produce a complete report. Keep per-device rows and text unchanged.
+**Pool scan reports whole-scan refusals as JSON.** The Linux ordinary and
+canonical checks verified exit status 1 and an error object without device
+rows when a path cannot be represented, a member is busy, or discovery
+fails. Successful scans and text diagnostics are unchanged. The ordinary
+scan still reports individual blank and damaged labels without asserting
+an identity, and leaves the media unchanged.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
