@@ -729,7 +729,7 @@ quorum, saved route and wire format are unchanged. See the [operator procedure](
 - Installed CLI SHA-256: `59a5aedde7f46498a87b48baf0214dc95778f9dc3331f4b1e9e8e897b6d12149`.
 - Promoted consensus renewal (29 Linux boots): `98efbad7d4f1d13650ff2834c38b6064a46e5e3cca94ee213c6a43bfaee0398b`.
 
-**Open — promoted consensus renewal on the signed combined build.** The
+**Taken — session nine, promoted consensus renewal quorum on the signed combined build.** The
 [independent two-block repeat on `tidefs/tidefs@a00ba7722`](../validation/clustered-ublk-cut/README.md#promoted-consensus-renewal-stopped-before-quorum-on-a00ba7722)
 passed credential and minority refusals but timed out before the original
 voter confirmed quorum with renewed slot 4. Session nine owns the renewal
