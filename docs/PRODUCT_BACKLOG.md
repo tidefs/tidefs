@@ -2795,11 +2795,12 @@ another claim and refused a wrong key without changing either image. After
 release, separate reopens verified the hold counts two, one, and zero. The
 mounted recovery test also passed. No power-loss cut was tested offline.
 
-**Taken — snajpagent 1c37, offline snapshot bookmark mutations.** Check
-exclusive writable custody for explicit-device bookmark create and delete.
-Exercise refusal under a competing claim and verify bookmark creation and
-deletion on an exported mirror. Snapshot pruning and all live operations
-remain separate.
+**Offline snapshot bookmark changes require exclusive Pool ownership.**
+With explicit devices, bookmark create and delete use the admitted writer
+through close and export. The Linux mirror test checked both refusals under
+a competing claim and wrong-key refusal, with member images unchanged.
+Separate exported reopens reported the exact bookmark and source after
+creation, and no bookmark after deletion. Live routing is unchanged.
 
 **Taken — session e384, offline snapshot rollback admission.** Resolve the
 exact volume or filesystem snapshot on the retained read-only roster before
