@@ -1643,6 +1643,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
     let (devs, config) = route_dataset_devices(
         &target.pool, devices_ref, "create", command, args.json, live_args.clone(),
     );
+    let canonical_root = full_path == "root";
     let (dataset_id, geometry) = (|| {
         use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -1671,7 +1672,14 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
                 .map_err(|error| format!("read-only catalog open failed: {error}"))?;
             require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
             match object_type {
-                DatasetTypeArg::Filesystem => super::required_root_authentication_key(command).map(Some),
+                DatasetTypeArg::Filesystem => {
+                    let key = super::required_root_authentication_key(command)?;
+                    if canonical_root {
+                        tidefs_local_filesystem::check_canonical_root_bootstrap(&runtime, key)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(Some(key))
+                }
                 DatasetTypeArg::Volume => Ok(None),
             }
         })();
@@ -1703,7 +1711,11 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         };
         let created = (|| {
             require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
-            let dataset_id = runtime.next_named_dataset_id().map_err(|error| error.to_string())?;
+            let dataset_id = if canonical_root {
+                tidefs_pool_runtime::ROOT_DATASET_ID
+            } else {
+                runtime.next_named_dataset_id().map_err(|error| error.to_string())?
+            };
             let geometry = match object_type {
                 DatasetTypeArg::Filesystem => tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
                     &mut runtime, &full_path, dataset_id, property_set.to_key_value_blob(),

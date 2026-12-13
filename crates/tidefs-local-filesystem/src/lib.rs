@@ -759,6 +759,27 @@ pub fn default_root_authentication_key() -> Result<RootAuthenticationKey> {
     RootAuthenticationKey::from_environment()
 }
 
+fn authenticate_catalog_filesystem_roots(
+    runtime: &PoolRuntime,
+    key: RootAuthenticationKey,
+) -> Result<()> {
+    for (_, id, kind, _, _, _) in runtime.dataset_catalog().list_all() {
+        if kind == DatasetType::Filesystem {
+            let bytes = runtime.load_dataset_root(id, DatasetRootKind::Filesystem)?;
+            validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Admit explicit bootstrap of an absent canonical root under the exported Pool claim.
+/// Raw slots are not authority, and an existing named filesystem must not be stranded
+/// by publishing a canonical root with a different key.
+pub fn check_canonical_root_bootstrap(runtime: &PoolRuntime, key: RootAuthenticationKey) -> Result<()> {
+    require_no_raw_filesystem_root_slots(runtime.pool())?;
+    authenticate_catalog_filesystem_roots(runtime, key)
+}
+
 /// Initialize and atomically publish one independent filesystem dataset.
 ///
 /// Transaction metadata is written in the stable `DatasetId` key domain
@@ -6813,15 +6834,7 @@ impl PoolDatasetOwner {
             if !unpublished {
                 // Do not publish a root with a different key over a catalog
                 // whose filesystem roots are already authenticated.
-                for (_, id, kind, _, _, _) in store.dataset_catalog().list_all() {
-                    if kind == DatasetType::Filesystem {
-                        let bytes = store.load_dataset_root(id, DatasetRootKind::Filesystem)?;
-                        validate_root_authentication_record(
-                            &decode_root_commit(&bytes)?,
-                            root_authentication_key,
-                        )?;
-                    }
-                }
+                authenticate_catalog_filesystem_roots(&store, root_authentication_key)?;
             }
             let state = initial_state();
             publish_initial_filesystem(

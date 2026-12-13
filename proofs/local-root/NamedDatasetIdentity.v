@@ -23,9 +23,24 @@ Theorem no_named_id_is_reserved_root pool previous :
   named_id pool previous <> (0, 0).
 Proof. discriminate. Qed.
 
+(* The explicit root path is a separate choice, made under the same Pool
+   claim before publishing the entry and its first signed filesystem root. *)
+Definition offline_filesystem_create_id pool previous
+    (root_path authenticated raw_slots : bool) :=
+  if root_path then
+    if andb authenticated (negb raw_slots) then Some (0, 0) else None
+  else Some (named_id pool previous).
+
+Theorem offline_create_uses_reserved_id_only_for_admitted_root pool previous
+    root_path authenticated raw_slots :
+  offline_filesystem_create_id pool previous root_path authenticated raw_slots = Some (0, 0) <->
+  root_path = true /\ authenticated = true /\ raw_slots = false.
+Proof. destruct root_path, authenticated, raw_slots; cbn; intuition discriminate. Qed.
+
 Print Assumptions newer_creation_cannot_reuse_id.
 Print Assumptions selected_create_cannot_reuse_id_on_retry.
 Print Assumptions no_named_id_is_reserved_root.
+Print Assumptions offline_create_uses_reserved_id_only_for_admitted_root.
 
 (* The selected root commits both catalog and typed references. Denote the
    exact path lookup by [name], and the join by stable identity by [root].
