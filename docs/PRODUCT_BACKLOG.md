@@ -2814,10 +2814,13 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
-**Taken — snajpagent deeb, offline filesystem upgrade.** Reuse the
-filesystem setter's retained claim and authenticated read-only preflight.
-Reject held claims, wrong keys and unsupported targets before writing.
-Keep feature selection and live routing unchanged; verify durable upgrade.
+**Offline filesystem upgrade holds the exact Pool claim through export.**
+The old CLI changed a fresh member even when the requested filesystem was
+missing. Upgrade now requires an authenticated, existing root filesystem
+before writable recovery. Linux checks verified unchanged member bytes for
+a missing root, a named filesystem, a wrong key, and a competing claim.
+An admitted upgrade reported success after export; a new CLI process found
+the features already enabled. Feature selection and live routing are unchanged.
 
 **Taken — snajpagent 1c37, offline filesystem feature-flag listing.** Make
 explicit-device `filesystem set-strategy --list` inspect the admitted
