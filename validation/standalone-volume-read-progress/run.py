@@ -63,14 +63,22 @@ def full_captured_bytes(partial):
 
 
 def mapped_padding_allocations(length, shape):
-    if shape != 'cross-absent-left':
+    if shape not in ('cross-absent-left', 'cross-mapped-hole-left'):
         first = length // 2 + BLOCK if shape == 'cross-pair-right' else BLOCK
         yield first, payload('primary')[:MAPPED_PADDING_DATA]
     if shape == 'triple':
         yield length // 2, payload('padding-middle')[:MAPPED_PADDING_DATA]
-    if shape in ('pair', 'triple', 'cross', 'cross-absent-left', 'cross-pair-left', 'cross-pair-right'):
+    if shape in ('pair', 'triple', 'cross', 'cross-absent-left', 'cross-pair-left', 'cross-pair-right', 'cross-mapped-hole-left'):
         end = length // 2 if shape == 'cross-pair-left' else length
         yield end - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
+
+
+def mapped_padding_outside(length, shape):
+    if shape in ('cross-pair-right', 'cross-mapped-hole-left'):
+        return -BLOCK
+    if shape == 'cross-mapped-hole-right':
+        return length
+    return None
 
 
 def mapped_padding_bytes(length, shape):
@@ -651,8 +659,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if volume == 'primary' and mapped_padding:
                 for at, data in mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding):
                     direct_write(devices[volume], data, offset + at)
-                if mapped_padding == 'cross-pair-right':
-                    direct_write(devices[volume], payload('outside-hole')[:BLOCK], offset - BLOCK)
+                outside = mapped_padding_outside(primary_blocks * BLOCK, mapped_padding)
+                if outside is not None:
+                    direct_write(devices[volume], payload('outside-hole')[:BLOCK], offset + outside)
                 direct_check(devices[volume], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
                 continue
             if volume == 'primary' and pair_boundary:
@@ -1551,8 +1560,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
             direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
-            if mapped_padding == 'cross-pair-right':
-                direct_check(devices['primary'], payload('outside-hole')[:BLOCK], offset - BLOCK)
+            outside = mapped_padding_outside(primary_blocks * BLOCK, mapped_padding)
+            if outside is not None:
+                direct_check(devices['primary'], payload('outside-hole')[:BLOCK], offset + outside)
         else:
             direct_check(devices['primary'], expected, primary_seed_at)
         if full_hole:
@@ -1677,6 +1687,8 @@ if __name__ == "__main__":
                                   help='hold the sole allocation receipt of a 1 MiB read across an absent leaf')
         receipt_pair.add_argument('--full-cross-pair-beside-hole', choices=('left', 'right'),
                                   help='hold a 1 MiB read with both allocations on the chosen side')
+        receipt_pair.add_argument('--full-cross-mapped-hole', choices=('left', 'right'),
+                                  help='hold a 1 MiB read with a mapped hole on the chosen side')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1933,6 +1945,8 @@ if __name__ == "__main__":
             args.mapped_padding = f'cross-absent-{args.full_cross_absent_leaf}'
         if args.full_cross_pair_beside_hole:
             args.mapped_padding = f'cross-pair-{args.full_cross_pair_beside_hole}'
+        if args.full_cross_mapped_hole:
+            args.mapped_padding = f'cross-mapped-hole-{args.full_cross_mapped_hole}'
         if args.mapped_padding and (not args.hold_allocation_receipt or pair_boundary or args.primary_blocks != 1
                                     or args.staged_receipt or args.absent_leaf or args.mapped_hole
                                     or args.flush_primary or args.flush_pair or args.edit_primary
