@@ -1946,7 +1946,7 @@ fn edit_offline_dataset<T>(
     if needs_reopen {
         return Err(recover(owner, edited.err().unwrap_or_else(|| format!("{operation} requires reopen"))));
     }
-    match (edited, owner.export()) {
+    match (edited, owner.export_offline()) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(format!("{operation} committed but Pool export failed: {error}")),
         (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
