@@ -1909,12 +1909,12 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
-**Taken — session 926a, anonymous Btrfs device identity in live ublk pack admission.**
-Try Btrfs on the serving volume, including a subvolume or bind alias.
-Check the held mount's actual backing devices before the Pool probes
-it. Verify independent Btrfs sealing with the held inode when statx
-does not advertise the verity attribute; retain prior Linux backing checks.
-No on-disk change or general nested-filesystem safety claim.
+**Live ublk pack admission checks Btrfs backing devices.**
+The [real ublk test](../validation/pack-power/README.md#refuse-btrfs-backing-on-the-serving-ublk-disk)
+refused a recursive Btrfs subvolume and its bind alias, then moved a
+sealed pack on independent Btrfs and completed another synced write on
+the original descriptor. A separate boot matched both complete images.
+No format change or general nested-filesystem safety claim.
 
 **Live ublk pack admission follows the loop backing device.**
 [Linux ublk](../validation/pack-power/README.md#refuse-a-loop-backed-pack-directory-on-the-serving-ublk-disk)

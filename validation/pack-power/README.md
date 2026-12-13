@@ -541,6 +541,47 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Refuse Btrfs backing on the serving ublk disk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-backing`
+on a disposable KVM host. Install `btrfs-progs` or set `MKFS_BTRFS` and
+`BTRFS` to the extracted binaries. Use matching Linux Btrfs modules and
+fs-verity support. The test used Linux `7.0.0-44-generic` and btrfs-progs
+`6.6.3-1.1build2`.
+
+The fixture mounts Btrfs on the serving ublk disk, creates a subvolume
+with a different filesystem device number, and bind-mounts the
+subvolume. `tidefs/tidefs@99419bb2d` timed out on the recursive path.
+`tidefs/tidefs@ad2d79113` refused both names without selecting a pack
+directory. With the recursive filesystem still mounted and the original
+ublk descriptor open, it accepted single-device Btrfs on a separate
+virtio disk, moved a pack, and completed another synced write.
+
+The admin thread reads the Btrfs identity from the held directory and
+enumerates the matching sysfs block nodes. The complete roster and its
+walk share the [checked 64-link budget](../../proofs/local-root/VolumeHandleRetirement.v).
+The queue checks the result before the Pool probes for verity. When
+`statx` sets the verity bit without advertising it in the mask, the
+seal check requires a successful `FS_IOC_MEASURE_VERITY` on that same
+inode. The Pool still verifies exact bytes. Keep the mount and block
+graph stable. This does not resolve every anonymous filesystem or loop
+backing whose containing filesystem does not expose a block identity.
+
+In each of eight cases, a cold boot after a whole-VM kill verified all
+64 MiB of the live volume and all 64 MiB of its saved snapshot and
+refused the stale attachment. The controls cover direct, stacked and
+loop backing, ordinary placement, coalescing that enabled a previously
+refused allocation on ext4, and cuts on both sides of the first
+coalescing selector write. The Btrfs case does not measure reuse or
+physical power loss.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `b16ba61af4e27a6f13faaf8150dc545fe07fd7d45e364d0bd27b21997024cc8f` |
+| Published release CLI | `b2c28cb70ad4ff13c353924a9a72140d6e23010147d42970503f464ee6574e10` |
+| Eight published carrier cases | `017c09c4ac5b9f0e3ecf68fd8e4eb2e755008eb759272062993d137bbdff9aae` |
+| Rocq and generated rule checks (same rule and caller bodies) | `0911fc671434cb6c39813ea25978f0bf50f57455161d4c48611b6b006ba42482` |
+
 ## Refuse a loop-backed pack directory on the serving ublk disk
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL loop-backing`.
@@ -555,8 +596,8 @@ The admin thread reads loop backing identities by device, not by opening
 the recorded filename. The serving queue compares the collected block
 identities with its own disk before handing the held directory to the
 Pool. The walk is bounded at 64 links. Keep the mounted backing graph
-stable and independent: the check cannot discover dependencies hidden
-inside filesystems with anonymous device IDs.
+stable and independent: a loop backing file can still hide dependencies
+if its containing filesystem has an anonymous device ID.
 
 On Linux `7.0.0-44-generic` in KVM, a cold boot after each of seven VM kills
 matched all 64 MiB of the live volume and all 64 MiB of the snapshot and
