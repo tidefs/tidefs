@@ -19,3 +19,22 @@ Qed.
 Theorem zero_limit_retains_nothing {A} duplicate (entries:list A) entry :
   length entries <= 0 -> retain 0 duplicate entries entry = [].
 Proof. destruct entries; simpl; intros; auto; lia. Qed.
+
+(* Closing admission and discarding cache storage are separate from
+   settling the device and the provider. A prepared fill is private. *)
+Definition release_cell retired cleared := retired && cleared.
+Definition publish_fill retired (limit : nat) := negb retired && negb (limit =? 0).
+Definition return_grant cache_empty device_drained receive_drained :=
+  cache_empty && device_drained && receive_drained.
+
+Theorem released_cell_cannot_refill retired cleared limit :
+  release_cell retired cleared = true ->
+  cleared = true /\ publish_fill retired limit = false.
+Proof. unfold release_cell, publish_fill. intros H. apply andb_true_iff in H as [R C]. now rewrite R. Qed.
+
+Theorem freed_cell_is_not_drain_evidence clear :
+  return_grant clear false true = false /\ return_grant clear true false = false.
+Proof. now destruct clear. Qed.
+
+Print Assumptions released_cell_cannot_refill.
+Print Assumptions freed_cell_is_not_drain_evidence.

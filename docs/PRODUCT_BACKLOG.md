@@ -21921,18 +21921,14 @@ This qualifies the reference workload, not a TideFS comparison or
 separate-host durability. The first attempt timed out mapping RBD; the
 passing run bypassed the udev wait and verified the device in sysfs.
 
-**Taken — Pool cache delivery:** release the managed ublk reader's node
-RAM cell after authenticated recall closes read admission, even while a
-Linux opener still delays device teardown. Verify the cell can be reused
-without allowing grant return or early writer attachment. Keep provider,
-device, and grant drain rules unchanged.
-
-Managed canonical block readers now hold a separate grant pin for retained
-RAM. After the device and provider drain, the reader drops its frames and
-host reservation before releasing that pin and requesting committed return.
-The ordered grant and voter format are unchanged. A failed drain still
-leaves the grant outstanding. This establishes the return boundary for
-managed reader RAM, not a configurable cluster budget or flash reclamation.
+**Fixed — a recalled managed ublk reader releases node RAM before teardown.**
+Once authenticated recall closes read admission, the reader drops its retained
+frames before releasing the host cell. It keeps the grant pin until the device
+and provider drain. In the [Linux ublk/RXE regression](../validation/clustered-ublk-cut/README.md#release-node-ram-while-the-recalled-disk-is-still-open),
+the old reader held the cell while a Linux opener blocked teardown. The new
+reader released it, but the queued writer still withdrew without attaching.
+Clean handoff and minority refusal passed. This changes neither quorum nor
+cluster-wide accounting.
 
 In nested Linux ublk/RXE, the recalled reader drained its cache before
 committed return. The successor verified the original three blocks, wrote

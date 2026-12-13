@@ -1234,7 +1234,31 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer read "$socket" "$count" || { cat /holder.log; fail 'exact read before failed drain'; }
         # PID 1 holds this opener independently of the managed consumer.
         exec 3</dev/ublkb0
+        if [ "$recall_cache" != none ]; then
+            exec 4<>/run/tidefs/cache-ram/slot-0
+            grep -q 'cache host admission reserved' /holder.log && consumer check-cache-slot-held ||
+                fail 'expected a live cache reservation before recall'
+        fi
         echo 'CUT-DRAIN-ARM'
+        if [ "$recall_cache" != none ]; then
+            i=0
+            until grep -Fq 'quorum recall observed' /holder.log; do
+                if ! kill -0 "$pid" || [ "$i" = 200 ]; then cat /holder.log; fail 'reader did not observe recall'; fi
+                i=$((i+1))
+                sleep 0.1
+            done
+            kill -0 "$pid" && [ -b /proc/$$/fd/3 ] &&
+                ! grep -Eq 'cache drained before grant return|reader grant returned' /holder.log ||
+                fail 'cache probe requires an outstanding recalled attachment'
+            if [ "$recall_cache" = released ]; then
+                consumer hold-cache-slot || fail 'recalled reader still holding node RAM'
+                echo 'CUT-RECALL-CELL-RELEASED'
+            else
+                consumer check-cache-slot-held || fail 'control released its cell before teardown'
+                echo 'CUT-RECALL-CELL-HELD'
+            fi
+            exec 4>&-
+        fi
         if wait "$pid"; then cat /holder.log; fail 'reader returned with a live opener'; fi
         cat /holder.log
         grep -Fq 'delegated ublk close refused: Linux block openers prevented TRY_STOP_DEV' /holder.log || fail 'not an opener drain failure'

@@ -860,8 +860,22 @@ a lost holder.
 
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
-requires the reader to stay short of that boundary and the queued writer
-to withdraw while a Linux opener prevents clean teardown.
+requires no grant return and requires the queued writer to withdraw while
+a Linux opener prevents clean teardown.
+
+### Release node RAM while the recalled disk is still open
+
+Run with `--rxe-root "$rxe" --blocks 3 --failed-drain --cache-return-check
+--reader-host-ram free --reader-cache-frames 2 --recall-cache released`.
+The probe takes the host's exclusive cache slot after authenticated recall
+while the reader process and a Linux block descriptor are still live. The
+reader must not return its grant, and the queued writer must withdraw.
+Use `--recall-cache held` on `tidefs/tidefs@5d6883078` to reproduce the old
+behavior. Both arms passed their respective checks on Linux
+`7.0.0-44-generic` with software RXE. Separate runs verified a warm hit
+without peer payload, refusal in minority, and exact successor I/O after
+clean grant return. Free RAM is not evidence that the disk or a receive has
+drained.
 
 ### Refuse an incompatible reader host
 
