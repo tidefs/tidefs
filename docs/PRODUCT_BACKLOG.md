@@ -520,13 +520,14 @@ evidence that it used combined file preparation.
      the space left after the next barrier. A batch cannot account for
      promises that the caller did not pass in.
   2. **Taken — session two, Runtime:** the [claim ledger](../crates/tidefs-pool-runtime/src/pending_payload.rs)
-     now reprices the canonical root for buffered files and dirty volumes
-     on protected catalog edits. Include per-member placement, marker
-     growth and maintenance in the same decision for every writer.
-     Keep scalar space estimates for reporting only. Extend [held mixed
-     writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
-     through both sync orders with an intervening rename that grows the root.
-     Refuse the new work before mutation, never the older writer's sync.
+     reprices each pending root on protected catalog edits. Staged files
+     keep one root per filesystem. [Held mixed writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+     pass in both sync orders after a growing rename, filesystem creates
+     and refusal on a singleton and a complete mirror. Replace the bounded
+     metadata allowance with an actual closure price. Include per-member
+     placement, marker growth and maintenance for every writer. Keep scalar
+     estimates for reporting only. Refuse new work before mutation, never
+     the older writer's sync.
   3. **Recovery:** stage a grant conversion and interrupt before selection,
      then after selection but before reply. Verify exact selected balances
      and spend them with alternating write sizes. Repeat the [healthy and

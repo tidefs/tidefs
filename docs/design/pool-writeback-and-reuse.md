@@ -362,6 +362,25 @@ movement, checks the remaining allowance and cold-reads both generations.
 The bound includes work a particular barrier may skip. This tests the raw
 batch, not a proof of the encoder or a ledger for all pending writers.
 
+#### Staging is not selection
+
+A flush can install the file's chunks without selecting the filesystem.
+On a singleton or complete raw mirror, the filesystem transfers one root
+from its drained buffers to the pending checkpoint. All staged inodes of
+that filesystem publish together. During the exclusive publication turn,
+the actual plan replaces this charge. A refusal restores the charge. The
+owner releases it after selection and fences an uncertain result.
+
+When another root is pending, a protected catalog edit must also leave
+room for the staged filesystem's metadata. Otherwise the file can sync
+first, spend the commit reserve and leave a previously admitted volume
+unable to sync. The ledger allows one bounded preparation (256 KiB) per
+staged filesystem in addition to the repriced roots. This can refuse a
+catalog edit early. It does not bound an oversized serial transaction or
+account for all subsequent maintenance. `stage_before_edit` in
+[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v) checks
+conservation given bounds on spending, not the bounds or the Rust code.
+
 #### Budget the losing outcome too
 
 For one such resource let `limit` be its verified capacity still available

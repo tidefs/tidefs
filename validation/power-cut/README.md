@@ -820,6 +820,15 @@ succeed. At the low-space boundary, a refusal must write no member sectors
 and preserve the last selected name. The pending FUSE write must still sync,
 and the name, data and geometry must survive export and a fresh guest boot.
 
+Add `--mixed-rename-sync-first fuse` or `--mixed-rename-sync-first ublk`
+to the catalog run to keep **both** writes unsynced. Repeat each order
+with `--mixed-pressure-mirror`. After a growing rename, create filesystems
+until refusal, then try renames until refusal. Renames alone can recycle
+space indefinitely. Neither refusal may write member sectors. Both original
+descriptors must sync in the requested order. Check the surviving volume
+name, every created filesystem, both writes, guards, holes and geometry
+live and after export and a fresh boot. This tests low space, not a crash.
+
 Run `--mixed-hold-pressure property` to first select a Pool worker limit,
 then change it repeatedly while holding a FUSE write and after write-time
 ublk `ENOSPC`. The property refusal must write no member sectors. Live
