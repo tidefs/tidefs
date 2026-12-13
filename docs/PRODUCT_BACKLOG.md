@@ -14561,9 +14561,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial selected debt turnover between mounted overwrites.**
-Use an idle maintenance turn on the existing Pool owner to freeze and
-fold debt. Keep the strict sync check; measure where the bounded base stops.
+**Idle debt turnover tripled mounted overwrite headroom, then hit the page cap.**
+The [singleton trial](design/foreground-storage-redesign.md#trial-idle-debt-turnover-on-a-mounted-singleton)
+completed 24 writes instead of eight. The next fold needed 91 or 92 pages
+for 113 rows, beyond the 64-page cap. Keep the runtime off master. Test a
+packed routing layout and pressure-funded retirement before calling the
+path sustainable.
 
 **One private mounted overwrite held debt credit through `fsync`.**
 A [Linux FUSE trial](design/foreground-storage-redesign.md#trial-one-mounted-overwrite-with-selected-debt)

@@ -728,6 +728,43 @@ power-loss tests. No matched performance result is claimed.
 | Mounted and focused reclaim checks | `49bcc798fff99fbf564ca88ed7b476519c6b7312cec0d9e0371733226815753b` |
 | Rocq row and selection model | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+#### Trial idle debt turnover on a mounted singleton
+
+An idle maintenance service used the same mounted Pool owner to freeze
+or fold one batch per turn. It could not change the selector while an
+admitted overwrite was awaiting sync. A fresh owner folded a batch that
+was already frozen on disk, then completed five overwrites. Neither path
+retired member objects or relaxed the foreground damage check.
+
+Two trials on fresh disposable Linux members each selected 24 ordinary
+8 KiB FUSE overwrites, versus eight with the same binary and maintenance
+turned off. Each selected two freezes and one fold. Both recovered the
+last file bytes, exact selection count, and 169 queue entries. The
+successful write-plus-sync p95 was 13.86 and 13.09 ms; the paired controls
+ranged from 11.81 to 12.84 ms. Those samples exclude refused writes and
+retry waits. Each turnover run made 121 refused attempts and took 3.47 s,
+including the final retry window. This is diagnostic, not an OpenZFS or
+sustained-throughput comparison. The strict live-damage and owner-cut
+checks from the single-overwrite trial also passed.
+
+The first fold produced 51 pages, including the seed page. The next
+fold needed 91 and 92 pages in the two runs, despite merging only 113
+rows. The routing format assigns a page to each populated prefix even
+when it holds one row. Raising the cap would delay this failure and
+increase the number of foreground verification reads. Test packed,
+authenticated key ranges with split/merge rules instead. Separately
+fund retirement and the physical checkpoint before admitting new work:
+folding preserves effective debt and reclaims no member space.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Experiment and runner | `04d7ed0b0608c6cd02adb449c38d4066ef134411` |
+| Linux CLI | `95ae61d840c64a14d0f8f01d56e762566b5bb801a69faa8f3e8b5f784733a221` |
+| Linux fixture | `63420a8cb90e8aa9b765e5b05bcb982065705a7caeac16c29934ebcc8c24f657` |
+| Mounted and focused checks, first repeat | `1d5679237b55762b15834eaf70b7698cd4da67eb32d9e8c65e77e194718a4c64` |
+| Mounted and focused checks, second repeat | `2cd34c34717ed399767de926f6aa55d468b8b0059789394a56f1ed76d493cc7b` |
+| Rocq overwrite and turnover model | `68842fc80f589bb583cf4916a7401c359d1e235988e35f686ccf4605c8211ae0` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
