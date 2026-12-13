@@ -28,6 +28,8 @@ CHUNK = 128 << 10
 MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 OVERWRITE_ADMISSION = {
+    "overwrite-sync-whole": UPDATE[:CHUNK],
+    "overwrite-sync-partial": MANIFEST_PATCH,
     "overwrite-admission": MANIFEST_PATCH,
     "overwrite-small": MANIFEST_PATCH[:2048],
     "overwrite-tiny": MANIFEST_PATCH[:1024],
@@ -39,6 +41,7 @@ OVERWRITE_ADMISSION = {
     "overwrite-eof-gap-crossing": MANIFEST_PATCH,
     "overwrite-eof-gap-new-chunk": MANIFEST_PATCH,
 }
+SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial")
 BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 # Both second writes overlap this range and also reach committed bytes.
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
@@ -220,7 +223,12 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
     else:
         with open(path, "ab" if kind == "append" or kind in APPEND_ADMISSION else "r+b", buffering=0) as f:
             print("open", flush=True)
-            if kind in BUFFERED_APPEND:
+            if kind in SYNC_OVERWRITE:
+                assert sys.stdin.buffer.read(1) == b"g"
+                payload = OVERWRITE_ADMISSION[kind]
+                assert os.pwrite(f.fileno(), payload, offset) == len(payload)
+                print("written", flush=True)
+            elif kind in BUFFERED_APPEND:
                 assert sys.stdin.buffer.read(1) == b"g"
                 assert f.write(FIRST_APPEND) == len(FIRST_APPEND)
                 print("staged", flush=True)
@@ -263,6 +271,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
+            elif kind in SYNC_OVERWRITE:
+                pass  # The pwrite completed before the probe was armed.
             elif kind in OVERWRITE_ADMISSION:
                 payload = OVERWRITE_ADMISSION[kind]
                 assert os.pwrite(f.fileno(), payload, offset) == len(payload)
@@ -694,6 +704,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             reader.stdin.write(b"g")
             reader.stdin.flush()
             assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
+        if overwrite_admission in SYNC_OVERWRITE:
+            reader.stdin.write(b"g")
+            reader.stdin.flush()
+            assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"written\n"
         first, second = (reader, writer) if read_first else (writer, reader)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -856,6 +870,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             print(f"{'primary' if primary_reader else mode}: synced writer and exact pre-truncate file recovered after SIGKILL")
             return
+        if overwrite_admission in SYNC_OVERWRITE:
+            assert not select([reader.stdout], [], [], 0)[0], "child fsync replied before releasing its manifest"
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
         if blocker:
@@ -891,6 +907,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         elif overwrite_admission in ALLOCATE:
             assert reader.stdout.read() == b"allocated\nverified\n"
         elif overwrite_admission in SPARSE_SEEK:
+            assert reader.stdout.read() == b"verified\n"
+        elif overwrite_admission in SYNC_OVERWRITE:
             assert reader.stdout.read() == b"verified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
@@ -1298,8 +1316,10 @@ if __name__ == "__main__":
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
-        if args.mirror and args.overwrite_admission != "overwrite-admission":
-            parser.error("--mirror requires --overwrite-admission overwrite-admission")
+        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE):
+            parser.error("--mirror requires a clean overwrite or a staged overwrite sync")
+        if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:
+            parser.error("staged overwrite sync requires --mirror")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit,
