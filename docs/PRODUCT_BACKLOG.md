@@ -30341,6 +30341,17 @@ first-fill admission must also leave room for the next exact turnover
 and the named writer. Full-capacity repeat with terminal selection SHA-256:
 `0047ffaf136a8de6f6901108686161afaca35e9c3e38ac907fd872f57c2b70a4`.
 
+**A disjoint control-only quote did not change saturated refill.**
+On the private 162-byte layout, admitting an extra control publication
+of the last selected shape alongside the first-fill body and its own
+control turn left the original recovery reserve unchanged. The check did
+not reject any additional writes in either mounted profile: both first
+fills still accepted 257,949,696 bytes, and all five refills were 128 KiB
+short. The named writer kept flushing, and both cold imports were exact.
+A control-only quote does not price the next data chunk. Do not retain
+this heuristic as a guarantee or reuse it across reopen. Evidence SHA-256:
+`3e880de285f5fdea06ef942b450466a2456e1c61b29f250527323c04cb8e19e0`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
