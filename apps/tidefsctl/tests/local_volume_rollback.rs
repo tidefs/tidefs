@@ -148,7 +148,11 @@ fn offline_volume_snapshot_scrub_rejects_one_damaged_copy_of_retained_payload() 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["pass"], false, "{report}");
+        assert_eq!(report["scope"], "retained-volume-snapshot", "{report}");
         assert_eq!(report["repair_attempted"], false, "{report}");
+        for field in ["snapshot_generation", "volume_generation", "map_nodes", "span_leaves", "payloads"] {
+            assert!(report.get(field).is_none(), "{report}");
+        }
         assert!(
             !report["scan_error"].as_str().unwrap().is_empty(),
             "{report}"
@@ -230,6 +234,11 @@ fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() 
     };
     let filesystem = format!("{pool}@saved");
     let volume = format!("{pool}/data@saved");
+    let scrub = |target: &str| {
+        let mut command = ctl();
+        command.args(["snapshot", "scrub", target, "--devices"]).args(&members);
+        command
+    };
     let refused = |command: &mut Command, diagnostic: &str| {
         let output = command.arg("--json").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -242,6 +251,28 @@ fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() 
         );
     };
     assert_no_member_writes(&members, || {
+        let verified = json(&mut scrub(&filesystem));
+        assert_eq!(verified["scope"], "retained-filesystem-snapshot", "{verified}");
+        assert_eq!(verified["pass"], true, "{verified}");
+        assert!(verified["source_transaction_id"].is_u64(), "{verified}");
+        let failed_scrub = |command: &mut Command, diagnostic: &str| {
+            let output = command.arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["pass"], false, "{report}");
+            assert_eq!(report["repair_attempted"], false, "{report}");
+            assert!(report["scan_error"].as_str().unwrap().contains(diagnostic), "{report}");
+            assert!(report.get("source_transaction_id").is_none(), "{report}");
+            assert!(report.get("source_generation").is_none(), "{report}");
+            report
+        };
+        let wrong_key = failed_scrub(
+            scrub(&filesystem).env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "43".repeat(32)),
+            "root authentication",
+        );
+        assert_eq!(wrong_key["scope"], "retained-filesystem-snapshot", "{wrong_key}");
+        let missing = failed_scrub(&mut scrub(&format!("{pool}/data@missing")), "not found");
+        assert!(missing.get("scope").is_none(), "{missing}");
         let capacity =
             json(get(&volume, "space.capacity").env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX"));
         assert_eq!(capacity["value"], 4 << 20);
