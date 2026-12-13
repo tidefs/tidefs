@@ -7760,11 +7760,22 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
-**Taken — session b851, signed install of native unlink with an open writer.**
-Build the signed package from `tidefs/tidefs@d9e08a7ee`, install offline,
-and run the shipped alias-unlink fixture with the installed CLI, kernel and
-module. Verify the held write and cold recovery without substituting a
-candidate module. This is separate from the native performance gate.
+**Signed install passes native alias unlink with an open writer.**
+`tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
+installer checked the 28-path closure and rejected eight invalid bundles,
+including a signed false closure and swapped native modules. Its Linux
+7.3.8 module byte-matched the candidate. Using only installed binaries and
+modules, all 80 focused boots passed: the held writable descriptor wrote
+and synced after alias removal, and cold native and host FUSE verified the
+exact surviving file. Pending-range and final-link writer refusals left
+the member unchanged. The installer also passed the emulated power-cut and
+corrupt-read cases, the FUSE/native VFS descriptor-cut case, and the native
+block mixed-height recovery case. Native performance remains open.
+
+Guest b851 `m3-offline-clean-writer.iLqRq8` evidence manifest:
+`f9ebd8bc3729eb53a95a43ff3f56847a470db00e09cf69a0d5cb52c9b99ab913`.
+The signed test bundle `runtime.export.zst` (72,223,718 bytes) has SHA-256
+`26f4075b3002935e7bcd1969a2fd9003af1b99c67c4d3b78c5901af6208f525e`.
 
 **Native alias unlink now keeps an admitted clean writer on the live inode.**
 The native unlink boundary uses the checked link count and the Linux
