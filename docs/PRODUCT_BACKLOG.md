@@ -42648,6 +42648,12 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE write timeout after truncation.**
+The first write after `O_TRUNC` returned `EIO` during resize setup,
+but all three members applied it. Reproduce this cut in
+`validation/clustered-filesystem`. Check exact sync recovery, refusal
+of stale appends and cold readback on a new mount.
+
 **Clustered FUSE unmount with an unresolved edit.** The command now
 reports the operation and says it did not return the writer grant.
 After [lost replies](../validation/clustered-filesystem/README.md#unmount-with-an-unresolved-edit),
