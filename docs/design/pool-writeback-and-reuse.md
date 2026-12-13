@@ -701,6 +701,59 @@ write tail that moves the stall to sync or export, loses usable capacity,
 or leaves the next checkpoint further behind. Cut before and after the
 final selection and check all acknowledged data on reopen.
 
+#### What survives a volume flush
+
+At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)
+checks the Pool generation both when resuming an incomplete protection
+walk and when consuming a completed set of protected keys. A volume flush
+can advance that generation without changing a single filesystem root.
+The next walk can still use [individual receipt checks](../../crates/tidefs-local-filesystem/src/recovery.rs)
+from `ReclaimEntryEvidence`. It loses its place in the manifests.
+
+A Linux library diagnostic on two 64 MiB raw members stopped the background
+scheduler and called `advance_idle_reclaim_protection` directly with the
+pre-write limits (256 strict checks, 4,096 visits, no time limit). Start
+with one 4 KiB file. Overwrite and sync it before each snapshot and once
+after the last. Create a 1 MiB volume and complete a reference walk. Clear
+the completed set but keep the evidence cache for both cases:
+
+- **Uninterrupted:** visit the manifests until the set is ready.
+- **Interrupted:** run two calls, then overwrite and flush volume block
+  zero. Repeat seven times, then finish the walk without further writes.
+
+| File snapshots | Roots | Uninterrupted visits | Interrupted visits | Protected keys | Keys added / dropped after a file overwrite and sync |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 15 | 64 | 19 | 8 / 8 |
+| 3 | 4 | 34 | 83 | 42 | 10 / 10 |
+
+Each flush advanced the generation once. The walk repeated seven visits
+per flush. Across four interrupted runs per shape, the ordered retained
+roots, filesystem descriptor keys and final protected set matched the
+reference. The file sync control changed membership despite equal counts.
+The live file, snapshots and volume matched after reopening. A second
+run reproduced all counts. These are edge visits, not physical reads.
+The [installed phase trace](../../validation/sustained-mirror-zvol/README.md#file-reclaim-dominated-the-traced-checkpoint)
+spent 4.998 s advancing protection and 173.866 s draining the queue.
+Eliminating repeated visits alone cannot fix that drain.
+
+**Reuse only if it pays for itself.** Keep generation equality as the
+cheap default. To resume across a publication, the Pool owner must prove
+that the same authenticated roots, dataset and keyspace, snapshot sources,
+manifest pages and already checked dependencies still apply. Include
+receipt identities and dedup targets. A volume-only operation name or
+an unchanged set size proves none of that. Keep strict reads that lack
+reusable evidence. If any check fails, discard the partial set and leave
+the queue intact. Never cache permission to retire an object.
+
+For a long walk, test a bounded record of changed identities since the
+last slice. Intersect each change with the walk's existing dependency set.
+Charge the index, changed entries and guard checks to preparation. On a
+gap, eviction, changed authority or missed invalidation, restart instead.
+If the guard costs another walk, use the [bounded scheduling rule](#let-writes-pass-a-due-checkpoint-without-starving-it)
+to finish without intervening publications. Compare the resulting set
+with a fresh walk before testing retirement, including receipt replacement
+under the same key. Reread current claims and pins at handoff.
+
 #### Explain a refill refusal
 
 In the private concurrent refill reported in `3a99ec82a`, one file stopped

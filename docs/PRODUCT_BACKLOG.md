@@ -1035,10 +1035,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     invalidates and reserve the final handoff on each member. If the
     whole walk restarts, stop conflicting admission rather than assuming
     background progress. Test one slow member and a cut at selection.
-    **Taken — session six:** check what the mounted file protection walk
-    retains across Pool publications on a mixed mirror. Specify when the
-    owner can keep that work. This is separate from checkpoint timing,
-    allocator geometry and runtime changes.
+    [Seven volume flushes](design/pool-writeback-and-reuse.md#what-survives-a-volume-flush)
+    added 49 file manifest visits with unchanged protected keys. A file
+    sync changed membership without changing the count. Test a retained
+    cursor against a fresh walk only if the guard is cheaper. This does
+    not replace the separate queue drain work above.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.
