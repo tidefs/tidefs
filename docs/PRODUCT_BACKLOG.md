@@ -4377,10 +4377,12 @@ The images stay unchanged and the claim is released. Restoring the original
 layout permits export. Redundant copy selection and owner-managed export
 are unchanged.
 
-**Taken — snajpagent ba0690, reopened Pool name before explicit offline export.**
-After claiming and reopening the selected roster, require every opened label
-to retain the operator-requested Pool name before returning success or
-rewriting any label. Preserve owner-managed export.
+**Explicit offline Pool export checks the reopened member names.** Linux
+reproduced a successful export after a path reopened to a same-UUID image
+with a different Pool name. Ordinary and forced export now refuse the name
+change before writing, naming the member and selected copy. Neither image
+changes, the claim is released, and the original image still exports.
+Owner-managed export is unchanged.
 
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down

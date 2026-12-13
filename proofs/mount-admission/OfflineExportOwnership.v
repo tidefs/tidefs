@@ -30,24 +30,25 @@ Print Assumptions stale_record_is_not_live_authority.
 
 (* Explicit offline export requires every input and every member declared
    by the held labels, with supported features and usable layout records on
-   every selected copy. An absent optional layout is usable. *)
+   every selected copy. The name on every held copy must still match the
+   operator's request. An absent optional layout is usable. *)
 Definition admits_offline_export (claim : owner) (supplied admitted declared : nat)
-    (supported layout_valid : bool) :=
+    (supported layout_valid name_matches : bool) :=
   match claim with
-  | OfflineAdmin => Nat.eqb supplied admitted && Nat.eqb declared admitted && supported && layout_valid
+  | OfflineAdmin => Nat.eqb supplied admitted && Nat.eqb declared admitted && supported && layout_valid && name_matches
   | _ => false
   end.
 
-Theorem offline_export_refuses_an_unused_input claim supplied admitted declared supported layout_valid :
-  admitted < supplied -> admits_offline_export claim supplied admitted declared supported layout_valid = false.
+Theorem offline_export_refuses_an_unused_input claim supplied admitted declared supported layout_valid name_matches :
+  admitted < supplied -> admits_offline_export claim supplied admitted declared supported layout_valid name_matches = false.
 Proof.
   intro H. assert (supplied <> admitted) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
   apply Nat.eqb_neq in Different. now destruct claim; simpl; try rewrite Different.
 Qed.
 
-Theorem offline_export_refuses_a_missing_member claim supplied admitted declared supported layout_valid :
-  admitted < declared -> admits_offline_export claim supplied admitted declared supported layout_valid = false.
+Theorem offline_export_refuses_a_missing_member claim supplied admitted declared supported layout_valid name_matches :
+  admitted < declared -> admits_offline_export claim supplied admitted declared supported layout_valid name_matches = false.
 Proof.
   intro H. assert (declared <> admitted) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
@@ -56,16 +57,21 @@ Proof.
 Qed.
 
 Theorem offline_export_refuses_unsupported_features claim supplied admitted declared layout_valid :
-  admits_offline_export claim supplied admitted declared false layout_valid = false.
+  forall name_matches, admits_offline_export claim supplied admitted declared false layout_valid name_matches = false.
+Proof. intro; destruct claim; simpl; try reflexivity; now rewrite andb_false_r. Qed.
+
+Theorem offline_export_refuses_invalid_layout claim supplied admitted declared supported name_matches :
+  admits_offline_export claim supplied admitted declared supported false name_matches = false.
 Proof. destruct claim; simpl; try reflexivity; now rewrite andb_false_r. Qed.
 
-Theorem offline_export_refuses_invalid_layout claim supplied admitted declared supported :
-  admits_offline_export claim supplied admitted declared supported false = false.
+Theorem offline_export_refuses_changed_name claim supplied admitted declared supported layout_valid :
+  admits_offline_export claim supplied admitted declared supported layout_valid false = false.
 Proof. destruct claim; simpl; try reflexivity; apply andb_false_r. Qed.
 
 Print Assumptions offline_export_refuses_a_missing_member.
 Print Assumptions offline_export_refuses_unsupported_features.
 Print Assumptions offline_export_refuses_invalid_layout.
+Print Assumptions offline_export_refuses_changed_name.
 
 (* The launcher may route explicit export only if discovery selected every
    supplied path and the member ranges are disjoint. Force does not affect

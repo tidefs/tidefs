@@ -573,9 +573,10 @@ pub(super) mod tests {
             let auth = RootAuthenticationKey::demo_key();
             let mut initial = LocalFileSystem::open_with_block_devices(dir.path(), devices, options.clone(), auth).unwrap();
             let pool_uuid = initial.pool_runtime().pool().pool_guid();
+            let pool_name = initial.pool_runtime().pool().name().to_owned();
             initial.close_mounted().unwrap();
             drop(initial);
-            pool_export(devices, &locks, pool_uuid, false).unwrap();
+            pool_export(devices, &locks, pool_uuid, &pool_name, false).unwrap();
             let mut owner = Some(pool_import_owned_for_filesystem_mount(devices, &locks, false, None).unwrap());
             let import = owner.as_mut().unwrap();
             let pool_uuid = import.imported().config.pool_uuid;

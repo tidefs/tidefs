@@ -451,6 +451,108 @@ fn offline_status_refuses_conflicting_selected_pool_names() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_export_refuses_a_reopened_pool_with_a_different_name() {
+    use rustix::fs::{flock, FlockOperation};
+    use std::os::unix::fs::symlink;
+    use std::process::Stdio;
+    use std::time::Instant;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    let replacement = work.path().join("relabeled");
+    File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+    let pool = PoolCreator::create_pool(std::slice::from_ref(&path), &PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    fs::copy(&path, &replacement).unwrap();
+    let other = "reopened-export";
+    let file = File::options().read(true).write(true).open(&replacement).unwrap();
+    let mut bytes = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut bytes, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&bytes).unwrap().unwrap();
+    let mut label = decode_label(&bytes).unwrap();
+    label.pool_name.fill(0);
+    label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
+    label.pool_name_len = other.len() as u16;
+    label.pool_state = PoolState::Active;
+    let sealed = seal_label_with_all_extensions(label, Some(&layout), None, None).unwrap();
+    encode_label_with_all_extensions(&sealed, Some(&layout), None, None, &mut bytes).unwrap();
+    for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+        file.write_all_at(&bytes, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    let before = [digest(&path), digest(&replacement)];
+
+    let lock_dir = Path::new("/run/tidefs/import");
+    fs::create_dir_all(lock_dir).unwrap();
+    let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = lock_dir.join(uuid);
+    let gate = File::open(lock_dir).unwrap();
+    let selected = work.path().join("selected");
+    let next = work.path().join("next");
+    let export = |force| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "export", NAME]);
+        if force {
+            command.arg("--force");
+        }
+        command.arg("--devices").arg(&selected);
+        command
+    };
+
+    for force in [false, true] {
+        symlink(&path, &selected).unwrap();
+        symlink(&replacement, &next).unwrap();
+        flock(&gate, FlockOperation::LockExclusive).unwrap();
+        let mut child = export(force).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let fds = format!("/proc/{}/fd", child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_dir(&fds).is_ok_and(|fds| {
+            fds.flatten().any(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == lock_dir))
+        }) {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("export did not reach import admission: {:?}", child.wait_with_output().unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let swapped = fs::rename(&next, &selected);
+        flock(&gate, FlockOperation::Unlock).unwrap();
+        if let Err(error) = swapped {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("substitute the relabeled member: {error}");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("export did not return after admission: {:?}", child.wait_with_output().unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&format!("belongs to Pool {other:?}, not {NAME:?}")), "{error}");
+        assert_eq!([digest(&path), digest(&replacement)], before);
+        assert!(!claim.exists(), "{}", claim.display());
+        fs::remove_file(&selected).unwrap();
+    }
+    symlink(&path, &selected).unwrap();
+    let unchanged = export(true).output().unwrap();
+    assert!(unchanged.status.success(), "{unchanged:?}");
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_export_requires_the_complete_roster() {
     let work = tempfile::tempdir().unwrap();
     let members = ["first", "second"].map(|name| {

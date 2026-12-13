@@ -2755,6 +2755,7 @@ mod prior_manifest_tests {
             use crate::intent_log::{intent_log_requires_commit_after, IntentLog, IntentLogEntryKind, IntentLogRootAnchor};
             use tidefs_pool_import::{pool_export, with_exported_singleton_rebake, ImportError};
             let pool_guid = fs.pool_runtime().pool().pool_guid();
+            let pool_name = fs.pool_runtime().pool().name().to_owned();
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
@@ -2762,7 +2763,7 @@ mod prior_manifest_tests {
             let locks = dir.path().join("rebake-locks");
             let options = StoreOptions::default();
             let claim = locks.join(pool_guid.iter().map(|b| format!("{b:02x}")).collect::<String>());
-            pool_export(&devices, &locks, pool_guid, false).unwrap();
+            pool_export(&devices, &locks, pool_guid, &pool_name, false).unwrap();
             if case == RebakeCase::CoveredIntentHead {
                 // Leave a well-formed raw head on disk, not a dirty mounted
                 // owner whose shutdown could consume it before the test.
