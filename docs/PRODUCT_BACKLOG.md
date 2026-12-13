@@ -24660,6 +24660,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, cached short reads on child filesystems.**
+Check complete-file hits through EOF on local buffered FUSE reads with
+access times enabled. Preserve timestamp policy and reject old EOFs
+after a sparse extension. Compare mixed-length reads on a mounted child.
+
 **The mounted owner tracks mixed file lengths within 128 bytes.**
 [Eight different file sizes](../validation/mounted-ram-admission/README.md#rotate-mixed-file-sizes-at-the-pool-limit)
 went from zero to 128 hits in 128 warm reads on the `noatime` root.
