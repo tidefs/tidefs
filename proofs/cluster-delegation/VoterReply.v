@@ -86,3 +86,23 @@ Qed.
 Theorem block_exchange_ends_at_first_leaf local remote :
  live_block_exchange (Nat.min local remote) local remote.
 Proof. apply Nat.le_refl. Qed.
+
+(* A foreground process has one lifetime for both listeners. A watchdog
+   tick after service expiry can stop that process but is not a membership
+   decision or a receipt for any grant. *)
+Definition service_expiry_tick (now expiry:nat) (running:bool) :=
+ running && (now <=? expiry).
+Definition supervise_service now expiry (state:bool * (roster * list nat)) :=
+ (service_expiry_tick now expiry (fst state), snd state).
+
+Theorem service_expiry_stops_both_listeners now expiry running members grants :
+ expiry < now -> supervise_service now expiry (running, (members, grants)) =
+                 (false, (members, grants)).
+Proof.
+ intros H. unfold supervise_service, service_expiry_tick; simpl.
+ rewrite (proj2 (Nat.leb_gt now expiry) H), andb_false_r. reflexivity.
+Qed.
+
+Theorem stopped_service_does_not_restart_on_clock_change now expiry members grants :
+ supervise_service now expiry (false, (members, grants)) = (false, (members, grants)).
+Proof. reflexivity. Qed.

@@ -12,6 +12,19 @@ use tokio_rustls::{
     },
     TlsAcceptor, TlsConnector,
 };
+
+/// Extract the end of a leaf's validity window.
+/// This does not verify its chain, purpose, name, or pin.
+pub(super) fn not_after(leaf: &CertificateDer<'_>) -> io::Result<u64> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let (tail, cert) = X509Certificate::from_der(leaf.as_ref()).map_err(|_| denied())?;
+    if !tail.is_empty() {
+        return Err(denied());
+    }
+    cert.validity().not_after.timestamp().try_into().map_err(|_| denied())
+}
+
 pub(super) fn server(
     alpn: &[&[u8]],
     roots: RootCertStore,

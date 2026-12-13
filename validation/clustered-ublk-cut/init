@@ -98,7 +98,7 @@ live_clock() {
     [ "$now" -ge "$epoch" ] && [ "$now" -le "$((epoch + 2))" ] || fail 'guest clock did not advance'
     echo "CUT-LIVE-CLOCK $epoch"
 }
-if [ "$live_consensus_expiry" = 1 ]; then
+if [ "$live_consensus_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
     case "$mode" in probe|write-after-recovery) live_clock;; esac
 fi
 if [ -n "${long_fragments:-}" ]; then
@@ -431,6 +431,26 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
         wait "$pid" || fail 'live voter exited'
         fail 'unexpected clean voter exit'
     fi
+    if [ "$live_service_expiry" = 1 ] && [ "$mode" = create ]; then
+        voter "$@" >/voter.log 2>&1 &
+        pid=$!
+        busybox tail -n +1 -f /voter.log &
+        tail_pid=$!
+        live_clock
+        rc=0
+        wait "$pid" || rc=$?
+        kill "$tail_pid" || :
+        if [ "$slot" = 1 ]; then
+            [ "$rc" = 1 ] && grep -Fq 'local holder-service certificate expired' /voter.log ||
+                { cat /voter.log; fail 'missing local service expiry retirement'; }
+            cat /voter.log
+            echo CUT-LIVE-SERVICE-RETIRED
+            poweroff -f
+            exit 0
+        fi
+        cat /voter.log
+        fail 'current voter exited'
+    fi
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
@@ -608,6 +628,24 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         fi
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
+    fi
+    if [ "$live_service_expiry" = 1 ]; then
+        expected='"voter_slot":1'
+        [ "$mode" != write-after-recovery ] || expected='"voter_slot":[23]'
+        attempts=0
+        while :; do
+            if tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --json >/status.log 2>&1 &&
+                grep -Fq '"status":"confirmed"' /status.log && grep -Eq "$expected" /status.log; then
+                cat /status.log
+                if [ "$mode" = write-after-recovery ]; then echo CUT-LIVE-SERVICE-AFTER;
+                else echo 'CUT-LIVE-SERVICE-BEFORE 1'; fi
+                break
+            fi
+            attempts=$((attempts+1))
+            [ "$attempts" -lt 6 ] || { cat /status.log; fail 'no current leader after holder-service expiry'; }
+            sleep 0.3
+        done
     fi
     if [ "$mode" = withdraw ] || [ "$mode" = drain-waiter ]; then
         seconds=4

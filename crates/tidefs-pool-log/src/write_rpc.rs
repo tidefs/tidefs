@@ -402,6 +402,12 @@ struct BlockMembership {
     roots: Arc<RootCertStore>,
 }
 impl Server {
+    /// End of the pinned canonical block service identity, in Unix seconds.
+    /// Filesystem services are not part of this block voter lifecycle.
+    pub fn block_service_not_after(&self) -> io::Result<Option<u64>> {
+        self.domain.canonical_volume().then(|| tls::not_after(&self.service_leaf)).transpose()
+    }
+
     pub fn new(
         domain: Domain,
         id: u64,

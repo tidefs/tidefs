@@ -127,6 +127,11 @@ other voter's consensus expiry. Without restarting the voters, the holder
 must see unknown status and no device. Reconnecting the two current
 voters must restore exact read, write, and return through Linux ublk.
 
+Run `--live-service-expiry --blocks 2 --member-mib 192` to expire the
+running leader's holder-service certificate while its consensus certificate
+is still current. The voter must stop, and the two peers must elect a leader
+that confirms status and serves exact Linux ublk I/O without a reboot.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

@@ -152,15 +152,8 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-fn not_after(leaf: &CertificateDer<'_>) -> io::Result<u64> {
-    use x509_parser::prelude::{FromDer, X509Certificate};
-    let (tail, cert) = X509Certificate::from_der(leaf.as_ref()).map_err(|_| denied())?;
-    if !tail.is_empty() { return Err(denied()); }
-    cert.validity().not_after.timestamp().try_into().map_err(|_| denied())
-}
-
 fn exchange_deadline(local: Option<u64>, authenticated_peer: &CertificateDer<'_>) -> io::Result<Option<u64>> {
-    local.map(|local| Ok(local.min(not_after(authenticated_peer)?))).transpose()
+    local.map(|local| Ok(local.min(crate::tls::not_after(authenticated_peer)?))).transpose()
 }
 
 fn check_deadline(deadline: Option<u64>) -> io::Result<()> {
@@ -249,7 +242,7 @@ impl VoterNet {
             id: me,
             incarnation,
         };
-        let local_not_after = if roster.is_some() { Some(not_after(chain.first().ok_or_else(denied)?)?) } else { None };
+        let local_not_after = if roster.is_some() { Some(crate::tls::not_after(chain.first().ok_or_else(denied)?)?) } else { None };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let service_probe = if roster.is_some() && me.id != LEARNER {
             Some(crate::tls::client(crate::block_replacement::SERVICE_PROBE, roots.clone(), chain.clone(), key.clone_key())?)

@@ -548,11 +548,12 @@ voter in its majority. The fix reported unknown status, refused writer attach,
 and served exact block I/O after reconnecting the two current voters. Roster,
 grant return, and fencing rules are unchanged.
 
-**Taken — session nine, live block leader service expiry:** check whether a
-running leader with an expired holder-service certificate prevents the other
-two original voters from serving the volume. Reproduce in the installed
-Linux block carrier with the original voters still up. No roster or grant
-changes.
+**Block voters stop when their holder-service certificate expires.** The
+installed `--live-service-expiry` check reproduced a running leader that
+could still participate in Raft but was unreachable by holders. The fix
+stopped that voter. Its peers elected a reachable leader without a reboot,
+read the two committed blocks, synced a third, and returned the grant.
+Stopping does not change membership or release any grant.
 
 ### Shared storage implementation
 

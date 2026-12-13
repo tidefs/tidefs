@@ -3,7 +3,7 @@
 
 use rustix::fs::{open, Mode, OFlags};
 use rustls::{
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
     RootCertStore,
 };
 use std::{
@@ -597,6 +597,10 @@ async fn serve_voter(
     source: Option<frame_source::Prepared>,
 ) -> io::Result<()> {
     let addr = listener.local_addr()?;
+    let service_not_after = match &holders {
+        Some((_, server)) => server.block_service_not_after()?,
+        None => None,
+    };
     let signals = if source.is_some() {
         use tokio::signal::unix::{signal, SignalKind};
         Some((
@@ -612,6 +616,7 @@ async fn serve_voter(
         tokio::select! {
             result = net.serve(listener, v.clone()) => result,
             result = monitor(&v, slot) => result,
+            result = watch_block_service(service_not_after) => result,
             result = async {
                 if let Some((listener, server)) = holders {
                     eprintln!("cluster voter {}: holder service on {}", slot, listener.local_addr()?);
@@ -631,7 +636,12 @@ async fn serve_voter(
             }
         };
         tokio::select! {
-            result = &mut services => result.and(source.stop().await),
+            result = &mut services => {
+                // A failed service must not retain leadership while the
+                // source drains or tries to return through the surviving quorum.
+                let (stopped, drained) = tokio::join!(v.stop(), source.stop());
+                return result.and(stopped).and(drained);
+            }
             _ = stop => {
                 // Keep Raft and holder RPCs live until the source has drained
                 // and committed its own return, even if this voter is leader.
@@ -639,7 +649,10 @@ async fn serve_voter(
                 tokio::pin!(draining);
                 tokio::select! {
                     result = &mut draining => result,
-                    result = &mut services => result.and(draining.await),
+                    result = &mut services => {
+                        let (stopped, drained) = tokio::join!(v.stop(), draining);
+                        return result.and(stopped).and(drained);
+                    }
                 }
             }
         }
@@ -647,6 +660,16 @@ async fn serve_voter(
         services.await
     };
     result.and(v.stop().await)
+}
+
+async fn watch_block_service(not_after: Option<u64>) -> io::Result<()> {
+    let Some(not_after) = not_after else { return std::future::pending().await };
+    // Sample wall time, not an Instant projected at startup: the host can
+    // adjust its clock while both listeners and their sessions are live.
+    while UnixTime::now().as_secs() <= not_after {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "local holder-service certificate expired; stopping voter"))
 }
 
 // A readiness report is one observation, not a read lease. Remain coupled to
