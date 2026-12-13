@@ -115,12 +115,50 @@ many member barriers as the inline detached path. The detached trial issued
 24 more member barriers than ordinary TideFS at two clients. Moving transfer
 alone cannot eliminate them. The buffered READ service moved only eight
 bodies per pass at two clients, even with two workers. The traced result does
-not assign a cause to each request that did not use the worker. The mount
-currently admits at most one hosted read at a time; a request arriving while
-that slot is pending takes its existing fallback. More host workers alone
-cannot remove that admission limit.
+not assign a cause to each request that did not use the worker. This revision
+admitted one hosted read at a time. The follow-up below changes mount
+admission without creating a per-mount executor.
 
 | Item | SHA-256 |
 | --- | --- |
 | Runner with member tracing | `3a7efcd0c04dcaf575db91030090fdc639ac42d39639626ff60b9284d9662bfc` |
 | 18 diagnostic rows | `ffa784862e0e317da7732e084bf9d5eac58fdf65f8e24355148d392fd160bd16` |
+
+
+## Two same-mount completions
+
+The second completion slot let the shared READ service transfer all 16
+bodies on each read pass at two clients, up from eight in the first
+trace. Three separate diagnostic repeats per client count produced the
+same worker totals. The WRITE worker still transferred 16 bodies, and
+the owner still issued 64 member barriers at two clients. The WRITE path
+did not change.
+
+The untraced comparison repeated the four arm orders above. All 32 runs
+passed readback after read-only import. Hosted first-read throughput was
+118.67 MiB/s at two clients, compared with 136.32 MiB/s for ordinary TideFS
+and 446.23 MiB/s for OpenZFS in the same rounds. The earlier one-slot run
+measured 88.40 MiB/s on the hosted arm, but the two revisions were not
+alternated against each other. Treat the routing gain as established and
+the speedup over the one-slot revision as unqualified. The two-slot path
+still misses the OpenZFS gate.
+
+| Clients | Arm | Write MiB/s / p95 ms | First read MiB/s / p95 ms | Repeat read MiB/s / p95 ms |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | native | 13.17 / 12.539 | 116.38 / 1.671 | 120.45 / 1.223 |
+| 1 | detached | 10.34 / 14.379 | 112.19 / 1.636 | 117.53 / 1.146 |
+| 1 | hosted | 10.24 / 14.247 | 87.20 / 1.960 | 95.71 / 1.401 |
+| 1 | zfs | 39.76 / 9.452 | 304.98 / 0.660 | 1478.10 / 0.104 |
+| 2 | native | 17.46 / 18.041 | 136.32 / 2.443 | 155.75 / 1.714 |
+| 2 | detached | 14.02 / 20.273 | 134.33 / 2.456 | 126.40 / 2.390 |
+| 2 | hosted | 15.02 / 18.569 | 118.67 / 2.620 | 129.06 / 2.012 |
+| 2 | zfs | 54.86 / 10.854 | 446.23 / 0.806 | 1104.65 / 0.326 |
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Two-slot implementation | `2c4c7d6264a362c3aede65a6af99d31caea5b132` |
+| Mounted worker-hold test | `2497e409288d193ccd6393b3632a2da665d8e6b1` |
+| Independent read custody proof | `f39ec35983f7445bd1b708e539e73ee1767c3518` |
+| CLI | `4138484d5cdde759a854e6ff61c1a5458b374723cd59ffa54e9e3f567337c9a2` |
+| 32 untraced rows | `45216b997b707b164fe0bfefce25abec9ab6e3b630209beddc097b29a1cc30a2` |
+| 18 diagnostic rows | `5653bda71e5b70d46c61d5ca26618f3bf561f152eb89e2db23593e259871a02c` |
