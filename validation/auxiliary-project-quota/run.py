@@ -23,6 +23,8 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
+MAP_CONTROL = sys.argv[4:] == ['map-row-control']
+MAP_ROWS = MAP_CONTROL or sys.argv[4:] == ['map-row-limit']
 HOLE_REFILL = sys.argv[4:] in (['hole-refill'], ['hole-refill-control'])
 HOLE_CONTROL = sys.argv[4:] == ['hole-refill-control']
 GROWTH_RACE = sys.argv[4:] == ['growth-refusal-new-root']
@@ -96,7 +98,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, MAP_ROWS, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -160,7 +162,7 @@ class Volume:
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
                  pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
-                 two_linked_packs=False):
+                 two_linked_packs=False, map_rows=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -177,6 +179,8 @@ class Volume:
             args += ['--pack-quota-max-inodes', quota_max_inodes]
         if require_quota_owner:
             args += ['--require-pack-quota-owner']
+        if map_rows is not None:
+            args += ['--pack-map-max-rows', str(map_rows)]
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -3566,6 +3570,68 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
+def pack_map_row_limit(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    cap = None if MAP_CONTROL else 2
+    second = 2 * BLOCK
+    refusal = 'auxiliary pack copy bypassed: auxiliary pack map needs 4 rows; limit is 2'
+    with left.attached('row-cap', follow=True, map_rows=cap) as (a, alog), \
+            right.attached('row-cap-sibling', follow=True, map_rows=cap) as (b, blog):
+        old = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        sequences = left.diskseq, right.diskseq
+        sibling_charge = project_charge(right.project)
+        with old.open('rb') as pin:
+            write(a, 0x55, second)
+            if MAP_CONTROL:
+                # The first frame of the new pack can start before the
+                # aligned write and contain leading zeros. Select its new
+                # name, then verify the exact range through ublk.
+                second_pack = until(lambda: next(iter(left.packs() - {old}), None), alog.read_text)
+                assert_pack_reads(second_pack, a, 0x55, second)
+                assert project_charge(left.project)[1] > 4 * BLOCK
+            else:
+                until(lambda: refusal in alog.read_text(), alog.read_text)
+                until(lambda: not left.packs(), alog.read_text)
+                assert os.fstat(pin.fileno()).st_nlink == 0
+                assert project_charge(left.project) == (64, 4 * BLOCK)
+            exact(a, 0x21)
+            exact(a, 0x55, second)
+            assert_pack_reads(sibling, b, 0x32)
+            assert right.packs() == {sibling} and project_charge(right.project) == sibling_charge
+        if not MAP_CONTROL:
+            until(lambda: project_charge(left.project) == (64, BLOCK), alog.read_text)
+        # Leave the oversized view selected for the fresh attachment.
+        assert (left.diskseq, right.diskseq) == sequences
+    with left.attached('row-cap-reopen', follow=True, map_rows=cap) as (a, alog), \
+            right.attached('row-cap-peer-reopen', follow=True, map_rows=cap) as (b, _):
+        if not MAP_CONTROL:
+            until(lambda: refusal in alog.read_text(), alog.read_text)
+            assert not left.packs() and project_charge(left.project) == (64, BLOCK)
+        sibling = installed(right, b, 0x32)
+        seq = left.diskseq
+        exact(a, 0x21)
+        exact(a, 0x55, second)
+        fcntl.ioctl(a, BLKDISCARD, struct.pack('=QQ', second, BLOCK))
+        os.fsync(a)
+        restored = pack_at(left, 0x21)
+        assert_pack_reads(restored, a, 0x21)
+        until(lambda: left.packs() == {restored}, alog.read_text)
+        exact(a, 0, second)
+        assert left.diskseq == seq
+        assert_pack_reads(sibling, b, 0x32)
+    with left.attached('row-cap-live-cold', readonly=True) as (a, _):
+        exact(a, 0x21)
+        exact(a, 0, second)
+    sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+    with left.attached('row-cap-snapshot-cold', readonly=True) as (a, _):
+        exact(a, 0x21)
+        exact(a, 0, second)
+    print(f'PASS: auxiliary map rows {"uncapped" if MAP_CONTROL else "4 refused at 2; 2 admitted"}; '
+          'sibling warm, same attachment refilled after discard, live and snapshot exact', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -3578,6 +3644,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REMOVED_PACK and v is left:
             write(disk, 0x42, 4 * BLOCK)
             exact(disk, 0x42, 4 * BLOCK)
+
+if MAP_ROWS:
+    pack_map_row_limit(left, right)
+    sys.exit(0)
 
 if INTERRUPT:
     interrupted_wait(left, right)
