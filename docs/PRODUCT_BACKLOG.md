@@ -2988,6 +2988,13 @@ with the exact counts. The mounted FUSE control preserved holds through
 owner loss. This does not qualify an offline power-loss cut or change
 bookmark mutations, pruning, or live routing.
 
+**Taken — snajpagent 841f, bookmark preflight before offline recovery.**
+For `snapshot bookmark create` and `delete` with explicit members, reject
+missing sources, occupied destinations, and missing or wrong-kind delete
+targets on the authenticated read-only root. Check both mirror members
+for writes on refusal and verify a valid create and delete after reopen.
+Keep live routing, prune and hold behavior separate.
+
 **Offline snapshot bookmark changes require exclusive Pool ownership.**
 With explicit devices, bookmark create and delete use the admitted writer
 through close and export. The Linux mirror test checked both refusals under
