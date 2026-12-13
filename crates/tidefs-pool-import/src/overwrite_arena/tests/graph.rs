@@ -166,3 +166,49 @@ fn graph_failure_does_not_repair_or_advance_the_selector() {
         member.export().unwrap();
     }
 }
+
+#[test]
+fn placement_spends_an_exact_grain_but_does_not_change_the_selected_view() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    assert!(member.is_none());
+    let mapping = (InodeKey(2, 1), 0);
+    let selected = writer.state().live.mappings[&mapping];
+    assert_eq!(selected.grain, 1);
+    let body = || vec![0x63; GRAIN_BYTES as usize].into_boxed_slice();
+
+    let cancelled = writer.reserve(mapping, body()).unwrap().unwrap();
+    assert!(writer.reserve(mapping, body()).unwrap().is_none());
+    assert!(writer.collect(cancelled.cancel()).unwrap().is_none());
+    let completed = writer.reserve(mapping, body()).unwrap().unwrap().run();
+    let placed = writer.collect(completed).unwrap().unwrap();
+    assert_eq!(placed.grain, 2);
+    assert_eq!(placed.birth, (2, 2));
+    assert_eq!(placed.digest, *blake3::hash(&body()).as_bytes());
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    let mut observed = vec![0; GRAIN_BYTES as usize];
+    file.read_exact_at(&mut observed, geometry.data_offset(placed.grain).unwrap()).unwrap();
+    assert_eq!(&*body(), observed);
+    assert_eq!(writer.state().live.mappings[&mapping], selected);
+    assert!(writer.state().retired.contains(&0));
+    assert!(writer.discard(mapping, Locator { birth: (2, 1), ..placed }).is_err());
+    writer.discard(mapping, placed).unwrap();
+    let later = writer.reserve(mapping, body()).unwrap().unwrap().run();
+    let later = writer.collect(later).unwrap().unwrap();
+    assert_eq!(placed.grain, later.grain);
+    assert_ne!(placed.birth, later.birth);
+    writer.discard(mapping, later).unwrap();
+    writer.export().unwrap();
+
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let state = reopened.inspect_metadata(&KEY).unwrap().state;
+    assert_eq!(state.live.mappings[&mapping], selected);
+    assert!(!state.ranges.contains_key(&placed.grain));
+    assert_eq!(state.retained.unwrap().files.mappings[&mapping].grain, 0);
+    reopened.export().unwrap();
+}
