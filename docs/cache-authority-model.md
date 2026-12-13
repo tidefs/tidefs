@@ -207,6 +207,23 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reopen on a read-only local import
+
+At `tidefs/tidefs@58d6966bc`, Linux discarded clean pages on a buffered
+reopen even when the local owner had imported the Pool read-only. In
+that mode the regular file cannot change during the mount. Ask Linux to
+keep the pages for a buffered read-only open with atime disabled. Linux
+can still reclaim them. A new mount starts with a new kernel cache.
+Kernel hits do not enter the owner or increment its payload hit counters.
+
+Select this policy at import. Opening one file read-only, setting a
+dataset property or disabling writes later does not establish a fixed
+view for the entire mount. Keep the existing daemon generation checks
+on writable imports and on reads after kernel eviction. Leave strict
+and direct I/O, writeback policy, cluster mounts and attached datasets
+unchanged. Check exact bytes across a writable reimport, overwrite and
+truncate before relying on a reduction in owner reads.
+
 ### Keep the read sender in the reply
 
 At `tidefs/tidefs@666af2264`, dispatching a FUSE READ still allocated

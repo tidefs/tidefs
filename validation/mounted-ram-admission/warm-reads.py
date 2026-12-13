@@ -26,7 +26,7 @@ def zpool(*args):
 
 
 @contextmanager
-def reference(work):
+def reference(work, read_only=False):
     # Never import by scanning the host. This test owns one fresh file.
     name = 'warm' + secrets.token_hex(4)
     member = work / 'member'
@@ -45,7 +45,8 @@ def reference(work):
             os.fsync(f.fileno())
     finally:
         zpool('export', name)
-    zpool('import', '-d', member, '-o', 'cachefile=none', name)
+    options = ['-o', 'readonly=on'] if read_only else []
+    zpool('import', '-d', member, '-o', 'cachefile=none', *options, name)
     try:
         assert mounted(point)
         yield path
@@ -124,7 +125,61 @@ def compare(pool, other, non_root):
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
-def main(cli, scratch, non_root):
+def reopen_batch(path, count):
+    durations = [0] * count
+    begin = time.perf_counter_ns()
+    for i in range(count):
+        start = time.perf_counter_ns()
+        with path.open('rb', buffering=0) as f:
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            data = os.pread(f.fileno(), PAGE, OFFSETS[0])
+        durations[i] = time.perf_counter_ns() - start
+        assert data == EXPECTED[0], i
+    elapsed = time.perf_counter_ns() - begin
+    return dict(count=count, elapsed_ns=elapsed, reopens_per_second=round(1e9 * count / elapsed),
+                reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])
+
+
+def compare_reopens(pool, other, expect_owner):
+    pool.mount('read-only', '--read-only')
+    readers = [('fuse', pool.file), ('zfs', other)]
+    for _, path in readers:
+        reopen_batch(path, 8)
+    for run in range(4):
+        for name, path in readers[::1 if run % 2 == 0 else -1]:
+            before = pool.activity() if name == 'fuse' else None
+            result = reopen_batch(path, 512)
+            if before is not None:
+                after = pool.activity()
+                reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
+                assert reads == (result['count'] if expect_owner else 0), (before, after)
+                result['owner_reads'] = reads
+            print(json.dumps(dict(run=run, fs=name, **result)), flush=True)
+    pool.export()
+
+    # A writable import must not reuse pages across clean reader closes.
+    pool.mount('writable', '--options', 'noatime')
+    reopen_batch(pool.file, 8)
+    before = pool.activity()
+    reopen_batch(pool.file, 8)
+    after = pool.activity()
+    assert sum(after[k] - before[k] for k in ('hits', 'misses')) == 8, (before, after)
+    with pool.file.open('r+b', buffering=0) as writer:
+        assert os.pwrite(writer.fileno(), b'new', OFFSETS[0]) == 3
+        os.fsync(writer.fileno())
+    with pool.file.open('rb', buffering=0) as reader:
+        assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == b'new' + EXPECTED[0][3:]
+    os.truncate(pool.file, OFFSETS[0] + 3)
+    changed = PAYLOAD[:OFFSETS[0]] + b'new'
+    assert pool.file.read_bytes() == changed
+    pool.export()
+    pool.mount('new-view', '--read-only')
+    for _ in range(2):
+        assert pool.file.read_bytes() == changed
+    pool.export()
+
+
+def main(cli, scratch, non_root, reopen):
     if not __debug__:
         raise ValueError('run with assertions enabled')
     require_private_runtime()
@@ -139,7 +194,10 @@ def main(cli, scratch, non_root):
         stack.callback(pool.close)
         pool.payload = PAYLOAD
         pool.seed()
-        other = stack.enter_context(reference(work))
+        other = stack.enter_context(reference(work, read_only=bool(reopen)))
+        if reopen:
+            compare_reopens(pool, other, reopen == 'owner')
+            return
         pool.mount('warm', '--options', 'noatime,allow_other' if non_root else 'noatime')
         compare(pool, other, non_root)
         pool.export()
@@ -149,6 +207,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reopen', choices=('owner', 'kernel'),
+                      help='check who serves clean reopens on a read-only import')
+    mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root, args.reopen)

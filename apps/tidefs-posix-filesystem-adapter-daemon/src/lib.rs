@@ -2152,7 +2152,8 @@ fn prepare_mount(
         adapter = adapter.with_read_only();
     }
     if config.block_devices.is_some() && !config.mount_authority.is_cluster_authorized() {
-        adapter = adapter.with_local_read_cache_retention();
+        let read_only_import = config.read_only && !config.rebuild_only && !snapshot_export;
+        adapter = adapter.with_local_read_cache_retention(read_only_import);
     }
     if config.runtime.mount_options.sync {
         adapter = adapter.with_force_sync_writes();

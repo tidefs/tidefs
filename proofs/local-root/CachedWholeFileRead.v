@@ -598,3 +598,37 @@ Theorem no_completion_attempts_eio id :
 Proof. reflexivity. Qed.
 Print Assumptions only_first_completion_is_attempted.
 Print Assumptions no_completion_attempts_eio.
+
+(* Outside writeback, an explicitly read-only local import keeps one
+   immutable file view for the lifetime of the kernel mount. A new
+   import starts without kernel pages from the preceding mount. *)
+Definition keep_local_pages (fixed_local passive buffered reader : bool) :=
+  fixed_local && passive && buffered && reader.
+Definition reopen_read (keep : bool) (resident : option file_view)
+    (live : file_view) offset size :=
+  match resident with
+  | Some page => if keep then range (bytes page) offset size
+                 else range (bytes live) offset size
+  | None => range (bytes live) offset size
+  end.
+Theorem local_reopen_preserves_bytes_and_eof fixed_local passive buffered reader
+    resident live offset size :
+  (fixed_local = true -> forall page, resident = Some page -> bytes page = bytes live) ->
+  let result := reopen_read (keep_local_pages fixed_local passive buffered reader)
+                            resident live offset size in
+  result = range (bytes live) offset size /\
+  length result = Nat.min size (length (bytes live) - offset).
+Proof.
+  intro Fixed. simpl. assert (Exact : reopen_read
+    (keep_local_pages fixed_local passive buffered reader) resident live offset size =
+    range (bytes live) offset size).
+  { destruct resident as [page|]; [|reflexivity].
+    destruct fixed_local; [|reflexivity]. simpl. rewrite (Fixed eq_refl page eq_refl).
+    destruct (keep_local_pages true passive buffered reader); reflexivity. }
+  rewrite Exact. split; [reflexivity|]. unfold range. now rewrite length_firstn, length_skipn.
+Qed.
+Theorem writable_import_reopens_without_kernel_reuse passive buffered reader :
+  keep_local_pages false passive buffered reader = false.
+Proof. reflexivity. Qed.
+Print Assumptions local_reopen_preserves_bytes_and_eof.
+Print Assumptions writable_import_reopens_without_kernel_reuse.

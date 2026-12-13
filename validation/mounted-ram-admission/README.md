@@ -657,6 +657,38 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Read-only local reopens
+
+An explicit read-only local import can keep warm Linux pages across
+buffered reopens. In eight batches of 512 reopens, the number of FUSE
+data reads fell from 4,096 to zero. Median throughput rose 30.6% and
+p95 latency fell 33.0%. The full open, read and close still took much
+longer than on OpenZFS. Linux may evict pages under pressure. Reads that
+stay in Linux do not count as hits in `mounted_read_cache.activity`.
+
+Use the same disposable guest and private runtime as the warm read
+comparison. With the current `warm-reads.py`, pass `--reopen owner` for
+the release build at `tidefs/tidefs@58d6966bc` and `--reopen kernel` for
+the new build. Repeat in reverse order. Both filesystems import their
+own member read-only. Run as root. After eight warmups, alternate the
+filesystem order for four batches. Each iteration opens the file, advises
+random access, reads 4 KiB at page 23, closes the file and checks the
+bytes. The batch timer includes the checks. The latency timer stops at
+close. The script compares the owner's hit and miss deltas outside the
+timers. Run without memory pressure so the warm page stays resident.
+
+The writable control still saw eight owner reads for eight reopens. It
+checked the overwritten page, then the shorter file after truncation and
+again after a fresh read-only import. These tests do not cover clustered
+mounts or concurrent changes to the underlying device.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1894.5 | 644.6720 | 275.523, 265.100, 263.142, 283.873, 300.828, 296.480, 261.820, 252.047 | 1858, 1931, 1946, 1804, 1702, 1727, 1956, 2031 | 650.190, 639.154, 562.825, 691.005, 764.932, 1092.938, 551.696, 523.492 |
+| Before | OpenZFS | 27849.5 | 49.3600 | 19.130, 20.571, 19.476, 18.887, 17.262, 16.065, 17.908, 17.608 | 26765, 24889, 26289, 27109, 29661, 31871, 28590, 29078 | 47.841, 63.925, 53.212, 46.509, 50.879, 42.245, 54.181, 45.630 |
+| After | TideFS FUSE | 2474.0 | 431.8205 | 208.323, 206.672, 207.207, 208.922, 233.832, 200.929, 203.669, 200.469 | 2458, 2477, 2471, 2451, 2190, 2548, 2514, 2554 | 436.470, 425.312, 444.337, 431.210, 562.651, 406.982, 426.456, 432.431 |
+| After | OpenZFS | 28816.5 | 51.5300 | 20.816, 17.569, 18.919, 17.971, 18.122, 16.701, 17.417, 16.313 | 24597, 29142, 27062, 28491, 28252, 30657, 29397, 31386 | 60.150, 51.679, 53.696, 52.031, 51.381, 45.059, 50.085, 42.505 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

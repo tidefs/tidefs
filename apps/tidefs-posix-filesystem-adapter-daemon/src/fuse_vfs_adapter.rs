@@ -1869,9 +1869,8 @@ fn fuse_access_requested_from_mask(mask: i32) -> Result<u8, Errno> {
 /// - Kernel writeback-cache ordinary opens may add FOPEN_KEEP_CACHE in the
 ///   adapter helper below when preserving cached pages is safe for the active
 ///   timestamp policy.
-/// - Otherwise: no special flags (0). FOPEN_KEEP_CACHE is not set without
-///   explicit kernel writeback-cache because the adapter uses a
-///   non-authoritative read cache that is invalidated on writes, not closes.
+/// - Explicit read-only local imports may also keep clean kernel pages.
+///   A read-only handle on a writable import is not enough.
 ///
 /// See Linux include/uapi/linux/fuse.h for the FOPEN_* constants.
 const fn fuse_open_reply_flags(linux_open_flags: u32) -> u32 {
@@ -3276,6 +3275,13 @@ fn reply_plain_directory(page: PlainDirectoryPage, offset: u64, mut reply: Reply
     reply.ok();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalReadRetention {
+    Disabled,
+    Daemon,
+    ReadOnlyImport,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3354,7 +3360,7 @@ pub struct FuseVfsAdapter {
     /// When true, reply to opens with FOPEN_DIRECT_IO so reads and writes
     /// always cross the daemon boundary.
     force_direct_io: bool,
-    retain_local_read_cache: bool,
+    local_read_retention: LocalReadRetention,
     /// Atime update policy: StrictAtime, RelativeAtime (default), or NoAtime.
     timestamp_policy: TimestampPolicy,
     /// Suppress automatic atime updates for directory lookup/read access.
@@ -3461,7 +3467,7 @@ impl FuseVfsAdapter {
             writeback_range_tracker: None,
             force_sync_writes: false,
             force_direct_io: false,
-            retain_local_read_cache: false,
+            local_read_retention: LocalReadRetention::Disabled,
             timestamp_policy,
             suppress_dir_atime: false,
             notifier: notifier.clone(),
@@ -3734,9 +3740,13 @@ impl FuseVfsAdapter {
         self
     }
 
-    /// Reuse bounded daemon read entries across clean local read-only closes.
-    pub(crate) fn with_local_read_cache_retention(mut self) -> Self {
-        self.retain_local_read_cache = true;
+    /// Select retention at import, not on a later read-only transition.
+    pub(crate) fn with_local_read_cache_retention(mut self, read_only_import: bool) -> Self {
+        self.local_read_retention = if read_only_import && self.read_only {
+            LocalReadRetention::ReadOnlyImport
+        } else {
+            LocalReadRetention::Daemon
+        };
         self
     }
 
@@ -4009,7 +4019,7 @@ impl FuseVfsAdapter {
     }
 
     fn retains_local_buffered_read(&self, open_flags: u32, fuse_flags: u32) -> bool {
-        self.retain_local_read_cache
+        self.local_read_retention != LocalReadRetention::Disabled
             && !self.writeback_cache_enabled
             && self.timestamp_policy == TimestampPolicy::NoAtime
             && (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
@@ -4072,14 +4082,19 @@ impl FuseVfsAdapter {
         if self.force_direct_io {
             reply_flags |= fuser::consts::FOPEN_DIRECT_IO;
         }
-        if self.writeback_cache_enabled
-            && (reply_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
-            && self.writeback_open_should_keep_cache(
-                open_flags,
-                existing_open_state,
-                relatime_read_atime_pending,
-            )
-        {
+        let keep_pages = if self.writeback_cache_enabled {
+            (reply_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
+                && self.writeback_open_should_keep_cache(
+                    open_flags,
+                    existing_open_state,
+                    relatime_read_atime_pending,
+                )
+        } else {
+            self.local_read_retention == LocalReadRetention::ReadOnlyImport
+                && open_flags & libc::O_TRUNC as u32 == 0
+                && self.retains_local_buffered_read(open_flags, reply_flags)
+        };
+        if keep_pages {
             reply_flags |= fuser::consts::FOPEN_KEEP_CACHE;
         }
         reply_flags
@@ -21217,9 +21232,32 @@ mod tests {
     }
 
     #[test]
+    fn vfs_adapter_cache_flags_only_fixed_local_import_keeps_kernel_pages() {
+        let keep = |adapter: &FuseVfsAdapter, flags: i32| {
+            adapter.fuse_open_flags_for_request(flags as u32) & fuser::consts::FOPEN_KEEP_CACHE != 0
+        };
+        let mut adapter = fresh_test_adapter()
+            .with_writeback_cache_disabled()
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_local_read_cache_retention(true);
+        assert!(!keep(&adapter, libc::O_RDONLY));
+        adapter.set_read_only();
+        assert!(!keep(&adapter, libc::O_RDONLY));
+        let adapter = adapter.with_local_read_cache_retention(false);
+        assert!(!keep(&adapter, libc::O_RDONLY));
+        let adapter = adapter.with_local_read_cache_retention(true);
+        assert!(keep(&adapter, libc::O_RDONLY));
+        for flags in [libc::O_DIRECT, libc::O_WRONLY, libc::O_RDWR, libc::O_TRUNC] {
+            assert!(!keep(&adapter, flags));
+        }
+        let strict = adapter.with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
+        assert!(!keep(&strict, libc::O_RDONLY));
+    }
+
+    #[test]
     fn vfs_adapter_cache_flags_local_reader_retains_only_daemon_data() {
         let mut fixture = adapter_fixture();
-        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.local_read_retention = LocalReadRetention::Daemon;
         fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
         let ctx = root_ctx();
         let (inode, writer, _) = create_adapter_file_handle(
@@ -21301,7 +21339,7 @@ mod tests {
     #[test]
     fn local_short_read_cache_rejects_old_eof_after_distant_extension() {
         let mut fixture = adapter_fixture();
-        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.local_read_retention = LocalReadRetention::Daemon;
         fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
         let adapter = &fixture.adapter;
         let ctx = root_ctx();
@@ -28833,7 +28871,7 @@ mod tests {
     #[test]
     fn vfs_adapter_dispatch_read_falls_back_to_engine_when_bv_fails() {
         let mut fixture = adapter_fixture();
-        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.local_read_retention = LocalReadRetention::Daemon;
         fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
         let ctx = root_ctx();
         let payload = b"fallback test data for bv read path";
