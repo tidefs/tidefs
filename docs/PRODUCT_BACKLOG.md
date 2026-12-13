@@ -3230,10 +3230,13 @@ authenticated offline reads, then held the claim with no live endpoint. The old
 worked again after release and member bytes were unchanged. Volume properties
 and setters are unchanged.
 
-**Taken — snajpagent 065d, offline named filesystem properties.** Open
-the selected authenticated dataset for `filesystem get` and `filesystem
-list-props` when a Pool has no separate `root` filesystem. Verify read-only
-exclusion and exact values. Leave setters and live routing unchanged.
+**Offline filesystem property reads select the requested filesystem root.**
+On Linux, `filesystem get` and `filesystem list-props` returned the
+configured value for a named filesystem in an exported Pool with no
+separate `root` dataset. A sibling returned its own value. The commands
+refused a wrong key and a held import claim without returning values or
+changing the member. Rooted and live-owner checks still pass. Setters
+and volume properties are unchanged.
 
 **Offline filesystem property updates hold the exact Pool claim.** The
 `filesystem set --devices` command checks the authenticated target before
