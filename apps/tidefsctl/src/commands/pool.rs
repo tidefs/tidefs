@@ -1288,7 +1288,7 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
                 );
                 println!("  label_valid={}", entry.label_valid);
             } else {
-                println!("  label: none ({})", entry.label_status);
+                println!("  label: {}", entry.label_status);
             }
             println!();
         }

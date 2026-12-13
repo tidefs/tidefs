@@ -55,3 +55,26 @@ Section ReadEvidence.
     Some (c :: nil).
   Proof. reflexivity. Qed.
 End ReadEvidence.
+
+Section LabelReport.
+  Context {copy : Type}.
+
+  Inductive report :=
+  | NoLabel
+  | ChecksumMismatch
+  | VerifiedLabel (selected : copy).
+
+  Definition label_report (selected : option copy) (bad_checksum : bool) :=
+    match selected with
+    | Some c => VerifiedLabel c
+    | None => if bad_checksum then ChecksumMismatch else NoLabel
+    end.
+
+  Theorem checksum_mismatch_does_not_report_blank :
+    label_report None true = ChecksumMismatch.
+  Proof. reflexivity. Qed.
+
+  Theorem checksum_mismatch_cannot_change_verified_identity selected bad_checksum :
+    label_report (Some selected) bad_checksum = VerifiedLabel selected.
+  Proof. reflexivity. Qed.
+End LabelReport.

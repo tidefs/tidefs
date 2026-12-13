@@ -831,6 +831,11 @@ impl DeviceClassifier {
 /// Tries label copy 0 (first 256 KiB) then label copy 1 (last 256 KiB).
 pub struct PoolLabelReader;
 
+struct ScannedMemberLabels {
+    verified: Vec<ScannedLabelCopy>,
+    first_checksum_mismatch: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct ScannedLabelCopy {
     label_offset: u64,
@@ -928,12 +933,13 @@ impl PoolLabelReader {
         device_path: &Path,
     ) -> Result<Option<(PoolLabelV1, Vec<CompletedEvacuation>)>, ScanError> {
         Ok(Self::read_label_copies(device_path)?
+            .verified
             .into_iter()
             .next()
             .map(|copy| (copy.label, copy.completed_evacuations)))
     }
 
-    fn read_label_copies(device_path: &Path) -> Result<Vec<ScannedLabelCopy>, ScanError> {
+    fn read_label_copies(device_path: &Path) -> Result<ScannedMemberLabels, ScanError> {
         let mut file = std::fs::File::open(device_path).map_err(|e| ScanError::Io {
             path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
@@ -949,7 +955,7 @@ impl PoolLabelReader {
         device_path: &Path,
         selected_offset: u64,
     ) -> Result<bool, ScanError> {
-        let copies = Self::read_open_label_copies(file, device_path)?;
+        let copies = Self::read_open_label_copies(file, device_path)?.verified;
         Ok(copies
             .iter()
             .find(|copy| copy.label_offset == selected_offset)
@@ -961,30 +967,36 @@ impl PoolLabelReader {
     fn read_open_label_copies(
         file: &mut std::fs::File,
         device_path: &Path,
-    ) -> Result<Vec<ScannedLabelCopy>, ScanError> {
+    ) -> Result<ScannedMemberLabels, ScanError> {
         let size = file.seek(SeekFrom::End(0)).map_err(|e| ScanError::Io {
             path: device_path.to_path_buf(),
             msg: format!("seek: {e}"),
         })?;
 
-        let mut copies = Vec::with_capacity(2);
+        let mut labels = ScannedMemberLabels {
+            verified: Vec::with_capacity(2),
+            first_checksum_mismatch: None,
+        };
         // A short file cannot hold even a base label. Once a label read is
         // in bounds, failure to read it is not evidence that it is absent.
         if size < POOL_LABEL_V1_EXT_WIRE_SIZE as u64 {
-            return Ok(copies);
-        }
-        if let Some(label) = Self::try_read_at(file, device_path, 0)? {
-            copies.push(label);
+            return Ok(labels);
         }
 
         let label_area = tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64;
-        if size >= label_area && size - label_area != 0 {
-            if let Some(label) = Self::try_read_at(file, device_path, size - label_area)? {
-                copies.push(label);
+        let backup = size.checked_sub(label_area).filter(|&offset| offset != 0);
+        for offset in std::iter::once(0).chain(backup) {
+            match Self::try_read_at(file, device_path, offset) {
+                Ok(Some(label)) => labels.verified.push(label),
+                Ok(None) => (),
+                Err(ScanError::Label(LabelError::ChecksumMismatch)) => {
+                    labels.first_checksum_mismatch.get_or_insert(offset);
+                }
+                Err(error) => return Err(error),
             }
         }
 
-        Ok(copies)
+        Ok(labels)
     }
 
     /// Try to read a label from a specific byte offset on an already-open file.
@@ -1088,7 +1100,8 @@ impl PoolLabelReader {
                 }))
             }
             Err(
-                error @ (LabelError::BadPoolLifecycle
+                error @ (LabelError::ChecksumMismatch
+                | LabelError::BadPoolLifecycle
                 | LabelError::UnsupportedPoolLifecycleVersion(_)
                 | LabelError::PoolLifecycleChecksumMismatch),
             ) => Err(ScanError::Label(error)),
@@ -1126,10 +1139,17 @@ impl PoolLabelReader {
         }
     }
 
-    fn scan_device_with_copy(info: &DeviceInfo, copy: Option<ScannedLabelCopy>) -> DeviceScanEntry {
+    fn scan_device_with_copy(
+        info: &DeviceInfo,
+        copy: Option<ScannedLabelCopy>,
+        first_checksum_mismatch: Option<u64>,
+    ) -> DeviceScanEntry {
         let mut entry = Self::empty_scan_entry(info);
         let Some(copy) = copy else {
-            entry.label_status = "no label".to_string();
+            entry.label_status = first_checksum_mismatch.map_or_else(
+                || "no label".into(),
+                |offset| format!("invalid TideFS label at offset {offset}: checksum mismatch"),
+            );
             return entry;
         };
         let label = copy.label;
@@ -1156,16 +1176,11 @@ impl PoolLabelReader {
 
     /// Scan a `DeviceInfo` and produce a `DeviceScanEntry` with label status.
     pub fn scan_device(info: &DeviceInfo) -> DeviceScanEntry {
-        match Self::read_label_with_completed_evacuations(&info.device_path) {
-            Ok(copy) => Self::scan_device_with_copy(
+        match Self::read_label_copies(&info.device_path) {
+            Ok(labels) => Self::scan_device_with_copy(
                 info,
-                copy.map(|(label, completed_evacuations)| ScannedLabelCopy {
-                    label_offset: 0,
-                    label,
-                    topology_roster: None,
-                    lifecycle: None,
-                    completed_evacuations,
-                }),
+                labels.verified.into_iter().next(),
+                labels.first_checksum_mismatch,
             ),
             Err(ref e) => {
                 let mut entry = Self::empty_scan_entry(info);
@@ -1315,12 +1330,15 @@ pub fn scan_open_labels_with_offsets<'a>(
     select_scanned_labels(scanned)
 }
 
-fn select_scanned_labels(scanned: Vec<(DeviceInfo, Vec<ScannedLabelCopy>)>) -> Result<SelectedLabels, ScanError> {
+fn select_scanned_labels(
+    scanned: Vec<(DeviceInfo, ScannedMemberLabels)>,
+) -> Result<SelectedLabels, ScanError> {
     let selected = select_highest_complete_topology(&scanned)?;
     let mut offsets = BTreeMap::new();
     let entries = scanned
         .into_iter()
-        .map(|(info, copies)| {
+        .map(|(info, labels)| {
+            let copies = labels.verified;
             let copy = match &selected {
                 Some(selection) => selection.get(&info.device_path),
                 None => copies.first(),
@@ -1329,26 +1347,33 @@ fn select_scanned_labels(scanned: Vec<(DeviceInfo, Vec<ScannedLabelCopy>)>) -> R
             if let Some(copy) = &copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
             }
-            PoolLabelReader::scan_device_with_copy(&info, copy)
+            // Report a bad checksum only when no copy verified. A valid
+            // copy excluded by topology selection is not a damaged label.
+            let checksum_mismatch = if copies.is_empty() {
+                labels.first_checksum_mismatch
+            } else {
+                None
+            };
+            PoolLabelReader::scan_device_with_copy(&info, copy, checksum_mismatch)
         })
         .collect();
     Ok(SelectedLabels { entries, offsets })
 }
 
 fn select_highest_complete_topology(
-    scanned: &[(DeviceInfo, Vec<ScannedLabelCopy>)],
+    scanned: &[(DeviceInfo, ScannedMemberLabels)],
 ) -> Result<Option<BTreeMap<PathBuf, ScannedLabelCopy>>, ScanError> {
     let pool_guids = scanned
         .iter()
-        .flat_map(|(_, copies)| copies.iter().map(|copy| copy.label.pool_guid))
+        .flat_map(|(_, labels)| labels.verified.iter().map(|copy| copy.label.pool_guid))
         .collect::<std::collections::BTreeSet<_>>();
     if pool_guids.len() != 1 {
         return Ok(None);
     }
 
     let mut complete: Vec<(ScannedLabelCopy, BTreeMap<PathBuf, ScannedLabelCopy>)> = Vec::new();
-    for (_, copies) in scanned {
-        for candidate in copies {
+    for (_, labels) in scanned {
+        for candidate in &labels.verified {
             if !candidate.has_self_consistent_roster() {
                 continue;
             }
@@ -1358,7 +1383,7 @@ fn select_highest_complete_topology(
             for (index, guid) in roster.iter().enumerate() {
                 let mut matching_path: Option<(&PathBuf, &ScannedLabelCopy)> = None;
                 for (info, path_copies) in scanned {
-                    if let Some(copy) = path_copies.iter().find(|copy| {
+                    if let Some(copy) = path_copies.verified.iter().find(|copy| {
                         copy.same_topology(candidate)
                             && copy.label.device_guid == *guid
                             && copy.label.device_index == index as u32
@@ -2941,7 +2966,7 @@ mod tests {
         }
     }
 
-    fn read_scanned_copies(paths: &[PathBuf]) -> Vec<(DeviceInfo, Vec<ScannedLabelCopy>)> {
+    fn read_scanned_copies(paths: &[PathBuf]) -> Vec<(DeviceInfo, ScannedMemberLabels)> {
         paths
             .iter()
             .map(|path| {
