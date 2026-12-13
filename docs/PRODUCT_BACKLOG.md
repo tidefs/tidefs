@@ -18361,13 +18361,25 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, distinguish physical exhaustion from quota refusal.**
-When a reservation exceeds both limits, the shared accounting check can report
-`EDQUOT` even though the capacity projection has no space. Align the common
-admission result with the [mounted refusal model](../proofs/local-root/MountedQuotaRefusal.v).
-Check the physical limit, the quota alone and both together, including
-held reservations and the accepted data after FUSE reopen. Do not change
-which writes fit or treat a quota-only refusal as `ENOSPC`.
+**Shared admission reports `ENOSPC` when both limits fail.** The
+[admission check](../crates/tidefs-types-space-accounting-core/src/lib.rs)
+now tests the physical ceiling first. Raising a quota cannot make that
+request fit. The same charge still returns `EDQUOT` if only the quota
+blocks it. Neither ceiling changed.
+
+The accounting regression used 60 bytes of data, 20 reserved, a 90-byte
+quota and a 100-byte capacity. A request for 10 bytes fit. The next two
+checks requested 20 and 21 bytes from the original state. Only the last
+result changed, from quota refusal to physical exhaustion.
+
+The [FUSE test](../validation/local-fuse-quota/run.py) on Linux 6.8.0-147
+checked a 2 MiB reservation against a 1 MiB quota and a 512 MiB reservation
+against both limits on the same file. It also checked the unlimited sibling.
+Clean export on a file member and owner loss on a loop member with an
+inherited quota each preserved the exact 1 MiB and the quota refusal on
+reopen. The older CLI also passed the file-member case: the Pool can
+refuse an oversized reservation before the shared accounting check.
+These were source builds, not disconnected installs.
 
 <a id="mixed-file-grants-after-mirror-rebuild"></a>
 
