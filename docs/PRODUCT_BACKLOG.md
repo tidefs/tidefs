@@ -3158,11 +3158,12 @@ live owner's health or a passing verifier report. `pool status` and
 owner, its claim, and the backing images stayed unchanged. Name-only and
 exact disjoint inputs still work, as does exported inspection.
 
-**Taken — snajpagent 1c37, overlapping member ranges before live dataset listing.**
-Check ordinary explicit `dataset list` and its filesystem and volume forms
-when exported admission finds a live claim. Refuse overlapping loop windows
-before falling back to owner inventory, and preserve exact and name-only
-listing. Leave snapshot, property edits, and Pool export separate.
+**Live dataset listing refuses overlapping explicit member ranges.** On Linux,
+ordinary dataset, filesystem and volume listing previously returned success
+by querying the live owner when both supplied labels selected overlapping
+loop windows. All three now refuse either order without printing inventory.
+Name-only and exact disjoint inputs returned the same inventory, and the
+live claim, synced file and backing images stayed unchanged.
 
 **Early offline Pool refusals preserve JSON output.** `pool status --json`
 and `pool integrity-check --json` now return their existing failure reports
