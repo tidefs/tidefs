@@ -5,6 +5,7 @@ from litex.gen import LiteXModule
 from migen import C, Case, Cat, If, Mux, Signal
 
 from block import BlockService, StagedVolume
+from link import BlockLink
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -204,15 +205,13 @@ class VirtioCard(LiteXModule):
                 setattr(self, prefix + '_' + field, getattr(q, field))
         self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated)
         self.staging = staging = StagedVolume(volume)
-        self.vol_serial, self.vol_sector = volume.serial, volume.sector
-        self.vol_command_valid = staging.route.offer
-        self.vol_result_ready = staging.route.receive
-        for field in ('cancel', 'command_id', 'op', 'length'):
-            setattr(self, 'vol_' + field, getattr(volume.control, field))
-        for field in ('storage_idle', 'command_ready', 'sink_valid', 'sink_ready', 'sink_data',
-                      'sink_last', 'result_valid', 'result_id', 'result_ok', 'result_stable',
-                      'result_bytes', 'source_data', 'source_valid', 'source_ready'):
-            setattr(self, 'vol_' + field, getattr(staging, field))
+        self.vol_serial = volume.serial
+        self.link = link = BlockLink(volume, staging, self.flush_negotiated)
+        for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
+                      'minimum_generation', 'generation', 'online', 'fenced',
+                      'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
+                      'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
+            setattr(self, 'net_' + field, getattr(link, field))
         for field in ('extent', 'cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',
                       'wdata_valid', 'wdata_ready', 'wdata_data', 'wdata_we',
                       'rdata_valid', 'rdata_ready', 'rdata_data'):

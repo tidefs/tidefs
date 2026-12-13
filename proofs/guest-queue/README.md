@@ -211,3 +211,27 @@ These checks assume the queue and attachment obey the lengths, that the
 operation stays fixed, and that data events and hash verdicts are truthful.
 They don't prove data contents or progress. The [DDR replay](../../gateware/frame/README.md#stage-block-payloads-in-ddr)
 compares the transferred bytes and injects faults at the native port.
+
+### Storage link
+
+`card.sh` runs [Link.ys](Link.ys) on the generated LiteX controllers.
+[Link.sv](Link.sv) checks reset and one inductive step for each:
+
+- `link_step` tracks the sector credit, 16-byte transfers and retry.
+  Success requires the last sector. An expired reply cannot advance the
+  ordinal. A second expiry, loss during an operation or cancellation of
+  an active exchange fences the session until cold reset. A stalled
+  packet prevents a new admission.
+- `capture_step` tracks the 64-bit words of a frame. Completion requires
+  the expected length and a good final beat. If capture starts while
+  busy or a beat is incomplete, the controller discards through `last`.
+
+`volume_step` now starts read staging with the request. An early storage
+result interrupts the stream instead of releasing partial data. Read
+success requires the full stream, the result and verified DDR readback.
+
+The checks treat authentication and packet completion as inputs. They
+don't prove the hash datapath, peer persistence, session provisioning or
+liveness. The [MAC replay](../../gateware/frame/README.md#connect-the-storage-mac)
+compares tags with Rust BLAKE3, injects validly tagged but mismatched
+replies and compares the member's operation history and reopened bytes.

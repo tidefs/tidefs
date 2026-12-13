@@ -170,35 +170,75 @@ same attachment before enabling the function. The card returns the
 negotiated flush policy before issuing a storage command. Invalid requests
 return an error status. Invalid descriptor chains fence the function.
 
-The `vol_` signals connect the block queue to storage. Transfer each item
-on a clock edge with both `valid` and `ready` asserted.
-
-1. Accept `vol_command_id`, `vol_op` (0 read, 1 write, 2 flush),
-   `vol_sector` in 512-byte units, and `vol_length` in bytes. Reserve
-   storage for the whole operation before accepting it.
-2. For a write, accept 16-byte beats of `vol_sink_data` through
-   `vol_sink_last`. The card packs short guest spans before storage.
-3. Return `vol_result_id`, `vol_result_ok`, `vol_result_bytes`, and
-   `vol_result_stable`. The card discards stale IDs. A successful result
-   must cover the exact command length. Writes and flushes also require
-   a stable receipt. A write error doesn't prove the write didn't commit.
-4. For a successful read, supply exactly `vol_length` bytes in 16-byte
-   beats of `vol_source_data`, low byte first. Hold the beat on a stall.
-   The card checks its DDR copy before offering the read to the guest.
-
-On `vol_cancel`, stop delivery and drain the reserved operation. Assert
-`vol_storage_idle` only when no old operation can use the attachment or
-produce more bytes. A function reset preserves the operation counter.
-Exhaustion refuses further storage requests. Use `cold_reset` only with
-the entire path quiescent and a fresh storage session.
+The card sends checked writes and flushes to the [storage peer](replay/card_volume/peer.rs).
+It accepts read sectors into DDR only after authentication. It publishes
+read data only after the whole request passes the DDR check. A timeout
+can mean that a write committed and the reply was lost.
 
 Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
 [volume replay](replay/card_volume.rs) compares local decisions with
-`stable_request`, executes the card's storage commands against an
-`AttachedVolume`, and checks the entire 8 KiB volume after reopening it.
-It also tests split buffers, short reads, stale completions, missing
-stability, and a write without negotiated flush. This checks the storage
-interface, not the provenance of a remote receipt or power-loss recovery.
+`stable_request` and exchanges Ethernet frames with an exclusive
+`AttachedVolume`. It checks the entire 8 KiB volume on reopen, including
+a write whose two replies never reached the card and a write that stopped
+after the first of two sectors. The former survived. The latter changed
+no bytes. This tests a file-backed member, not physical power loss.
+
+### Connect the storage MAC
+
+Connect [BlockLink](rtl/link.py) to a 64-bit 10 GbE client interface
+modelled on Xilinx PG072 v15.1. Use the card clock for the following
+signals. Supply clock crossing, MAC, FCS insertion and removal, PHY and
+transceiver outside the card logic.
+
+- Transfer `net_tx_data` when `net_tx_valid` and `net_tx_ready` are high.
+  The card holds stalled words and emits a complete frame without gaps.
+  `net_tx_keep` is `0xff`. `net_tx_last` marks the final word.
+- Present `net_rx_data` with `net_rx_valid`, lane zero first. There is no
+  RX ready signal. Assert `net_rx_last` on the final beat and set
+  `net_rx_good` high only for a good frame. Check the polarity if you use
+  a different MAC. The card discards short lanes (`net_rx_keep != 0xff`),
+  wrong lengths, bad frames and frames that start while it is busy.
+- Provision distinct `net_mac_local` and `net_mac_peer` addresses in wire
+  order, first byte in bits 7:0. Set `net_session`, `net_attachment`,
+  `net_minimum_generation` and the 256-bit `net_key` before `cold_reset`.
+  These values must be nonzero. Bind them to one authenticated owner of
+  the exact volume and root. Keep them fixed until the session retires.
+  The replay uses test values, not a key exchange or production secrets.
+- Set `net_online` while the link can carry the operation. Set
+  `net_timeout` to a reply budget in card clocks (at least 512) covering
+  the peer's storage latency, return frame and tag check. The timer
+  starts after the last TX beat. A stuck TX offer needs the MAC to drain
+  or a reset of the whole path. A timeout cannot withdraw that offer.
+
+One request frame permits one reply. Each frame has a 128-byte header,
+zero or one 512-byte sector, then a 32-byte keyed BLAKE3 tag covering
+all preceding bytes. Only write requests and read replies include sector
+data. Integers after the Ethernet header are little-endian.
+
+| Bytes | Field |
+| --- | --- |
+| 0–15 | Destination and source MAC, EtherType `0x88b5`, version 1, request 1 or reply 2 |
+| 16–39 | `TIDEBLK1`, session and attachment (8 bytes each) |
+| 40–55 | Operation number and first sector (8 bytes each) |
+| 56–63 | Total bytes (4), zero-based sector ordinal (2), read 0, write 1 or flush 2 (1), flags (1) |
+| 64–95 | Previous request tag or zero for ordinal zero. Replies echo the current request tag. |
+| 96–127 | Generation (8), volume serial (20), zeros (4) |
+
+Flag bits 0, 1 and 2 mean reply, stable and negotiated flush. Other bits
+are zero. Require stable only on the final write or flush reply, even
+when the driver declines flush. `net_generation` tracks the accepted
+version. A read uses one snapshot. A write prefix cannot advance it.
+The link authenticates data but does not encrypt it or implement cluster
+membership. It is a private attachment, not a node transport protocol.
+
+If a reply times out, the card resends the same frame once. The peer
+returns its cached reply without repeating the storage call. If both
+attempts fail, the link goes down mid-operation, or a function reset
+interrupts an active exchange, `net_fenced` blocks further remote I/O.
+Function reset preserves that fence and the operation counter. Retire the
+old session, drain the MAC and memory, check the recovered root and supply
+a fresh session before `cold_reset`. Don't reuse a session after a peer
+restart. A peer exception stops the replay rather than simulating recovery.
 
 ### Stage block payloads in DDR
 

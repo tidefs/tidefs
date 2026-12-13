@@ -88,7 +88,7 @@ module volume_step(input clk, cold_reset, cancel, input [2:0] op,
     input offer_ready, sent, response, matched, read_ok, accept_result,
     output invariant, transition);
     wire [3:0] phase;
-    wire idle, admit, start, write_input, read_input, offer, transmit, receive;
+    wire idle, admit, start, write_input, read_input, offer, transmit, receive, premature;
     wire pass_result, local_result, local_ok, deliver, release_bank;
     tidefs_volume_control dut(.*);
     localparam IDLE=0, WRITE=1, TEST=2, ISSUE=3, SEND=4, WAIT_RESULT=5,
@@ -96,17 +96,19 @@ module volume_step(input clk, cold_reset, cancel, input [2:0] op,
     wire live = !cold_reset && !cancel;
     wire valid = verified && !damaged;
     wire take = receive && response && matched;
-    wire fetch = op==0 && read_ok;
+    wire sending = phase==SEND || phase==READ;
+    wire fetch = phase==ISSUE && offer && offer_ready && op==0;
     wire forward = (phase==CHECK && (damaged || valid)) || (phase==TEST && damaged);
     assign invariant = phase<=DATA && idle==(phase==IDLE) &&
         admit==(live && idle && start_ready) &&
-        start==(live && ((idle && request && start_ready && op==1) || (take && fetch))) &&
+        start==(live && ((idle && request && start_ready && op==1) || fetch)) &&
         write_input==(live && phase==WRITE) && read_input==(live && phase==READ) &&
-        offer==(live && phase==ISSUE && (op!=1 || valid)) &&
+        offer==(live && phase==ISSUE && (op==1 ? valid : start_ready)) &&
         transmit==(live && phase==SEND && valid) &&
-        receive==(live && phase==WAIT_RESULT && accept_result && start_ready) &&
-        pass_result==(take && !fetch) && local_result==(live && forward) &&
-        local_ok==(live && phase==CHECK && valid) && deliver==(live && phase==DATA && valid) &&
+        receive==(live && (phase==WAIT_RESULT || sending) && accept_result) &&
+        premature==(sending && take) && pass_result==(take && !(phase==WAIT_RESULT && op==0 && read_ok)) &&
+        local_result==(live && forward) && local_ok==(live && phase==CHECK && valid) &&
+        deliver==(live && phase==DATA && valid) &&
         release_bank==(live && ((phase==SEND && sent && valid) ||
             (phase==DATA && source_last && valid) || (forward && damaged && accept_result)));
     reg [3:0] next;
@@ -117,10 +119,10 @@ module volume_step(input clk, cold_reset, cancel, input [2:0] op,
             IDLE: if (request && start_ready) next<=op==1 ? WRITE : ISSUE;
             WRITE: if (word_last) next<=TEST;
             TEST: if (valid) next<=ISSUE; else if (damaged && accept_result) next<=IDLE;
-            ISSUE: if (offer && offer_ready) next<=op==1 ? SEND : WAIT_RESULT;
-            SEND: if (valid && sent) next<=WAIT_RESULT;
-            WAIT_RESULT: if (take) next<=fetch ? READ : IDLE;
-            READ: if (word_last) next<=CHECK;
+            ISSUE: if (offer && offer_ready) next<=op==1 ? SEND : op==0 ? READ : WAIT_RESULT;
+            SEND: if (take) next<=IDLE; else if (valid && sent) next<=WAIT_RESULT;
+            WAIT_RESULT: if (take) next<=op==0 && read_ok ? CHECK : IDLE;
+            READ: if (take) next<=IDLE; else if (word_last) next<=WAIT_RESULT;
             CHECK: if (accept_result && (valid || damaged)) next<=valid ? DATA : IDLE;
             DATA: if (valid && source_last) next<=IDLE;
         endcase

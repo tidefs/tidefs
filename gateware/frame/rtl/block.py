@@ -144,6 +144,7 @@ class VolumeControl(LiteXModule):
         self.idle, self.admit, self.start, self.write_input, self.read_input = (Signal() for _ in range(5))
         self.offer, self.transmit, self.receive, self.pass_result = (Signal() for _ in range(4))
         self.local_result, self.local_ok, self.deliver, self.release_bank = (Signal() for _ in range(4))
+        self.premature = Signal()
         idle, write, test, issue, send, wait, read, check, data = range(9)
         phase = self.phase
         live = ~self.cold_reset & ~self.cancel
@@ -151,32 +152,34 @@ class VolumeControl(LiteXModule):
         writing = self.op == WRITE
         admit_write = self.admit & self.request & writing
         result = self.receive & self.response & self.matched
-        fetch = result & (self.op == READ) & self.read_ok
+        fetch = self.offer & self.offer_ready & (self.op == READ)
+        streaming = (phase == send) | (phase == read)
+        check_read = (phase == wait) & (self.op == READ) & self.read_ok
         reject = ((phase == check) | (phase == test)) & self.damaged
         self.comb += [
             self.idle.eq(phase == idle), self.admit.eq(live & self.idle & self.start_ready),
             self.start.eq(admit_write | fetch), self.write_input.eq(live & (phase == write)),
             self.read_input.eq(live & (phase == read)),
-            self.offer.eq(live & (phase == issue) & (~writing | ok)),
+            self.offer.eq(live & (phase == issue) & Mux(writing, ok, self.start_ready)),
             self.transmit.eq(live & (phase == send) & ok),
-            self.receive.eq(live & (phase == wait) & self.accept_result & self.start_ready),
-            self.pass_result.eq(result & ~fetch),
+            self.receive.eq(live & ((phase == wait) | streaming) & self.accept_result),
+            self.premature.eq(result & streaming),
+            self.pass_result.eq(result & ~check_read),
             self.local_ok.eq(live & (phase == check) & ok),
             self.local_result.eq(self.local_ok | (live & reject)),
             self.deliver.eq(live & (phase == data) & ok),
             self.release_bank.eq((self.transmit & self.sent) | (self.deliver & self.source_last) |
                                  (live & reject & self.accept_result)),
         ]
-        self.sync += If(~live, phase.eq(idle))\
-            .Elif(self.admit & self.request, phase.eq(Mux(writing, write, issue)))\
-            .Elif(self.write_input & self.word_last, phase.eq(test))\
-            .Elif((phase == test) & ok, phase.eq(issue))\
-            .Elif(self.offer & self.offer_ready, phase.eq(Mux(writing, send, wait)))\
-            .Elif(self.transmit & self.sent, phase.eq(wait))\
-            .Elif(result, phase.eq(Mux(fetch, read, idle)))\
-            .Elif(self.read_input & self.word_last, phase.eq(check))\
-            .Elif(self.local_result & self.accept_result, phase.eq(Mux(self.local_ok, data, idle)))\
-            .Elif(self.deliver & self.source_last, phase.eq(idle))
+        self.sync += (If(~live | self.pass_result, phase.eq(idle)
+        ).Elif(self.admit & self.request, phase.eq(Mux(writing, write, issue)))
+        .Elif(self.write_input & self.word_last, phase.eq(test))
+        .Elif((phase == test) & ok, phase.eq(issue))
+        .Elif(self.offer & self.offer_ready, phase.eq(Mux(writing, send, Mux(fetch, read, wait))))
+        .Elif((self.transmit & self.sent) | (self.read_input & self.word_last), phase.eq(wait))
+        .Elif(result, phase.eq(check))
+        .Elif(self.local_result & self.accept_result, phase.eq(Mux(self.local_ok, data, idle)))
+        .Elif(self.deliver & self.source_last, phase.eq(idle)))
 
 
 class StagedVolume(LiteXModule):
@@ -212,9 +215,12 @@ class StagedVolume(LiteXModule):
             ctrl.result_valid.eq(route.pass_result | route.local_result),
             ctrl.result_id.eq(Mux(route.local_result, ctrl.command_id, self.result_id)),
             ctrl.result_bytes.eq(Mux(route.local_result, ctrl.length, self.result_bytes)),
-            ctrl.result_ok.eq(Mux(route.local_result, route.local_ok, self.result_ok)),
+            ctrl.result_ok.eq(Mux(route.local_result, route.local_ok, self.result_ok & ~route.premature)),
             ctrl.result_stable.eq(route.pass_result & self.result_stable),
-            store.cold_reset.eq(ctrl.cold_reset), store.cancel.eq(ctrl.cancel),
+            store.cold_reset.eq(ctrl.cold_reset),
+            # A network failure may arrive partway through either stream.
+            store.cancel.eq(ctrl.cancel | route.premature |
+                            (route.pass_result & (ctrl.op == READ))),
             store.start.eq(route.start), store.words.eq(ctrl.length[5:]),
             route.start_ready.eq(store.idle), store.release_bank.eq(route.release_bank),
             route.verified.eq(store.verified), route.damaged.eq(store.damaged),

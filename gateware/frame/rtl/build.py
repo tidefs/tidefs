@@ -12,13 +12,15 @@ from block import BlockControl, BlockPlan, VolumeControl
 from dram import DramControl, DramFrame
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
+from link import LinkControl, MacCapture
 from payload import PayloadControl, PayloadStore
 from ports import RingCursor, StageReader
 from virtio import FunctionState, VirtioCard
 from virtqueue import BlockSpan, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(payload_control=PayloadControl, payload_store=PayloadStore, volume_control=VolumeControl,
+TOPS = dict(link_control=LinkControl, mac_capture=MacCapture,
+            payload_control=PayloadControl, payload_store=PayloadStore, volume_control=VolumeControl,
             block_plan=BlockPlan, block_control=BlockControl,
             queue_interrupt=QueueInterrupt, block_span=BlockSpan,
             virtio_card=VirtioCard, function_state=FunctionState,

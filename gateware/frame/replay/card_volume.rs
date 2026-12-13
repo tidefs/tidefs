@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Execute the storage operations issued by the clocked virtio-blk device.
+#[path = "card_volume/peer.rs"]
+mod peer;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use tidefs_guest_ring::{Reply, Request};
@@ -29,8 +32,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             expected_digest: Some(tip.digest),
         },
     )?;
-    let pattern: Vec<_> = (0..512).map(|i| (i * 13 + 1) as u8).collect();
+    let pattern: Vec<_> = (0..1024)
+        .map(|i| (i * 13 + 1 + (i / 512) * 37) as u8)
+        .collect();
     let serial = volume_serial(id.pool, vol);
+    let mut peer = peer::Peer::default();
     let mut sim = Command::new("vvp")
         .arg(std::env::args_os().nth(1).ok_or("expected VVP image")?)
         .stdin(Stdio::piped())
@@ -38,12 +44,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .spawn()?;
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut input = sim.stdin.take().unwrap();
-        write!(input, "attach {:x} ", disk.capacity() / 512)?;
+        let generation = disk.flush()?.generation.get();
+        peer.bind(1, generation);
+        write!(input, "attach {:x} {generation:x} ", disk.capacity() / 512)?;
         for b in serial.iter().rev() {
             write!(input, "{b:02x}")?;
         }
         writeln!(input)?;
-        let mut seen = Vec::new();
+
         let mut local = 0;
         for line in BufReader::new(sim.stdout.take().unwrap()).lines() {
             let line = line?;
@@ -76,60 +84,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 local += 1;
                 continue;
             }
-            if !line.starts_with("volume ") {
-                println!("{line}");
+            if let ["bind", session] = &fields[..] {
+                let generation = disk.flush()?.generation.get();
+                peer.bind(session.parse()?, generation);
+                writeln!(input, "bound {generation:x}")?;
                 continue;
             }
-            let ["volume", op, sector, n, flush, hex] = &fields[..] else {
-                return Err("malformed volume operation".into());
+            let ["packet", cut, hex] = &fields[..] else {
+                println!("{line}");
+                continue;
             };
-            if hex.len() != 1024 || !hex.is_ascii() {
-                return Err("malformed volume payload".into());
+            if !matches!(hex.len(), 320 | 1344) || !hex.is_ascii() {
+                return Err("malformed packet".into());
             }
-            let op = op.parse::<u8>()?;
-            let sector = sector.parse::<u64>()?;
-            let n = n.parse::<usize>()?;
-            let flush = *flush == "1";
-            let (kind, bytes, output_len) = match (op, sector, n, flush) {
-                (0, 15, 512, true) => (0, Vec::new(), n),
-                (1, 15, 512, true) | (1, 14, 512, false) => {
-                    let mut data = vec![0; n];
-                    for (i, b) in data.iter_mut().rev().enumerate() {
-                        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)?;
-                    }
-                    if data != pattern {
-                        return Err("write DMA changed data".into());
-                    }
-                    (1, data, 0)
-                }
-                (2, 0, 0, true) => (4, Vec::new(), 0),
-                _ => return Err("unexpected volume operation".into()),
-            };
-            seen.push((op, sector));
-            let request = Request {
-                kind,
-                sector,
-                input: bytes,
-                output_len,
-            };
-            let Reply::Ok(mut data) =
-                stable_request(request, disk.capacity(), serial, flush, &mut disk)
-            else {
-                return Err("member operation failed".into());
-            };
-            if data.len() != output_len {
-                return Err("short member read".into());
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .rev()
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut response = peer.exchange(&mut disk, serial, &bytes)?.to_vec();
+            peer::alter(&mut response, cut);
+            let mut text = String::from("frame ");
+            for b in response.iter().rev() {
+                write!(text, "{b:02x}")?;
             }
-            data.resize(512, 0);
-            let mut reply = String::from("done ");
-            for b in data.iter().rev() {
-                use std::fmt::Write;
-                write!(reply, "{b:02x}")?;
-            }
-            writeln!(input, "{reply}")?;
+            writeln!(input, "{text}")?;
         }
-        if local != 7 || seen != [(2, 0), (1, 15), (2, 0), (0, 15), (0, 15), (2, 0), (1, 14)] {
-            return Err("missing member transaction".into());
+        let expected = [
+            (2, 0, 0),
+            (1, 15, 512),
+            (2, 0, 0),
+            (0, 15, 512),
+            (0, 15, 512),
+            (0, 15, 512),
+            (1, 15, 512),
+            (2, 0, 0), // the MAC drains this flush across function reset
+            (2, 0, 0), // the replacement session rejects its delayed reply
+            (1, 14, 512),
+            (1, 10, 1024),
+            (0, 10, 1024),
+            // No write at sector 8: the link dropped before the final sector.
+            (0, 10, 1024), // snapshot read once despite the disconnect
+            (1, 12, 512),  // committed, both replies lost
+        ];
+        if local != 7 || peer.executed != expected || peer.duplicates != 9 {
+            return Err(format!(
+                "member calls {:?}, {} repeats, {local} local",
+                peer.executed, peer.duplicates
+            )
+            .into());
         }
         Ok(())
     })();
@@ -141,8 +144,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(disk);
     let reopened = ReadOnlyVolume::open(&path, id, vol, tip.generation.get())?;
     let mut expected = vec![0; 8192];
-    expected[7168..7680].copy_from_slice(&pattern);
-    expected[7680..].copy_from_slice(&pattern);
+    expected[10 * 512..12 * 512].copy_from_slice(&pattern);
+    for sector in [12, 14, 15] {
+        expected[sector * 512..(sector + 1) * 512].copy_from_slice(&pattern[..512]);
+    }
     assert_eq!(reopened.read(0, 8192)?, expected);
     println!("PASSED file-backed block write, flush, read and reopen");
     Ok(())

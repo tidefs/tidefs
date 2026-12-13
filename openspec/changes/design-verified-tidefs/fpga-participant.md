@@ -56,6 +56,42 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Carry an exclusive attachment over a MAC stream
+
+At `9f41f304d` the simulator supplies a trusted storage result directly.
+Replace that boundary with a private card-to-member link. The board
+supplies the 10 GbE MAC, transceiver, clock crossing and an authenticated
+session for one exclusive attachment. Use the 64-bit PG072 client streams
+with FCS insertion and removal. RX has no backpressure. Buffer an entire
+frame, discard arrivals while busy, and never authenticate the suffix of
+a frame that started while busy. Hold a stalled TX offer even across FLR.
+
+Use a sector as the unit of credit. Each request carries the session,
+attachment, operation, range, ordinal and preceding request tag. Each
+reply authenticates the same context and the exact request tag. Use keyed
+BLAKE3 over the full header and optional sector, with distinct request and
+reply roles. This checks integrity, not confidentiality. Don't use this
+private link as a cluster transport, membership protocol or key exchange.
+
+The peer owns one bounded request. Assemble a whole write before calling
+storage. Read a whole range once and hold the snapshot for later sectors.
+The card sends only authenticated read sectors into DDR, then checks the
+entire return bank before DMA. Only a terminal stable reply from the
+exclusive owner can complete a write or flush. Require a nondecreasing
+root generation within the session. A received sector isn't a commit.
+
+Keep the last request tag and reply on the peer. Resend exactly the same
+request once on timeout. A duplicate gets the same reply without a second
+storage call. If the outcome stays unknown, fence the attachment through
+function reset. Reopening requires retiring the old session on the peer,
+rechecking the recovered root and provisioning fresh session material.
+Do not treat a timeout as a rollback or reuse replay state after restart.
+
+This serializes one round trip per sector and adds authentication work.
+Measure clocks and area, not wire-rate bandwidth. Reject any prefix write,
+corrupt or stale read, success on a nonterminal acknowledgment, or second
+mutation after a lost reply. Compare the entire member volume on reopen.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of

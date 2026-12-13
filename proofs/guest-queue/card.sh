@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-dma.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-for top in queue_dma queue_commit function_state block_span queue_interrupt block_plan block_control payload_control volume_control; do
+for top in queue_dma queue_commit function_state block_span queue_interrupt block_plan block_control payload_control volume_control link_control mac_capture; do
     python3 -B gateware/frame/rtl/build.py "$top" "$work/$top.v"
 done
 check() {
@@ -21,3 +21,5 @@ yosys -p "read_verilog -sv $work/block_plan.v $work/block_control.v proofs/guest
     script proofs/guest-queue/BlockService.ys"
 yosys -p "read_verilog -sv $work/payload_control.v $work/volume_control.v proofs/guest-queue/Payload.sv;
     script proofs/guest-queue/Payload.ys"
+yosys -p "read_verilog -sv $work/link_control.v $work/mac_capture.v proofs/guest-queue/Link.sv;
+    script proofs/guest-queue/Link.ys"
