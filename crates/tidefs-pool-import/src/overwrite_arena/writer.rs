@@ -22,7 +22,9 @@ use tidefs_canonical_frame::overwrite_arena::Identity;
 #[cfg(test)]
 use std::os::unix::fs::FileExt;
 
-const WRITE_PAGES: usize = 46;
+const OVERWRITE_PAGES: usize = 5 * edit::POINT_PAGES + 1;
+const FOLD_PAGES: usize = 2 * edit::POINT_PAGES;
+const WRITE_PAGES: usize = OVERWRITE_PAGES + FOLD_PAGES;
 const CONTROL_FLOOR: usize = 20;
 const RETIREMENT_LIMIT: usize = 128;
 const OUTSTANDING: usize = 2;
