@@ -28,6 +28,12 @@ enum Action {
         #[arg(long)]
         instance: String,
     },
+    /// Coalesce the packed ranges of one logical 1 MiB chunk.
+    Coalesce {
+        chunk: u64,
+        #[arg(long)]
+        instance: String,
+    },
     /// Retire an unreachable pack by its 64-digit hexadecimal custody name.
     Retire {
         key: String,
@@ -59,6 +65,11 @@ impl Args {
                 args.0.insert("chunk".into(), U64(chunk));
                 args.0.insert("instance".into(), Text(instance));
                 "move"
+            }
+            Action::Coalesce { chunk, instance } => {
+                args.0.insert("chunk".into(), U64(chunk));
+                args.0.insert("instance".into(), Text(instance));
+                "coalesce"
             }
             Action::Retire { key, instance } => {
                 args.0.insert("key".into(), Text(key));

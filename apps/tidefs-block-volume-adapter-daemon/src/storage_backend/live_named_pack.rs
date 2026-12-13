@@ -15,6 +15,7 @@ pub enum NamedPackAction {
     Status,
     Configure(PathBuf),
     Move(u64),
+    Coalesce(u64),
     Retire(ObjectKey),
 }
 
@@ -22,6 +23,7 @@ pub struct NamedPackObservation {
     pub directory: Option<PathBuf>,
     pub moved: Option<bool>,
     pub retired: Option<bool>,
+    pub retirement_candidates: Option<Vec<ObjectKey>>,
     pub publication_requires_reopen: bool,
 }
 
@@ -94,25 +96,28 @@ impl PoolVolumeBackend {
                 return Err("named packs are controlled on the original attachment only".into());
             }
             let describe = |error: PoolRuntimeError| error.to_string();
-            let (moved, retired) = match action {
-                NamedPackAction::Status => (None, None),
+            let mut observed = NamedPackObservation {
+                directory: None, moved: None, retired: None, retirement_candidates: None,
+                publication_requires_reopen: false,
+            };
+            match action {
+                NamedPackAction::Status => {}
                 NamedPackAction::Configure(path) => {
                     runtime.configure_named_pack_directory(&path).map_err(describe)?;
-                    (None, None)
                 }
-                NamedPackAction::Move(chunk) => (
-                    Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?), None,
-                ),
-                NamedPackAction::Retire(key) => (
-                    None, Some(runtime.retire_named_pack(key).map_err(describe)?),
-                ),
-            };
-            Ok(NamedPackObservation {
-                directory: runtime.named_pack_directory().map(PathBuf::from),
-                moved,
-                retired,
-                publication_requires_reopen: runtime.publication_requires_reopen(),
-            })
+                NamedPackAction::Move(chunk) => {
+                    observed.moved = Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?);
+                }
+                NamedPackAction::Coalesce(chunk) => {
+                    observed.retirement_candidates = Some(writer.coalesce_named_packs(&mut runtime, chunk).map_err(describe)?);
+                }
+                NamedPackAction::Retire(key) => {
+                    observed.retired = Some(runtime.retire_named_pack(key).map_err(describe)?);
+                }
+            }
+            observed.directory = runtime.named_pack_directory().map(PathBuf::from);
+            observed.publication_requires_reopen = runtime.publication_requires_reopen();
+            Ok(observed)
         })();
         let _ = reply.send(result);
     }

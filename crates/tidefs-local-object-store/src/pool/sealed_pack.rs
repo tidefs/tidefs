@@ -169,6 +169,20 @@ impl Pool {
         self.pack_directory()?.read(key, page, blocks, digest)
     }
 
+    /// Read and authenticate one complete, bounded source pack. The key must
+    /// bind the exact contents in this Pool, not just match the file name.
+    pub fn read_complete_named_pack(&self, key: ObjectKey) -> Result<Vec<u8>> {
+        let directory = self.pack_directory()?;
+        let file = directory.open_sealed(key)?;
+        let err = |error| pack_io(&directory.path, error);
+        let mut bytes = vec![0; file.metadata().map_err(err)?.len() as usize];
+        file.read_exact_at(&mut bytes, 0).map_err(err)?;
+        if self.named_pack_content_key(&bytes) != key {
+            return Err(err(io::Error::other("named pack key does not bind this Pool and inode bytes")));
+        }
+        Ok(bytes)
+    }
+
     /// Authenticate each exact range, reusing an open sealed inode for
     /// adjacent entries with the same key. The semantic owner holds the
     /// selected graph and separately checks the cold directory binding.

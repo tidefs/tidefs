@@ -1860,8 +1860,11 @@ fn named_local_packs(
         let action = match required_request_arg_str(&request.args, "action")? {
             "status" => NamedPackAction::Status,
             "configure" => NamedPackAction::Configure(required_request_arg_str(&request.args, "directory")?.into()),
-            "move" => NamedPackAction::Move(request_arg_u64(&request.args, "chunk")?
-                .ok_or_else(|| LivePoolAdminError::malformed("local-pack move requires chunk"))?),
+            kind @ ("move" | "coalesce") => {
+                let chunk = request_arg_u64(&request.args, "chunk")?
+                    .ok_or_else(|| LivePoolAdminError::malformed("local-pack placement requires chunk"))?;
+                if kind == "move" { NamedPackAction::Move(chunk) } else { NamedPackAction::Coalesce(chunk) }
+            }
             "retire" => {
                 let key = required_request_arg_str(&request.args, "key")?;
                 let key = blake3::Hash::from_hex(key).map_err(|_| LivePoolAdminError::malformed(
@@ -1881,6 +1884,8 @@ fn named_local_packs(
         Ok(result) if request.output.wants_json() => LivePoolAdminResponse::ok_machine_json(json!({
             "pool": request.pool, "volume": volume, "instance": control.instance(),
             "directory": result.directory, "moved": result.moved, "retired": result.retired,
+            "retirement_candidates": result.retirement_candidates.as_ref().map(|keys|
+                keys.iter().map(ToString::to_string).collect::<Vec<_>>()),
             "publication_requires_reopen": result.publication_requires_reopen,
         }).to_string()),
         Ok(result) => {
@@ -1891,8 +1896,14 @@ fn named_local_packs(
                 Some(false) => "; already absent",
                 None => "",
             };
+            let candidates = match result.retirement_candidates {
+                Some(keys) if keys.is_empty() => "; no coalescing work".to_owned(),
+                Some(keys) => format!("; former packs (may still be retained): {}",
+                    keys.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
+                None => String::new(),
+            };
             let fenced = if result.publication_requires_reopen { "; publication fenced (recovery required)" } else { "" };
-            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{retired}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
+            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{retired}{candidates}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
         }
         Err(error) => LivePoolAdminResponse::error(1, format!("block local-packs: {error}")),
     }

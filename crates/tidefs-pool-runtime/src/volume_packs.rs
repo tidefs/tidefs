@@ -68,25 +68,7 @@ impl PoolVolume {
     /// views retain their old graphs. Ordinary named retirement, not the pack
     /// writer, decides when the old raw births can be physically reclaimed.
     pub fn move_named_pack(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<bool> {
-        runtime.check_named_pack_owner()?;
-        self.claim.check_owner(runtime, self.dataset_id)?;
-        self.check_flush_predecessor(runtime, false)?;
-        let (path, ..) = runtime.root.catalog.get_by_id(&self.dataset_id)
-            .ok_or(PoolRuntimeError::StaleVolumeHandle(self.dataset_id))?;
-        if runtime.root.pack_directory.is_none()
-            || volume_read_only_from_catalog(&runtime.root.catalog, &path)?
-            || !self.dirty_ranges.is_empty()
-        {
-            return Err(PoolRuntimeError::InvalidVolume("pack move requires a configured clean writable volume"));
-        }
-        if chunk >= self.root.geometry.chunk_count() {
-            return Err(PoolRuntimeError::Bounds);
-        }
-        let map_level = self.root.geometry.map_level();
-        let Some(leaf) = lookup_volume_map(&runtime.pool, self.root.map_root, map_level, chunk)? else {
-            return Ok(false);
-        };
-        let mut spans = volume_leaf_spans(&runtime.pool, leaf)?;
+        let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(false); };
         let mut bytes = Vec::new();
         let mut pages = BTreeMap::new();
         let mut moved = Vec::new();
@@ -122,11 +104,104 @@ impl PoolVolume {
             spans[index].pack_page = Some(page);
             spans[index].reference.object_key = pack;
         }
+        self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
+        Ok(true)
+    }
+
+    /// Coalesce the packed spans of one chunk without changing its logical
+    /// ranges. Return exact former keys as retirement candidates, not as
+    /// permission to remove them: independently retained views may still
+    /// name them. Raw spans and holes are untouched.
+    pub fn coalesce_named_packs(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<Vec<ObjectKey>> {
+        let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(Vec::new()); };
+        let blocks = spans.iter().filter(|span| span.pack_page.is_some())
+            .map(|span| usize::from(span.count)).sum::<usize>();
+        if blocks == 0 || blocks > volume_map_wire::MAX_PACK_BLOCKS as usize {
+            return Ok(Vec::new());
+        }
+        // Bound synchronous I/O on the serving attachment. Selection of
+        // smaller or cross-chunk turns belongs to a later scheduler.
+        let candidates = spans.iter().filter(|span| span.pack_page.is_some())
+            .map(|span| span.reference.object_key).collect::<BTreeSet<_>>();
+        if candidates.len() > 4 {
+            return Ok(Vec::new());
+        }
+        let mut source = BTreeMap::new();
+        for &key in &candidates {
+            source.insert(key, runtime.pool.read_complete_named_pack(key)?);
+        }
+        let mut bytes = Vec::with_capacity(blocks * volume_ranges::BLOCK);
+        if candidates.len() == 1 && source.values().map(Vec::len).sum::<usize>() <= blocks * volume_ranges::BLOCK {
+            return Ok(Vec::new());
+        }
+        for span in &mut spans {
+            let Some(page) = span.pack_page else { continue; };
+            let source = &source[&span.reference.object_key];
+            let block = volume_ranges::BLOCK;
+            let first = usize::from(page) * block;
+            let end = first + usize::from(span.object_blocks) * block;
+            let allocation = source.get(first..end).ok_or(PoolRuntimeError::CorruptRoot(
+                "coalescing source allocation exceeds the pack",
+            ))?;
+            if blake3::hash(allocation).as_bytes() != &span.reference.digest {
+                return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
+            }
+            let begin = usize::from(span.offset) * block;
+            let end = begin + usize::from(span.count) * block;
+            let retained = allocation.get(begin..end).ok_or(PoolRuntimeError::CorruptRoot(
+                "coalescing source slice exceeds its allocation",
+            ))?;
+            span.pack_page = Some((bytes.len() / block) as u16);
+            span.offset = 0;
+            span.object_blocks = span.count;
+            span.reference.digest = *blake3::hash(retained).as_bytes();
+            bytes.extend_from_slice(retained);
+        }
+        let pack = runtime.pool.named_pack_content_key(&bytes);
+        let retired = candidates.into_iter().filter(|&key| key != pack).collect::<Vec<_>>();
+        if retired.is_empty() {
+            return Ok(retired);
+        }
+        for span in &mut spans {
+            if span.pack_page.is_some() {
+                span.reference.object_key = pack;
+            }
+        }
+        self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
+        Ok(retired)
+    }
+
+    fn named_pack_leaf_for_update(&self, runtime: &PoolRuntime, chunk: u64) -> Result<Option<Vec<volume_ranges::Span>>> {
+        runtime.check_named_pack_owner()?;
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        self.check_flush_predecessor(runtime, false)?;
+        let (path, ..) = runtime.root.catalog.get_by_id(&self.dataset_id)
+            .ok_or(PoolRuntimeError::StaleVolumeHandle(self.dataset_id))?;
+        if runtime.root.pack_directory.is_none()
+            || volume_read_only_from_catalog(&runtime.root.catalog, &path)?
+            || !self.dirty_ranges.is_empty()
+        {
+            return Err(PoolRuntimeError::InvalidVolume("pack placement requires a configured clean writable volume"));
+        }
+        if chunk >= self.root.geometry.chunk_count() {
+            return Err(PoolRuntimeError::Bounds);
+        }
+        let map_level = self.root.geometry.map_level();
+        let Some(leaf) = lookup_volume_map(&runtime.pool, self.root.map_root, map_level, chunk)? else {
+            return Ok(None);
+        };
+        Ok(Some(volume_leaf_spans(&runtime.pool, leaf)?))
+    }
+
+    fn publish_named_pack(
+        &mut self, runtime: &mut PoolRuntime, chunk: u64, spans: &[volume_ranges::Span],
+        bytes: &[u8], pack: ObjectKey,
+    ) -> Result<()> {
         let mut objects = Vec::new();
-        let leaf = prepare_volume_leaf(self.dataset_id, &spans, &mut objects);
+        let leaf = prepare_volume_leaf(self.dataset_id, spans, &mut objects);
         let map = prepare_volume_map(
             &mut VolumeMapSource::Guarded(&runtime.pool), self.dataset_id,
-            self.root.map_root, map_level, &[(chunk, leaf)], &mut objects,
+            self.root.map_root, self.root.geometry.map_level(), &[(chunk, leaf)], &mut objects,
         )?;
         let EncodedVolumeRoot { root, reference, bytes: root_bytes } =
             self.encode_successor(next_generation(self.root.generation)?, map);
@@ -138,7 +213,7 @@ impl PoolVolume {
         #[cfg(feature = "root-sync-fault")]
         let fixture = runtime.root.pack_directory.as_ref().unwrap().parent().unwrap().to_owned();
         let mut secure = |pool: &Pool| {
-            let prepared = pool.prepare_named_pack(&bytes)?;
+            let prepared = pool.prepare_named_pack(bytes)?;
             if prepared.key() != pack {
                 return Err(StoreError::InvalidOptions { reason: "funded pack key changed" });
             }
@@ -185,7 +260,7 @@ impl PoolVolume {
         self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);
-        Ok(true)
+        Ok(())
     }
 }
 
