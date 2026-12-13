@@ -1218,6 +1218,9 @@ evidence that it used combined file preparation.
      reopen before spending the rest. Check each surviving grant and
      receipt. Measure planning RAM, CPU and remote calls as the number
      of units grows at fixed roster size.
+     **Taken — session six:** specify and check a bounded capacity summary
+     for repeated equal-slot batch queries across nodes and sites. Compare
+     with the full tree walk. No allocator, carrier or roster changes.
      [Price the batch before counting slots](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots).
      Leave a member one byte short of the marker it needs, with no
      payload or receipt due there. Exercise both carriers. The last
