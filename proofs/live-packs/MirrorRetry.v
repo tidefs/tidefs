@@ -134,3 +134,46 @@ Proof. unfold transport_allowed; rewrite andb_true_iff, negb_true_iff; auto. Qed
 Definition may_have_put (sent : bool) (_ : bool) := sent.
 Theorem cancellation_does_not_recall_a_put stopped : may_have_put true stopped = true.
 Proof. reflexivity. Qed.
+
+(* Each full pass visits exact installed starts. A small set represents
+   every failed start, or overflow requests another complete pass. *)
+Definition pending_limit : nat := 8.
+Definition scan_failure first starts (overflow : bool) :=
+  if overflow then ([], true)
+  else if Nat.ltb (List.length starts) pending_limit then (remember first starts, false)
+  else ([], true).
+
+Lemma remember_length first starts : List.length (remember first starts) <= S (List.length starts).
+Proof. unfold remember. destruct (existsb (Nat.eqb first) starts); cbn; lia. Qed.
+
+Theorem scan_index_is_bounded first starts overflow :
+  List.length (fst (scan_failure first starts overflow)) <= pending_limit.
+Proof.
+  unfold scan_failure. destruct overflow; [cbn; lia|].
+  destruct (Nat.ltb (List.length starts) pending_limit) eqn:E; [|cbn; lia].
+  apply Nat.ltb_lt in E. cbn. pose proof (remember_length first starts). lia.
+Qed.
+
+Definition covered pos (work : list nat * bool) := In pos (fst work) \/ snd work = true.
+
+Theorem scan_does_not_forget_failure first starts overflow pos :
+  pos = first \/ covered pos (starts, overflow) -> covered pos (scan_failure first starts overflow).
+Proof.
+  unfold scan_failure, covered. destruct overflow; [cbn; auto|].
+  destruct (Nat.ltb (List.length starts) pending_limit); [|cbn; auto].
+  cbn. intros [-> | [H | H]]; try discriminate.
+  - left. apply remembers_every_failed_start.
+  - left. unfold remember. destruct (existsb (Nat.eqb first) starts); auto. now right.
+Qed.
+
+Definition finish_scan (head : nat) (work : list nat * bool) : option nat * list nat :=
+  if snd work then (Some head, []) else (None, fst work).
+
+Theorem finish_keeps_failed_work head work pos :
+  covered pos work -> fst (finish_scan head work) = Some head \/ In pos (snd (finish_scan head work)).
+Proof. destruct work as [starts [|]]; cbn; [auto|intros [H|H]; [now right|discriminate]]. Qed.
+
+Redirect "retry_pending_limit" Eval vm_compute in (if Nat.eqb pending_limit 8 then "8" else "unexpected limit").
+Print Assumptions scan_index_is_bounded.
+Print Assumptions scan_does_not_forget_failure.
+Print Assumptions finish_keeps_failed_work.

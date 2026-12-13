@@ -20,6 +20,7 @@ check mirror_continue_guard crates/tidefs-local-member/src/mirror_continue.in
 check mirror_get_guard crates/tidefs-local-member/src/mirror_get.in
 check retry_dispatch crates/tidefs-local-member/src/mirror_retry.in
 check retry_settle crates/tidefs-local-member/src/mirror_settle.in
+check retry_pending_limit crates/tidefs-local-member/src/mirror_pending_limit.in
 check read_cut_guard crates/tidefs-local-member/src/remote_read_cut.in
 check read_get_guard crates/tidefs-local-member/src/remote_read_get.in
 check slot_guard crates/tidefs-local-member/src/eligible.in

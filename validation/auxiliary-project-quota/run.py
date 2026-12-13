@@ -48,7 +48,8 @@ MIRROR_READBACK = sys.argv[4:] == ['mirror-readback']
 MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
 MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
 MIRROR_STOP = MIRROR_STOP_PUT or MIRROR_STALE or sys.argv[4:] == ['mirror-stop-get']
-MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
+MIRROR_BOUND = sys.argv[4:] == ['mirror-retry-bound']
+MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3'] or MIRROR_BOUND
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 DETACH_MISSING = sys.argv[4:] == ['detach-missing']
@@ -3037,7 +3038,7 @@ def mirror_readback(left, right):
             t.join()
 
 
-def mirror_overflow(left, right):
+def mirror_overflow(left, right, endpoint=None):
     # 11 4 KiB sectors cover 12 canonical 4032-byte chunks. One chunk per pack.
     values = range(0x21, 0x21 + 11)
     with left.attached('overflow-seed') as (a, _):
@@ -3051,8 +3052,9 @@ def mirror_overflow(left, right):
     with right.attached('overflow-sibling', follow=True) as (b, _):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
-        with versity_gateway(True, deferred=True) as (mirror, remote, start), left.attached(
-            'overflow', follow=True, crash=True, mirror=mirror, pack_bytes=8192,
+        gateway = versity_gateway(True, deferred=True) if endpoint is None else contextlib.nullcontext(endpoint)
+        with gateway as (mirror, remote, start), left.attached(
+            'overflow', follow=True, crash=not MIRROR_BOUND, mirror=mirror, pack_bytes=8192,
         ) as (a, log):
             seq_a = left.diskseq
             packs = until(lambda: left.packs() if len(left.packs()) == 12 else None,
@@ -3060,19 +3062,47 @@ def mirror_overflow(left, right):
             first, = [p for p in packs if p.read_bytes()[-256:] == bytes([0x66]) * 256]
             # Actual foreground pack reads require the complete installed map.
             assert_pack_reads(first, a, 0x66)
-            assert not remote.exists()
             assert quota(left.project) == 25 * BLOCK
             expected = {p.name: p.read_bytes() for p in packs}
-            start()
-            until(lambda: {p.name for p in remote.glob('*.tpack')} == expected.keys(),
-                  lambda: f'only {len(list(remote.glob("*.tpack")))} of {len(expected)} packs mirrored without a new write')
-            for name, body in expected.items():
-                mirrored_bytes(remote / name, body)
+            if MIRROR_BOUND:
+                until(lambda: len(remote()['gets']) >= 12, log.read_text)
+                initial = remote()
+                assert len(set(initial['gets'][:12])) == 12 and len(initial['objects']) == 2, initial.keys()
+                started = time.monotonic()
+                start()
+
+                def complete():
+                    result = remote()
+                    if result['objects'] == expected and set(result['verified']) == expected.keys():
+                        return result
+                result = until(complete, log.read_text, seconds=30)
+                print(f'mirror recovery: puts={len(result["puts"])}, gets={len(result["gets"])}, '
+                      f'verified_gets={len(result["verified"])}, seconds={time.monotonic() - started:.3f}', flush=True)
+            else:
+                assert not remote.exists()
+                start()
+                until(lambda: {p.name for p in remote.glob('*.tpack')} == expected.keys(),
+                      lambda: f'only {len(list(remote.glob("*.tpack")))} of {len(expected)} packs mirrored without a new write')
+                for name, body in expected.items():
+                    mirrored_bytes(remote / name, body)
             assert left.packs() == packs and quota(left.project) == 25 * BLOCK
             assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
             for i, value in enumerate(values):
                 exact(a, 0x66 if i == 0 else value, i * BLOCK)
             assert_pack_reads(sibling, b, 0x32)
+        if MIRROR_BOUND:
+            report = log.read_text()
+            assert re.search(r'remote_retry_pending=0\b', report), report
+            measured = re.search(r'auxiliary mirror retry index peak=(\d+) full_scans=(\d+)', report)
+            if os.environ.get('TIDEFS_TEST_MIRROR_RETRY_CONTROL') == '1':
+                assert measured is None, report
+                assert len(result['puts']) == len(result['gets']) == 22
+            else:
+                assert measured is not None, report
+                peak, scans = map(int, measured.groups())
+                assert (peak, scans) == (8, 1), report
+                assert len(result['puts']) == len(result['gets']) == 24
+                print(f'mirror retry index: peak={peak}, full_scans={scans}', flush=True)
         with left.attached('overflow-cold', readonly=True) as (a, _):
             for i, value in enumerate(values):
                 exact(a, 0x66 if i == 0 else value, i * BLOCK)
@@ -3370,6 +3400,8 @@ def mirror_capacity(left, right):
     objects = {}
     puts, gets = [], []
     lock = threading.Lock()
+    recovered = threading.Event()
+    verified = []
     first_get, release_get = threading.Event(), threading.Event()
 
     class Gateway(BaseHTTPRequestHandler):
@@ -3386,23 +3418,31 @@ def mirror_capacity(left, right):
             assert self.path.startswith('/bucket/') and self.path.endswith('.tpack')
             assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
             assert self.headers['If-None-Match'] == '*'
+            name = self.path.rsplit('/', 1)[1] if MIRROR_BOUND else self.path
             length = int(self.headers['Content-Length'])
             assert 0 < length <= 3 * BLOCK
             body = self.rfile.read(length)
             assert len(body) == length
+            if MIRROR_BOUND:
+                assert length == 2 * BLOCK
+                assert self.headers['x-amz-content-sha256'] == hashlib.sha256(body).hexdigest()
             with lock:
-                puts.append(self.path)
-                if self.path in objects:
-                    self.reply(412)
-                    return
-                objects[self.path] = body
-            self.reply(200)
+                puts.append(name)
+                if name in objects:
+                    status = 412
+                elif MIRROR_BOUND and len(objects) == 2 and not recovered.is_set():
+                    status = 503
+                else:
+                    objects[name] = body
+                    status = 200
+            self.reply(status)
 
         def do_GET(self):
             assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            name = self.path.rsplit('/', 1)[1] if MIRROR_BOUND else self.path
             with lock:
-                body = objects.get(self.path)
-                gets.append(self.path)
+                body = objects.get(name)
+                gets.append(name)
                 first = len(gets) == 1
             if MIRROR_QUOTA_RETRY and first:
                 first_get.set()
@@ -3412,6 +3452,9 @@ def mirror_capacity(left, right):
                 self.reply(404)
             else:
                 self.reply(200, body)
+                if MIRROR_BOUND:
+                    with lock:
+                        verified.append(name)
 
     with tempfile.TemporaryDirectory(prefix='tidefs-mirror-') as credentials, \
             ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
@@ -3423,6 +3466,12 @@ def mirror_capacity(left, right):
             port = server.server_address[1]
             mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
                       '--s3-netrc', netrc]
+            if MIRROR_BOUND:
+                def observe():
+                    with lock:
+                        return dict(objects=objects.copy(), puts=puts.copy(), gets=gets.copy(), verified=verified.copy())
+                mirror_overflow(left, right, (mirror, observe, recovered.set))
+                return
             if MIRROR_QUOTA_RETRY:
                 def state():
                     with lock:
@@ -3589,6 +3638,10 @@ if MIRROR_READBACK:
 
 if MIRROR_STOP:
     mirror_stop(left, right)
+    sys.exit(0)
+
+if MIRROR_BOUND:
+    mirror_capacity(left, right)
     sys.exit(0)
 
 if MIRROR_OVERFLOW:
