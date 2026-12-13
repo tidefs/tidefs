@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -487,6 +487,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         volumes += ('serial',)
     if serial_credit:
         volumes += ('queued',)
+    if short_map_occupied:
+        volumes += ('serial',)
     if pair_in_flight:
         volumes += ('serial', 'queued')
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
@@ -678,7 +680,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         trace_read = full_captured_probe or pending_read in ('full-empty', 'full-empty-overlay', 'full-mapped-hole')
         empty_map = pending_read in ('empty', 'empty-overlay', 'full-empty', 'full-empty-overlay')
         for volume in volumes:
-            if (volume == 'primary' and (unseeded_primary or empty_map)) or (first_pair and volume != 'guard'):
+            if ((volume == 'primary' and (unseeded_primary or empty_map)) or (first_pair and volume != 'guard')
+                    or (short_map_occupied and volume == 'serial')):
                 direct_check(devices[volume], bytes(ALLOCATION))
                 continue
             if volume == 'primary' and mapped_padding:
@@ -1295,6 +1298,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = start_actor("primary", devices["primary"], primary_blocks, offset, primary_mode)
         for at in wide_offsets:
             direct_write(devices['primary'], payload(f'wide-overwrite-{at}')[:BLOCK], at + OFFSET, sync=False)
+        if short_map_occupied:
+            serial = start_actor('serial', devices['serial'], 1, mode='flush')
+            os.mkfifo(row / 'release.serial', 0o600)
+            followup_gate = os.open(row / 'release.serial', os.O_RDWR | os.O_NONBLOCK)
+            (row / 'arm.serial').touch(exist_ok=False)
+            start(serial)
+            deadline = time.monotonic() + 5
+            while not (row / 'held.serial').exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert (row / 'held.serial').exists(), 'serial permit holder did not reach packing'
         if pack_during_sync:
             blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
             before = [max(pool_root_generations(path)) for path in images]
@@ -1564,6 +1577,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert second.stdout.readline() == verified
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
+        if short_map_occupied:
+            assert not select([serial.stdout], [], [], 0)[0], 'serial permit holder completed before release'
+            os.write(followup_gate, b'g')
+            os.close(followup_gate)
+            followup_gate = None
+            synced(serial)
         if full_hole or (mapped_padding and mapped_padding != 'small'):
             reads = [(at, size) for op, at, size in issued_requests(dev) if op.startswith('R')]
             assert reads == [(offset, primary_blocks * BLOCK)], reads
@@ -1620,6 +1639,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['primary'], expected, primary_seed_at)
         if full_hole:
             direct_check(devices['primary'], bytes(primary_blocks * BLOCK), offset)
+        if short_map_occupied:
+            direct_check(devices['serial'], bytes(OFFSET) + payload('serial-overwrite')[:BLOCK])
         check_wide(devices['primary'])
         if wide_edit:
             direct_check(devices['primary'], bytes(BLOCK), offset + primary_blocks * BLOCK)
@@ -1707,6 +1728,8 @@ if __name__ == "__main__":
                           help='hold packing during a serial dirty FLUSH on an instrumented build')
         parser.add_argument('--short-flush-map', action='store_true',
                             help='shorten the first exact predecessor map read before the packing hold')
+        parser.add_argument('--short-map-occupied', action='store_true',
+                            help='hold a serial packing permit before injecting the short predecessor read')
         parser.add_argument('--expect-generations', type=int, choices=(2, 3),
                             help='expected Pool generations from two narrow and one wide FLUSH')
         parser.add_argument('--pack-during-sync', action='store_true',
@@ -1964,6 +1987,9 @@ if __name__ == "__main__":
             parser.error('--fault-flush-map requires --flush-primary and a sibling read')
         if args.short_flush_map and (not args.hold_serial_pack or args.pair_mirror or args.flush_pair_boundary):
             parser.error('--short-flush-map requires a single-path singleton --hold-serial-pack probe')
+        if args.short_map_occupied and (not args.short_flush_map or args.flush_pair or args.pack_during_sync
+                                        or args.wide_flush_map or args.unseeded_primary or not args.write_sibling):
+            parser.error('--short-map-occupied requires the singleton short-map probe with --write-sibling')
         if bool(args.expect_generations) != bool(args.wide_flush_map and args.flush_pair):
             parser.error('--expect-generations is required only with --wide-flush-map --flush-pair')
         if args.wide_flush_map and args.flush_pair and (args.flush_pair != 'success' or args.first_flush_pair
@@ -2053,4 +2079,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied)
