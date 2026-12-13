@@ -55,6 +55,8 @@ ctl() { /bin/tidefsctl "$@"; }
 packs() { ctl block local-packs "$target" --json "$@"; }
 attach() {
     case "$mode:$pack_case" in
+        write:read-pack-pin)
+            /bin/strace -D -ff -q -yy -s 256 -o /tmp/pack-trace -e trace=openat2,pread64 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
@@ -80,7 +82,7 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ]; then
+    if [ "$pack_case" != read-pack-pin ] && [ "$pack_case" != read-pack-time ] && [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -173,14 +175,43 @@ write)
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
-    head -c 65536 /dev/urandom >/tmp/second
-    fd-check write "$((move_chunk*1048576))" /tmp/second
+    if [ "$pack_case" = read-pack-pin ] || [ "$pack_case" = read-pack-time ]; then
+        # Eight separate immutable raw births, each followed by a hole.
+        : >/tmp/second
+        page=0
+        while [ "$page" -lt 8 ]; do
+            head -c 4096 /dev/urandom >/tmp/stripe
+            fd-check write "$((move_chunk*1048576+page*8192))" /tmp/stripe
+            cat /tmp/stripe >>/tmp/second
+            dd if=/dev/zero bs=4096 count=1 >>/tmp/second 2>/dev/null
+            page=$((page+1))
+        done
+    else
+        head -c 65536 /dev/urandom >/tmp/second
+        fd-check write "$((move_chunk*1048576))" /tmp/second
+    fi
     packs move "$move_chunk" --instance "$inst" | tee /tmp/moved
     grep -q '"moved":[[:space:]]*true' /tmp/moved
     packs move "$move_chunk" --instance "$inst" | tee /tmp/noop
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
-    fd-check read "$((move_chunk*1048576))" /tmp/second
+    if [ "$pack_case" = read-pack-pin ]; then
+        key=$(ls /backing/packs/.selected)
+        observe() {
+            grep -h -F "$key" /tmp/pack-trace.* | grep -c "$1" || :
+        }
+        before_opens=$(observe '^openat2(')
+        before_reads=$(observe '^pread64(')
+        fd-check read-direct "$((move_chunk*1048576))" /tmp/second
+        opens=$(($(observe '^openat2(')-before_opens))
+        reads=$(($(observe '^pread64(')-before_reads))
+        [ "$reads" = 8 ]
+        echo "PACK-READ-PIN opens=$opens allocations=$reads"
+    elif [ "$pack_case" = read-pack-time ]; then
+        fd-check time-direct "$((move_chunk*1048576))" /tmp/second
+    else
+        fd-check read "$((move_chunk*1048576))" /tmp/second
+    fi
     if [ "$move_chunk" = 2 ]; then
         fd-check read 1048576 /tmp/first
     fi
@@ -210,7 +241,7 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = read-pack-pin ] || [ "$pack_case" = read-pack-time ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]

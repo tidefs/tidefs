@@ -53,6 +53,10 @@ try:
             if pack_case == 'pack-range-budget':
                 assert 'PACK-RANGE-KEYS-READY blocks=1088 packs=17' in log
                 assert 'PACK-RANGE-KEYS-PRESERVED' in log
+            if pack_case == 'read-pack-pin':
+                assert re.search(r'PACK-READ-PIN opens=[1-8] allocations=8', log)
+            if pack_case == 'read-pack-time':
+                assert re.search(r'PACK-READ-TIME bytes=65536 reads=512 elapsed_ns=\d+ p95_ns=\d+', log)
             if pack_case == 'sparse-move':
                 assert re.search(r'PACK-SPARSE-MOVE bytes=8192 before=\d+ after=\d+', log)
             if pack_case in ('shared-slice', 'shared-wide'):
@@ -143,7 +147,7 @@ try:
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
-    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing'):
+    elif pack_case not in ('placement', 'read-pack-pin', 'read-pack-time', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:
