@@ -566,9 +566,20 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         elif read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if mirror:
-            # The first manifest payload observed on member 1 is the peer
-            # copy of the clean overwrite predecessor, not a later reread.
             child_env["TIDEFS_TEST_STALL_MEMBER"] = str(members[1])
+        if overwrite_admission == "overwrite-sync-partial":
+            # Find this exact old chunk on the peer after exporting the seed.
+            # A large read elsewhere in the operation does not count.
+            with members[1].open("rb") as peer, mmap.mmap(peer.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                at = media.find(PAYLOAD[:CHUNK])
+                assert at >= 140 and media.find(PAYLOAD[:CHUNK], at + 1) == -1
+                assert media[at - 140:at - 132] == b"VLOSREC1"
+                assert media[at - 44:at - 36] == b"VFSCHNK1"
+                assert int.from_bytes(media[at - 16:at - 8], "little") == offset // CHUNK
+                (row / "chunk-offset").write_text(str(at - 44))
+            del child_env["TIDEFS_TEST_STALL_MANIFEST"]
+            child_env.update(TIDEFS_TEST_STALL_READ="1", TIDEFS_TEST_STALL_READ_MIN=str(1 << 30),
+                             TIDEFS_TEST_STALL_EXACT_READ_OFFSET=str(row / "chunk-offset"))
         if writer_manifest:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = writer_manifest
         manifest_trace = row / "old-manifest-reads"
