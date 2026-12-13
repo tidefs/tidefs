@@ -44290,6 +44290,12 @@ have the old size. A new mount read the committed bytes. An unresolved
 resize prevented grant return instead. A confirmed space refusal cleared
 the warning. A killed holder can still lose the diagnostic.
 
+**Taken — session 6952, clustered FUSE first failed edit route.**
+Distinguish connect, send and reply failures and new versus reused
+connections in the existing unmount summary. Cover `write_rpc` filesystem
+edits, `canonical_cluster_mount` and the mounted lost-reply checks.
+Keep the pending edit, errno and retry policy unchanged.
+
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode
 check or edit step. The [journal cuts](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
