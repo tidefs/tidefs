@@ -16248,10 +16248,11 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
-**Taken — snajpagent 841f, unique live owner for name-only snapshot send.**
-When two reachable Pool UUIDs share a name, refuse before asking either
-owner to encode or publish a stream. Preserve explicit-member routing,
-legacy path selection, and destination validation order.
+**Name-only snapshot send refuses ambiguous live ownership.** With two
+same-name Linux FUSE Pools reachable, the command refused without creating
+a stream. Explicit members still selected the first Pool, and after export
+of that Pool, name-only send returned the second Pool's bytes. Destination
+validation and read-only send from exported members still passed.
 
 **Local snapshot send refuses occupied output before reading the source.**
 Previously, a missing member masked an already occupied output path. Linux
