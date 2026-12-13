@@ -1051,3 +1051,25 @@ recovery or elapsed-time bounds.
 | Clustered FUSE election | `820bd464aeba8c11d5f16d922713919eddd4742dd026ac6332f3d22578c0bb62` |
 | Clustered FUSE minority | `0d66f37a865af484a7d937aab972d2428df02e6fd55c98d1f7c4b2d0937c0705` |
 | Combined Rocq checks | `b26fd15d765c09270c76b5c388f66e0df7436049944a350d69a19ccc2e927b68` |
+
+### Independent build of the source-filter repair
+
+An independent build of `tidefs/tidefs@e135a92d32423574ac249662385d12a2821d1170` on
+December 13, 2026 UTC produced the same installed runtime hashes as the
+`91ba456da` receiver. The source revisions differ only in the product
+backlog. The signed manifests identify their own revisions and are not
+interchangeable.
+
+The producer built the Linux kernel and both native modules separately
+from the locked Rust workspace, then combined their registered Nix
+outputs before signing the transfer. The disconnected receiver verified
+28 store paths, passed all eight refusal controls, and passed the local
+M2, FUSE-to-native, and ublk-to-native recovery cases. This run used a QA
+signer and VM cuts, not a production signer or physical power removal.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Transfer archive | `17366b2ac659777ae364650abcb76776518d8088525c98d5beb4b00ad98de6ab` |
+| Signed transfer manifest | `17c5c5b120b1654dd2d5f35afda189eabf3c658fbbec2da4cbeae86fea7de9e2` |
+| Installed receiver runtime manifest | `78635779c84acb8d7f03d7c86944c26435cd3e0c0c4142f18dc23e1e0a702570` |
+| Offline install and local recovery log | `18d6727ac8e5c5e768ec2ed9b105ec53be235ba4f7ced59caaad66a7cfbbe456` |
