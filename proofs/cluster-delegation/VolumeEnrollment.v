@@ -407,3 +407,27 @@ Qed.
 Theorem source_preflight_needs_a_committed_grant rows domain services source sink key valid :
   writer_may_serve (source_preflight rows domain services source sink key valid) false = false.
 Proof. destruct valid; [apply reader_projection_needs_a_committed_grant|reflexivity]. Qed.
+
+(* Charge status is a projection of exactly one confirmed reservation view.
+   A recalled row is still a row until its committed return removes it. *)
+Definition cache_status (limit : option nat) (view : option reservation_view)
+    (charged : nat -> bool) : option (nat * list nat) :=
+  match limit, view with
+  | Some n, Some v => Some (n, filter charged (active_grants v))
+  | _, _ => None
+  end.
+
+Theorem no_confirmed_cache_status_without_a_view limit charged :
+  cache_status limit None charged = None.
+Proof. now destruct limit. Qed.
+
+Theorem reported_cache_charge_is_an_exact_grant limit view charged n keys key :
+  cache_status limit (Some view) charged = Some (n, keys) -> In key keys ->
+  limit = Some n /\ In key (active_grants view) /\ charged key = true.
+Proof.
+  destruct limit; simpl; [|discriminate]. intros H K. inversion H; subst.
+  apply filter_In in K. tauto.
+Qed.
+
+Print Assumptions no_confirmed_cache_status_without_a_view.
+Print Assumptions reported_cache_charge_is_an_exact_grant.

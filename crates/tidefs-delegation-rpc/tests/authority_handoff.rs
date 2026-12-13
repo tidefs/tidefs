@@ -216,12 +216,19 @@ fn one_peer_allowance_survives_replay_and_recall_until_exact_return() {
     assert!(matches!(uncached, Decision::Offered(_)));
     let recall = t.recall(offer).unwrap();
     assert_eq!(log.append(&mut t, recall), Decision::Recalling);
+    let status = t.reservation_snapshot().unwrap();
+    assert_eq!(status.blockers.iter().filter(|row| row.peer_cache_charged).count(), 1);
+    assert!(status.blockers.iter().any(|row| row.serial == offer.serial &&
+        row.recall_requested && row.peer_cache_charged));
     let pending = t.pending(a.scope, offer.serial).unwrap();
     assert!(holder.recall(&pending.recall).unwrap().is_none());
     cache_pin.complete().unwrap();
     let evidence = returned(&rx, &server.cert, &pending, holder.recall(&pending.recall).unwrap().unwrap());
     let release = t.propose_return(&evidence).unwrap();
     assert_eq!(log.append(&mut t, release), Decision::Released);
+    let status = t.reservation_snapshot().unwrap();
+    assert_eq!(status.blockers.len(), 1);
+    assert!(!status.blockers[0].peer_cache_charged);
     // Neither a retry nor another term upgrades an already decided reader.
     assert_eq!(log.append(&mut t, b), uncached);
     let c = another(3, &t);
