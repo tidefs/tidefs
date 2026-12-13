@@ -42,6 +42,7 @@ try:
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'unbound':
+                assert 'PACK-UNBOUND-REFUSALS-OK' in log
                 assert re.search(r'PACK-UNBOUND-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'coalesce':
                 assert re.search(r'PACK-COALESCE before=\d+ freed=\d+ after=\d+', log)

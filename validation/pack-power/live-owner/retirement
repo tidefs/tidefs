@@ -115,6 +115,21 @@ write_unbound() {
     fd-check read 2097152 /tmp/orphan-data
     echo "PACK-UNBOUND-STAGED $retired"
 
+    # Deliberately tamper between requests in this disposable fixture. An
+    # alias or wrong content key must not gain retirement authority.
+    ln "/backing/packs/$retired" /backing/test-alias
+    if packs retire "$retired" --instance "$inst" >/tmp/refused 2>&1; then exit 41; fi
+    grep -q 'sole staging link' /tmp/refused
+    [ "/backing/packs/$retired" -ef /backing/test-alias ]
+    rm /backing/test-alias
+    other=$(printf '%064d' 0)
+    [ "$retired" != "$other" ]
+    mv "/backing/packs/$retired" "/backing/packs/$other"
+    if packs retire "$other" --instance "$inst" >/tmp/refused 2>&1; then exit 42; fi
+    grep -q 'key does not bind this Pool and inode bytes' /tmp/refused
+    mv "/backing/packs/$other" "/backing/packs/$retired"
+    echo PACK-UNBOUND-REFUSALS-OK
+
     fill_backing
     if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 39; fi
     grep -q 'No space left on device' /tmp/refused

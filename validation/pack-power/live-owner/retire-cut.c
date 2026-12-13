@@ -14,6 +14,7 @@ int fsync(int fd)
     int rc = sync_real(fd);
     int saved = errno;
     if (rc) return rc;
+    if (access("/arm-pack-stage", R_OK) && access("/arm-pack-retirement", R_OK)) goto unarmed;
     char proc[64], actual[128], stage[32], key[65], path[192];
     snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
     ssize_t len = readlink(proc, actual, sizeof actual - 1);
