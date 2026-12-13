@@ -749,8 +749,9 @@ claim. The Pool cannot be imported by another process during the session.
 
 To recover one file without mounting the exported Pool, run
 `tidefsctl snapshot extract tank/projects/app@backup /path/in/snapshot --devices MEMBER... --output recovered-file`.
-The command refuses an existing output path. Omit `--output` to write the
-file's bytes to standard output.
+The command refuses an existing output path. With `--output`, it stages the
+file in bounded chunks on the destination filesystem, which needs space for
+the full file. Omit `--output` to write the file's bytes to standard output.
 
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID

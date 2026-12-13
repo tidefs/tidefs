@@ -25281,10 +25281,13 @@ the roster was incomplete, the key was wrong, the source was absent, the
 claim was held, or the destination already existed. Members were unchanged.
 Both live extraction regression tests passed.
 
-**Taken — snajpagent 326b, bounded offline snapshot extraction to a file.**
-Stage output in bounded chunks while the exported Pool is claimed, then
-publish without replacing an existing path after releasing the claim.
-Keep stdout and live-owner extraction unchanged.
+**Offline extraction to a file uses bounded payload windows.** Linux
+recovered a 256 MiB retained file under a 192 MiB address-space limit.
+The matched whole-file reader failed to allocate the payload under the same
+limit. A mid-copy output failure left no final file or staging directory,
+released the Pool claim, and did not write the source member. The final path
+is published only after releasing the claim, without replacing an existing
+destination. Stdout and live-owner extraction still use whole-file buffering.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
