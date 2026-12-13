@@ -23343,26 +23343,33 @@ regression verifies the exact timestamp after sync, export, and read-only
 reopen. An observed read still advances atime without changing ctime. A read
 served entirely from the kernel page cache was not isolated by this test.
 
-**Taken — session nine, observe reads on writable local Linux FUSE `strictatime`.**
-Fix the warmed regular-file read below without treating an unread close as
-an access. Scope: local Linux FUSE open/read caching policy, timestamp model
-and installed tests. Preserve default caching and read-only mounts; check
-writeback visibility and mmap before changing the open policy. Not clustered
-FUSE, native VFS, or a cache-performance comparison.
+**Fixed — opening or closing a local Linux FUSE `strictatime` file is not a read.**
+The adapter no longer attempts to infer access from an unread handle. On
+Linux `7.0.0-44-generic`, the installed control `7d1dac312` advanced an exact
+atime on a fresh open and close without sending `FUSE_READ`. The installed
+fix `020b04497` preserved the value with writeback on and off. A 4 KiB read
+after page eviction sent `FUSE_READ`, returned exact bytes, and advanced atime
+without changing mtime or ctime. Sync, export, and a read-only reopen verified
+the bytes and both the explicit and read-driven timestamps. Reproduce the
+writeback case with the Linux `local_operator_lifecycle` test
+`mounted_strictatime_distinguishes_unread_handles_from_reads`. Rocq checks
+that neither open nor release supplants the last observed or explicit time.
 
-**Open — kernel-cached reads can leave `strictatime` unchanged on Linux FUSE.**
-On Linux 6.8.0-147 with writeback caching, three traced runs retested the
-close fix (`a80b7285e`) after setting an exact atime. Closing without reading
-preserved that value. A 4 KiB `pread` from pages warmed by a read or a write
-returned the exact bytes without sending a FUSE request and left atime
-unchanged. An evicted-page read and an aligned `O_DIRECT` read each sent
-`FUSE_READ` and advanced atime. All values survived sync, export, and
-read-only reopen.
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed fixed CLI | `53abb94609a132672cd916488dea795e2f1d9db42b764c6da861dea063783e14` |
+| Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
+| Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
-Aligned direct I/O recorded the access in these runs. Updating atime on every
-close is not a fix: an unread close and a kernel-only read are indistinguishable
-to the current adapter at that boundary. Keep the gap open until cached
-accesses can be observed or the cache policy changes.
+**Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
+On both builds above, a warmed `pread` on a read-write descriptor and a
+read of a warm shared mapping returned exact bytes without `FUSE_READ` and
+left atime unchanged. With writeback on, a warmed read-only descriptor had
+the same gap. The earlier Linux `6.8.0-147-generic` trace showed the gap with
+writeback too; page eviction and aligned `O_DIRECT` reached FUSE. Caching
+and mapping behavior have not changed. Before changing the cache policy,
+check read-after-write visibility and shared mappings on the installed
+carrier; an unread close cannot stand in for a kernel-only read.
 
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
