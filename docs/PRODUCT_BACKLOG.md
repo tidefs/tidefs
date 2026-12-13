@@ -19618,10 +19618,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, skip disabled slow-request timing on mounted hits.**
-FUSE reads the clock on each request even when slow-request diagnostics
-are off. Keep the read histogram and enabled watchdog. Count clock calls
-on mounted cache hits and compare the warm read workload.
+**FUSE skips the diagnostic clock when slow-request reports are off.**
+The [mounted trace](../validation/mounted-ram-admission/README.md#disabled-slow-request-timing)
+counted 1,024 fewer clock calls on 1,024 hits. The read histogram still
+runs. Median advised throughput fell in the combined sample. The reverse
+order showed no clear difference.
 
 **Noatime cache hits skip the caller group lookup.** A non-root reader
 caused four process status opens for four misses and 64 hits, down

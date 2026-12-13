@@ -97,7 +97,6 @@ struct ActiveSlowRequest {
 }
 
 struct SlowRequestGuard {
-    enabled: bool,
     unique: u64,
     opcode: u32,
     inode: u64,
@@ -106,28 +105,16 @@ struct SlowRequestGuard {
 }
 
 impl SlowRequestGuard {
-    fn new(
-        unique: u64,
-        opcode: u32,
-        inode: u64,
-        uid: u32,
-        gid: u32,
-        pid: u32,
-        detail: Option<String>,
-    ) -> Self {
-        let started = Instant::now();
+    fn start(request: &ll::AnyRequest<'_>) -> Option<Self> {
         let config = slow_request_config();
         if !config.enabled {
-            return Self {
-                enabled: false,
-                unique,
-                opcode,
-                inode,
-                started,
-                detail: None,
-            };
+            return None;
         }
-
+        let unique = request.unique().into();
+        let opcode = request.opcode();
+        let inode = request.nodeid().into();
+        let detail = request.operation().ok().and_then(|op| slow_request_detail(&op));
+        let started = Instant::now();
         start_slow_request_watchdog(config);
         match ACTIVE_SLOW_REQUEST.lock() {
             Ok(mut active) => {
@@ -135,9 +122,9 @@ impl SlowRequestGuard {
                     unique,
                     opcode,
                     inode,
-                    uid,
-                    gid,
-                    pid,
+                    uid: request.uid(),
+                    gid: request.gid(),
+                    pid: request.pid(),
                     started,
                     last_reported: None,
                     detail: detail.clone(),
@@ -153,23 +140,18 @@ impl SlowRequestGuard {
             }
         }
 
-        Self {
-            enabled: true,
+        Some(Self {
             unique,
             opcode,
             inode,
             started,
             detail,
-        }
+        })
     }
 }
 
 impl Drop for SlowRequestGuard {
     fn drop(&mut self) {
-        if !self.enabled {
-            return;
-        }
-
         match ACTIVE_SLOW_REQUEST.lock() {
             Ok(mut active) => {
                 let clear_active = active
@@ -367,23 +349,7 @@ impl<'a> Request<'a> {
         let unique = self.request.unique();
         let opcode = self.request.opcode();
         let inode: u64 = self.request.nodeid().into();
-        let slow_request_detail = if slow_request_config().enabled {
-            self.request
-                .operation()
-                .ok()
-                .and_then(|op| slow_request_detail(&op))
-        } else {
-            None
-        };
-        let _slow_request_guard = SlowRequestGuard::new(
-            unique.into(),
-            opcode,
-            inode,
-            self.request.uid(),
-            self.request.gid(),
-            self.request.pid(),
-            slow_request_detail,
-        );
+        let _slow_request_guard = SlowRequestGuard::start(&self.request);
 
         // Per-opcode tracing span (gated behind fuse-tracing feature)
         #[cfg(feature = "fuse-tracing")]
@@ -1235,7 +1201,11 @@ mod tests {
         abort_registry.register(unique);
         let reply: crate::ReplyEmpty = Reply::new(
             unique,
-            AbortClearingReplySender::new(dummy_channel(), abort_registry.clone(), unique),
+            AbortClearingReplySender::new(
+                RequestSender::Host(dummy_channel()),
+                abort_registry.clone(),
+                unique,
+            ),
         );
 
         reply.ok();
@@ -1250,7 +1220,11 @@ mod tests {
         abort_registry.register(unique);
         let reply: crate::ReplyEmpty = Reply::new(
             unique,
-            AbortClearingReplySender::new(dummy_channel(), abort_registry.clone(), unique),
+            AbortClearingReplySender::new(
+                RequestSender::Host(dummy_channel()),
+                abort_registry.clone(),
+                unique,
+            ),
         );
 
         drop(reply);

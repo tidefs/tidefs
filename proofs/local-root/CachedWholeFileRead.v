@@ -523,3 +523,20 @@ Theorem passive_hit_needs_no_caller n : needs_caller (Hit n) false = false.
 Proof. destruct n; reflexivity. Qed.
 Print Assumptions deferred_caller_preserves_consumers.
 Print Assumptions passive_hit_needs_no_caller.
+
+(* FUSE request diagnostics are optional. The ordinary read histogram
+   still consumes its start and finish samples on hits and misses. *)
+Definition slow_report (enabled : bool) (start finish threshold : nat) :=
+  if enabled && (threshold <=? finish - start) then Some (finish - start) else None.
+Definition diagnostic_start (enabled : bool) (start : nat) :=
+  if enabled then Some start else None.
+Definition finish_guard (guard : option nat) finish threshold :=
+  match guard with
+  | Some start => slow_report true start finish threshold
+  | None => None
+  end.
+Theorem optional_timer_preserves_report enabled start finish threshold :
+  finish_guard (diagnostic_start enabled start) finish threshold =
+  slow_report enabled start finish threshold.
+Proof. destruct enabled; reflexivity. Qed.
+Print Assumptions optional_timer_preserves_report.

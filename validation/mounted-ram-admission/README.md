@@ -503,6 +503,39 @@ hits and no misses.
 | After, advised | OpenZFS | 1–4 | 50.545, 135.265, 43.814, 45.706 | 81036, 30281, 93487, 89617 | 17.540, 78.590, 8.977, 10.940 |
 | After, advised | OpenZFS | 5–8 | 47.324, 53.938, 59.088, 49.327 | 86552, 75940, 69320, 83037 | 12.155, 18.095, 17.141, 16.032 |
 
+### Disabled slow-request timing
+
+With slow-request diagnostics off, the owner made 2,066 `clock_gettime`
+calls instead of 3,090 across 1,024 window hits. Both traces counted
+1,024 `read` and 1,024 `writev` calls. The regular read histogram still
+uses the clock. In a separate run with `TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS=1`
+and `TIDEFS_FUSE_SLOW_REQUEST_MS=1`, the owner logged a completed `READ`
+at the threshold. No periodic active report appeared during that run.
+
+Use the non-root workload above. For counts, attach `strace -f -c -p "$owner"`
+after the first eight advised reads and detach after another 1,024. For
+timing, run without tracing in both build orders. Both builds used
+`tidefs/tidefs@d4b99d0a8` with the adapter change and reader script from
+`tidefs/tidefs@c37c53ab2`. Only the second build skipped the disabled timer.
+
+Advised throughput fell from 10,825.5 to 9,222 reads/s across eight runs.
+Median p95 rose from 102.44 to 135.50 µs. OpenZFS throughput also fell in
+the first set. In reverse order, TideFS reached 11,365.5 versus 11,309
+reads/s before the change. These results don't establish a speedup.
+Relative to OpenZFS, advised throughput went from 0.111× to 0.103× and
+p95 from 7.73× to 12.92×. Ordinary warm reads bypassed the owner.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, warm | TideFS FUSE | 277940.0 | 2.3805 | 235.779, 225.608, 231.433, 272.918, 235.441, 236.417, 235.805, 240.581 | 277955, 290486, 283175, 240131, 278354, 277205, 277925, 272407 | 2.400, 2.371, 2.390, 4.191, 2.367, 2.365, 2.361, 2.609 |
+| Before, warm | OpenZFS | 108787.5 | 15.1880 | 696.114, 604.550, 622.825, 574.781, 573.599, 600.310, 580.459, 664.069 | 94145, 108405, 105224, 114019, 114254, 109170, 112904, 98689 | 19.688, 16.132, 15.930, 9.711, 9.077, 14.446, 9.722, 19.085 |
+| Before, advised | TideFS FUSE | 10825.5 | 102.4400 | 382.895, 448.267, 375.145, 364.820, 344.629, 342.469, 392.290, 381.639 | 10697, 9137, 10918, 11227, 11885, 11960, 10441, 10733 | 100.334, 145.241, 104.546, 98.059, 87.497, 86.377, 105.802, 105.941 |
+| Before, advised | OpenZFS | 97151.0 | 13.2475 | 42.994, 43.300, 42.819, 42.257, 41.750, 40.765, 40.843, 42.066 | 95269, 94596, 95658, 96931, 98107, 100477, 100287, 97371 | 13.934, 14.372, 13.321, 13.174, 12.758, 12.808, 12.655, 14.278 |
+| After, warm | TideFS FUSE | 222337.5 | 4.8755 | 262.472, 451.220, 259.363, 553.188, 410.925, 282.409, 308.238, 263.851 | 249688, 145242, 252681, 118470, 159484, 232060, 212615, 248383 | 4.462, 13.997, 2.956, 14.129, 9.250, 3.429, 5.289, 2.814 |
+| After, warm | OpenZFS | 92564.5 | 17.8090 | 618.161, 661.231, 761.893, 804.549, 1230.605, 774.982, 617.672, 601.347 | 106018, 99112, 86017, 81457, 53255, 84565, 106102, 108982 | 13.540, 16.232, 20.318, 21.359, 38.330, 19.386, 12.899, 9.164 |
+| After, advised | TideFS FUSE | 9222.0 | 135.4995 | 536.026, 558.553, 696.169, 954.319, 365.422, 350.580, 355.483, 379.161 | 7641, 7333, 5884, 4292, 11209, 11683, 11522, 10803 | 168.867, 179.947, 215.053, 446.078, 102.132, 89.875, 95.879, 96.882 |
+| After, advised | OpenZFS | 89561.5 | 10.4845 | 107.757, 49.276, 55.712, 71.357, 41.929, 42.667, 42.296, 41.088 | 38011, 83123, 73521, 57401, 97689, 96000, 96842, 99688 | 42.893, 11.634, 20.513, 30.279, 9.085, 9.335, 8.914, 8.204 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
