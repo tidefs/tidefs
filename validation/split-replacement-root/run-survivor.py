@@ -12,10 +12,11 @@ import tempfile
 
 home = Path(__file__).absolute().parent
 source = home.parents[1]
-if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] != "controls"):
-    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY [controls]')
+if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] not in ("controls", "sustained")):
+    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY [controls|sustained]')
 cli, kernel, dest = (Path(sys.argv[n]).resolve() for n in (1, 2, 4))
-controls = len(sys.argv) == 6
+controls = sys.argv[5:] == ["controls"]
+sustained = sys.argv[5:] == ["sustained"]
 ublk = None if sys.argv[3] == 'builtin' else Path(sys.argv[3]).resolve(strict=True)
 power = runpy.run_path(str(source / 'validation/power-cut/run.py'))
 assert shutil.disk_usage(dest.parent).free > (3 << 30)
@@ -68,8 +69,10 @@ def disk(path):
 
 
 def boot(place, mode, a, *members, **checks):
-    argv = power['guest_command'](kernel, dest / 'boot.cpio.gz', mode, a, members, kvm=True)
-    return power['run_guest'](argv, place, mode, 420, **checks)
+    argv = power['guest_command'](kernel, dest / 'boot.cpio.gz', mode, a, members, kvm=True,
+                                  extra_cmdline='survivor_sustained=1' if sustained else '')
+    timeout = 1500 if sustained and mode == 'write-acked' else 420
+    return power['run_guest'](argv, place, mode, timeout, **checks)
 
 
 left, right = dest / 'left.raw', dest / 'right.raw'
@@ -83,13 +86,30 @@ def choices(path):
 prior = {path: choices(path) for path in (left, right)}
 for normal_a, normal_b, witness in prior.values():
     assert len(normal_a) == 80 and any(normal_a[8:16]) and normal_a == normal_b == witness
-if controls:
+if controls or sustained:
     ack = dest / 'acknowledged'
     ack.mkdir()
     ack_members = tuple(ack / path.name for path in (left, right))
     for original, member in zip((left, right), ack_members, strict=True):
         sp.run(['cp', '--sparse=always', original, member], check=True, timeout=30)
-    boot(ack, 'write-acked', *ack_members, cut_when=('M2:mirror-durable-writes 64 ',))
+    count = 12288 if sustained else 64
+    boot(ack, 'write-acked', *ack_members, cut_when=(f'M2:mirror-durable-writes {count} ',))
+    snapshot_marker = 'M2:survivor-acknowledged-and-empty-snapshot-exact'
+    markers = ('M2:mirror-check-exact pages=16384',)
+    if sustained:
+        # A fresh seed has the empty generation-1 inventory. The cut must
+        # have a selected, nonempty checkpoint on each original member.
+        for path in (left, right):
+            with path.open('rb') as image:
+                empty = b'TFRAWSEL' + (1).to_bytes(8, 'little') + bytes(8)
+                if any(os.pread(image.fileno(), len(empty), offset) != empty for offset in (274432, 278528)):
+                    raise RuntimeError(f'{path}: seed inventory not empty')
+        epochs = [power['verify_inventory_selectors'](path)[0] for path in ack_members]
+        if epochs[0] != epochs[1]:
+            raise RuntimeError(f'mirror selected inventory generations disagree: {epochs}')
+        print(f'M2:survivor-inventory-advanced from generation 1 to {epochs}', flush=True)
+        markers += ('M2:mirror-seed-check-exact pages=16384',)
+        snapshot_marker = 'M2:survivor-sustained-and-seeded-snapshot-exact'
     for member, old in zip(ack_members, prior.values(), strict=True):
         current = choices(member)
         assert current == [current[0]] * 3 and current[0] != old[0]
@@ -101,11 +121,12 @@ if controls:
         candidate = loc / 'replacement.raw'
         disk(candidate)
         boot(loc, 'rebuild-acked', member, candidate, expect=('M2:survivor-rebuild-acked',))
-        boot(loc, 'check-acked', member, candidate, expect=('M2:mirror-check-exact pages=16384',
-             'M2:survivor-acknowledged-and-empty-snapshot-exact'))
+        boot(loc, 'check-acked', member, candidate, expect=(*markers, snapshot_marker))
         member.unlink()
         candidate.unlink()
     print('M2:acknowledged-mirror-rebuilt-from-either-member', flush=True)
+    if sustained:
+        sys.exit(0)
 
 boot(dest, 'write', left, right, cut_when=('M2:prepare-sync-issued',
      'M2:mixed-mirror-both-pairs-synced ', 'M2:mixed-all-prepared-before-selector '),

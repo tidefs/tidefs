@@ -9,8 +9,13 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; for f in /owner.log /client.log /result; do if [ -f "$f" ]; then cat "$f"; fi; done; echo "M2:exit=$rc"; poweroff -f' EXIT
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-mode=
-for word in $(cat /proc/cmdline); do case "$word" in tidefs_m2=*) mode=${word#*=};; esac; done
+mode= profile=smoke
+for word in $(cat /proc/cmdline); do
+    case "$word" in
+        tidefs_m2=*) mode=${word#*=};;
+        survivor_sustained=1) profile=sustained;;
+    esac
+done
 case "$mode" in seed|write|write-acked|inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse|check|check-acked) ;; *) exit 2;; esac
 [ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]
 [ -b /dev/vda ] && [ "$(cat /sys/block/vda/size)" = 524288 ]
@@ -50,11 +55,16 @@ seed)
     cp /guard /mnt/guard; sync
     tidefsctl snapshot create "$pool@saved"
     tidefsctl pool export "$pool"; wait "$owner"
-    tidefsctl snapshot create "$pool/data@saved" --devices "$@"
+    if [ "$profile" = smoke ]; then
+        tidefsctl snapshot create "$pool/data@saved" --devices "$@"
+    fi
     attach --devices "$@"
-    consumer seed /dev/ublkb0 smoke
-    consumer seed-check /dev/ublkb0 smoke
+    consumer seed /dev/ublkb0 "$profile"
+    consumer seed-check /dev/ublkb0 "$profile"
     detach
+    if [ "$profile" = sustained ]; then
+        tidefsctl snapshot create "$pool/data@saved" --devices "$@"
+    fi
     echo M2:survivor-seed;;
 write)
     LD_PRELOAD=/checkpoint-cut.so attach --devices "$@"
@@ -66,7 +76,7 @@ write)
     echo M2:prepare-unexpected-ack; exit 5;;
 write-acked)
     attach --devices "$@"
-    consumer write /dev/ublkb0 smoke
+    consumer write /dev/ublkb0 "$profile"
     exit 5;;
 inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse)
     if [ "$mode" != "${mode#replace-}" ]; then
@@ -121,17 +131,23 @@ inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuil
 check|check-acked)
     attach --devices "$@"
     if [ "$mode" = check-acked ]; then
-        consumer check /dev/ublkb0 smoke
+        consumer check /dev/ublkb0 "$profile"
     else
         consumer seed-check /dev/ublkb0 smoke
     fi
     detach
     tidefsctl snapshot rollback "$pool/data@saved" --devices "$@"
     attach --devices "$@"
-    truncate -s 67108864 /expected-empty
-    cmp /expected-empty /dev/ublkb0
+    if [ "$profile" = sustained ]; then
+        consumer seed-check /dev/ublkb0 "$profile"
+    else
+        truncate -s 67108864 /expected-empty
+        cmp /expected-empty /dev/ublkb0
+    fi
     detach
-    if [ "$mode" = check-acked ]; then
+    if [ "$profile" = sustained ]; then
+        echo M2:survivor-sustained-and-seeded-snapshot-exact
+    elif [ "$mode" = check-acked ]; then
         echo M2:survivor-acknowledged-and-empty-snapshot-exact
     else
         echo M2:survivor-predecessor-and-empty-snapshot-exact
