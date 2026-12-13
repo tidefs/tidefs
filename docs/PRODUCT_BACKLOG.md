@@ -13727,11 +13727,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, measure ready mounted file-sync prefixes.**
-Measure which consecutive kernel file-sync requests an ordinary local
-FUSE owner could gather without waiting, and which already share a
-selected root. Preserve dispatch order and record the potential number of
-saved publications before proposing a change to the publisher.
+**Ready file-sync grouping found no extra root selections to remove.**
+In twelve ordinary Linux FUSE runs at one to eight clients, no sampled
+consecutive ready prefix contained two selecting file syncs. The held
+control queued two real requests; the stock owner selected one root and
+both returned success. See the [request and selector census](../validation/performance/hosted-singleton/READY-FILE-SYNC.md).
+Keep the current dispatcher. Test the sealed producer/publication
+boundary rather than widening the sync gather window.
 
 **Keep the final barrier for mounted file `fdatasync`.** Reusing the
 fresh selector seal removed 16 member `fsync` calls from 16 file syncs

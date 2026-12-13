@@ -126,6 +126,40 @@ needs the full group, measure which edges force it before changing the
 scheduler. Revisit the durable representation if prefix order dominates.
 Reject a shortcut that moves the same work to export or cold replay.
 
+### Separate the write producer from the publication turn
+
+A [mounted census](../../validation/performance/hosted-singleton/READY-FILE-SYNC.md)
+found no extra selection to remove by gathering consecutive ready file
+syncs. Stock FUSE already publishes buffered peer writes that enter before
+that commit. The next local trial should test the opposite boundary: keep
+one commit sealed and deliberately hold its member barrier while a later
+ordinary, disjoint write enters a bounded successor group. The first
+publication must neither read that later buffer nor pay for its allocation.
+A covered sync can finish without a second selection. A successor sync
+must wait for its own durability boundary.
+
+Use the existing owner and Pool admission. The host write lane may prepare
+immutable images for the sealed or successor group, but the owner alone
+assigns allocation and selects roots. Initially allow only writes to
+precreated disjoint files and exclude mutations that change either group's
+namespace, allocator identity, or protected extent geometry. Keep the
+successor in memory until its exact placement is granted; worker completion
+must not expose speculative records at the ordinary replay frontier.
+If the successor charge or dependency check fails, keep the current
+ordered path or wait within the existing request bound. Do not add a
+per-mount executor or a gather timer.
+
+The first held test must show both ordinary request ingress and terminal
+work in the shared lane before releasing the first barrier. An aborted
+unselected commit must leave the acknowledged predecessor recoverable.
+After the first successful sync and before the second, owner loss must
+recover the first file and its guard; no successor may be acknowledged
+from the first seal. Exercise the second sync and a subsequent exact cold
+reopen before comparing throughput, file p95, publication count and
+remaining drain work with current FUSE and matched OpenZFS. If there is no
+same-mount progress, or moving preparation leaves the cost in serial
+allocation and publication, do not widen the worker path.
+
 ### Share a content seal across ready FUSE closes
 
 Start with consecutive, already-ready `FLUSH` requests on one local
