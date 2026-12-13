@@ -2061,6 +2061,63 @@ fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn writable_import_persists_recreated_automatic_mount_directories() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "restore-dirs");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let old_name = format!("{}/old", pool.name);
+    let new_name = format!("{}/root/renamed", pool.name);
+    let created = json(ctl().args(["filesystem", "create", &old_name]));
+    let old_mount = pool.mount.join("old");
+    let file = old_mount.join("file");
+    fs::write(&file, b"named filesystem contents").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&old_mount).unwrap().sync_all().unwrap();
+    json(ctl().args(["filesystem", "umount", &old_name]));
+    success(
+        ctl()
+            .args(["filesystem", "rename", &old_name, &new_name])
+            .output()
+            .unwrap(),
+    );
+    assert!(!pool.mount.join("root").exists());
+    pool.export();
+
+    let mount = pool.mount.join("root/renamed");
+    pool.mount_again(&[]);
+    // Both directory edges were just recreated. No client sync or export.
+    let mut owner = pool.child.take().unwrap();
+    owner.kill().unwrap();
+    assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+    for path in [&mount, &pool.mount] {
+        success(Command::new("umount").arg(path).output().unwrap());
+    }
+
+    let before = blake3::hash(&fs::read(&pool.member).unwrap());
+    pool.mount_again(&["--read-only"]);
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    assert!(
+        listed["items"].as_array().unwrap().iter().any(|row| {
+            row["name"] == new_name
+                && row["id"] == created["id"]
+                && row["mountpoint"] == mount.to_str().unwrap()
+        }),
+        "{listed}"
+    );
+    assert_eq!(
+        fs::read(mount.join("file")).unwrap(),
+        b"named filesystem contents"
+    );
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert_eq!(blake3::hash(&fs::read(&pool.member).unwrap()), before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn read_only_import_reports_how_to_attach_a_renamed_filesystem() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "renamed-readonly");
