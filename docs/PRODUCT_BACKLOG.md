@@ -24084,6 +24084,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** hold one source recall poll in the private
+Linux ublk/RXE switch. Compare the serial source and independent acceptance
+against current `master`, with an exact uncached read and committed returns.
+Do not change voter routes, deadlines, or read authority.
+
 **Experimental — a pending recall poll no longer blocks frame acceptance.**
 The source trace recorded 3-second recall calls to unavailable voters
 before the source accepted peer connections. In `tidefs/tidefs@772a0f734`,
