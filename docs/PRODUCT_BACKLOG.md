@@ -6894,6 +6894,25 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
+**Taken — session b851, warm immutable native namespace metadata.**
+Reduce repeated native VFS graph verification on the passing `generic/001`
+row. Limit this slice to the ordinary native VFS namespace and filesystem
+content verification path; it does not change Pool admission, rollout or
+receipt scanning. A timer-only build of `dcbcb972e` passed the unchanged
+row in 141.39 s, close to the uninstrumented 140.88 s. Over 4,429
+publications and 8,859 admissions, namespace/envelope took 62.09 s, Pool
+admission 23.94 s, planning 19.11 s and publication 15.06 s. The last
+includes 7.91 s in 18 raw rotations. Nested timers are not additive:
+namespace construction took 55.83 s including 37.09 s in file-content
+loading; reads of manifest edges across planning and verification totalled
+31.59 s. Manifest: `2d7499151f1446efa66ba599b44cd8157a6982bae3668ed401e177f5c56c3a36`.
+
+First prove the bounded warm reuse conditions for immutable signed graph
+objects. Keep member, selected frame and placement authority separate
+from retained decoded bytes. Leave cold open, prepared recovery and
+checkpoint verification on full reads. Re-run the unchanged row and
+exercise refusal when a changed frame or placement would otherwise hit.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
