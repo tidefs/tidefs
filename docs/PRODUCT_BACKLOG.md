@@ -19543,6 +19543,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, skip unused caller group work on FUSE read hits.**
+Defer per-request group lookup until a read needs the engine or access
+time accounting. Preserve admission, handle checks and fresh caller
+context when needed. Compare non-root readers on the mounted path.
+
 **Mounted reads resolve the cache flags and file handle together.**
 Release can no longer erase the direct-I/O decision between lookups.
 The [release comparison](../validation/mounted-ram-admission/README.md#single-handle-lookup)
