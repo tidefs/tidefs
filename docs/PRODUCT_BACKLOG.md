@@ -24194,6 +24194,11 @@ requires a separate control sector and incompatible format feature.
 Validate old-reader refusal and both current admission paths before
 enabling inventory writes. No media or native behavior changed.
 
+**Taken — snajpagent, locate and bound the rebake guard sector.**
+Choose a raw-member range that preserves the existing selector and span
+origins, and identify the compatibility and provisioning gates. Leave
+offline export and native admission implementation with their owners.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
