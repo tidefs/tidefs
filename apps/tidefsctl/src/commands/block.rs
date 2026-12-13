@@ -616,6 +616,7 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
+    let follow_mirror = mirror.is_some() && canonical.pack_follow;
     let worker = match pack
         .map(|(dir, target)| backend.prepare_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()
@@ -682,6 +683,10 @@ fn attach_canonical(
             let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {
                 eprintln!("auxiliary pack reads={reads} fallbacks={fallbacks} retired={} s3_frame_reads={s3_hits} s3_read_fallbacks={s3_fallbacks} remote_verified_bytes={} remote_failures={} remote_retries={} remote_retry_pending={} remote_last_error={:?} space_bypasses={} quota_bypasses={} error={:?}", report.retired_packs, crate::output::bytes(report.remote_verified_bytes), report.remote_failures, report.remote_retries, report.remote_retry_pending, report.remote_last_error, report.space_bypasses, report.quota_bypasses, report.error);
+                if follow_mirror {
+                    eprintln!("auxiliary mirror retry index peak={} full_scans={}",
+                        report.remote_retry_peak, report.remote_retry_scans);
+                }
             }).map_err(|e|e.to_string())
         });
         if let Err(e) = stats {

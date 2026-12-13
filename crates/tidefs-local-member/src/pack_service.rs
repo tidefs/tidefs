@@ -28,7 +28,10 @@ pub struct PackProgress {
     pub remote_verified_bytes: u64,
     pub remote_failures: u64,
     pub remote_retries: u64,
+    /// Failed starts explicitly indexed, excluding work represented by a scan.
     pub remote_retry_pending: usize,
+    pub remote_retry_peak: usize,
+    pub remote_retry_scans: u64,
     pub remote_last_error: Option<String>,
     pub retired_packs: u64,
     /// Logical size of unlinked packs, not freed quota (an open inode can still be charged).

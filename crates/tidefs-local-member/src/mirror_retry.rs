@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One initial cursor and failed pack starts on an installed auxiliary map.
+//! One scan cursor and a bounded index of failures on an installed map.
 //! No durable authority, remote listing or retained pins between attempts.
 use super::*;
 use crate::pool::PackMirrorCut;
@@ -10,18 +10,32 @@ use std::{
 };
 const FIRST: Duration = Duration::from_millis(250);
 const MAX: Duration = Duration::from_secs(30);
+const MAX_PENDING: usize = include!("mirror_pending_limit.in");
+
+#[derive(Clone, Copy)]
+struct Scan {
+    next: u64,
+    retry: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Repairs {
     cut: Option<PackMirrorCut>,
-    initial: Option<u64>,
+    scan: Option<Scan>,
     pending: BTreeSet<u64>,
+    overflow: bool,
     after: Option<u64>,
     not_before: Option<Instant>,
     delay: Duration,
 }
 impl Repairs {
     pub(super) fn bind(&mut self, cut: PackMirrorCut, first: Option<u64>) {
-        *self = Self { cut: first.map(|_| cut), initial: first, delay: FIRST, ..Self::default() };
+        *self = Self {
+            cut: first.map(|_| cut),
+            scan: first.map(|next| Scan { next, retry: false }),
+            delay: FIRST,
+            ..Self::default()
+        };
     }
     fn len(&self) -> usize {
         self.pending.len()
@@ -32,6 +46,32 @@ impl Repairs {
     }
     pub(super) fn clear(&mut self) {
         *self = Self::default()
+    }
+
+    fn advance_scan(&mut self, scan: Scan, failed: bool, next: Option<u64>, head: u64, now: Instant) {
+        if failed && !self.overflow {
+            if self.pending.len() < MAX_PENDING {
+                self.pending.insert(scan.next);
+            } else {
+                // Once the index is incomplete, a full pass is the only
+                // work record. Never silently forget a failed pack.
+                self.pending.clear();
+                self.overflow = true;
+            }
+        }
+        self.scan = next.map(|next| Scan { next, ..scan });
+        if self.scan.is_some() {
+            return;
+        }
+        if self.overflow {
+            self.overflow = false;
+            self.scan = Some(Scan { next: head, retry: true });
+            self.not_before = Some(now + self.delay);
+            self.delay = (self.delay * 2).min(MAX);
+        } else {
+            self.delay = FIRST;
+            self.not_before = (!self.pending.is_empty()).then_some(now + FIRST);
+        }
     }
 }
 pub(super) fn observed(p: &mut PackProgress, result: &Result<u64, Error>, retry: bool) {
@@ -60,12 +100,13 @@ impl CopyService {
         limit: usize,
     ) -> Result<TickReport, Error> {
         let mut r = TickReport::default();
-        let initial = self.repairs.initial.is_some();
-        let first = self.repairs.initial.or_else(|| self.repairs.next());
+        let scan = self.repairs.scan;
+        let initial = scan.is_some_and(|s| !s.retry);
+        let first = scan.map(|s| s.next).or_else(|| self.repairs.next());
         let (Some(first), Some(cut)) = (first, self.repairs.cut.clone()) else {
             return Ok(r);
         };
-        let (receipt, next) = {
+        let (receipt, next, head) = {
             let o = shared.lock().map_err(|_| Error::WriterFenced)?;
             let copy = cut.installed(&o)?;
             let current = copy.is_some();
@@ -85,8 +126,9 @@ impl CopyService {
             }
             let copy = copy.ok_or(Error::StalePackCopy)?;
             let receipt = copy.retry_receipt(first)?;
-            let next = if initial { copy.next_pack_start(first, receipt.frames()) } else { None };
-            (receipt, next)
+            let next = scan.and_then(|_| copy.next_pack_start(first, receipt.frames()));
+            let head = copy.first_pack_start().ok_or(Error::InvalidPack)?;
+            (receipt, next, head)
         };
         // A conditional PUT may already have reached the service. Abandon
         // only our child and receipt; never undo remote state. Do not wait on
@@ -118,39 +160,33 @@ impl CopyService {
         }
         let failed = result.is_err();
         let decision = include!("mirror_settle.in");
-        if initial {
-            match decision {
-                RetryNext::Discard => self.repairs.clear(),
-                RetryNext::Rotate | RetryNext::Consume => {
-                    self.repairs.initial = next;
-                    if failed {
-                        self.repairs.pending.insert(first);
-                    }
-                    if next.is_none() && !self.repairs.pending.is_empty() {
-                        self.repairs.not_before = Some(Instant::now() + FIRST);
-                    }
+        match (decision, scan) {
+            (RetryNext::Discard, _) => self.repairs.clear(),
+            (_, Some(scan)) => {
+                if scan.retry && first == head {
+                    p.remote_retry_scans = p.remote_retry_scans.saturating_add(1);
                 }
+                self.repairs.not_before = None; // one delay before a scan, not per pack
+                self.repairs.advance_scan(scan, failed, next, head, Instant::now());
             }
-        } else {
-            self.repairs.after = Some(first);
-            match decision {
-                RetryNext::Discard => self.repairs.clear(),
-                RetryNext::Rotate => {
-                    self.repairs.delay = (self.repairs.delay * 2).min(MAX);
-                    self.repairs.not_before = Some(Instant::now() + self.repairs.delay)
-                }
-                RetryNext::Consume => {
-                    self.repairs.pending.remove(&first);
-                    self.repairs.delay = FIRST;
-                    self.repairs.not_before = None;
-                }
+            (RetryNext::Rotate, None) => {
+                self.repairs.after = Some(first);
+                self.repairs.delay = (self.repairs.delay * 2).min(MAX);
+                self.repairs.not_before = Some(Instant::now() + self.repairs.delay);
+            }
+            (RetryNext::Consume, None) => {
+                self.repairs.after = Some(first);
+                self.repairs.pending.remove(&first);
+                self.repairs.delay = FIRST;
+                self.repairs.not_before = None;
             }
         }
         p.remote_retry_pending = self.repairs.len();
+        p.remote_retry_peak = p.remote_retry_peak.max(p.remote_retry_pending);
         r.items_consumed = count;
         let (per, overhead) = transfer_budget(true);
         r.bytes_consumed = (per * count + overhead) * BLOCK;
-        r.has_more = self.repairs.initial.is_some() || p.remote_retry_pending != 0;
+        r.has_more = self.repairs.scan.is_some() || p.remote_retry_pending != 0;
         Ok(r)
     }
 }
