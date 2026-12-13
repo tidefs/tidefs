@@ -39708,7 +39708,13 @@ least twice. The pair committed after the final check. The same descriptor
 recovered, but the first write still returned `EIO`. Investigate repeated
 collisions between voters without weakening quorum or extending the wait.
 
-**Open — clustered FUSE follower replay capacity.** The
+**Taken — session 6952, clustered FUSE follower replay renewal.**
+Specify and check the prefix and charge conditions for replacing the
+three limits together. Cover stale offers, replay after leader loss and
+an offline voter in `cluster-protocol.md` and `proofs/cluster-delegation`.
+Design and model only. Do not change journal or voter behavior.
+
+The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
 to the verified prefix and cover all outstanding edits. Existing journals
