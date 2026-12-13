@@ -3313,6 +3313,12 @@ with an unsupported feature bit. All three now refuse before routing, with
 unchanged images and import claim. Name-only and supported-device requests
 still work, and a supported update persists across export.
 
+**Taken — snajpagent 1c37, selected device layouts before live Pool inspection and properties.**
+Check ordinary explicit status, integrity and Pool properties when a same-Pool
+member has an invalid or mismatched selected layout. Refuse before accepting
+live owner reports or changes, preserving valid explicit and name-only routes.
+Leave background import, export, datasets, and offline admission separate.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
