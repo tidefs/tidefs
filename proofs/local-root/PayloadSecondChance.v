@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Arith Lia.
+From Stdlib Require Import List Arith Lia Bool.
 Import ListNotations.
 
 (* Queue order is oldest first. An entry models one retained, charged
@@ -107,3 +107,31 @@ Proof.
 Qed.
 Print Assumptions chance_bytes_partition_payload.
 Print Assumptions chance_bytes_add_across_mounts.
+
+(* On a full mounted cache of two-chance entries, count bypasses until
+   the next resident removal. The normal admission path still checks
+   credit. A bypass records no evidence of governor refusal. *)
+Local Open Scope bool_scope.
+Definition skip_cold (limit skipped : nat) (repeat_request : bool) :=
+  (skipped <? limit) && negb repeat_request.
+Definition scan_step (xs : list entry) skipped repeat_request :=
+  if skip_cold (length xs) skipped repeat_request
+  then Some (xs, S skipped) else None.
+Theorem cold_skip_preserves_queue xs skipped again ys n :
+  scan_step xs skipped again = Some (ys,n) ->
+  xs = ys /\ weight xs = weight ys /\ n = S skipped /\ n <= length xs.
+Proof.
+  unfold scan_step, skip_cold. destruct ((skipped <? length xs) && negb again) eqn:E;
+    [|discriminate]. apply Bool.andb_true_iff in E as [H _].
+  apply Nat.ltb_lt in H. intro K. inversion K. subst. repeat split; lia.
+Qed.
+Theorem cold_scan_ends xs skipped again : length xs <= skipped ->
+  scan_step xs skipped again = None.
+Proof.
+  intro H. unfold scan_step, skip_cold. now rewrite (proj2 (Nat.ltb_ge _ _) H).
+Qed.
+Theorem repeated_candidate_can_compete xs skipped : scan_step xs skipped true = None.
+Proof. unfold scan_step, skip_cold. now destruct (skipped <? length xs). Qed.
+Print Assumptions cold_skip_preserves_queue.
+Print Assumptions cold_scan_ends.
+Print Assumptions repeated_candidate_can_compete.

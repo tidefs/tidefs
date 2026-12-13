@@ -1593,6 +1593,29 @@ Paced-run log SHA-256:
 - 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
 - 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
 
+### Scan a full hot set
+
+With `run.py --replacement hot-scan-before` at `tidefs/tidefs@735270a5d`,
+a scan of 256 new files evicted all 256 hot files. With `--replacement
+hot-scan`, the owner skipped all 256 fills. The next pass over the
+original files hit 256 times, up from zero. The owner then admitted all
+256 new files and served all of them from cache on reuse.
+
+Keep both sets of 8 KiB files open on a writable mount. Drop clean Linux
+pages before each read, compare the bytes and check Pool status after
+each pass. Two reuse passes give the original 2 MiB of payload two
+chances. Check that the scan preserves the payload and table sizes and
+that the files survive reimport. Reverse build order on the second run.
+Times include page drops and byte checks, but exclude setup, status and
+reimport. This compares TideFS builds, not filesystems.
+
+| Build | Run | Fill ms | First reuse ms | Second reuse ms | Scan ms | Original set ms | New set ms | New reuse ms | Total ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before | 1 | 79.500 | 40.322 | 52.548 | 71.680 | 69.354 | 70.620 | 45.697 | 429.721 |
+| After | 1 | 83.673 | 39.006 | 34.046 | 59.444 | 30.525 | 64.342 | 29.945 | 340.981 |
+| Before | 2 | 63.932 | 36.027 | 32.209 | 57.494 | 58.045 | 128.815 | 33.646 | 410.169 |
+| After | 2 | 65.381 | 40.632 | 32.909 | 66.394 | 30.688 | 139.058 | 32.201 | 407.263 |
+
 ### Isolate payload retention
 
 A private build from `tidefs/tidefs@622977df6` bypassed only the FUSE

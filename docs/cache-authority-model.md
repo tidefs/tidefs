@@ -535,6 +535,24 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Keep a full hot set through one cold scan
+
+At `tidefs/tidefs@735270a5d` a single whole-file fill could spend both
+chances on every resident entry. If the mounted cache has reached its
+entry limit and every entry has two chances, serve up to one cacheful
+of new whole files without retaining them. Test the queue once, on the
+first candidate. Each bypass counts as a refused fill. Leave the queue,
+chances, payload and Pool charges unchanged. This costs a fixed count
+and one candidate identity per mount. Hits need no extra work.
+
+An immediate repeat of the same inode, generation and length can apply
+for normal replacement. So can a repeated window. Do not treat a bypass
+as a governor refusal or use it to evict a sibling. A resident removal
+or a reset ends protection. Forget an invalidated candidate. Once the
+allowance runs out, normal admission resumes even if every resident is
+still hot. Check the original files after a 256-file scan and prove a
+new working set can replace them without waiting for an invalidation.
+
 ### Remember different offsets in neighboring files
 
 At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots

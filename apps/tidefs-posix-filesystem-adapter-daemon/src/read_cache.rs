@@ -224,6 +224,14 @@ const WINDOW_SUMMARIES: usize = 8;
 const WINDOW_HINTS: usize = 4;
 const MAX_CHANCES: u8 = 2;
 
+// A bypass is not a governor refusal. Keep its evidence separate so it
+// cannot qualify an incoming file to take a sibling mount's credit.
+#[derive(Debug, Default)]
+struct HotScan {
+    skipped: usize,
+    last: Option<(u64, u64, usize)>, // inode, generation, length
+}
+
 /// Bounded non-authoritative clock cache keyed by inode ID.
 ///
 /// Each inode holds a whole file or verified windows at one generation.
@@ -245,6 +253,7 @@ pub struct ReadCache {
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: RefusalHistory,
+    hot_scan: HotScan,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     summaries: [Option<WindowSummary>; WINDOW_SUMMARIES],
     next_candidate: usize,
@@ -1015,6 +1024,7 @@ impl ReadCache {
             current_bytes: 0,
             pressure: None,
             denied: RefusalHistory::default(),
+            hot_scan: HotScan::default(),
             window_misses: [None; WINDOW_HINTS],
             summaries: [None; WINDOW_SUMMARIES],
             next_candidate: 0,
@@ -1634,6 +1644,27 @@ impl ReadCache {
         Some(true)
     }
 
+    // A cold fill would spend both chances on the entire queue. Allow
+    // one scan to pass through without replacing the hot working set.
+    fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize) -> bool {
+        if self.data.len() < self.bound || self.budget.is_none() || self.data.contains_key(&ino) {
+            return false;
+        }
+        let candidate = (ino, generation, len);
+        let scan = &mut self.hot_scan;
+        if scan.skipped == self.bound || scan.last == Some(candidate) {
+            return false;
+        }
+        // Hits can only increase chances. Discarding any resident ends
+        // the scan, so only the first bypass needs to inspect the set.
+        if scan.skipped == 0 && !self.data.values().all(|entry| entry.chances == MAX_CHANCES) {
+            return false;
+        }
+        scan.skipped += 1;
+        scan.last = Some(candidate);
+        true
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
@@ -1649,6 +1680,8 @@ impl ReadCache {
             if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
                 return funded;
             }
+        } else if self.bypass_cold_file(ino, generation, entry_len) {
+            return false;
         }
         let tables = if self.budget.is_some() {
             let Some(tables) = self.prepare_tables(ino) else { return false };
@@ -1814,6 +1847,9 @@ impl ReadCache {
     pub fn invalidate(&mut self, ino: u64) {
         self.forget_window_hint(ino);
         self.denied.forget(ino);
+        if self.hot_scan.last.is_some_and(|last| last.0 == ino) {
+            self.hot_scan.last = None;
+        }
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             let tables = if self.data.is_empty() {
@@ -1828,6 +1864,7 @@ impl ReadCache {
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
+        self.hot_scan = HotScan::default();
         if removed.layout.clustered() || removed.layout.triple_order().is_some() {
             if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
                 hint.displaced_len = 0;
@@ -1846,6 +1883,7 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
+        self.hot_scan = HotScan::default();
         self.window_misses.fill(None);
         self.summaries.fill(None);
         self.next_candidate = 0;
@@ -3669,6 +3707,64 @@ mod tests {
         }
         b.invalidate(1);
         assert_eq!(b.sample().residency.two_chance_bytes, 0);
+    }
+
+    fn hot_mounted_set() -> (ReadCache, Governor) {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::new(4);
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for ino in 1..=4 {
+            cache.insert(ino, b"hot", 7);
+            for _ in 0..2 {
+                assert!(cache.get(ino).is_some());
+            }
+        }
+        (cache, governor)
+    }
+
+    #[test]
+    fn hot_set_survives_one_scan_then_yields_without_new_credit() {
+        let (mut cache, governor) = hot_mounted_set();
+        let charge = governor.total_used();
+        for ino in 5..=8 {
+            cache.insert(ino, b"new", 7);
+            assert_eq!(cache.order, [1, 2, 3, 4]);
+            assert_eq!(cache.sample().residency.two_chance_bytes, 12);
+            assert_eq!(governor.total_used(), charge);
+            assert!(cache.denied.index(ino).is_none());
+        }
+        assert_eq!((cache.stats.refused_fills, cache.stats.evictions), (4, 0));
+        for ino in 5..=8 {
+            cache.insert(ino, b"new", 7);
+        }
+        assert_eq!(cache.order, [5, 6, 7, 8]);
+        assert_eq!((cache.stats.refused_fills, cache.stats.evictions), (4, 4));
+        assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn hot_scan_requires_exact_reuse_and_never_blocks_a_repeated_window() {
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(5, b"new", 7);
+        cache.insert(5, b"new", 8);
+        cache.insert(5, b"ab", 8);
+        assert_eq!(cache.stats.refused_fills, 3);
+        cache.insert(5, b"ab", 8);
+        assert_eq!(cache.order, [2, 3, 4, 5]);
+        assert_eq!(cache.hot_scan.skipped, 0);
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(5, b"new", 7);
+        cache.invalidate(5);
+        cache.insert(5, b"new", 7);
+        assert_eq!(cache.stats.refused_fills, 2);
+        cache.fill(5, Some(0), b"new", 7);
+        assert_eq!(cache.order, [2, 3, 4, 5]);
+        assert_eq!(cache.stats.window_fills, 1);
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(5, b"new", 7);
+        cache.clear();
+        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(cache.hot_scan.last, None);
     }
 
     #[test]

@@ -508,12 +508,56 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
+def hot_scan(pool, paths, contents, bound, protect):
+    # Keep both sets open. Send each read through the owner, not the
+    # kernel page cache. Include the cost of dropping clean pages.
+    size = len(contents(0))
+    with ExitStack() as stack:
+        handles = [stack.enter_context(path.open('rb', buffering=0)) for path in paths]
+        expected = [contents(i) for i in range(len(paths))]
+
+        def read_set(label, start, hits, refused, evicted):
+            before = pool.activity()
+            begin = time.perf_counter_ns()
+            for i in range(start, start + bound):
+                fd = handles[i].fileno()
+                os.posix_fadvise(fd, 0, size, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, size, 0) == expected[i], i
+            elapsed = time.perf_counter_ns() - begin
+            after = pool.activity()
+            delta = {key: value - before[key] for key, value in after.items() if value != before[key]}
+            print(json.dumps(dict(phase=label, elapsed_ns=elapsed, activity=delta)), flush=True)
+            want = dict(hits=hits, misses=bound - hits, fills=bound - hits - refused,
+                        refused_fills=refused, evictions=evicted, evicted_bytes=evicted * size)
+            assert all(delta.get(key, 0) == value for key, value in want.items()), (delta, want)
+            return pool.payload_residency(files=bound, file_bytes=bound * size)
+
+        read_set('fill', 0, 0, 0, 0)
+        read_set('first reuse', 0, bound, 0, 0)
+        hot = read_set('second reuse', 0, bound, 0, 0)
+        assert hot['two_chance_bytes'] == bound * size, hot
+        keep = bound if protect else 0
+        scanned = read_set('scan', bound, 0, keep, bound - keep)
+        assert scanned['two_chance_bytes'] == keep * size, scanned
+        assert scanned['table_bytes'] == hot['table_bytes'], (hot, scanned)
+        read_set('original set', 0, keep, 0, bound - keep)
+        read_set('new set', bound, 0, 0, bound)
+        read_set('new reuse', bound, bound, 0, 0)
+    pool.export()
+    pool.mount('reopen')
+    pool.payload_residency()
+    for i in [0, bound, 2 * bound - 1]:
+        assert paths[i].read_bytes() == contents(i), i
+    pool.export()
+
+
 def replacement(cli, scratch, expected):
     # One short and 256 equal-sized whole files. The entry bound is reached
     # before the byte bound. The total distinguishes the actual victim without
     # probing (and potentially refilling) either of the eviction candidates.
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
+    cold_scan = expected in ('hot-scan-before', 'hot-scan')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -523,8 +567,11 @@ def replacement(cli, scratch, expected):
             f.truncate(256 << 20)
         pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
         pool.mount('seed')
-        paths = [pool.mnt / f'entry-{i}' for i in range(bound + 1)]
+        count = bound * 2 if cold_scan else bound + 1
+        paths = [pool.mnt / f'entry-{i}' for i in range(count)]
         def contents(i):
+            if cold_scan:
+                return (i + 1).to_bytes(2, 'little') * (regular // 2)
             return bytes((i % 251 + 1,)) * (short if i == 0 else regular)
         for i, path in enumerate(paths):
             data = contents(i)
@@ -553,6 +600,9 @@ def replacement(cli, scratch, expected):
             assert observed == (zero, one, two), now
 
         pool.mount('replacement')
+        if cold_scan:
+            hot_scan(pool, paths, contents, bound, expected == 'hot-scan')
+            return
         with ExitStack() as reads:
             def read_file(i):
                 f = reads.enter_context(paths[i].open('rb', buffering=0))
@@ -2262,7 +2312,7 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances',
-                                                'trim', 'trim-before'],
+                                                'trim', 'trim-before', 'hot-scan-before', 'hot-scan'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
