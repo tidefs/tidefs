@@ -20185,6 +20185,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show GETATTR reply cache activity per Pool.**
+Separate owner reply hits from inode ARC probes in status. Keep activity
+on detach and show the bytes still held. Check isolated mounted owners.
+
 **A fixed read-only import can answer GETATTR from the owner cache.**
 [64 repeated fstats](../validation/mounted-ram-admission/README.md#read-only-owner-attribute-reuse)
 needed no engine inode probes after warmup. Linux still asks the owner
