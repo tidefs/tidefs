@@ -932,6 +932,8 @@ fn scan_device_pool_config(
     if selected.features.incompat & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT != 0 {
         exit_dataset_error(surface, "ordinary dataset commands do not support device-level encryption", json);
     }
+    tidefs_pool_import::verify_selected_device_layouts(&selected)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     config
 }
 
