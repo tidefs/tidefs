@@ -17,7 +17,7 @@ use tidefs_pool_runtime::PoolRuntimeError;
 pub enum NamedPackAction {
     Status,
     Configure(PathBuf),
-    Move(u64),
+    Move { chunk: u64, page_ranges: bool },
     Coalesce(u64),
     Retire(ObjectKey),
 }
@@ -176,8 +176,8 @@ impl PoolVolumeBackend {
                     }
                     runtime.configure_named_pack_candidate(candidate).map_err(describe)?;
                 }
-                NamedPackAction::Move(chunk) => {
-                    observed.moved = Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?);
+                NamedPackAction::Move { chunk, page_ranges } => {
+                    observed.moved = Some(writer.move_named_pack_with_ranges(&mut runtime, chunk, page_ranges).map_err(describe)?);
                 }
                 NamedPackAction::Coalesce(chunk) => {
                     let turn = coalescing_turn.expect("queued coalescing request has a turn number");

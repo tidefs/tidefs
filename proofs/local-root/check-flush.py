@@ -171,6 +171,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-target-matches', 'tidefs-pool-runtime/src/named_pack_target_matches.inc'),
             ('named-pack-open-verify-span', 'tidefs-pool-runtime/src/named_pack_open_verify_span.inc'),
             ('named-pack-retained-slice', 'tidefs-pool-runtime/src/named_pack_retained_slice.inc'),
+            ('named-pack-page-index', 'tidefs-pool-runtime/src/named_pack_page_index.inc'),
             ('named-pack-slice-identity', 'tidefs-pool-runtime/src/named_pack_slice_identity.inc'),
             ('named-pack-slice-fits', 'tidefs-pool-runtime/src/named_pack_slice_fits.inc'),
             ('named-pack-page-selected', 'tidefs-pool-runtime/src/named_pack_page_selected.inc'),

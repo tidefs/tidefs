@@ -243,6 +243,14 @@ impl PoolVolume {
     /// views retain their old graphs. Ordinary named retirement, not the pack
     /// writer, decides when the old raw births can be physically reclaimed.
     pub fn move_named_pack(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<bool> {
+        self.move_named_pack_with_ranges(runtime, chunk, false)
+    }
+
+    /// Publish separate 4 KiB ranges only for data this move copies.
+    /// Both layouts use the same whole-source verification and publisher.
+    pub fn move_named_pack_with_ranges(
+        &mut self, runtime: &mut PoolRuntime, chunk: u64, page_ranges: bool,
+    ) -> Result<bool> {
         let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(false); };
         let mut bytes = Vec::new();
         let mut remaining = PACK_BYTES;
@@ -279,8 +287,23 @@ impl PoolVolume {
             return Ok(false);
         }
         let pack = runtime.pool.named_pack_content_key(&bytes);
-        for index in moved {
-            spans[index].reference.object_key = pack;
+        if page_ranges {
+            // Disjoint source spans cover at most one leaf. A moved span
+            // of n blocks becomes exactly n rows; all others are unchanged.
+            let mut rows = Vec::new();
+            let mut moves = moved.into_iter().peekable();
+            for (index, span) in spans.into_iter().enumerate() {
+                if moves.next_if_eq(&index).is_some() {
+                    append_named_pack_pages(&mut rows, span, pack, &bytes)?;
+                } else {
+                    rows.push(span);
+                }
+            }
+            spans = rows;
+        } else {
+            for index in moved {
+                spans[index].reference.object_key = pack;
+            }
         }
         self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
         Ok(true)
@@ -460,6 +483,25 @@ impl PoolVolume {
         self.read_pin.advance(reference);
         Ok(())
     }
+}
+
+fn append_named_pack_pages(
+    rows: &mut Vec<volume_ranges::Span>, span: volume_ranges::Span, pack: ObjectKey, bytes: &[u8],
+) -> Result<()> {
+    const BLOCK: usize = volume_ranges::BLOCK;
+    let first = span.pack_page.ok_or(PoolRuntimeError::CorruptRoot("moved span has no pack page"))?;
+    for delta in 0..span.count {
+        let page = u16::try_from(include!("named_pack_page_index.inc"))
+            .map_err(|_| PoolRuntimeError::CorruptRoot("moved page exceeds the pack index"))?;
+        let start = usize::from(page) * BLOCK;
+        let payload = bytes.get(start..start + BLOCK)
+            .ok_or(PoolRuntimeError::CorruptRoot("moved page exceeds the pack bytes"))?;
+        rows.push(volume_ranges::Span {
+            start: span.start + delta, count: 1, offset: 0, object_blocks: 1, pack_page: Some(page),
+            reference: ImmutableObjectRef { object_key: pack, digest: *blake3::hash(payload).as_bytes() },
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

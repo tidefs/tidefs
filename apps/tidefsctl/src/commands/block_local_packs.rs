@@ -27,6 +27,9 @@ enum Action {
         chunk: u64,
         #[arg(long)]
         instance: String,
+        /// Publish moved data as separate verified 4 KiB ranges in one pack.
+        #[arg(long)]
+        page_ranges: bool,
     },
     /// Coalesce the packed ranges of one logical 1 MiB chunk.
     Coalesce {
@@ -61,10 +64,10 @@ impl Args {
                 args.0.insert("instance".into(), Text(instance));
                 "configure"
             }
-            Action::Move { chunk, instance } => {
+            Action::Move { chunk, instance, page_ranges } => {
                 args.0.insert("chunk".into(), U64(chunk));
                 args.0.insert("instance".into(), Text(instance));
-                "move"
+                if page_ranges { "move-pages" } else { "move" }
             }
             Action::Coalesce { chunk, instance } => {
                 args.0.insert("chunk".into(), U64(chunk));

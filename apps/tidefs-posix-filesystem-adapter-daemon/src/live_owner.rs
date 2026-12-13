@@ -2247,10 +2247,11 @@ fn named_local_packs(
         let action = match required_request_arg_str(&request.args, "action")? {
             "status" => NamedPackAction::Status,
             "configure" => NamedPackAction::Configure(required_request_arg_str(&request.args, "directory")?.into()),
-            kind @ ("move" | "coalesce") => {
+            kind @ ("move" | "move-pages" | "coalesce") => {
                 let chunk = request_arg_u64(&request.args, "chunk")?
                     .ok_or_else(|| LivePoolAdminError::malformed("local-pack placement requires chunk"))?;
-                if kind == "move" { NamedPackAction::Move(chunk) } else { NamedPackAction::Coalesce(chunk) }
+                if kind == "coalesce" { NamedPackAction::Coalesce(chunk) }
+                else { NamedPackAction::Move { chunk, page_ranges: kind == "move-pages" } }
             }
             "retire" => {
                 let key = required_request_arg_str(&request.args, "key")?;

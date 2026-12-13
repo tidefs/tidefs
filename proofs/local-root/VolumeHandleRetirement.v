@@ -649,6 +649,25 @@ Redirect "named-pack-slice-identity" Eval vm_compute in
   "(span.reference.object_key, begin, retained.len())"%string.
 Print Assumptions same_pack_slice_can_reuse_one_copy.
 
+(* Moving a whole authenticated source range supplies the bytes for every
+   new page. This models coordinates, not BLAKE3 or kernel verity. *)
+Definition placed_page (first delta : nat) := first + delta.
+
+Theorem placed_page_fits first count delta capacity :
+  delta < count -> first + count <= capacity -> S (placed_page first delta) <= capacity.
+Proof. unfold placed_page. intros H Fit. apply Nat.le_trans with (first + count); auto.
+  rewrite <- Nat.add_succ_r. now apply Nat.add_le_mono_l.
+Qed.
+
+Theorem placed_pages_keep_order first left right :
+  left < right -> placed_page first left < placed_page first right.
+Proof. unfold placed_page. now apply Nat.add_lt_mono_l. Qed.
+
+Redirect "named-pack-page-index" Eval vm_compute in
+  "u32::from(first) + u32::from(delta)"%string.
+Print Assumptions placed_page_fits.
+Print Assumptions placed_pages_keep_order.
+
 (* Only an absent identity adds bytes. Assume the output is initially empty
    and its prior length is bounded; this proves the invariant for one turn. *)
 Definition pack_output_charge present used retained capacity :=
