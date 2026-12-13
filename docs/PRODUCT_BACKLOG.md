@@ -35968,6 +35968,15 @@ the private layout off `master`; the [allocation cutover](design/pool-writeback-
 must preserve the stock fill before claiming the refusal fixed. Evidence:
 `69722230520dbdf9bd052146d0da423e1d042903a5e2bae98f02a08da8fdbed2`.
 
+**Taken — session three, close the named ublk small durable-write gap.**
+Use the ordinary raw singleton shared FUSE/ublk owner and matched OpenZFS
+zvol for serial 4 KiB direct writes followed by fsync. Verify exact cold
+bytes and attribute the wait before changing the publication path. Any
+candidate must retain the current durable reply, bounded reuse and cold
+recovery, not just reduce a loop counter. This does not claim FUSE-only
+small overwrite, the new-format mounted arena, mirror performance, or
+near-full named admission.
+
 **Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
 With free space on fresh 256 MiB loop members on the same Linux guest,
 ordinary FUSE-owned ublk completed 192 sequential 4 KiB direct overwrites
