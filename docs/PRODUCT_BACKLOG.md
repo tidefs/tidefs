@@ -26294,12 +26294,35 @@ not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered guest block on the installed host-handoff package
 
-**Taken — session b851, clustered guest block on the signed M2–M4 package.**
-Use the unchanged `tidefs/tidefs@67e854024` install and separate voter
-kernels. Stop the elected voter after its durable write reply reaches the
-relay; check the receipt lookup, cold host ublk handback, and fresh guest
-read. Separately check write refusal on a minority. This does not take
-over clustered FUSE or the board path.
+The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
+package from M2–M4 passed both clustered guest block rows after import into
+an empty Nix store with no external network. Three voter VMs booted the
+installed Linux 7.3.8 kernel with separate journals and members; the ARM64
+Linux guest used vhost-user-blk.
+
+- **Lost reply and cold handback.** The relay withheld the full 245-byte
+  reply to the second write, then the fixture killed the elected voter's
+  VM before reporting the lost reply. The guest completed the write and
+  flush using a receipt from a surviving voter. The relay counted two
+  write submissions total. After grant return and cold reboot of all
+  three voters on their original media, a separate host Linux VM with no
+  member disks read both pages and the hole through ublk. It wrote and
+  synced a third page and detached after committed grant return. A fresh
+  ARM64 guest verified all three pages and the unchanged hole.
+- **Leader loss and minority.** The guest flushed before and after the
+  leader VM kill. A driver rebind and a fresh guest verified both pages
+  and the hole. With two voter links down, a direct write returned `EIO`.
+  After all voters rebooted, the healed majority retained the faulted
+  grant and refused to expose a socket for a second writer.
+
+Evidence: `m5-exact-guest-block.9Szjam`, manifest SHA-256
+`fffef6b63db0c52dac1ed66da1c9f3de7288932d9e8159f8110574a0c4711acc`.
+These are separate Linux VM fault domains on one physical host. The
+minority row does not resolve the faulted grant or read the failed range
+after healing. This does not qualify clustered filesystem or native
+carriers, physical fencing, or performance.
+
+#### Earlier installed package
 
 Installed `598684abd0773b4a650c16e15181009df7646042` passed both rows in
 `validation/guest-block/cluster-nodes.py`. The ARM64 Linux guest used
