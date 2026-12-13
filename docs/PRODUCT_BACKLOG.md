@@ -36734,6 +36734,11 @@ restoring the byte recovered exact data and zeros. The
 keeps fresh map verification as an acceptance condition. No runtime
 or cache policy changed.
 
+**Taken — release the Pool before two receipts within one standalone volume leaf (snajpagent).**
+Use the existing bounded two-allocation pin after map validation. Check
+sibling progress during the second receipt, guarded fallback, and exact
+reopen; do not extend the mounted path or coalesce member I/O.
+
 **Standalone cross-leaf reads can release the Pool before reading two receipts.**
 On Linux, a sibling read finished while the second receipt was held; the
 baseline waited. An unreadable second receipt used the guarded path, and
