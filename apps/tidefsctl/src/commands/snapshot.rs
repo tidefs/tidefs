@@ -1645,9 +1645,13 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
                         &options,
                     )
                     .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
-                    let result = runtime
-                        .restore_volume_snapshot(&target)
-                        .map_err(|err| err.to_string())?;
+                    let result = match runtime.restore_volume_snapshot(&target) {
+                        Ok(result) => result,
+                        Err(error) if runtime.publication_requires_reopen() => {
+                            return Err(OfflineSnapshotError::NeedsReopen(error.to_string()));
+                        }
+                        Err(error) => return Err(OfflineSnapshotError::Refused(error.to_string())),
+                    };
                     Ok(format!(
                         "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
                         result.snapshot.path, result.snapshot.source_path, crate::output::bytes(result.geometry.capacity_bytes),

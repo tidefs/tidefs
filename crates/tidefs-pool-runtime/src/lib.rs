@@ -2568,16 +2568,25 @@ impl PoolRuntime {
         );
         let next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
+        // The snapshot already retains the map. Only the new semantic root
+        // has to be staged as a dependency of the Pool checkpoint.
+        let dependencies = [(reference.object_key, bytes.as_slice())];
         if self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none()
             && self.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !self.root.member_next_records.is_empty()
         {
-            // The snapshot already retains the entire map. Only this fixed-size
-            // semantic root is required to publish the restore, not its payload.
-            self.publish_root_with_required_dependencies(next, &[(reference.object_key, &bytes)], None)?;
+            self.publish_root_with_required_dependencies(next, &dependencies, None)?;
+        } else if self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none()
+            && self.pool.has_complete_raw_protection_mirror()
+        {
+            // Price both roots before either is staged. Neither the old
+            // volume map nor the next recovery's reserve is free space.
+            let protected = self.held_administrative_payload_bytes()?;
+            self.publish_root_with_required_dependencies(next, &dependencies, Some(protected))?;
         } else {
-            self.stage_immutable_dependencies(&[(reference.object_key, &bytes)])?;
+            self.stage_immutable_dependencies(&dependencies)?;
             self.publish_root(next)?;
         }
 
