@@ -3358,10 +3358,12 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, retention after selected filesystem content loss.**
-Reproduce the older-root retention test, check the selected typed-root
-contract, and verify that loss of current content does not silently select
-older history or mutate retained snapshot authority.
+**Lost current filesystem content does not select a retained snapshot.**
+The Linux test verifies the snapshot and its retention plan before removing
+the selected root's content receipt. Read-only and writable reopen both name
+the missing receipt without changing member bytes, the selected root, or the
+snapshot reference. This replaces the old implicit-fallback expectation; no
+production code changed.
 
 **Two-member filesystem recovery uses the ordinary Pool mirror fixture.**
 The old test could not open a filesystem with legacy Store replica paths.
@@ -19635,9 +19637,10 @@ it has captured objects. A Linux raw-member test omitted an inode object
 from an authenticated candidate while leaving its exact receipt and bytes
 readable from the Pool. Projection refused the omission. The signed serial
 rebake reopen test passed. The wider recovery filter reported 44 passes
-and the same two failures on both builds: two-Store quorum startup and
-older-root retention after newer content loses authority. Metadata
-acquisition, content verification, and publication are unchanged.
+and the same two fixture failures on both builds: two-Store quorum startup
+and an older-root fallback expectation. After the fixture updates, the Linux
+`recovery::` filter passed all 41 tests. Metadata acquisition, content
+verification, and publication are unchanged by those test updates.
 
 **Bounded signed rebake selection, private Linux trial.** The signed
 validator carried 11 checked payload and receipt pairs into the current
