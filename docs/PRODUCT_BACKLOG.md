@@ -4401,10 +4401,11 @@ compatibility flags all refused explicit `snapshot list` and `snapshot hold`
 without changing the claim, live data, or hold count. Supported paths still
 worked. Canonical and opened-roster checks are unchanged.
 
-**Taken — session e384, refuse encrypted members in ordinary snapshot preflight.**
-Apply the userspace import transform check before opening explicit snapshot
-members or contacting a live owner. Keep canonical provisioning and block
-carrier admission separate.
+**Ordinary snapshot preflight refuses members marked as encrypted.** Linux
+reproduced `snapshot list` returning live inventory despite the unsupported
+device transform. Explicit list and hold now refuse before contacting the
+owner. Member bytes, modification times, the claim, and the hold count stay
+unchanged. Unencrypted paths and name-only operations still work.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
