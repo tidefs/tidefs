@@ -8236,6 +8236,11 @@ recorded shard. An ordinary read still reconstructed the exact 64 KiB, but
 scrub failed without changing any member. The intact and restored controls
 passed. This checks exported retained volumes, not whole-Pool scrub or repair.
 
+**Taken — snajpagent, retained filesystem scrub on erasure-coded metadata.**
+Check the selected retained transaction’s exact metadata shards instead of
+accepting reconstruction as a clean scrub. Leave mirror admission, ordinary
+recovery and extraction, report shape, and repair unchanged.
+
 **Taken — session e384, retained filesystem scrub on an incomplete local mirror.**
 Do not report both copies verified from a one-member read-only mount of a
 two-member mirror. Verify the refusal on FUSE without changing survivor
