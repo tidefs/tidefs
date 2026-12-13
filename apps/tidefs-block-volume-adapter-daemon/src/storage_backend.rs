@@ -1640,7 +1640,7 @@ fn flush_standalone_volume<'a>(
             None
         };
         let pinned = if permit.is_some() {
-            volume.pin_standalone_flush_map(&guard)
+            volume.pin_coupled_local_flush_map(&guard)
         } else {
             volume.pin_local_flush_map(&guard)
         }.map_err(map_pool_runtime_error)?;

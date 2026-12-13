@@ -5312,7 +5312,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
     /// the map is still needed; the live owner must recheck it at selection.
     pub fn pin_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         if matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_)) {
-            self.volume.pin_standalone_flush_map(runtime)
+            self.volume.pin_coupled_local_flush_map(runtime)
         } else {
             Ok(None)
         }
@@ -6716,9 +6716,9 @@ impl PoolVolume {
         Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Singleton(walk) }))
     }
 
-    /// Standalone serial admission can also verify a bounded map on both
-    /// mirror members. The caller must already hold its preparation permit.
-    pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+    /// Verify a bounded map on a singleton or complete raw mirror. The
+    /// caller must already own the preparation credit for its pack.
+    pub fn pin_coupled_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         if runtime.can_protect_ordinary_root() {
             return self.pin_local_flush_map(runtime);
         }

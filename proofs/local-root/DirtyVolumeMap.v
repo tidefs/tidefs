@@ -952,6 +952,20 @@ Theorem serial_mirror_work_bounded descendants :
   descendants <= 8 -> 2 * (1 + descendants) <= 18.
 Proof. lia. Qed.
 
+(* The mounted caller uses its existing preparation credit. Its selected
+   predecessor still requires both current copies, even if a sibling publishes. *)
+Definition mounted_mirror_reuses credit current_predecessor nodes :=
+  credit && current_predecessor && mirror_walk_current nodes.
+
+Theorem mounted_mirror_requires_credit_and_both_births credit current nodes left right :
+  mounted_mirror_reuses credit current nodes = true -> In (left, right) nodes ->
+  credit = true /\ current = true /\ left = true /\ right = true.
+Proof.
+  unfold mounted_mirror_reuses. rewrite !andb_true_iff.
+  intros [[C P] N] edge. split; [exact C|]. split; [exact P|].
+  now apply (mirror_map_reuse_checks_every_descendant nodes left right).
+Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=
