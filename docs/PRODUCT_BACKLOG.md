@@ -1695,6 +1695,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [The shipped build](../validation/power-cut/README.md#bounded-inventory-handoff-on-the-tight-mirror)
     completed both writers on the original handles and verified cold
     recovery after all writes and at both edges of the first selector sync.
+    **Taken — session 926a, isolated survivor after tight mixed churn.**
+    Remove the original mate after the acknowledged 64 MiB mixed run.
+    Rebuild from each side onto a blank member, then check the live file
+    and volume, both saved views and rollback in a separate boot.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
