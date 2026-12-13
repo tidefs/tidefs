@@ -256,18 +256,34 @@ pub fn inspect_offline_pool_properties(
     if !pool.is_read_only() || pool.is_locked() {
         return Err("Pool property inspection requires an unlocked read-only Pool".into());
     }
-    let runtime = tidefs_pool_runtime::PoolRuntime::open(pool)
+    let mut runtime = tidefs_pool_runtime::PoolRuntime::open(pool)
         .map_err(|error| format!("read-only Pool open failed: {error}"))?;
     let catalog = runtime.dataset_catalog().list_all();
-    let volume_only = catalog.iter().any(|entry| entry.2 == DatasetType::Volume)
-        && !catalog.iter().any(|entry| entry.2 == DatasetType::Filesystem);
-    if volume_only {
+    let has_filesystem = catalog.iter().any(|entry| entry.2 == DatasetType::Filesystem);
+    if !has_filesystem && catalog.iter().any(|entry| entry.2 == DatasetType::Volume) {
         crate::require_no_raw_filesystem_root_slots(runtime.pool())
             .map_err(|error| error.to_string())?;
         return Ok(pool_properties(&runtime, selector, false, std::iter::empty()));
     }
-    // Preserve filesystem-backed admission and reuse the exact opened roster.
-    PoolDatasetOwner::inspect_read_only_pool(runtime.into_pool(), options, filesystem_key()?)
+    let key = filesystem_key()?;
+    if has_filesystem && !runtime.dataset_catalog().contains("root") {
+        crate::require_no_raw_filesystem_root_slots(runtime.pool())
+            .map_err(|error| error.to_string())?;
+        for (path, id, kind, _, _, state) in catalog {
+            if kind != DatasetType::Filesystem {
+                continue;
+            }
+            if state.to_u8() != 0 {
+                return Err(format!("filesystem '{path}' is not active"));
+            }
+            crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
+                &mut runtime, id, key, crate::RecoveryPolicy::ReadOnly,
+            )
+            .map_err(|error| format!("read-only filesystem '{path}' open failed: {error}"))?;
+        }
+        return Ok(pool_properties(&runtime, selector, false, std::iter::empty()));
+    }
+    PoolDatasetOwner::inspect_read_only_pool(runtime.into_pool(), options, key)
         .map(|fs| fs.operator_pool_properties(selector, false))
         .map_err(|error| format!("read-only filesystem open failed: {error}"))
 }
