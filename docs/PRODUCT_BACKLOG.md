@@ -1689,6 +1689,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, live coalescing past a full singleton candidate.**
+Check whether a complete pack shadows a different, shrinkable pack when
+no pair fits. Keep the existing source and output ceilings. Demonstrate
+reuse with the original ublk descriptor and independent cold readback.
+
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
 same ublk attachment where a full copy returned `ENOSPC`. The
