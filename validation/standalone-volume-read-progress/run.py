@@ -961,7 +961,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 deadline = time.monotonic() + 5
                 while not (row / 'leader-packed').exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                assert (row / 'leader-packed').exists(), 'leader did not pack during the held member sync'
+                assert (row / 'leader-packed').is_file(), 'leader did not reach the owner wait'
             if serial and not (overflow_during_sync or pair_in_flight):
                 assert not select([first.stdout], [], [], .15)[0], 'early primary FLUSH reply'
                 start(serial)
@@ -972,8 +972,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 deadline = time.monotonic() + 5
                 while not (row / 'follower-offered').exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                assert (row / 'follower-offered').exists(), 'follower did not offer before sync release'
+                assert (row / 'follower-offered').is_file(), 'follower did not offer before sync release'
+                packs = [(row / name).read_text() for name in ('leader-packed', 'follower-offered')]
+                packed = packed_pair_owner != 'late-pack'
+                assert packs == (['true'] * 2 if packed else ['false'] * 2), packs
                 assert [max(pool_root_generations(path)) for path in images] == before
+                print('both ready packs ' + ('completed' if packed else 'waited') + ' during held member sync', flush=True)
             if overflow_during_sync:
                 deadline = time.monotonic() + 5
                 while not (encoding / 'paired').exists() and time.monotonic() < deadline:
@@ -1194,7 +1198,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         synced(queued)
             if packed_pair_owner:
                 released = (row / 'owner-released').exists()
-                assert released == (packed_pair_owner == 'relock'), 'unexpected packed-pair owner handoff'
+                assert released == (packed_pair_owner != 'keep'), 'unexpected packed-pair owner handoff'
                 print('packed pair ' + ('released and reacquired the owner' if released else 'kept the owner'), flush=True)
             published = [sorted(n for n in pool_root_generations(path) if n > previous)
                          for path, previous in zip(images, before)]
@@ -1943,8 +1947,8 @@ if __name__ == "__main__":
                             help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
                             help='stage a second primary edit on a distinct bottom path')
-        parser.add_argument('--packed-pair-owner', choices=('relock', 'keep'),
-                            help='check owner handoff after both mirror FLUSHes pack')
+        parser.add_argument('--packed-pair-owner', choices=('relock', 'keep', 'late-pack'),
+                            help='check early packing and owner handoff for a ready FLUSH pair')
         parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap'),
                             help='hold a clean member sync through the standalone checkpoint timeout')
         parser.add_argument('--first-follower-during-sync', action='store_true',
@@ -2053,12 +2057,13 @@ if __name__ == "__main__":
             parser.error('right member probes require --pair-mirror')
         if args.flush_pair and args.cold_receipts:
             parser.error('--flush-pair and --cold-receipts are separate probes')
-        if args.packed_pair_owner and (not (args.pair_mirror or args.first_flush_pair)
-                                       or args.flush_pair not in ('success', 'fault')
-                                       or args.hold_pair_map or args.hold_pair_encoding
+        if args.packed_pair_owner and (args.flush_pair not in ('success', 'fault')
+                                       or args.hold_pair_encoding
                                        or args.encode_during_sync or args.overflow_during_sync
                                        or args.pair_in_flight or args.wide_flush_map):
-            parser.error('--packed-pair-owner needs a first or mirror FLUSH pair without other holds')
+            parser.error('--packed-pair-owner needs a FLUSH pair without other packing holds')
+        if args.packed_pair_owner == 'late-pack' and (args.pair_mirror or args.first_flush_pair):
+            parser.error('late packing is the populated singleton control')
         if args.expired_turn and (args.zeroout != 'timeout' or not args.hold_volume_leaf
                                   or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly):
             parser.error('--expired-turn needs a leaf hold and --zeroout timeout without another hold')

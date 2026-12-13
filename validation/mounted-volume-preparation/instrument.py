@@ -20,8 +20,8 @@ if sys.argv[2:] == ['packed-pair-owner']:
         # marker follows handoff while its mutex still protects the offer.
         position = statement_start if marker == 'leader-packed' else statement_start + len(statement)
         hook = f'''if let Some(dir) = std::env::var_os("TIDEFS_QA_PACKED_PAIR") {{
-    assert!({condition}, "QA pair preparation");
-    std::fs::File::create(std::path::Path::new(&dir).join("{marker}")).expect("QA pair marker");
+    std::fs::write(std::path::Path::new(&dir).join("{marker}"), if {condition} {{ "true" }} else {{ "false" }})
+        .expect("QA pair marker");
 }}'''
         hook = '\n'.join(indent + line for line in hook.splitlines())
         if marker == 'leader-packed':
