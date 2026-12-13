@@ -42938,12 +42938,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — detach clean aligned append admission on mirrored FUSE (snajpagent).**
-For bounded ordinary `O_APPEND` at an aligned committed EOF, verify the
-complete mirror's manifest off-lock. Continue to select live EOF and admit
-space under the owner. Hold the peer manifest read on Linux and check
-unrelated sync, competing same-file append and exact reopen. Leave dirty
-and unaligned mirror append admission, writeback and publication alone.
+**A clean aligned mirrored FUSE append verifies its manifest off-lock.**
+On primary and attached mounts, an unrelated file synced while the append
+held its peer manifest read; the matched attached baseline waited. A
+competing same-file append waited and both suffixes reopened in order.
+Live EOF, space admission and publication are unchanged. Dirty and
+unaligned mirror appends still use the guarded path.
 
 **A mirrored FUSE sync can prepare a crossing edit with one hole off-lock.**
 The current manifest proves the hole. TideFS verifies both copies of the

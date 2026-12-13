@@ -285,6 +285,13 @@ the second append replies. Use `--expect-wait` on the baseline and
 primary append and check the attached writer instead. Reopen checks the
 old file and both suffixes in order.
 
+On a complete mirror, run `append-admission --mirror` with the same
+wait and overlap expectations. Use `--expect-wait` on the candidate for
+`append-unaligned --mirror` and `append-buffered --mirror` instead.
+`append-mirror-conflict --mirror --require-overlap` starts another append
+to the same file while the peer manifest read is held. Only the unrelated
+sync finishes before release; both append suffixes must reopen in order.
+
 Run `child --nonzero-offset --read-first --overwrite-admission append-enospc
 --require-overlap` for the refusal case on a disposable 64 MiB singleton.
 While the attached append's manifest read is held, the primary writer
