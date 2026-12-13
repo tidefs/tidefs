@@ -8496,6 +8496,14 @@ or qualify the separate equal-durability OpenZFS comparison. Guest b851
 `m3-signed-native-generic001.RE12cv` evidence manifest:
 `d144ec11fd8d38c44ffe3286fa30ff6060e9af2ccca4ed348cf914ef11ff15af`.
 
+**Taken — session b851, native `generic/001` on the signed pending-alias package.**
+Repeat the unchanged untraced three-pair row on the exact signed
+`tidefs/tidefs@149c5fa8f` closure. Take guest block-counter snapshots outside
+the timed section and measure the final `syncfs` separately. Use these
+measurements to distinguish foreground work from work left to drain;
+do not use accumulated device service times as caller wait times. Do not
+change acknowledgement semantics or implement another manifest layout.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
