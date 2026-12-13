@@ -134,6 +134,8 @@ cases.add_argument('--held-read', choices=['stale', 'timeout', 'progress'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
+cases.add_argument('--fsync-contention', choices=['capture', 'post'])
+parser.add_argument('--expect-prepost-busy', action='store_true')
 cases.add_argument('--group-directory', action='store_true')
 cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--paged-check', choices=['reuse-damage', 'cut-first', 'cut-second'],
@@ -147,6 +149,10 @@ if (args.cut or args.write_ingress in ('parent-cut', 'parent-damage')) and (not 
     parser.error('fault cases require an absolute --shim path to the interposer')
 if (args.held_read or args.read_width or args.held_write or args.held_close or args.write_ingress) and not args.provider:
     parser.error('hosted cases require --provider')
+if args.fsync_contention and args.provider is None:
+    parser.error('--fsync-contention requires --provider')
+if args.expect_prepost_busy and not args.fsync_contention:
+    parser.error('--expect-prepost-busy requires --fsync-contention')
 if args.buffered_read and not (args.held_read or args.read_width):
     parser.error('--buffered-read requires a held-read or read-width case')
 if args.held_read in ('stale', 'timeout') and args.buffered_read:
@@ -511,6 +517,71 @@ def hosted_ingress(first, A, B, C):
                 process.wait(timeout=5)
 
 
+def hosted_fsync_contention(A, B):
+    global owner
+    runtime = root / 'host'
+    runtime.mkdir(mode=0o700)
+    arm = root / 'fsync-arm'
+    held = root / 'provider-posted'
+    release = root / 'release'
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    write('target', b'')
+    export()
+    worker = None
+    fd = None
+    try:
+        marks = dict(QA_APPEND_A=str(member), QA_APPEND_HELD=str(held), QA_APPEND_RELEASE=str(release))
+        with (root / 'provider.log').open('xb') as log:
+            worker = sp.Popen([args.provider, runtime, '1'], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
+        until = time.monotonic() + 3
+        while not (runtime / 'append-write').is_socket():
+            assert worker.poll() is None and time.monotonic() < until
+            time.sleep(.005)
+        mount('fsync-contention', extra_env=dict(TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime),
+                                                QA_FSYNC_CONTENTION=str(arm)))
+        fd = os.open(point / 'target', os.O_RDWR)
+        assert os.write(fd, B) == len(B)
+        assert not held.exists() and not locations(B)
+        arm.write_text(args.fsync_contention)
+        try:
+            os.fsync(fd)
+        except OSError as error:
+            assert args.expect_prepost_busy and error.errno == errno.EBUSY, error
+        else:
+            assert not args.expect_prepost_busy, 'old route did not report EBUSY'
+        assert not arm.exists(), 'did not reach the contested acquisition'
+        marker = f'QA_FSYNC_REFUSED {args.fsync_contention}'
+        assert (root / 'fsync-contention.log').read_text().splitlines().count(marker) == 1
+        assert not held.exists(), 'fallback unexpectedly submitted a transfer'
+        assert len(locations(B)) == int(not args.expect_prepost_busy)
+        owner.kill()
+        assert owner.wait(timeout=5) == -9
+        owner = None
+        if mounted():
+            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+        closing, fd = fd, None
+        try:
+            os.close(closing)
+        except OSError as error:
+            assert error.errno == errno.ENOTCONN, error
+        mount('fsync-contention-reopen', '--read-only')
+        assert (point / 'file').read_bytes() == A
+        assert (point / 'target').read_bytes() == (b'' if args.expect_prepost_busy else B)
+        export()
+        print('pre-transfer', args.fsync_contention,
+              'refused and old data preserved' if args.expect_prepost_busy else 'ordinary fsync and exact cold bytes',
+              flush=True)
+    finally:
+        os.write(gate, b'g')
+        os.close(gate)
+        if worker is not None and worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+        if fd is not None:
+            os.close(fd)
+
+
 def hosted_write(first, A, B):
     global owner
     close = args.held_close is not None
@@ -865,6 +936,9 @@ try:
     first, first_birth = result[0]
     print('first', first, first_birth, flush=True)
     assert (point / 'file').read_bytes() == A
+    if args.fsync_contention:
+        hosted_fsync_contention(A, B)
+        sys.exit(0)
     if args.group_directory:
         grouped_directory(result[0], A)
         sys.exit(0)

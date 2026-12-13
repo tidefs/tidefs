@@ -399,3 +399,33 @@ verified reduction in allocation visits, not a qualified speedup.
 | Linux CLI | `4d381694e220857b0ea74184479c0b4a86053af18b4ba198c6883f0b8efeefbb` |
 | Linux build, mounted recovery, archive, and focused Rust tests | `0215751f9bbbc70d8c210cc01c9ecb9357638f2f591487cd9dac9215dd28a883` |
 | Rocq, 26 closed theorems | `ce2cd03e43cfa2a303cc35200b76da55fc24c690f86534806f3ec92b0bdf3608` |
+
+## File sync can fall back before posting a transfer
+
+The optional hosted file sync samples the Pool owner twice: to capture
+its dirty image and to check that image before submitting the transfer.
+If either try-lock is busy, the caller now uses the ordinary file sync
+path. No provider has custody at either point. This does not retry or
+mask any failure once a transfer has been posted.
+
+The mounted regression takes the real owner lock at each site in turn.
+On the previous build, the kernel returned `EBUSY`. After an owner
+kill, a read-only mount found the last selected empty file. On the fixed
+build, the same sync succeeded without a provider transfer. A new owner
+read the exact acknowledged bytes. The uninstrumented fixed build
+passed held-transfer success, timeout and owner-loss cases. The timeout
+still returned `EIO`; import refused while the old worker had custody.
+This reproduces two sources of `EBUSY`. The earlier archive failure had
+no branch trace, so its precise source remains unconfirmed.
+
+Use `instrument-fsync-admission.py` on a disposable source copy and
+rebuild the CLI. Run `mounted-detached-file-allocation.py` with
+`--fsync-contention capture` and `--fsync-contention post`. Add
+`--expect-prepost-busy` for the previous CLI. Provide the separately
+instrumented append worker used by the existing held-write tests.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime and model | `68bbabda544c93683c19926e521ee4ac99688563` |
+| Mounted Linux comparison and held-transfer controls | `b8727c6179b68e3445eeb394ee3b8d0a52616479742ea2be03dc20d8a63cc94d` |
+| Rocq assumptions | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
