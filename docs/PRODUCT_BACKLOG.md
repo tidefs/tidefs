@@ -30569,6 +30569,24 @@ original uncapped mixed gate fails, if reopen loses the named runway, or if
 raising the reserve or capping user data is necessary. Stock log SHA-256:
 `7d4c2be31fc017b95fa7a1b0f4b7e0cb47c36e2825e8dca3cf1de7c6470ee086`.
 
+The opt-in trial replaced remembered control widths with a bound derived
+from the selected single volume's geometry and its exact first leaf. It
+priced one 4 KiB overwrite, its map and root records, the Pool receipt and
+ceiling marker, and pessimistically charged 67 placement pages. Both Linux
+profiles kept the 257,687,552-byte first fill and all 61 complete files
+in each of five uncapped refills, with 729 and 775 overlapping named flushes.
+With only the new check disabled on the same CLI, each refill had the same
+aggregate byte count as the passing runs, but `blob-033` was 128 KiB short
+every time in both profiles. Both settings recovered their exact committed
+file and volume image after owner loss; read-only import did not write the
+member. This demonstrates the effect of the admission check, not that the
+worst-case page charge is needed. The trial still enables the check using
+volatile first-fill history and has not proved that the workspace survives
+reopen and another write. The production layout remains unchanged.
+Evidence SHA-256 (on / off):
+`864858c6ca26478aa6b3652b5d992ae42cb0a570d1fbe2bca40ce6b1776a53f5` /
+`1dd78bb5a772f6184918623465c152c32211a21e944ecb797923c8d7cb335404`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
