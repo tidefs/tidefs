@@ -456,14 +456,23 @@ pub fn handle_pool(cmd: PoolCommand) {
         } => {
             let _guard = super::authz::require_local_only("pool create");
             if let Some(member) = canonical_member {
+                let bytes = member_bytes.expect("required by clap");
+                let size = if json {
+                    bytes.resolve(crate::output::units()).unwrap_or_else(|error| {
+                        exit_canonical_create_error(
+                            &format!("invalid --member-bytes: {error}"),
+                            2,
+                            true,
+                        )
+                    })
+                } else {
+                    crate::output::size_or_exit("--member-bytes", bytes)
+                };
                 if let Err(e) = create_canonical_member(
                     &pool_name,
                     &member,
                     &devices,
-                    crate::output::size_or_exit(
-                        "--member-bytes",
-                        member_bytes.expect("required by clap"),
-                    ),
+                    size,
                     reclaimable,
                     replayable,
                     external_volume,
@@ -471,8 +480,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     zero,
                     json,
                 ) {
-                    eprintln!("tidefsctl pool create: {e}");
-                    process::exit(1);
+                    exit_canonical_create_error(&e, 1, json);
                 }
             } else {
                 handle_pool_create(
@@ -2881,6 +2889,18 @@ mod tests {
             PoolCommand::Repair { pool, json: true, canonical_member: None, .. } if pool == "tank"
         ));
     }
+}
+
+fn exit_canonical_create_error(error: &str, status: i32, json: bool) -> ! {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"ok": false, "command": "pool create", "error": error})
+        );
+    } else {
+        eprintln!("tidefsctl pool create: {error}");
+    }
+    process::exit(status)
 }
 
 fn create_canonical_member(

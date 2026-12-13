@@ -74,3 +74,18 @@ Definition initialize_new_zeroes_code := initialize_before_labels_with
   (fun a b => a ++ b) "{ " "zero_member(&file, size)?; "
   "file.sync_data()?; " "}".
 Redirect "initialize-new-zeroes" Eval vm_compute in initialize_new_zeroes_code.
+
+(* Unit conversion is a preflight: an invalid size cannot reach member
+   creation. A later error has no genesis receipt, not a no-write promise. *)
+Inductive create_report := InvalidSize | CreateFailed | GenesisConfirmed.
+Definition create_result (size_valid genesis_verified : bool) :=
+  if size_valid then
+    if genesis_verified then GenesisConfirmed else CreateFailed
+  else InvalidSize.
+
+Theorem create_receipt_requires_valid_size_and_verified_genesis size_valid genesis_verified :
+  create_result size_valid genesis_verified = GenesisConfirmed ->
+  size_valid = true /\ genesis_verified = true.
+Proof. destruct size_valid, genesis_verified; cbn; intuition discriminate. Qed.
+
+Print Assumptions create_receipt_requires_valid_size_and_verified_genesis.
