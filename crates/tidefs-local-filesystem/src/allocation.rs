@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::BTreeMap;
+use std::collections::{hash_map::RandomState, BTreeMap};
+use std::mem::size_of;
+
+use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
 #[cfg(test)]
 use tidefs_local_object_store::LocalObjectStore;
@@ -45,11 +48,13 @@ impl From<&InodeRecord> for AuthenticatedContentIdentity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct AuthenticatedInodeAllocation {
     identity: AuthenticatedContentIdentity,
-    entries: BTreeMap<ObjectKey, u64>,
+    rows: Box<[(ObjectKey, u64)]>,
 }
+
+type LiveAllocationIndex = hashbrown::HashMap<InodeId, AuthenticatedInodeAllocation, RandomState>;
 
 /// Mount-local allocation maps already authenticated through current Pool
 /// receipt authority.
@@ -64,38 +69,122 @@ struct AuthenticatedInodeAllocation {
 /// root set that was authenticated.
 #[derive(Debug, Default)]
 pub(crate) struct AuthenticatedContentAllocationCache {
-    live_inodes: BTreeMap<InodeId, AuthenticatedInodeAllocation>,
+    live_inodes: LiveAllocationIndex,
+    live_budget: Option<(Governor, BudgetPartitionKey)>,
+    live_row_bytes: u64,
     retained_roots: Option<Vec<CommittedRootSummary>>,
     retained_entries: BTreeMap<ObjectKey, u64>,
 }
 
 impl AuthenticatedContentAllocationCache {
-    pub(crate) fn live_entries(&self, record: &InodeRecord) -> Option<&BTreeMap<ObjectKey, u64>> {
+    pub(crate) fn set_live_budget(&mut self, governor: Governor, partition: BudgetPartitionKey) {
+        self.clear_live_entries();
+        self.live_budget = Some((governor, partition));
+    }
+
+    pub(crate) fn live_entries(&self, record: &InodeRecord) -> Option<&[(ObjectKey, u64)]> {
         let cached = self.live_inodes.get(&record.inode_id)?;
-        (cached.identity == AuthenticatedContentIdentity::from(record)).then_some(&cached.entries)
+        (cached.identity == AuthenticatedContentIdentity::from(record)).then_some(&cached.rows)
     }
 
     pub(crate) fn record_live_entries(
         &mut self,
         record: &InodeRecord,
-        entries: BTreeMap<ObjectKey, u64>,
+        entries: &BTreeMap<ObjectKey, u64>,
     ) {
-        self.live_inodes.insert(
-            record.inode_id,
-            AuthenticatedInodeAllocation {
-                identity: AuthenticatedContentIdentity::from(record),
-                entries,
-            },
-        );
+        if self.try_record_live_entries(record, entries).is_none() {
+            self.forget_live_inode(record.inode_id);
+        }
+    }
+
+    fn try_record_live_entries(
+        &mut self,
+        record: &InodeRecord,
+        entries: &BTreeMap<ObjectKey, u64>,
+    ) -> Option<()> {
+        let old_rows = self.live_inodes.get(&record.inode_id).map(|entry| entry.rows.len());
+        let old_bytes = old_rows.unwrap_or(0) * size_of::<(ObjectKey, u64)>();
+        let row_bytes = entries.len().checked_mul(size_of::<(ObjectKey, u64)>())?;
+        let mut refill = None;
+        if old_rows.is_none() && self.live_inodes.len() == self.live_inodes.capacity() {
+            // Measure actual backing independently before committing a refill.
+            let mut next = LiveAllocationIndex::with_hasher(self.live_inodes.hasher().clone());
+            next.try_reserve(self.live_inodes.len().saturating_mul(2).max(4)).ok()?;
+            refill = Some(next);
+        }
+        let old_storage = old_bytes.checked_add(self.live_inodes.allocation_size())?;
+        let new_storage = row_bytes.checked_add(refill.as_ref().unwrap_or(&self.live_inodes).allocation_size())?;
+        let growth = u64::try_from(new_storage.saturating_sub(old_storage)).ok()?;
+        if let Some((governor, partition)) = &self.live_budget {
+            if growth != 0 {
+                governor.admit_for_partition(*partition, BudgetCategory::InodeState, growth).ok()?;
+            }
+        }
+        let mut rows = Vec::new();
+        if rows.try_reserve_exact(entries.len()).is_err() {
+            self.release_live_bytes(growth);
+            return None;
+        }
+        rows.extend(entries.iter().map(|(&key, &bytes)| (key, bytes)));
+        if let Some(mut next) = refill {
+            next.extend(self.live_inodes.drain());
+            self.live_inodes = next;
+        }
+        self.live_inodes.insert(record.inode_id, AuthenticatedInodeAllocation {
+            identity: AuthenticatedContentIdentity::from(record),
+            rows: rows.into_boxed_slice(),
+        });
+        self.live_row_bytes = self.live_row_bytes - old_bytes as u64 + row_bytes as u64;
+        self.release_live_bytes(old_storage.saturating_sub(new_storage) as u64);
+        Some(())
+    }
+
+    fn release_live_bytes(&self, bytes: u64) {
+        if bytes != 0 {
+            if let Some((governor, partition)) = &self.live_budget {
+                governor.release_for_partition(*partition, BudgetCategory::InodeState, bytes);
+            }
+        }
+    }
+
+    fn release_empty_index(&mut self, mut bytes: u64) {
+        if self.live_inodes.is_empty() {
+            bytes += self.live_inodes.allocation_size() as u64;
+            self.live_inodes = LiveAllocationIndex::default();
+        }
+        if bytes != 0 {
+            self.release_live_bytes(bytes);
+        }
     }
 
     pub(crate) fn forget_live_inode(&mut self, inode_id: InodeId) {
-        self.live_inodes.remove(&inode_id);
+        if let Some(entry) = self.live_inodes.remove(&inode_id) {
+            let bytes = (entry.rows.len() * size_of::<(ObjectKey, u64)>()) as u64;
+            drop(entry);
+            self.live_row_bytes -= bytes;
+            self.release_empty_index(bytes);
+        }
     }
 
     pub(crate) fn retain_live_inodes(&mut self, live_inodes: &std::collections::BTreeSet<InodeId>) {
-        self.live_inodes
-            .retain(|inode_id, _| live_inodes.contains(inode_id));
+        let before = self.live_row_bytes;
+        self.live_inodes.retain(|inode_id, entry| {
+            if live_inodes.contains(inode_id) {
+                return true;
+            }
+            self.live_row_bytes -= (entry.rows.len() * size_of::<(ObjectKey, u64)>()) as u64;
+            false
+        });
+        self.release_empty_index(before - self.live_row_bytes);
+    }
+
+    fn clear_live_entries(&mut self) {
+        let bytes = self.live_row_bytes + self.live_inodes.allocation_size() as u64;
+        self.live_inodes = LiveAllocationIndex::default();
+        self.live_row_bytes = 0;
+        if bytes != 0 {
+            self.release_live_bytes(bytes);
+        }
     }
 
     pub(crate) fn retained_entries(
@@ -128,7 +217,15 @@ impl AuthenticatedContentAllocationCache {
     }
 
     pub(crate) fn invalidate(&mut self) {
-        *self = Self::default();
+        self.clear_live_entries();
+        self.retained_roots = None;
+        self.retained_entries = BTreeMap::new();
+    }
+}
+
+impl Drop for AuthenticatedContentAllocationCache {
+    fn drop(&mut self) {
+        self.clear_live_entries();
     }
 }
 
@@ -627,7 +724,7 @@ fn inline_allocation_bytes(len: u64) -> Result<u64> {
 
 pub(crate) fn merge_allocation_entries(
     target: &mut BTreeMap<ObjectKey, u64>,
-    source: BTreeMap<ObjectKey, u64>,
+    source: impl IntoIterator<Item = (ObjectKey, u64)>,
 ) {
     for (key, bytes) in source {
         target
@@ -638,8 +735,12 @@ pub(crate) fn merge_allocation_entries(
 }
 
 pub(crate) fn allocation_bytes(entries: &BTreeMap<ObjectKey, u64>) -> Result<u64> {
-    entries.values().try_fold(0_u64, |sum, bytes| {
-        sum.checked_add(*bytes)
+    allocation_rows_bytes(entries.values().copied())
+}
+
+pub(crate) fn allocation_rows_bytes(mut bytes: impl Iterator<Item = u64>) -> Result<u64> {
+    bytes.try_fold(0_u64, |sum, bytes| {
+        sum.checked_add(bytes)
             .ok_or(FileSystemError::SizeOverflow {
                 requested: u64::MAX,
             })
@@ -1322,15 +1423,15 @@ mod tests {
         cache.record_retained_entries(Vec::new(), BTreeMap::new());
         assert_eq!(cache.retained_entries(&[]), Some(&BTreeMap::new()));
 
-        cache.record_live_entries(&record, entries.clone());
-        assert_eq!(cache.live_entries(&record), Some(&entries));
+        cache.record_live_entries(&record, &entries);
+        assert_eq!(cache.live_entries(&record), Some(&[(key, u64::from(content_chunk_size()))][..]));
 
         let mut metadata_only_change = record.clone();
         metadata_only_change.metadata_version += 1;
         metadata_only_change.nlink += 1;
         assert_eq!(
             cache.live_entries(&metadata_only_change),
-            Some(&entries),
+            Some(&[(key, u64::from(content_chunk_size()))][..]),
             "metadata-only changes must not reread unchanged payloads"
         );
 
@@ -1344,19 +1445,63 @@ mod tests {
         let changed_key =
             content_object_key_for_version(changed_content.inode_id, changed_content.data_version);
         let changed_entries = BTreeMap::from([(changed_key, u64::from(content_chunk_size()))]);
-        cache.record_live_entries(&changed_content, changed_entries.clone());
+        cache.record_live_entries(&changed_content, &changed_entries);
         assert_eq!(
             cache.live_entries(&changed_content),
-            Some(&changed_entries),
+            Some(&[(changed_key, u64::from(content_chunk_size()))][..]),
             "a locally receipted content identity can carry its allocation authority forward"
         );
 
         cache.retain_live_inodes(&std::collections::BTreeSet::new());
         assert!(cache.live_entries(&record).is_none());
-        cache.record_live_entries(&record, entries);
+        cache.record_live_entries(&record, &entries);
         cache.invalidate();
         assert!(cache.live_entries(&record).is_none());
         assert!(cache.retained_entries(&[]).is_none());
+    }
+
+    #[test]
+    fn live_allocation_cache_accounts_for_rows_and_index() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [0x51; 16].into();
+        let sibling = [0x52; 16].into();
+        let category = BudgetCategory::InodeState;
+        let mut cache = AuthenticatedContentAllocationCache::default();
+        cache.set_live_budget(governor.clone(), dataset);
+        governor.admit_for_partition(sibling, category, 17).unwrap();
+        let first = test_record(42, 7, 123);
+        let key = content_object_key_for_version(first.inode_id, first.data_version);
+        let entries = BTreeMap::from([(key, 4096)]);
+        let limit = governor.partition_limit(dataset, category);
+        governor.admit_for_partition(dataset, category, limit).unwrap();
+        cache.record_live_entries(&first, &entries);
+        assert!(cache.live_entries(&first).is_none());
+        assert_eq!(cache.live_inodes.allocation_size(), 0);
+        assert_eq!(governor.partition_used(dataset, category), limit);
+        governor.release_for_partition(dataset, category, limit);
+        for id in 42..90 {
+            cache.record_live_entries(&test_record(id, 7, 123), &entries);
+        }
+        let retained = cache.live_inodes.allocation_size() as u64 + 48 * size_of::<(ObjectKey, u64)>() as u64;
+        assert_eq!(governor.partition_used(dataset, category), retained);
+        let new_version = test_record(42, 8, 124);
+        cache.record_live_entries(&new_version, &entries);
+        assert!(cache.live_entries(&first).is_none());
+        assert_eq!(cache.live_entries(&new_version), Some(&[(key, 4096)][..]));
+        assert_eq!(governor.partition_used(dataset, category), retained);
+        cache.retain_live_inodes(&std::collections::BTreeSet::from([first.inode_id]));
+        assert_eq!(governor.partition_used(dataset, category),
+            cache.live_inodes.allocation_size() as u64 + size_of::<(ObjectKey, u64)>() as u64);
+        cache.forget_live_inode(first.inode_id);
+        assert_eq!(governor.partition_used(dataset, category), 0);
+        cache.record_live_entries(&first, &entries);
+        cache.invalidate();
+        assert_eq!(governor.partition_used(dataset, category), 0);
+        cache.record_live_entries(&first, &entries);
+        assert!(governor.partition_used(dataset, category) > 0);
+        drop(cache);
+        assert_eq!(governor.partition_used(dataset, category), 0);
+        assert_eq!(governor.partition_used(sibling, category), 17);
     }
 
     fn receipted_chunk(

@@ -43,3 +43,32 @@ Proof. reflexivity. Qed.
 Print Assumptions uncommitted_root_removal_keeps_union.
 Print Assumptions remaining_root_name_keeps_union.
 Print Assumptions committed_last_root_removal_drops_union.
+
+(* The caller has either verified these rows using Pool receipts or obtained
+   them from the successful receipt-producing write. Refusing retention does
+   not discard that operation's verification or change its result. *)
+Definition retain_live_rows {A} (admitted : bool) (verified : A) :=
+  if admitted then Some verified else None.
+Definition use_live_rows {A} (same_identity : bool) (cached : option A)
+    (verify : option A) :=
+  match cached with
+  | Some rows => if same_identity then Some rows else verify
+  | None => verify
+  end.
+
+Theorem no_live_rows_without_charge A (verified : A) :
+  retain_live_rows false verified = None.
+Proof. reflexivity. Qed.
+
+Theorem refused_live_retention_uses_current_verification A (verified : A)
+    (authority : option A) same_identity :
+  use_live_rows same_identity (retain_live_rows false verified) authority = authority.
+Proof. reflexivity. Qed.
+
+Theorem changed_live_identity_uses_current_verification A (cached authority : option A) :
+  use_live_rows false cached authority = authority.
+Proof. now destruct cached. Qed.
+
+Print Assumptions no_live_rows_without_charge.
+Print Assumptions refused_live_retention_uses_current_verification.
+Print Assumptions changed_live_identity_uses_current_verification.

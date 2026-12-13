@@ -3001,6 +3001,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
+        owner.filesystem.authenticated_content_allocation_cache
+            .set_live_budget(read_cache_budget.clone(), dataset.into());
         let catalog = owner.store.committed_dataset_catalog().snapshot()
             .expect("new Pool catalog");
         let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
@@ -4859,7 +4861,7 @@ impl PoolDatasetOwner {
             key,
             recovery_policy,
         )?;
-        let (engine, _, _) = Self::assemble_filesystem_engine(
+        let (mut engine, _, _) = Self::assemble_filesystem_engine(
             &mut self.store,
             &pool_path,
             path,
@@ -4874,6 +4876,8 @@ impl PoolDatasetOwner {
         )?;
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
+        engine.authenticated_content_allocation_cache
+            .set_live_budget(read_cache_budget.clone(), id.into());
         self.parked_filesystems.insert(id, Box::new(engine));
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(id);
@@ -12429,7 +12433,7 @@ impl PoolDatasetOwner {
         if let Some(entries) = receipted_allocation_entries {
             self.filesystem
                 .authenticated_content_allocation_cache
-                .record_live_entries(&committed, entries);
+                .record_live_entries(&committed, &entries);
         }
         Ok(committed)
     }
@@ -12899,7 +12903,7 @@ impl PoolDatasetOwner {
             if let Some(entries) = entries {
                 self.filesystem
                     .authenticated_content_allocation_cache
-                    .record_live_entries(&record, entries);
+                    .record_live_entries(&record, &entries);
             }
             self.apply_rewrite_trim_plan(trim);
             let buffer = self
@@ -15358,7 +15362,7 @@ impl PoolDatasetOwner {
         if let Some(entries) = allocation {
             self.filesystem
                 .authenticated_content_allocation_cache
-                .record_live_entries(&committed, entries);
+                .record_live_entries(&committed, &entries);
         }
         Ok(committed)
     }
@@ -17265,7 +17269,7 @@ impl PoolDatasetOwner {
         if let Some(entries) = receipted_allocation_entries {
             self.filesystem
                 .authenticated_content_allocation_cache
-                .record_live_entries(&committed, entries);
+                .record_live_entries(&committed, &entries);
         }
         Ok(committed)
     }
@@ -17279,19 +17283,15 @@ impl PoolDatasetOwner {
         reservation: Option<UnwrittenReservation<'_>>,
     ) -> Result<InodeRecord> {
         let old_record = record.clone();
-        // Only a clean resize supplies detached capacity verification.
-        // Recheck the whole old image before letting either admission
-        // check use it as an ordinary authenticated allocation entry.
-        if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {
-            if let Some(entries) = retained.as_deref_mut().and_then(|m| {
-                self.mounted_content_reader()
-                    .take_current_cold_allocation(&old_record, m)
-            }) {
-                self.filesystem
-                    .authenticated_content_allocation_cache
-                    .record_live_entries(&old_record, entries);
-            }
-        }
+        // A clean resize can verify the old image off-owner. Keep that proof
+        // for this operation even when RAM admission refuses its cache entry.
+        let verified_old_rows = if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {
+            retained.as_deref_mut().and_then(|m| {
+                self.mounted_content_reader().take_current_cold_allocation(&old_record, m)
+            })
+        } else {
+            None
+        };
         let planned_tick = next_generation_after(self.filesystem.state.generation);
         let mut planned_record = record.clone();
         planned_record.size = new_size;
@@ -17319,7 +17319,10 @@ impl PoolDatasetOwner {
             true,
         )?;
         #[cfg(feature = "policy-observation")]
-        let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
+        let old_allocation_bytes = match &verified_old_rows {
+            Some(entries) => allocation_bytes(entries)?,
+            None => self.authenticated_live_content_allocation_bytes(&old_record)?,
+        };
         // Pre-check obligation ledger before allocator (Design rule Rule 3: authority is scarce)
         #[cfg(feature = "policy-observation")]
         let allocation_bytes = allocation_bytes(&planned_entries)?;
@@ -17329,7 +17332,11 @@ impl PoolDatasetOwner {
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
         }
-        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries)?;
+        if let Some(rows) = verified_old_rows {
+            self.filesystem.authenticated_content_allocation_cache.record_live_entries(&old_record, &rows);
+        } else {
+            self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries)?;
+        }
 
         let opened_group = self.filesystem.mutation_delta.is_none();
         let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
@@ -17461,7 +17468,7 @@ impl PoolDatasetOwner {
         if let Some(entries) = receipted_allocation_entries {
             self.filesystem
                 .authenticated_content_allocation_cache
-                .record_live_entries(&committed, entries);
+                .record_live_entries(&committed, &entries);
         }
         Ok(committed)
     }
@@ -19813,7 +19820,7 @@ impl PoolDatasetOwner {
                     )?;
                     self.filesystem
                         .authenticated_content_allocation_cache
-                        .record_live_entries(&record, entries);
+                        .record_live_entries(&record, &entries);
                 }
             }
             return Ok(());
@@ -19862,37 +19869,28 @@ impl PoolDatasetOwner {
                     )?;
                     self.filesystem
                         .authenticated_content_allocation_cache
-                        .record_live_entries(&pool_readable_record, entries);
+                        .record_live_entries(&pool_readable_record, &entries);
                 }
                 continue;
             }
-            let inode_entries = match self
-                .filesystem
-                .authenticated_content_allocation_cache
+            if let Some(rows) = self.filesystem.authenticated_content_allocation_cache
                 .live_entries(&pool_readable_record)
-                .cloned()
             {
-                Some(entries) => entries,
-                None => {
-                    let entries = content_allocation_entries_for_inode_pool_in_keyspace(
-                        self.store.pool(),
-                        &pool_readable_record,
-                        keyspace,
-                    )?;
-                    self.filesystem
-                        .authenticated_content_allocation_cache
-                        .record_live_entries(&pool_readable_record, entries.clone());
-                    entries
-                }
-            };
-            merge_allocation_entries(&mut current_entries, inode_entries);
+                merge_allocation_entries(&mut current_entries, rows.iter().copied());
+            } else {
+                let entries = content_allocation_entries_for_inode_pool_in_keyspace(
+                    self.store.pool(),
+                    &pool_readable_record,
+                    keyspace,
+                )?;
+                self.filesystem.authenticated_content_allocation_cache
+                    .record_live_entries(&pool_readable_record, &entries);
+                merge_allocation_entries(&mut current_entries, entries);
+            }
         }
         merge_allocation_entries(
             &mut current_entries,
-            planned_entries
-                .into_iter()
-                .map(|(key, grains)| (keyspace.scope(key), grains))
-                .collect(),
+            planned_entries.into_iter().map(|(key, grains)| (keyspace.scope(key), grains)),
         );
         self.ensure_content_capacity_for_current_entries(current_entries)
     }
@@ -19911,7 +19909,7 @@ impl PoolDatasetOwner {
             .authenticated_content_allocation_cache
             .live_entries(record)
         {
-            return allocation_bytes(entries);
+            return allocation_rows_bytes(entries.iter().map(|row| row.1));
         }
 
         let entries = content_allocation_entries_for_inode_pool_in_keyspace(
@@ -19922,7 +19920,7 @@ impl PoolDatasetOwner {
         let bytes = allocation_bytes(&entries)?;
         self.filesystem
             .authenticated_content_allocation_cache
-            .record_live_entries(record, entries);
+            .record_live_entries(record, &entries);
         Ok(bytes)
     }
 
