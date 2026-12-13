@@ -41565,6 +41565,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, lost clustered FUSE read replies.**
+Check an in-flight reply loss on a warm observation connection. Compare
+a retained descriptor and fresh lookup through the mounted carrier in
+`validation/clustered-filesystem`. Check recovery and minority refusal.
+
 **Clustered FUSE lost ticket and withdrawal replies.** The [mounted test](../validation/clustered-filesystem/README.md#withdraw-without-a-ticket)
 withheld the first ticket and the first withdrawal confirmation. The
 writer confirmed withdrawal without learning its ticket number. The
