@@ -16371,6 +16371,11 @@ It joined the held worker before releasing import custody, returned
 read-only import verified the unchanged predecessor. Production dispatch
 is unchanged.
 
+**Taken — snajpagent, refuse selection when parked FUSE receive is full.**
+Exercise a kernel interrupt behind the cleanup limit. Keep the bounded
+queue and import custody, and allow retry without claiming the kernel
+interrupt was observed.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
