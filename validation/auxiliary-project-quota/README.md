@@ -516,6 +516,39 @@ place. This test does not qualify performance or cluster accounting.
 | `retire-sync` | `fee06cdb62a9bd5769c799eb8541f988b5d9625572bbf0bac298961a4f5038b2` |
 | `reuse` | `36d6d8d6265f46d73ab1c5208cd83390707b997d0a6981a2997268264be367fe` |
 
+## Share a node custody limit across attachments
+
+In each disposable Linux guest, before starting any following attachments,
+create `/run/tidefs/cache-pack-pages` on the shared `/run` tmpfs. For this
+test, make it a three-byte root-owned regular file with mode `0600`.
+Each byte represents 4 KiB of pack custody. Run `node-custody` and
+`node-custody-loss` in separate guests with the experimental CLI. Both
+use two Pools and two Linux ublk owners with separate ext4 project quotas.
+
+The first owner takes the three-page reservation. The waiter reads from
+its member without staging a pack. The retirement case checks
+`/proc/locks` after unlink and after repeated directory-sync errors: the
+range stays locked and the waiter still cannot stage. After sync succeeds,
+the waiter fills on the original device. In the owner-loss case, the
+waiter fills after `SIGKILL`, while ext4 continues to charge the abandoned
+pack. Fresh attachments check exact live and snapshot data. Closing the
+waiter returns the last node reservation in both cases.
+
+Keep the policy inode and length unchanged until all participating owners
+have drained. All participants must use the same `/run` mount and policy;
+this experiment does not support live insertion or replacement, and an
+attachment started without the policy does not join it later. The allocator
+can bypass when no contiguous range fits or the bounded search runs out.
+This limits custody of opted-in auxiliary copies, not disk usage, total
+memory, or cluster resources. Keep ext4 quotas in place.
+
+| Linux carrier log | SHA-256 |
+| --- | --- |
+| Retirement and refill | `fd48895940d2962b89795fb70379135cd7579b18a4b4727b73220a486e95f1ee` |
+| Owner loss and refill | `476fd06e9f078b8b922884c924ef078deeb79befb819bd68e0245de90ef9ba99` |
+| Per-attachment cap regression | `d3724423eae43f35e4293ce50aaca13221b42cda8b28042b9fd492b89f075f1f` |
+| Unconfigured control | `bfea7190bbaf39e9f73f0ee33db81ecacf149588e1ab157fc79b4927c445886d` |
+
 ## Lower a live shared project limit
 
 Append `shared-contract` to start with a 32 KiB ext4 project limit shared
