@@ -8694,6 +8694,11 @@ by the current receipt and fail without modifying any member. Extraction and
 property reads still work, and scrub passes after the original copy is
 restored. The two-copy and erasure-coded scrub controls also passed.
 
+**Taken — snajpagent, exact typed roots in retained filesystem scrub.**
+Check the replicas or shards named by the selected snapshot root and its
+captured filesystem root, in addition to transaction metadata. Verify the
+exported and mounted two-member mirror; leave serving and repair unchanged.
+
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
