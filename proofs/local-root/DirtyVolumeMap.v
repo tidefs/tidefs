@@ -848,3 +848,9 @@ Proof.
   unfold deepest_flush_walk. rewrite !andb_true_iff, forallb_forall.
   intros H. repeat split; try tauto; lia.
 Qed.
+
+(* At root level five there are five interior nodes per path.
+   Distinct bottom nodes can fit only by sharing four ancestors. *)
+Theorem deepest_two_path_flush_budget shared :
+  shared <= 4 -> (5 + (5 - shared) <= 6 <-> shared = 4).
+Proof. lia. Qed.
