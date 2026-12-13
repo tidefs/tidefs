@@ -7371,6 +7371,78 @@ fn live_volume_clone_requires_a_filesystem_destination_parent() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn live_volume_clone_commands_refuse_two_owners_with_the_same_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "clone-first");
+    let mut second = Pool::new(work.path(), "clone-second");
+    second.name.clone_from(&first.name);
+    let name = &first.name;
+    let volume = format!("{name}/source");
+    let snapshot = format!("{volume}@base");
+    let created = format!("{name}/created");
+    let deleted = format!("{name}/deleted");
+    let promoted = format!("{name}/promoted");
+    let clone = |action: &str, target: &str, member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["snapshot", "clone", action, target]);
+        if action == "create" {
+            command.arg(&snapshot);
+        }
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command.output().unwrap()
+    };
+    let prepare = |pool: &Pool<'_>, size: &str| {
+        let pool_guid = json(pool.create().arg("--no-mount"))["pool_guid"]
+            .as_str().unwrap().replace('-', "");
+        json(ctl().args(["volume", "create", &volume, "--size", size, "--devices"]).arg(&pool.member));
+        success(ctl().args(["snapshot", "create", &snapshot, "--devices"]).arg(&pool.member).output().unwrap());
+        for target in [&deleted, &promoted] {
+            success(clone("create", target, Some(&pool.member)));
+        }
+        json(ctl().args(["pool", "import", name, "--no-mount", "--devices"]).arg(&pool.member));
+        pool_guid
+    };
+    let uuids = [prepare(&first, "1MiB"), prepare(&second, "2MiB")];
+    assert_ne!(uuids[0], uuids[1]);
+    let members = [&first.member, &second.member];
+    let export = |member| success(ctl().args(["pool", "export", name, "--devices"]).arg(member).output().unwrap());
+    let claims = uuids.each_ref().map(|uuid| Path::new("/run/tidefs/import").join(uuid));
+    let held = claims.each_ref().map(|claim| fs::read(claim).unwrap());
+    let inventory = |member| json(ctl().args(["volume", "list", "--pool", name, "--devices"]).arg(member))["items"].clone();
+    let before = members.map(inventory);
+    let outputs = [("create", &created), ("delete", &deleted), ("promote", &promoted)]
+        .map(|(action, target)| (action, clone(action, target, None)));
+    if outputs.iter().any(|(_, output)| output.status.success()) {
+        for member in members {
+            export(member);
+        }
+        panic!("name-only volume clone accepted ambiguity: {outputs:?}");
+    }
+    for (action, output) in outputs {
+        assert_eq!(output.status.code(), Some(1), "{action}: {output:?}");
+        assert!(output.stdout.is_empty(), "{action}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ambiguous live-owner identity"), "{action}: {error}");
+        assert!(uuids.iter().all(|uuid| error.contains(uuid)), "{action}: {error}");
+    }
+    assert_eq!(claims.each_ref().map(|claim| fs::read(claim).unwrap()), held);
+    assert_eq!(members.map(inventory), before);
+
+    success(clone("create", &created, Some(&first.member)));
+    let copy = json(ctl().args(["volume", "get", &created, "space.capacity", "--devices"]).arg(&first.member));
+    assert_eq!(copy["value"], 1 << 20, "{copy}");
+    success(clone("delete", &deleted, Some(&first.member)));
+    assert_eq!(inventory(&second.member), before[1]);
+    export(&first.member);
+    success(clone("promote", &promoted, None));
+    export(&second.member);
+    assert!(claims.iter().all(|claim| !claim.exists()));
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
