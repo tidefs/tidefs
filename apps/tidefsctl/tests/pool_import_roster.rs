@@ -178,6 +178,61 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
+fn pool_scan_reports_invalid_utf8_names_without_masking_a_valid_copy() {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+    let name = "tidé";
+    PoolCreator::create_pool(std::slice::from_ref(&path), &PoolCreateConfig {
+        pool_name: name.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let file = File::options().read(true).write(true).open(&path).unwrap();
+    let mut raw = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut raw, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&raw).unwrap().unwrap();
+    let mut label = decode_label(&raw).unwrap();
+    label.pool_name[0] = 0xff;
+    let sealed = seal_label_with_all_extensions(label, Some(&layout), None, None).unwrap();
+    encode_label_with_all_extensions(&sealed, Some(&layout), None, None, &mut raw).unwrap();
+
+    let scan = |json| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "scan"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd.arg("--devices").arg(&path).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let entry = || serde_json::from_str::<serde_json::Value>(&scan(true)).unwrap()["devices"][0].clone();
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    file.write_all_at(&raw, 0).unwrap();
+    file.sync_all().unwrap();
+    let fallback = entry();
+    assert_eq!(fallback["label_valid"], true, "{fallback}");
+    assert_eq!(fallback["pool_name"], name, "{fallback}");
+
+    file.write_all_at(&raw, backup).unwrap();
+    file.write_all_at(&vec![0; POOL_LABEL_SIZE], 0).unwrap();
+    file.sync_all().unwrap();
+    let before = digest(&path);
+    let invalid = entry();
+    let diagnostic = format!("invalid TideFS label at offset {backup}: Pool name is not valid UTF-8");
+    assert_eq!(invalid["label_valid"], false, "{invalid}");
+    assert!(invalid["pool_name"].is_null() && invalid["pool_guid"].is_null(), "{invalid}");
+    assert_eq!(invalid["device_path"], path.to_str().unwrap(), "{invalid}");
+    assert_eq!(invalid["label_status"], diagnostic, "{invalid}");
+    let text = scan(false);
+    assert!(text.contains(path.to_str().unwrap()) && text.contains(&diagnostic), "{text}");
+    assert_eq!(digest(&path), before);
+}
+
+#[test]
 fn pool_scan_refuses_invalid_topology_roster_evidence() {
     let work = tempfile::tempdir().unwrap();
     let (members, _) = fixture(work.path(), false);

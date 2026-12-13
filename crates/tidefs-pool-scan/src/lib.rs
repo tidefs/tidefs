@@ -835,7 +835,7 @@ pub struct PoolLabelReader;
 
 struct ScannedMemberLabels {
     verified: Vec<ScannedLabelCopy>,
-    first_invalid_label: Option<(u64, LabelError)>,
+    first_invalid_label: Option<(u64, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -990,7 +990,18 @@ impl PoolLabelReader {
         let backup = size.checked_sub(label_area).filter(|&offset| offset != 0);
         for offset in std::iter::once(0).chain(backup) {
             match Self::try_read_at(file, device_path, offset) {
-                Ok(Some(label)) => labels.verified.push(label),
+                Ok(Some(copy)) => {
+                    // The decoded length is in bounds. Do not let the label's
+                    // display accessor turn malformed bytes into an identity.
+                    let name = &copy.label.pool_name[..copy.label.pool_name_len as usize];
+                    if std::str::from_utf8(name).is_err() {
+                        labels.first_invalid_label.get_or_insert_with(|| {
+                            (offset, "Pool name is not valid UTF-8".into())
+                        });
+                    } else {
+                        labels.verified.push(copy);
+                    }
+                }
                 Ok(None) => (),
                 Err(ScanError::Label(
                     error @ (LabelError::ChecksumMismatch
@@ -999,7 +1010,7 @@ impl PoolLabelReader {
                     | LabelError::BadDeviceClass(_)
                     | LabelError::BadRedundancyPolicy { .. }),
                 )) => {
-                    labels.first_invalid_label.get_or_insert((offset, error));
+                    labels.first_invalid_label.get_or_insert_with(|| (offset, error.to_string()));
                 }
                 Err(error) => return Err(error),
             }
@@ -1170,7 +1181,7 @@ impl PoolLabelReader {
     fn scan_device_with_copy(
         info: &DeviceInfo,
         copy: Option<ScannedLabelCopy>,
-        first_invalid_label: Option<(u64, LabelError)>,
+        first_invalid_label: Option<(u64, String)>,
     ) -> DeviceScanEntry {
         let mut entry = Self::empty_scan_entry(info);
         let Some(copy) = copy else {

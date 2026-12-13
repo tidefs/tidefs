@@ -3266,10 +3266,12 @@ names both members and their labels. Raw scan still reports both names for
 diagnosis. A complete predecessor remains selectable, and these checks leave
 the images unchanged and no import claim behind.
 
-**Taken — snajpagent ba0690, invalid Pool name encoding during discovery.**
-Do not grant discovery authority to a label whose declared Pool name is not
-UTF-8. Report its member and copy offset when no valid copy remains, while
-keeping valid redundant fallback and valid UTF-8 names.
+**Ordinary Pool scan reports invalid name encoding.** Linux reproduced a
+malformed primary label masking a valid backup and reporting an empty Pool
+name. Discovery now rejects the malformed copy and preserves a valid backup's
+UTF-8 name. With no valid copy, text and JSON report the member and invalid
+copy offset without supplying a Pool name or UUID. Scan leaves the image
+unchanged. This does not change the on-disk label format.
 
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy

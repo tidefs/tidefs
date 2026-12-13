@@ -303,6 +303,14 @@ Section LabelReport.
     label_report (Some selected) readable rejected_copy = VerifiedLabel selected.
   Proof. reflexivity. Qed.
 
+  Definition verified_name (copy_bytes : copy) (valid_name : bool) : option copy :=
+    if valid_name then Some copy_bytes else None.
+
+  Theorem malformed_pool_name_does_not_supply_identity_or_mask_fallback bad fallback :
+    label_report (verified_name bad false) false true = InvalidLabel /\
+    label_report (Some fallback) true true = VerifiedLabel fallback.
+  Proof. split; reflexivity. Qed.
+
   Theorem excluded_member_reports_neither_blank_nor_selected_identity rejected_copy :
     label_report None true rejected_copy = ExcludedFromTopology /\
     views (fun c : copy => c) (fun c => c) None = (None, None).
