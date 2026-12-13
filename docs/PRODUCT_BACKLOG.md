@@ -22628,6 +22628,13 @@ Guest staging directory `loop-writable-block.lAb6V3` retains the gate logs
 and member hashes, not the scratch images. The guest ref
 `integration/evidence-loop-writable-block` pins the archive.
 
+**Taken — session b851, mirror rebuild VM cuts on the signed package.**
+Run the `blank` and `prefix` rebuild cuts through supervised FUSE import
+on the unchanged signed `tidefs/tidefs@67e854024` package and its Linux
+7.3.8 kernel. Check the original replacement GUID, wrong-target refusal
+and exact cold live and snapshot bytes. This is separate from rollback
+space allocation and normal selector publication on an intact mirror.
+
 **Mirror rebuild through supervised import.** Both whole-VM cuts passed
 with the offline default package from
 `tidefs/tidefs@b0b8fe2a6716182468a50ef3c5cfefa4d111cc90` installed in a fresh
