@@ -203,6 +203,15 @@ Theorem invalid_snapshot_layout_denies_preflight encrypted :
   admits_snapshot_media encrypted false = false.
 Proof. now destruct encrypted. Qed.
 
+(* The same selected labels must agree before routing or opening offline. *)
+Definition admits_snapshot_member_agreement commit_groups feature_words device_classes :=
+  commit_groups && feature_words && device_classes.
+
+Theorem admitted_snapshot_members_agree commit_groups feature_words device_classes :
+  admits_snapshot_member_agreement commit_groups feature_words device_classes = true ->
+  commit_groups = true /\ feature_words = true /\ device_classes = true.
+Proof. destruct commit_groups, feature_words, device_classes; simpl; intuition discriminate. Qed.
+
 (* An authenticated reference supplies data; an absent or explicit hole
    supplies only zeros. Setting the staged length preserves trailing holes. *)
 Definition extract_byte (stored : option nat) :=

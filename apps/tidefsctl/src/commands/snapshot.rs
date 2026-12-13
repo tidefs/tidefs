@@ -990,6 +990,12 @@ fn read_snapshot_pool_config(
         .map_err(|error| error.to_string())?;
     tidefs_pool_import::verify_selected_device_layouts(&selected)
         .map_err(|error| error.to_string())?;
+    tidefs_pool_import::verify_selected_commit_groups(&selected)
+        .map_err(|error| format!("committed transaction group: {error}"))?;
+    tidefs_pool_import::verify_selected_label_feature_agreement(&selected)
+        .map_err(|error| error.to_string())?;
+    tidefs_pool_import::verify_selected_device_classes(&selected)
+        .map_err(|error| error.to_string())?;
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
         .map_err(|error| error.to_string())?;
