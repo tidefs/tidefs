@@ -7122,15 +7122,16 @@ native and FUSE readback. The four `NativeDirSync` model checks closed.
 Evidence manifest: `31e9472863f2c63404db11f784bf8b53b389d3c26749fa1d639a51b319ef511d`.
 This does not cover `syncfs` or certify an installed release.
 
-**Taken — session b851, native warm predecessor verification.** The
-ordinary native owner already retains the read-back raw frontier after a
-successful mutation. Measure whether reusing its verified predecessor
-filesystem envelope removes a second admission from the warm path. Bind
-reuse to that exact frontier and authenticated dataset root, stop on a
-mismatch, and leave the full verification of published successors and cold
-recovery in place. Compare unchanged `generic/001` with the existing
-ext4 baseline and run real selector/refusal controls. This covers the
-native mount, not the shared userspace manifest or barrier redesign.
+**Taken — session b851, native placement reservation reuse.** The
+ordinary native writer retains the checked raw frontier between successful
+edits, but rebuilds its placement cursor at the durable reservation limit.
+The next edit therefore flushes a new reservation even when the previous
+one has unused generations. Keep the confirmed cursor while the same
+exclusive native owner holds the exact frontier. Cold admission still
+burns the prior reservation; uncertainty still fences. Check actual marker
+writes, cuts and readback, then compare unchanged `generic/001`. Start here
+before changing filesystem-envelope verification. This does not cover the
+userspace singleton checkpoint or change the shared barrier protocol.
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
