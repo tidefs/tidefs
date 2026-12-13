@@ -25538,6 +25538,13 @@ Stage the authenticated file privately, release the exported Pool claim,
 and only then copy to stdout without holding the whole payload in RAM.
 Keep file publication and live-owner extraction unchanged.
 
+**Taken — Pool cache delivery: bound auxiliary placement-map rows.**
+On canonical Linux ublk, check an attachment's auxiliary frame-map allowance
+before copying the authenticated frame rows. Use the existing member when the
+copy does not fit. Prove the bound and exercise the real tier with a second
+volume and a changing selected root. Do not change named pack coalescing or
+claim a process RSS or cluster budget.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
