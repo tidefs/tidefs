@@ -290,6 +290,8 @@ On a complete mirror, use the same wait and overlap expectations for
 `append-mirror-crossing-tail --mirror`, and `append-buffered --mirror`.
 The crossing case appends 32 KiB with only 16 KiB left in the old tail.
 The buffered case stages 4 KiB and appends 32 KiB in the same chunk.
+`append-buffered-crossing --mirror` stages 112 KiB and appends 32 KiB
+across the boundary. The baseline waits; the candidate must overlap.
 Use `--expect-wait` on the candidate for `append-buffered-small --mirror`
 and `append-small-crossing --mirror`.
 `append-mirror-conflict --mirror --require-overlap` starts another append
