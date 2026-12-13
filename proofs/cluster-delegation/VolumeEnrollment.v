@@ -541,3 +541,33 @@ Proof. unfold accepts_service. simpl. rewrite !andb_true_iff. intuition. Qed.
 Theorem renewed_service_alone_cannot_authorize original exact live direct key identity role :
   original_majority (accepts_service original exact live direct key identity role) false false = false.
 Proof. unfold original_majority. now destruct (accepts_service original exact live direct key identity role). Qed.
+
+(* An allowed reissue changes presentation, not the bound slot. Raft checks
+   both actual leaf deadlines at the authenticated exchange boundary. *)
+Definition consensus_identity original exact mutual direct key identity dns dual :=
+  mutual && (exact || (original && direct && key && identity && dns && dual)).
+
+Definition consensus_exchange authenticated now local_end peer_end :=
+  authenticated && (now <=? local_end) && (now <=? peer_end).
+
+Theorem other_consensus_routes_require_exact exact mutual direct key identity dns role :
+  consensus_identity false exact mutual direct key identity dns role = (mutual && exact).
+Proof. now destruct exact. Qed.
+
+Theorem reissued_consensus_requires_original_identity original mutual direct key identity dns role :
+  consensus_identity original false mutual direct key identity dns role = true ->
+  original = true /\ mutual = true /\ direct = true /\ key = true /\
+  identity = true /\ dns = true /\ role = true.
+Proof. unfold consensus_identity. simpl. rewrite !andb_true_iff. intuition. Qed.
+
+Theorem expired_presented_consensus_cannot_count authenticated now local_end peer_end :
+  local_end < now \/ peer_end < now ->
+  consensus_exchange authenticated now local_end peer_end = false.
+Proof.
+  unfold consensus_exchange. intros [H|H]; apply Nat.leb_gt in H;
+    rewrite H; now rewrite !andb_false_r.
+Qed.
+
+Theorem one_renewed_consensus_cannot_confirm authenticated now local_end peer_end :
+  original_majority (consensus_exchange authenticated now local_end peer_end) false false = false.
+Proof. unfold original_majority. now destruct (consensus_exchange authenticated now local_end peer_end). Qed.

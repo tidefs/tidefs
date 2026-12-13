@@ -70,7 +70,7 @@ def certificates(out, readers=0):
 
 
 def block_credentials(cli, out, readers, operator=False, learners=0, replacement=False,
-                      expiring_leaf=None):
+                      expiring_leaves=()):
     # Each role gets its own request and key. Only the public request goes
     # through the issuer, and only the leaf and the public CA go back.
     def credential(*args):
@@ -94,7 +94,7 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
             # The signer gets the public copy, not access to a node directory.
             request = shutil.copyfile(local / 'request.der', offline / f'{name}.request.der')
             issued = offline / name
-            days = '4' if expiring_leaf and name != expiring_leaf else '1'
+            days = '4' if expiring_leaves and name not in expiring_leaves else '1'
             credential('issue', issued, '--ca', ca, '--request', request,
                        '--role', cert_role, '--days', days,
                        *(() if cert_role in ('holder', 'operator') else ('--name', 'learner' if prefix == 'l' else name)))
@@ -212,9 +212,27 @@ def stage(opts, report, tmp):
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
                      'ls1' if opts.replacement_expiry else None)
+    expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
-                                         expiring_leaf=expiring_leaf)
+                                         expiring_leaves=expiring_leaves)
+
+    if opts.consensus_reissue:
+        offline = certs / 'offline'
+        other_ca = offline / 'other-ca'
+        quiet(opts.cli, 'cluster', 'volume-credentials', 'init-ca', other_ca,
+              '--name', 'TideFS isolated block cut', '--days', '7')
+        for name, request, role, dns, ca in (
+            *((f'current-{slot}', f'v{slot}', 'consensus', f'v{slot}', offline / 'ca') for slot in (1, 2, 3)),
+            ('other-key', 'v2', 'consensus', 'v1', offline / 'ca'),
+            ('other-name', 'v1', 'consensus', 'v7', offline / 'ca'),
+            ('other-role', 'v1', 'service', 'v1', offline / 'ca'),
+            ('other-ca', 'v1', 'consensus', 'v1', other_ca),
+        ):
+            quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'consensus-{name}',
+                  '--ca', ca, '--request', offline / f'{request}.request.der',
+                  '--role', role, '--name', dns, '--days', '4')
+            shutil.copyfile(offline / f'consensus-{name}' / 'leaf.der', certs / f'consensus-{name}.der')
 
     if opts.service_reissue:
         offline = certs / 'offline'
@@ -303,6 +321,12 @@ def stage(opts, report, tmp):
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 stage_key(k, role / 'cert' / dest)
+            if opts.consensus_reissue:
+                shutil.copyfile(certs / f'consensus-current-{slot}.der', role / 'cert/consensus-current.der')
+                if slot == 1:
+                    shutil.copyfile(certs / 'v1.der', role / 'cert/consensus-original.der')
+                    for name in ('other-key', 'other-name', 'other-role', 'other-ca'):
+                        shutil.copyfile(certs / f'consensus-{name}.der', role / 'cert' / f'consensus-{name}.der')
             if opts.service_reissue and slot == 1:
                 for name in ('current', 'other-key', 'other-name', 'other-role', 'other-ca'):
                     shutil.copyfile(certs / 'offline' / f'service-{name}' / 'leaf.der',
@@ -355,6 +379,7 @@ def stage(opts, report, tmp):
                                       f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
                                       f'live_service_expiry={int(opts.live_service_expiry)}\n'
+                                      f'consensus_reissue={int(opts.consensus_reissue)}\n'
                                       f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
@@ -386,11 +411,11 @@ def stage(opts, report, tmp):
                 with p.open('rb') as src:
                     shutil.copyfileobj(src, f)
 
-    if expiring_leaf is None:
+    if not expiring_leaves:
         return None
-    target = certs / f'{expiring_leaf}.der'
-    after = certificate_end(target)
-    before = min(certificate_end(path) for path in certs.glob('*.der') if path != target)
+    expired = {certs / f'{name}.der' for name in expiring_leaves}
+    after = max(certificate_end(path) for path in expired)
+    before = min(certificate_end(path) for path in certs.glob('*.der') if path not in expired)
     require(0 < after < before - 1, 'no interval after the target expiry and before the others')
     return after, before
 
@@ -664,7 +689,7 @@ class Lab:
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                          self.opts.consensus_expiry or self.opts.service_expiry or self.opts.service_reissue or self.opts.source_route_expiry or
+                          self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
                           self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                           self.opts.live_consensus_leader_expiry or
                           self.opts.client_service_expiry or
@@ -896,7 +921,7 @@ class Lab:
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                                self.opts.consensus_expiry or self.opts.service_expiry or self.opts.service_reissue or self.opts.source_route_expiry or
+                                self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
                                 self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                                 self.opts.live_consensus_leader_expiry or self.opts.client_service_expiry or
                                 self.opts.member_rebuild or
@@ -1190,12 +1215,17 @@ def block_learner(lab, votes, elected, expiry_window):
 
     for slot in (*votes, 6):
         lab.take_down(slot, cut=True)
+    if lab.opts.consensus_reissue:
+        lab.guest_expiry_window = expiry_window
     for slot in votes:
         lab.spawn(slot, 'reopen')
     lab.spawn(6, 'learner-reopen')
     lab.wait('majority and learner reopened on original journals',
              lambda: lab.has(6, 'listening on') and all(lab.has(s, 'holder service on') for s in votes) and
              any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
+    if lab.opts.consensus_reissue:
+        require(all(lab.has(s, 'CUT-CONSENSUS-REISSUE-ACTIVE') for s in votes),
+                'replacement probe can use an original voter without the active reissue')
     if lab.opts.block_replace:
         lab.cut_candidate_service = True
         command('REPLACEMENT-SERVICE-CUT', 'CUT-REPLACEMENT-SERVICE-REFUSED')
@@ -2252,6 +2282,40 @@ def client_service_expiry(lab, expiry_window):
     print('PASS: a fresh holder skipped an expired TLS service route and the current majority served exact I/O', flush=True)
 
 
+def recover_consensus_reissue(lab, expiry_window):
+    lab.spawn(4, 'write')
+    lab.wait('initial writer returns with original consensus credentials', lambda: 4 not in lab.vm,
+             120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and lab.has(4, 'CUT-HOLDER-DONE write'),
+            'missing initial durable ublk data and return')
+    journals = {slot: next(line for line in lab.lines[slot] if 'journal ID ' in line)
+                for slot in (1, 2)}
+    for slot in (1, 2, 3):
+        lab.take_down(slot, cut=True)
+    lab.guest_expiry_window = expiry_window
+    lab.spawn(1, 'reopen-consensus-reissue')
+    lab.wait('first renewed consensus credential and original holder service',
+             lambda: lab.has(1, 'holder service on'), 90)
+    require(lab.has(1, 'CUT-CONSENSUS-REISSUE-PREFLIGHT'), 'missing consensus identity refusal checks')
+    lab.spawn(5, 'probe', log_label='renewed-consensus-minority')
+    lab.wait('one renewed voter cannot serve a writer or confirm status', lambda: 5 not in lab.vm,
+             90, holders=(5,))
+    require(lab.has(5, 'CUT-LONE-REFUSED'), 'one renewed consensus voter reported authority')
+    lab.spawn(2, 'reopen')
+    lab.wait('two renewed voters confirm a fresh majority',
+             lambda: lab.has(2, 'holder service on') and any(
+                 lab.has(s, 'confirmed a fresh majority') for s in (1, 2)), 90)
+    require(all(line in lab.lines[slot] and lab.has(slot, 'CUT-CONSENSUS-REISSUE-ACTIVE')
+                for slot, line in journals.items()), 'a voter changed journal identity or skipped the active credential')
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('exact successor I/O and return through the renewed majority',
+             lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(set(lab.vm) == {1, 2} and len(lab.boot_ids) == 8,
+            'the original third voter did not stay offline or test missed a kernel restart')
+    print('PASS: two reissued consensus leaves restored the original majority after expiry and served exact ublk I/O', flush=True)
+
+
 def recover_service_reissue(lab, expiry_window):
     lab.spawn(4, 'write')
     lab.wait('initial writer returned with the original service credentials',
@@ -2341,6 +2405,9 @@ def run(opts, tmp, expiry_window):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.consensus_reissue and not opts.block_replace:
+            recover_consensus_reissue(lab, expiry_window)
+            return
         if opts.service_reissue:
             recover_service_reissue(lab, expiry_window)
             return
@@ -3379,6 +3446,8 @@ def main():
                         help="expire the active block leader's holder service without restarting its peers")
     parser.add_argument('--client-service-expiry', action='store_true',
                         help='expire one voter service certificate only on a fresh holder clock')
+    parser.add_argument('--consensus-reissue', action='store_true',
+                        help='renew original consensus leaves after expiry, optionally in the replacement scenario')
     parser.add_argument('--service-reissue', action='store_true',
                         help='restart an original voter with a same-key service reissue, then serve exact ublk data')
     parser.add_argument('--service-expiry', action='store_true',
@@ -3660,13 +3729,13 @@ def main():
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
-                                            'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
+                                            'maintenance_hold', 'block_learner', 'block_replace', 'consensus_reissue', 'linux_zeroout')
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
-                   'live_block_promotion'} if selected == 'block_replace' else {selected}
+                   'live_block_promotion', 'consensus_reissue'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and (opts.service_reissue or bool(opts.rxe_root) == opts.replacement_reader) and

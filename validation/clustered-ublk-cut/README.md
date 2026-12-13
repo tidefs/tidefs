@@ -142,6 +142,16 @@ leader, verify both committed blocks, sync and verify a third, and return
 its grant. The live expiry tests record the observed guest clocks against
 the issued certificates' expiry window.
 
+Run `--consensus-reissue --blocks 2 --member-mib 112` to reopen two
+original journals with reissued consensus leaves after the originals
+expire. Local preflight refuses the original expired leaf and reissues for
+the wrong key, name, role and CA. One voter cannot confirm status or attach
+an ublk writer. With the third voter offline, two renewed voters must restore
+quorum, read both committed blocks, sync and read a third, and return the
+writer grant. Add `--block-replace` to renew all original voters after the
+initial learner admission. The paused replacement must still refuse without
+its candidate service probe and complete only with the exact successor quorum.
+
 Run `--service-reissue --blocks 2 --member-mib 112` to restart an original
 holder service after its certificate expires. The fixture tests preflight
 with the expired leaf and reissues for the wrong key, name, role and CA. It

@@ -674,13 +674,25 @@ software RXE and returned both reader grants. See the
 Consensus, promoted services and CA replacement still require separate
 work. No live reload or physical RDMA qualification.
 
-**Taken — session nine, restart original block voters with same-key consensus reissues:**
-Keep the original journal, roster and membership. Accept only current direct
-consensus credentials for the sealed original key, identity and name in
-both Raft directions and the corresponding promoted service probe. Test
-post-expiry reopen, minority refusal, exact ublk I/O and unchanged
-replacement behavior on the installed Linux carrier. Not transport timing,
-retry tuning, learner credential rotation, key replacement or CA rollover.
+**Delivered — session nine, restart original block voters with same-key consensus reissues:**
+The installed Linux check reopened two original journals after their sealed
+consensus leaves expired. Preflight refused the expired original and reissues
+for the wrong key, name, role and CA. A lone renewed voter refused status and
+writer attach. With the third voter offline, two renewed voters formed a
+majority, read both committed ublk blocks, synced and read a third, and
+returned the grant. A second run renewed all three original credentials
+before the replacement proof, cut participant kernels before final append,
+refused the old majority and recovered exact I/O through the successor
+majority. The live-expiry regression still rejected cached streams with an
+expired leaf. Rocq checked original identity, exact non-original routes,
+presented-leaf expiry and minority refusal. See the
+[consensus renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-an-original-block-consensus-certificate).
+This does not reload live credentials, replace keys or rotate a CA.
+
+- Installed CLI SHA-256: `668078824ed251ff0108607ac09c61c0d6e9cd68df51e920d37887c9161f3f41`.
+- Two renewed voters (8 Linux boots): `62c735d9281f7ce2e7b61bfb876fc2e9f2cfd3eff0fb6cee7ad903572b35aacf`.
+- Replacement (19 Linux boots): `e22057a182b8f4b0ee9c8a3426ab771b310fb5815fa3ad9dd2e00e14962eeebc`.
+- Live expiry (6 Linux boots): `67de1382069cf0737c10c4eef410dc67ddf2d6316b28ed48f0c23f7e92579e8c`.
 
 ### Shared storage implementation
 
