@@ -4163,6 +4163,57 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
 }
 
 #[test]
+fn offline_pool_checks_report_early_refusals_as_json() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "discovery-refusal");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let blank = work.path().join("blank.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let missing = work.path().join("missing.img");
+    let other = format!("{}-other", pool.name);
+    let digest = |path: &Path| {
+        blake3::Hasher::new()
+            .update_reader(File::open(path).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = [digest(&blank), digest(&pool.member)];
+    for (name, device, detail) in [
+        (pool.name.as_str(), &missing, "label scan failed"),
+        (pool.name.as_str(), &blank, "no devices with valid TideFS labels"),
+        (other.as_str(), &pool.member, "devices belong to pool"),
+    ] {
+        for (operation, result, name_key) in [
+            ("status", "ok", "pool_name"),
+            ("integrity-check", "pass", "pool"),
+        ] {
+            let request = || {
+                let mut cmd = ctl();
+                cmd.args(["pool", operation, name, "--devices"]).arg(device);
+                cmd
+            };
+            let output = request().arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).expect("JSON refusal");
+            assert_eq!(report[result], false, "{report}");
+            assert_eq!(report[name_key], name, "{report}");
+            assert!(report["pool_uuid"].is_null(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
+            assert!(report.get("state").is_none() && report.get("health").is_none(), "{report}");
+            assert!(report.get("verifier").is_none(), "{report}");
+
+            let output = request().output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(detail), "{output:?}");
+        }
+    }
+    assert_eq!([digest(&blank), digest(&pool.member)], before);
+    assert!(!missing.exists());
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     let work = tempfile::tempdir().unwrap();
