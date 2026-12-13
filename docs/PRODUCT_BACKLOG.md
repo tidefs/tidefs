@@ -7472,6 +7472,13 @@ logs. Archive (71,860,579 bytes) SHA-256:
 Evidence manifest SHA-256:
 `494ff3fc6e27f9d938644eb4c9bbd3cc81ff6ecf147e4eedcb9c4e864b4bb810`.
 
+**Taken — session b851, ordinary native hard-link removal.**
+Try removing one of two selected names on the signed native mount. Compare
+with a local reference using the same two names and held descriptor. The
+surviving binding must keep its inode, contents and allocation; its link
+count must agree with the visible namespace before and after a cut. Start
+by running the signed package without changing the product.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
