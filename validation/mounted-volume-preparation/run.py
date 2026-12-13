@@ -218,7 +218,7 @@ def sparse_read_image(staged, uncovered=False):
     return bytes(half - BLOCK) + DIRTY_BLOCK + middle + PREFIX + bytes(half - 2 * BLOCK)
 
 
-def actor(kind, path, branch_offset=RADIX_BOUNDARY):
+def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
     if kind in ('read-mapless', 'read-mapless-staged', 'read-captured', 'read-captured-partial'):
         staged = kind != 'read-mapless'
         fd = os.open(path, (os.O_RDWR if staged else os.O_RDONLY) | os.O_DIRECT)
@@ -396,7 +396,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY):
             if kind != 'flush-map-branch':
                 block_io(fd, branch_offset + BLOCK, PREFIX, write=True)
             if kind == 'flush-map-three-branches':
-                block_io(fd, 2 * RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
+                block_io(fd, third_offset + BLOCK, PREFIX, write=True)
         elif kind == 'flush-map-flat-rewrite':
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -532,9 +532,18 @@ def scenario(cli, work, mode):
         branch_actor = 'flush-map-two-branches'
     else:
         branch_offset = RADIX_BOUNDARY
+    third_offset = 0
+    old_third_control = branch_actor == 'flush-map-three-branches'
+    deep_third = branch_actor in ('flush-map-three-branches-eight', 'flush-map-three-branches-nine')
+    if old_third_control:
+        third_offset = 2 * RADIX_BOUNDARY
+    if deep_third:
+        nine_descendants = branch_actor.endswith('-nine')
+        branch_offset = OUTER_RADIX_BOUNDARY if nine_descendants else RADIX_BOUNDARY
+        third_offset = 2 * OUTER_RADIX_BOUNDARY if nine_descendants else OUTER_RADIX_BOUNDARY
+        branch_actor = 'flush-map-three-branches'
     branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
     branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
-    third_branch = mode == 'flush-map-three-branches-serial'
     short_map = mode == 'flush-map-six-level-last-branches-short'
     map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
@@ -1185,7 +1194,7 @@ def scenario(cli, work, mode):
                             else FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
                             else wide_start + 32 * BLOCK + BOUNDARY)
                 if branch_hold:
-                    size = max(branch_map_floor, (2 if third_branch else 1) * branch_offset) + 3 * BLOCK
+                    size = max(branch_map_floor, branch_offset, third_offset) + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
@@ -1302,6 +1311,11 @@ def scenario(cli, work, mode):
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
                     if branch_hold:
                         block_io(fd, branch_offset, DIRTY_BLOCK, write=True)
+                    if deep_third:
+                        # Give the middle bottom node two entries so the
+                        # last bottom node is the unique one-entry frame.
+                        block_io(fd, branch_offset + BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
+                        block_io(fd, third_offset, DIRTY_BLOCK, write=True)
                     if two_level_rewrite or three_level_rewrite or (four_level_map and not first_map):
                         block_io(fd, 2 * rewrite_boundary, DIRTY_BLOCK, write=True)
                     if four_level_map and not first_map:
@@ -1400,7 +1414,7 @@ def scenario(cli, work, mode):
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
             elif branch_hold:
-                block = start(branch_actor, disks['volume'], str(branch_offset))
+                block = start(branch_actor, disks['volume'], str(branch_offset), str(third_offset))
             elif flat_rewrite:
                 block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
@@ -1625,8 +1639,12 @@ def scenario(cli, work, mode):
                         block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
                         block_io(fd, branch_offset - BLOCK, bytes(BLOCK) + DIRTY_BLOCK
                                  + (PREFIX if branch_split else bytes(BLOCK)) + bytes(BLOCK))
-                        if third_branch:
-                            block_io(fd, 2 * RADIX_BOUNDARY, bytes(BLOCK) + PREFIX + bytes(BLOCK))
+                        if third_offset:
+                            head = DIRTY_BLOCK if deep_third else bytes(BLOCK)
+                            block_io(fd, third_offset - BLOCK, bytes(BLOCK) + head + PREFIX + bytes(BLOCK))
+                        if deep_third:
+                            block_io(fd, branch_offset + BOUNDARY - BLOCK,
+                                     bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
                     elif flat_rewrite:
                         block_io(fd, 0, bytes(2 * BLOCK))
                         block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -1709,6 +1727,10 @@ if __name__ == '__main__':
                                              'flush-map-branch-serial', 'flush-map-branch-overlap',
                                              'flush-map-two-branches-serial', 'flush-map-two-branches-overlap',
                                              'flush-map-three-branches-serial',
+                                             'flush-map-three-branches-overlap',
+                                             'flush-map-six-level-three-branches-eight-serial',
+                                             'flush-map-six-level-three-branches-eight-overlap',
+                                             'flush-map-six-level-three-branches-nine-serial',
                                              'flush-map-three-level-two-branches-serial',
                                              'flush-map-three-level-two-branches-overlap',
                                              'flush-map-four-level-two-branches-serial',
