@@ -9877,6 +9877,13 @@ this exact offline installation, including the FUSE and ublk recovery
 views. Keep this separate from FUSE mount-wide durability, performance,
 physical power loss, and clustered holder loss.
 
+**Taken — session b851, clustered filesystem cut correspondence on `921ccfd9df`.**
+Use the installed closure from the ordinary host and guest validation to
+repeat the FUSE voter-machine cut and minority rows, then the four guest
+virtiofs histories. Use the existing exact recovery and grant-return checks.
+This does not claim sustained clustered FUSE writes, peer RAM replay,
+live block promotion, or physical fencing.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
