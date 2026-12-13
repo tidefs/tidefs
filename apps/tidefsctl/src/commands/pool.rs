@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::Parser;
-use tidefs_dataset_properties;
+use tidefs_dataset_properties::{self, PropertySet};
 use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy};
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
@@ -2123,7 +2123,7 @@ fn update_offline_pool_properties(
     pool: &str,
     devices: Option<&[PathBuf]>,
     live_args: LivePoolAdminArgs,
-    change: impl FnOnce(&mut LocalFileSystem) -> Result<(), String>,
+    plan: impl Fn(&PropertySet) -> Result<Option<PropertySet>, String>,
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2148,6 +2148,9 @@ fn update_offline_pool_properties(
         if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
             return Err("opened member name or export state no longer matches the requested Pool".into());
         }
+        if !admitted.missing_indices.is_empty() {
+            return Err("offline Pool updates require the complete requested Pool".into());
+        }
         // Check existing filesystem roots before activating the claim. An
         // unpublished root may bootstrap only when there are no filesystems.
         let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
@@ -2158,10 +2161,16 @@ fn update_offline_pool_properties(
             &mut runtime, key,
         )?;
         let filesystem_path = if runtime.dataset_catalog().contains("root") {
-            LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
+            let fs = LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
                 .map_err(|error| format!("read-only filesystem probe failed: {error}"))?;
+            if plan(fs.pool_properties())?.is_none() {
+                return Ok(());
+            }
             "root".into()
         } else {
+            if named.is_some() && plan(runtime.pool_properties())?.is_none() {
+                return Ok(());
+            }
             drop(runtime);
             named.unwrap_or_else(|| "root".into())
         };
@@ -2174,7 +2183,12 @@ fn update_offline_pool_properties(
         let mut fs = LocalFileSystem::open_mounted_on_pool(
             writable, &filesystem_path, options, Default::default(), key, RecoveryPolicy::default(),
         ).map_err(|error| format!("writable filesystem open failed: {error}"))?;
-        let changed = change(&mut fs);
+        let changed = plan(fs.pool_properties()).and_then(|props| {
+            if let Some(props) = props {
+                fs.replace_pool_properties(props).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
         if fs.mutation_requires_reopen() {
             return Err(changed.err().unwrap_or_else(|| "filesystem requires reopen".into()));
         }
@@ -2303,17 +2317,26 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
             "assignment",
             LivePoolAdminArg::String(assignment.to_string()),
         )]),
-        |fs| {
-            let existing = fs.pool_properties();
+        |existing| {
             tidefs_dataset_properties::validate_set(&key, &value, def, existing)
                 .map_err(|error| format!("validation failed: {error}"))?;
+            // Equal to a default value is not equal to a stored local entry.
+            let unchanged = if is_clear {
+                !existing.has_local_override(&key)
+            } else {
+                existing.get(&key)
+                    == Some(&tidefs_dataset_properties::PropertyEntryV1::local(value.clone()))
+            };
+            if unchanged {
+                return Ok(None);
+            }
             let mut props = existing.clone();
             if is_clear {
                 props.remove_local_override(&key);
             } else {
-                props.set_local(key, value.clone());
+                props.set_local(key.clone(), value.clone());
             }
-            fs.replace_pool_properties(props).map_err(|error| error.to_string())
+            Ok(Some(props))
         },
     );
     if let Err(error) = result {

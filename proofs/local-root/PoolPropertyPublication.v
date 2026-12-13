@@ -95,6 +95,24 @@ Proof. destruct valid, claim, roster; cbn; intuition discriminate. Qed.
 Print Assumptions unowned_offline_assignment_preserves_media.
 Print Assumptions offline_assignment_opens_only_under_exact_custody.
 
+(* An authenticated existing filesystem can prove the selected local entry
+   unchanged. A missing filesystem does not authorize skipping bootstrap. *)
+Definition may_skip_publication (authenticated_existing same_local_entry : bool) : bool :=
+  authenticated_existing && same_local_entry.
+
+Theorem unchanged_authenticated_entry_preserves_media {Media : Type}
+    (open_write : Media -> Media) before :
+  let skip := may_skip_publication true true in
+  admit_open (if skip then false else true) open_write before = (false, before).
+Proof. reflexivity. Qed.
+
+Theorem no_existing_filesystem_never_skips same_local_entry :
+  may_skip_publication false same_local_entry = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unchanged_authenticated_entry_preserves_media.
+Print Assumptions no_existing_filesystem_never_skips.
+
 (* The block-only case is selected from the admitted catalog. Raw filesystem
    evidence cannot authorize a report, and a filesystem is never exempt from
    authentication merely because the same Pool also contains volumes. *)
