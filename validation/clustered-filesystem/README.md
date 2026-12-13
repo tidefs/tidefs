@@ -709,3 +709,22 @@ one split vote each. The two failures followed repeated splits. The
 sampler saw both new log commits at 2.981 and 3.719 seconds, after the
 last recheck. Both mounts recovered on the original descriptor. These
 independent elections do not establish a change in the failure rate.
+
+<a id="late-observation-on-offline-5466ee2c"></a>
+
+Two independent mounted trials used the [disconnected installed CLI
+`tidefs/tidefs@5466ee2c`](../offline-transfer/README.md#offline-verified-5466ee2c)
+on a stock Linux FUSE host with three local voters. A 3.25-second outage
+refused the write before submission in 2.507 and 2.543 seconds, leaving
+all journal positions and the bytes on the open descriptor unchanged.
+With a 2.2-second observation outage, both overwrites committed within
+2.675 seconds and both syncs returned in 2.506 seconds. The refusal used
+12 new connections; each successful retry used 10. Both runs also checked
+minority `EIO` and exact bytes from a fresh owner after handback.
+
+A separate trial acknowledged its first write after losing a voter in
+1.783 seconds. This is one successful election, not closure of
+[repeated split votes](#recovery-after-a-split-vote). Rocq 9.0.1 closed
+four `FilesystemMount` properties for bounded re-observation, fresh
+inode state and quorum authorization. The model does not prove voter
+liveness or these timings. Trial log SHA-256: `569d19191d88564c3f5d0e2e24d8892cb8417fdd7e9d3323fb690e35ffb42e5b`.

@@ -384,3 +384,20 @@ performance.
 | Identical producer and receiver closure manifests | `3f4be790207fcaf49f77cb3fc48a468038a5881f27e5766a68b01ee189419ea4` |
 | Receiver runtime hash list | `5a9de86f6fb72569ec4725f4879c37b39b3725599ba7ac1c79d0c4366039047b` |
 | Receiver evidence manifest with focused rename cases | `6ac24fc055295fc7708d8a7d156a93a719b45849af8f6490da4f4a37045747f7` |
+
+<a id="offline-verified-5466ee2c"></a>
+
+The disconnected install of `tidefs/tidefs@5466ee2cb64c68a8c7df6599e58dcb0e0061ad57` on December 13, 2026
+verified 28 closure paths and rejected all eight invalid bundles. With the
+packaged Linux `7.3.8` kernel, all three local recovery gates passed on the
+first run: crash and corruption, FUSE-to-native, and ublk-to-native. The
+corruption gate completed read-only shutdown and refused the subsequent
+writable attachment. This pass does not resolve the earlier intermittent
+shutdown timeout or qualify all Product Contract rows.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Transferred archive (71,719,038 bytes) | `ebbded9d32eadd850fca9b3f66592d472680dc9b0ee3cf9e49970d1726cf40e0` |
+| Identical producer and receiver closure manifests | `e01e994fea73b206d47f1f1387aa4b2b7168923a0a195caa51f2ed44ec3abf3a` |
+| Receiver runtime hash list | `d7567aada6e730627c0d55fc0a2782420d2e299ba1b307b3cc1b2851d876fdc5` |
+| Gate log | `4df66e495e2da5be020b6695d1b8f1097d8eb3e15cee40a39f4afcd2e7a96595` |
