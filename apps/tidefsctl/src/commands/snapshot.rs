@@ -21,7 +21,7 @@ use tidefs_local_filesystem::{
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
     PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
-    VolumeSnapshotSummary,
+    VolumeScrubReport, VolumeSnapshotSummary,
 };
 #[cfg(feature = "remote-snapshot")]
 use tidefs_transport::{NodeInfo, SessionCloseReason, Transport};
@@ -769,7 +769,7 @@ pub struct SnapshotScrubArgs {
     /// <pool>@<snapshot> or <pool>/<dataset>@<snapshot>
     target: NamedSnapshotTarget,
 
-    /// Verify a retained filesystem snapshot on an exported Pool without mounting it.
+    /// Verify a retained snapshot on an exported Pool without mounting it.
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     devices: Option<Vec<PathBuf>>,
 
@@ -1457,9 +1457,12 @@ fn handle_get(args: SnapshotGetArgs) {
     }
 }
 
-fn handle_scrub(args: SnapshotScrubArgs) {
-    use tidefs_dataset_lifecycle::DatasetType;
+enum OfflineSnapshotScrub {
+    Filesystem(SnapshotSummary),
+    Volume(VolumeScrubReport),
+}
 
+fn handle_scrub(args: SnapshotScrubArgs) {
     let SnapshotScrubArgs { target, devices, json } = args;
     let live_args = super::live_owner::live_admin_args([(
         "target", LivePoolAdminArg::String(target.target.clone()),
@@ -1472,11 +1475,15 @@ fn handle_scrub(args: SnapshotScrubArgs) {
     let result = inspect_exported_snapshot(
         &target, devices, "scrub", json, live_args,
         |runtime, options| {
-            if snapshot_source_type(&runtime, &target.source)? != DatasetType::Filesystem {
-                return Err("offline snapshot scrub requires a filesystem snapshot; use the live owner to scrub a volume snapshot".into());
+            match runtime.begin_volume_snapshot_scrub(&target.target).map_err(|error| error.to_string())? {
+                Some(mut scrub) => loop {
+                    if let Some(report) = scrub.step(&runtime).map_err(|error| error.to_string())? {
+                        break Ok(OfflineSnapshotScrub::Volume(report));
+                    }
+                },
+                None => verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
+                    .map(|(_, summary)| OfflineSnapshotScrub::Filesystem(summary)),
             }
-            verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
-                .map(|(_, summary)| summary)
         },
     );
     let selector = if let Some(name) = target.target.strip_prefix("root@") {
@@ -1493,18 +1500,30 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             "repair_attempted": false,
         });
         match &result {
-            Ok(summary) => {
+            Ok(OfflineSnapshotScrub::Filesystem(summary)) => {
                 report["source_transaction_id"] = serde_json::json!(summary.source_transaction_id);
                 report["source_generation"] = serde_json::json!(summary.source_generation);
+            }
+            Ok(OfflineSnapshotScrub::Volume(summary)) => {
+                report["scope"] = serde_json::json!("retained-volume-snapshot");
+                report["snapshot_generation"] = serde_json::json!(summary.snapshot_generation);
+                report["volume_generation"] = serde_json::json!(summary.volume_generation);
+                report["map_nodes"] = serde_json::json!(summary.map_nodes);
+                report["span_leaves"] = serde_json::json!(summary.span_leaves);
+                report["payloads"] = serde_json::json!(summary.payloads);
             }
             Err(error) => report["scan_error"] = serde_json::json!(error),
         }
         println!("{report}");
     } else {
         match &result {
-            Ok(summary) => println!(
+            Ok(OfflineSnapshotScrub::Filesystem(summary)) => println!(
                 "snapshot scrub: {selector} verified on exported Pool (transaction {}, generation {}); no repair attempted",
                 summary.source_transaction_id, summary.source_generation,
+            ),
+            Ok(OfflineSnapshotScrub::Volume(summary)) => println!(
+                "snapshot scrub: {selector} verified on exported Pool (retained volume generation {}; {} map nodes, {} span leaves, {} payload references); no repair attempted",
+                summary.volume_generation, summary.map_nodes, summary.span_leaves, summary.payloads,
             ),
             Err(error) => eprintln!("snapshot scrub: {selector} failed: {error}"),
         }

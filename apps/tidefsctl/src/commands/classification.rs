@@ -494,7 +494,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "snapshot scrub",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "verify a retained snapshot without repair through the live owner or explicit exported filesystem members",
+        summary: "verify a retained filesystem or volume snapshot without repair through the live owner or explicit exported members",
     },
     CommandSurface {
         path: "snapshot rollback",
