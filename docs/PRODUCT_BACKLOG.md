@@ -3434,6 +3434,11 @@ inventory, and unchanged media. A valid UTF-8 path with the literal
 replacement character is reported unchanged. Text and canonical scan
 behavior are unchanged.
 
+**Taken — snajpagent ba0690, exact line boundaries in ordinary Pool scan text.**
+Escape member paths and Pool names in the text inventory so embedded
+control bytes cannot create extra lines and non-UTF-8 paths remain distinct.
+Keep the JSON contract and ordinary printable output unchanged.
+
 **Pool scan reports whole-scan refusals as JSON.** The Linux ordinary and
 canonical checks verified exit status 1 and an error object without device
 rows when a path cannot be represented, a member is busy, or discovery
