@@ -20888,6 +20888,11 @@ establish power-loss durability. Integrated CLI SHA-256:
 Evidence archive `linux-fuse-retained-open.tar.gz` SHA-256:
 `bdf3b977d43c029e1e49950f2c8a39a714453c8a694522b20cd52a86af1727e2`.
 
+**Taken — snajpagent, explicit atime-only updates on local Linux FUSE.**
+Check pathname and descriptor `utimensat` forms that leave mtime unchanged.
+Ensure the default noatime mount preserves explicit updates without enabling
+read-driven atime writes. Keep other timestamp-policy changes separate.
+
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
 for explicit timestamp updates. A lookup `EIO` also reaches the caller;
