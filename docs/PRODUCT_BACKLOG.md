@@ -2879,6 +2879,11 @@ Keep the exact admitted members through creation and export. Verify that a
 missing snapshot or occupied destination causes no member writes. Clone
 promotion, deletion and live-owner routing are unchanged.
 
+**Taken — snajpagent bb61, offline volume clone promotion and deletion.**
+Validate the retained clone and its lineage before opening a writer. Keep the
+exact Pool claim and members through promotion or deletion and export. Verify
+that missing and non-clone targets cause no member writes. Creation is separate.
+
 **Taken — session e384, offline volume snapshot create and destroy.**
 Validate the typed source or snapshot and its catalog constraints on the
 admitted roster before writable recovery. Keep those members and the Pool
