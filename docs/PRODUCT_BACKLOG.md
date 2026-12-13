@@ -4218,10 +4218,12 @@ A wrong key, missing snapshot, wrong Pool name, and competing claim all refuse.
 The test observed no member writes on successful or refused queries. This
 reports committed snapshot properties; it does not scrub file data.
 
-**Taken — snajpagent, authenticate the captured filesystem root in live snapshot get.**
-Check the historical root referenced by the committed descriptor before
-reporting filesystem snapshot properties from a live owner. Keep volume
-geometry and retained file data outside this change.
+**Live snapshot properties require a readable captured filesystem root.**
+On Linux FUSE, damaging only the captured root left the current file readable
+but previously returned `ok: true` and six property rows. The fixed query
+refuses without rows; restoring the root restores the same report. Healthy
+live and exported property queries still work. This checks an ordinary read
+of the referenced root, not every copy or its file data.
 
 **Exported Pools can scrub one retained filesystem snapshot without mounting.**
 On Linux, `snapshot scrub --devices` reported the same authenticated
