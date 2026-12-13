@@ -3041,6 +3041,12 @@ refuses without a live owner, leaves the old host key and member unchanged,
 and does not create an absent host keystore. Live dispatch and encrypted Pool
 creation are unchanged.
 
+**Taken — snajpagent 1c37, key command authority registry.** Match the
+operator registry and generated authorization table to the existing live-owner
+requirement for filesystem and volume `seal-key` and `pool rotate-key`.
+Verify the registry and its documentation without changing dispatch, key
+storage, or mounted encryption support.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
