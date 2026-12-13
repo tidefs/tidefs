@@ -651,7 +651,8 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes or
+                            self.opts.default_peer_scan) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -1165,7 +1166,7 @@ def replacement_reader(lab):
 
 def default_peer_scan(lab, votes, source, commands):
     require(lab.has(6, 'CUT-EXACT direct-sweep 16') and lab.frame_connects == 32,
-            'the initial sweep must fill the default 32 frames')
+            f'the initial sweep must fill the default 32 frames, saw {lab.frame_connects} connects')
 
     def probe(block):
         start = len(lab.lines[6])
