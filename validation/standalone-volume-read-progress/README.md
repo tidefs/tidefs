@@ -401,6 +401,17 @@ in a different, absent leaf must still return zeros. After restoration,
 the same descriptor returns exact data or zeros and both volumes reopen
 with exact allocations. These holds test progress, not speed.
 
+For a clean standalone mirror read, run with `--pair-mirror
+--write-sibling --hold-volume-leaf --interior-read 5`. Add
+`--require-overlap` on the candidate and omit it on the baseline. Omit
+`--interior-read 5` for the flat case. To shorten the peer's exact copy,
+use `--hold-volume-map --interior-read 5 --short-mirror-map` in place of
+the leaf hold. The sibling must be the only request to advance the
+selector on either member; the primary must not reply early. Both
+volumes must reopen with exact bytes. With `--cross-leaf-map split`
+instead of `--interior-read 5`, omit `--require-overlap`: the two-leaf
+mirror request still holds the owner during the read.
+
 A separate 64 MiB raw Pool test held the shared pin with a due checkpoint.
 The checkpoint advanced neither the append frontier nor the usage
 history while pinned. It reclaimed the history after release. The ublk

@@ -205,6 +205,14 @@ singleton limit. Three or more paths still share an eight-descendant
 limit. Test that an unrelated FUSE file can sync during a held bottom map
 read, and that a wider walk falls back to the guarded path.
 
+For a clean standalone mirror read of at most 64 KiB within one leaf,
+use the same two-copy verifier for the committed map and leaf. Drop both
+pins before rejoining checkpoint admission. Under the owner, check the
+selected volume root and the physical births of both copies at every
+node before reading payloads. If the check refuses, retry from the map
+under the owner. Payload reads, cross-leaf mirror reads and mounted
+mirror reads keep their existing lock scope.
+
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
 below the root. Drop the pins before staging, then recheck the selected
