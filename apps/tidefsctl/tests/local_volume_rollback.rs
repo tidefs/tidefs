@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn ctl() -> Command {
@@ -21,10 +21,130 @@ fn json(command: &mut Command) -> Value {
     serde_json::from_slice(&success(command.arg("--json").output().unwrap())).unwrap()
 }
 
+fn assert_no_member_writes(members: &[PathBuf], run: impl FnOnce()) {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    for member in members {
+        inotify::add_watch(&fd, member, WatchFlags::MODIFY).unwrap();
+    }
+    run();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let mut events = inotify::Reader::new(&fd, &mut buffer);
+    match events.next() {
+        Err(rustix::io::Errno::WOULDBLOCK) => {}
+        Ok(_) => panic!("a refused rollback modified a member"),
+        Err(error) => panic!("member write watch: {error}"),
+    }
+}
+
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_rollback_restores_an_exported_mirror() {
     check_offline_mirror_rollback(None, false);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_filesystem_rollback_authenticates_the_saved_root_before_writes() {
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-fs-rollback",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("member.img")];
+    File::create(&members[0])
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(
+        json(
+            ctl()
+                .args([
+                    "pool",
+                    "create",
+                    &pool,
+                    "--file-devices",
+                    "--no-mount",
+                    "--devices"
+                ])
+                .args(&members)
+        )["state"],
+        "EXPORTED"
+    );
+    let policy = PoolRedundancyPolicy::default();
+    let options = StoreOptions::default();
+    let key = RootAuthenticationKey::from_bytes32([0x42; 32]);
+    let filesystem = |runtime: PoolRuntime, recovery| {
+        LocalFileSystem::open_mounted_on_pool(
+            runtime.into_pool(),
+            "root",
+            options.clone(),
+            LocalStorageAllocatorPolicy::default(),
+            key,
+            recovery,
+        )
+        .unwrap()
+    };
+    let mut fs = filesystem(
+        PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap(),
+        RecoveryPolicy::default(),
+    );
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.write_file("/payload", 0, &[0x51; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    fs.create_snapshot("saved").unwrap();
+    fs.write_file("/payload", 0, &[0x62; 4096]).unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let rollback = |name| {
+        let target = format!("{pool}@{name}");
+        let mut command = ctl();
+        command
+            .args(["snapshot", "rollback", &target, "--devices"])
+            .args(&members);
+        command
+    };
+    assert_no_member_writes(&members, || {
+        let missing = rollback("missing").output().unwrap();
+        assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+        assert!(missing.stdout.is_empty(), "{missing:?}");
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("no filesystem snapshot"),
+            "{missing:?}"
+        );
+        let wrong_key = rollback("saved")
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "43".repeat(32))
+            .output()
+            .unwrap();
+        assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+        assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+        assert!(
+            String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"),
+            "{wrong_key:?}"
+        );
+    });
+    let result = success(rollback("saved").output().unwrap());
+    assert!(
+        String::from_utf8_lossy(&result).contains("rolled back to snapshot 'saved'"),
+        "{result:?}"
+    );
+    let reopened = filesystem(
+        PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
+            .unwrap(),
+        RecoveryPolicy::ReadOnly,
+    );
+    assert_eq!(reopened.read_file("/payload").unwrap(), [0x51; 4096]);
+    assert_eq!(
+        json(ctl().args(["pool", "scan", "--devices"]).args(&members))["devices"][0]["pool_state"],
+        "EXPORTED"
+    );
 }
 
 #[test]
@@ -78,15 +198,13 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
     for (member, size) in members.iter().zip(sizes) {
         File::create(member).unwrap().set_len(size << 20).unwrap();
     }
-    assert_eq!(
-        json(
-            ctl()
-                .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
-                .args(["--redundancy", "replicated=2", "--devices"])
-                .args(&members)
-        )["state"],
-        "EXPORTED"
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
     );
+    assert_eq!(created["state"], "EXPORTED");
 
     let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
     let options = StoreOptions::default();
@@ -140,6 +258,40 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
     drop(runtime);
 
     let target = format!("{}/data@saved", pool);
+    if selector_fault.is_none() && !fill {
+        let run = |target: &str| {
+            ctl()
+                .args(["snapshot", "rollback", target, "--devices"])
+                .args(&members)
+                .output()
+                .unwrap()
+        };
+        let refuse = |output: Output, diagnostic: &str| {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+                "{output:?}"
+            );
+        };
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let guid =
+            std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+        let locks = Path::new("/run/tidefs/import");
+        assert_no_member_writes(&members, || {
+            refuse(run(&format!("{pool}/data@missing")), "not found");
+            let held =
+                tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+                    let claim = locks.join(&uuid);
+                    let record = std::fs::read(&claim).unwrap();
+                    let result = run(&target);
+                    assert_eq!(std::fs::read(&claim).unwrap(), record);
+                    result
+                })
+                .unwrap();
+            refuse(held, "no reachable live owner interface");
+        });
+    }
     let mut rollback = ctl();
     rollback
         .args(["snapshot", "rollback", &target, "--devices"])
