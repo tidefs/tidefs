@@ -494,6 +494,12 @@ restoring the pair, a new writer verified the original data, synced and
 verified another block, and returned its grant. Roster pins and the quorum
 threshold are unchanged; this does not renew or replace a credential.
 
+**Taken — session nine, clustered block credential preflight:** make
+`volume-voter --check` show the deployment's certificate expiry dates and
+identify expired roster entries while still checking the selected slot's
+credentials. Verify the installed command with current and expired inputs.
+Scope: static operator diagnostics, not live status or credential renewal.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
