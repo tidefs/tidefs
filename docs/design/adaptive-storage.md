@@ -909,6 +909,64 @@ rank cut. `switch_to_sort` preserves it when compaction emits exactly one
 minimum per occupied slot and sorting preserves the remaining rows. Neither
 proves packed writes, I/O order or precedence over other errors.
 
+### Stop rewriting idle dataset names on sync
+
+On the installed `67ef41f22` build, adding 240 bytes to each of 32 idle
+volume names added **15,360 bytes** across the two copies of the Pool root
+on each 4 KiB file or volume sync. The number of datasets never changed.
+[PoolRuntime](../../crates/tidefs-pool-runtime/src/lib.rs) calls
+`root.catalog.encode()` in `encode_pool_root`. The [catalog encoder](../../crates/tidefs-dataset-catalog/src/lib.rs)
+collects all entries and writes every path. A faster ID lookup or a cached
+encoding still leaves those bytes in every new root.
+
+**Installed comparison.** Use six fresh two-copy Pools on Linux, each with
+two 128 MiB file members. Import the root with FUSE. Create 33 local-sync
+volumes of 8 MiB each, first `source`, then `idle0000`
+through `idle0031` plus 0, 128 or 240 `x` bytes each. Attach `source`
+through ublk at queue depth eight. Alternate nine writes to a new root
+file with nine to the volume. Advance each offset from zero by 4 KiB and
+sync each distinct 4 KiB page before issuing the next write. Run the three
+sizes file first, then in reverse size order volume first.
+
+| Idle name bytes each | Catalog bytes | Pool root bytes per member after the first file sync | Extra root bytes per sync across both members vs. 8-byte names |
+| ---: | ---: | ---: | ---: |
+| 8 | 2,682 | 6,151 | 0 |
+| 136 | 6,778 | 10,247 | 8,192 |
+| 248 | 10,362 | 13,831 | 15,360 |
+
+Inspect the framed [Pool roots](../../crates/tidefs-pool-runtime/src/pool_root_wire.rs)
+**after export**. An earlier diagnostic stopped when two separate live
+scans disagreed. They were not a consistent observation. In the six clean
+runs generation 34 held all 34 entries. Generations 35–52 on both members
+each changed just one typed row, in the issued order. When the volume
+wrote first, its first sync produced a Pool root 52 bytes shorter than
+the table shows. All 216 new root payloads contained their Pool's unchanged
+catalog. Fresh imports verified all 33 volume names and IDs, file bytes
+and the full `source` volume including its zero tail. After the second
+export the images held the measured records and one or two more roots
+without a typed row change. Exclude these from the sync
+counts. The table measures encoded payloads, not device traffic, latency
+or recovery from power loss.
+
+**Switch on bytes and edit mix.** Keep small catalogs inline while they fit
+and a separate page would cost more. For the [paged design](bounded-metadata-publication.md#publish-the-changed-paths),
+keep the ordered name index behind an authenticated reference. A data-only
+commit should reuse that reference and update just the affected ID paths.
+Keep large name values out of the hot ID leaves too. Check the [two indexes](bounded-metadata-publication.md#check-the-catalog-without-joining-it-all-again)
+under the same selected parent. Never let a cached name page supply the
+policy for a different dataset incarnation.
+
+Compare the two encodings on the same recent mix of syncs and catalog
+edits. Charge each distinct dirty page and its path once per publication,
+including placement, receipts, splits and retirement. Compare the saving
+with the cost of [conversion](#switch-without-splitting-authority) over a
+bounded interval. Require a sustained margin to switch for cost. If the
+next edit cannot fit, fund the split before admission or refuse the edit.
+Repeat with short names, large properties, renames and concurrent policy
+changes. Reject a paged plan that still rewrites the idle names on data
+sync or moves the same work to a full scan on each read. Compare both
+carriers through export and first verified access under limited RAM.
+
 ### Check ancestry without copying the catalog per edge
 
 At `0c2830283`, [PoolRuntime::open](../../crates/tidefs-pool-runtime/src/lib.rs)
