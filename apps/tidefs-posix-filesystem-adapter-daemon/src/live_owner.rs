@@ -1843,6 +1843,13 @@ fn dispatch_request(
         LivePoolAdminCommand::SnapshotScrub => {
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
+        LivePoolAdminCommand::SnapshotExtract => match admin {
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner
+                .handle_live_snapshot_extract_request(&request)
+                .unwrap_or_else(|_| unsupported_admin_command_response(&request)),
+            #[cfg(feature = "block-volume")]
+            LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
+        },
         LivePoolAdminCommand::DatasetList => match admin {
             LiveOwnerAdmin::Fuse { pool_owner, .. } => {
                 #[cfg(target_os = "linux")]
@@ -1878,7 +1885,6 @@ fn dispatch_request(
         | LivePoolAdminCommand::SnapshotHold
         | LivePoolAdminCommand::SnapshotRelease
         | LivePoolAdminCommand::SnapshotHolds
-        | LivePoolAdminCommand::SnapshotExtract
         | LivePoolAdminCommand::SnapshotSend
         | LivePoolAdminCommand::PerformanceAdmissionSnapshot => {
             delegate_admin_request(&request, admin)

@@ -1362,6 +1362,9 @@ impl VfsLocalFileSystem {
         &self,
         request: &LivePoolAdminRequest,
     ) -> std::result::Result<LivePoolAdminResponse, Errno> {
+        if request.command == LivePoolAdminCommand::SnapshotExtract {
+            return self.fs.handle_live_snapshot_extract_request(request);
+        }
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
                 if let Some(mounted_path) = self.live_mounted_access_readonly_change_target(request)
@@ -1456,9 +1459,6 @@ impl VfsLocalFileSystem {
                         self.live_snapshot_destroy(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::SnapshotRollback => self.live_snapshot_rollback(&args, units),
-                    LivePoolAdminCommand::SnapshotExtract => {
-                        self.live_snapshot_extract(&args, wants_json, units)
-                    }
                     LivePoolAdminCommand::SnapshotScrub => {
                         self.live_snapshot_scrub(pool, &args, wants_json)
                     }
@@ -3134,82 +3134,6 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_extract(
-        &self,
-        args: &Value,
-        wants_json: bool,
-        units: ByteUnits,
-    ) -> LivePoolAdminResponse {
-        let name = match live_admin_arg(args, "snapshot_name") {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(2, err),
-        };
-        let file_path = match live_admin_arg(args, "file_path") {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(2, err),
-        };
-        let normalized_path = match PoolDatasetOwner::normalize_snapshot_extract_path(file_path) {
-            Ok(path) => path,
-            Err(err) => {
-                return live_admin_error(
-                    1,
-                    format!("snapshot extract: invalid file path '{file_path}': {err}"),
-                )
-            }
-        };
-        let output = live_admin_optional_arg(args, "output").map(std::path::PathBuf::from);
-        let bytes = {
-            let mut fs = self.fs.borrow_mut();
-            match fs.extract_snapshot_file_from_open_pool(name, &normalized_path) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    return live_admin_error(
-                        1,
-                        format!(
-                            "snapshot extract: failed to read '{normalized_path}' from snapshot '{name}': {err}"
-                        ),
-                    )
-                }
-            }
-        };
-
-        if let Some(output) = output {
-            if let Err(err) = crate::write_new_snapshot_output(&output, &bytes) {
-                return live_admin_error(
-                    1,
-                    format!(
-                        "snapshot extract: failed to write output {}: {err}",
-                        output.display()
-                    ),
-                );
-            }
-            if wants_json {
-                return live_admin_ok_json(json!({
-                    "snapshot_name": name,
-                    "file_path": normalized_path,
-                    "output": output.display().to_string(),
-                    "bytes": bytes.len(),
-                }));
-            }
-            return live_admin_ok_text(format!(
-                "wrote {} from snapshot '{name}' path '{normalized_path}' to {}",
-                units.display(bytes.len() as u64),
-                output.display()
-            ));
-        }
-
-        if wants_json {
-            live_admin_ok_json(json!({
-                "snapshot_name": name,
-                "file_path": normalized_path,
-                "bytes": bytes.len(),
-                "bytes_hex": live_admin_hex_encode(&bytes),
-            }))
-        } else {
-            live_admin_ok_bytes_hex(&bytes)
-        }
-    }
-
     #[cfg(feature = "replication-io")]
     fn live_snapshot_send(
         &self,
@@ -3474,6 +3398,88 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
+    /// Serve snapshot extraction without the FUSE engine lock: output can
+    /// be on the filesystem served by that engine.
+    pub fn handle_live_snapshot_extract_request(
+        &self,
+        request: &LivePoolAdminRequest,
+    ) -> std::result::Result<LivePoolAdminResponse, Errno> {
+        let mut fs = self.borrow_mut();
+        fs.ensure_mutation_allowed("administer mounted pool")
+            .map_err(|error| map_errno(&error))?;
+        if let Err(error) = request.validate_version() {
+            return Ok(live_admin_typed_error(error));
+        }
+        let args = live_admin_args_to_json(&request.args);
+        let wants_json = request.output.wants_json();
+        let name = match live_admin_arg(&args, "snapshot_name") {
+            Ok(value) => value,
+            Err(err) => return Ok(live_admin_error(2, err)),
+        };
+        let file_path = match live_admin_arg(&args, "file_path") {
+            Ok(value) => value,
+            Err(err) => return Ok(live_admin_error(2, err)),
+        };
+        let normalized_path = match PoolDatasetOwner::normalize_snapshot_extract_path(file_path) {
+            Ok(path) => path,
+            Err(err) => {
+                return Ok(live_admin_error(
+                    1,
+                    format!("snapshot extract: invalid file path '{file_path}': {err}"),
+                ));
+            }
+        };
+        let bytes = match fs.extract_snapshot_file_from_open_pool(name, &normalized_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return Ok(live_admin_error(
+                    1,
+                    format!(
+                        "snapshot extract: failed to read '{normalized_path}' from snapshot '{name}': {err}"
+                    ),
+                ));
+            }
+        };
+        drop(fs);
+
+        let output = live_admin_optional_arg(&args, "output").map(std::path::PathBuf::from);
+        if let Some(output) = output {
+            if let Err(err) = crate::write_new_snapshot_output(&output, &bytes) {
+                return Ok(live_admin_error(
+                    1,
+                    format!(
+                        "snapshot extract: failed to write output {}: {err}",
+                        output.display()
+                    ),
+                ));
+            }
+            if wants_json {
+                return Ok(live_admin_ok_json(json!({
+                    "snapshot_name": name,
+                    "file_path": normalized_path,
+                    "output": output.display().to_string(),
+                    "bytes": bytes.len(),
+                })));
+            }
+            return Ok(live_admin_ok_text(format!(
+                "wrote {} from snapshot '{name}' path '{normalized_path}' to {}",
+                request.byte_units.display(bytes.len() as u64),
+                output.display()
+            )));
+        }
+
+        Ok(if wants_json {
+            live_admin_ok_json(json!({
+                "snapshot_name": name,
+                "file_path": normalized_path,
+                "bytes": bytes.len(),
+                "bytes_hex": live_admin_hex_encode(&bytes),
+            }))
+        } else {
+            live_admin_ok_bytes_hex(&bytes)
+        })
+    }
+
     /// List one published catalog/accounting view without taking the Pool writer lock.
     pub fn list_live_datasets(
         &self,

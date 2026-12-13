@@ -26,3 +26,15 @@ Proof. destruct written, synced; reflexivity. Qed.
 Theorem new_output_requires_complete_synced_body written synced :
   publish written synced Vacant = Complete -> written = true /\ synced = true.
 Proof. destruct written, synced; cbn; intuition discriminate. Qed.
+
+(* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
+   publishing them needs neither that borrow nor the FUSE engine lock. *)
+Definition may_write_on_mount captured pool_borrowed engine_locked :=
+  captured && negb pool_borrowed && negb engine_locked.
+
+Theorem mounted_output_can_run_after_capture : may_write_on_mount true false false = true.
+Proof. reflexivity. Qed.
+
+Theorem mounted_output_rejects_reentrant_lock captured pool_borrowed :
+  may_write_on_mount captured pool_borrowed true = false.
+Proof. destruct captured, pool_borrowed; reflexivity. Qed.
