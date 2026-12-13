@@ -683,6 +683,43 @@ fn mirror_sync_partial_seed_rechecks_dirty_image() {
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn mirror_sync_crossing_refuses_a_replaced_second_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    fs.write_file_by_inode(inode, 0, &vec![0x31; 3 * grain]).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let manifest = current_content_manifest(&fs, "/file");
+    let right = &manifest.chunks[1];
+    assert_eq!(right.chunk_index, 1);
+    let key = fs.object_keyspace().content_chunk(inode, right.data_version, right.chunk_index);
+    fs.write_file_by_inode(inode, (grain - 4096) as u64, &[0x52; 8192]).unwrap();
+    let retained = fs.prepare_sync_mirror_manifest(inode).unwrap().unwrap().read().unwrap().unwrap();
+    let mut image = fs.pin_mirror_partial_image(inode, &retained).unwrap().unwrap();
+    assert!(image.encode().unwrap().is_some());
+
+    // Keep the bytes identical but change the second row's receipt generation.
+    let pool = fs.store.pool_mut();
+    let (bytes, old) = pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+    let (_, new) = pool.put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
+    assert_ne!(old.generation, new.generation);
+    let mut image = fs.pin_mirror_partial_image(inode, &retained).unwrap().unwrap();
+    assert!(image.encode().unwrap().is_none());
+    assert!(fs.detached_file_image_is_current(inode, &image));
+    assert!(fs.has_buffered_file_state(inode));
+}
+
+#[test]
 fn detached_crossing_with_one_full_side_stays_within_two_chunks() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
