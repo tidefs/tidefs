@@ -2758,6 +2758,16 @@ fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, writable TideFS runtime directories, and tidefs-local-object-store/distributed-repair"]
 fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
+    check_redundant_filesystem_snapshot_scrub(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn mirror_filesystem_snapshot_scrub_refuses_a_corrupt_metadata_copy() {
+    check_redundant_filesystem_snapshot_scrub(false);
+}
+
+fn check_redundant_filesystem_snapshot_scrub(erasure: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey, transaction_superblock_object_key};
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
@@ -2765,20 +2775,26 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
     use tidefs_pool_runtime::{ROOT_DATASET_ID, filesystem_object_key};
 
     let work = tempfile::tempdir().unwrap();
-    let mut pool = Pool::new(work.path(), "erasure-filesystem-scrub");
-    let members = [pool.member.clone(), work.path().join("member-1"), work.path().join("member-2")];
+    let (label_policy, policy, damage_error) = if erasure {
+        ("erasure=2+1", PoolRedundancyPolicy::erasure(2, 1), "erasure placement target")
+    } else {
+        ("replicated=2", PoolRedundancyPolicy::Replicated { copies: 2 }, "corrupt target copy")
+    };
+    let mut pool = Pool::new(work.path(), if erasure { "erasure-filesystem-scrub" } else { "mirror-filesystem-scrub" });
+    let roster = [pool.member.clone(), work.path().join("member-1"), work.path().join("member-2")];
+    let members = &roster[..if erasure { 3 } else { 2 }];
     for member in &members[1..] {
         File::create(member).unwrap().set_len(256 << 20).unwrap();
     }
     assert_eq!(json(pool.create().args(&members[1..]).args([
-        "--redundancy", "erasure=2+1", "--no-mount",
+        "--redundancy", label_policy, "--no-mount",
     ]))["state"], "EXPORTED");
 
     let metadata = work.path().join("runtime");
     fs::create_dir(&metadata).unwrap();
-    let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &metadata, &members, &pool.name, PoolRedundancyPolicy::erasure(2, 1),
-        StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+    let open = |recovery| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &metadata, members, &pool.name, policy,
+        StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), recovery,
     ).unwrap();
     let saved = b"old content retained by the snapshot";
     let live = vec![0x61; saved.len()];
@@ -2796,25 +2812,36 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
         fs.close_mounted().unwrap();
         (transaction, bytes, receipt)
     };
-    assert_eq!(receipt.policy, PoolRedundancyPolicy::erasure(2, 1));
-    let target = receipt.targets.iter().find(|target| target.shard_index == 0).unwrap();
-    let mut shard = superblock[..superblock.len().min(receipt.shard_len as usize)].to_vec();
-    shard.resize(receipt.shard_len as usize, 0);
-    assert_eq!(blake3::hash(&shard).as_bytes(), &target.stored_digest);
+    assert_eq!(receipt.policy, policy);
+    let (key, stored_payload, damage_members) = if erasure {
+        let target = receipt.targets.iter().find(|target| target.shard_index == 0).unwrap();
+        let mut shard = superblock[..superblock.len().min(receipt.shard_len as usize)].to_vec();
+        shard.resize(receipt.shard_len as usize, 0);
+        assert_eq!(blake3::hash(&shard).as_bytes(), &target.stored_digest);
+        let mut key = blake3::Hasher::new_derive_key("TideFS pool placement receipt object key v1");
+        key.update(b"shard");
+        key.update(receipt.object_key.as_bytes());
+        key.update(&target.shard_index.to_le_bytes());
+        let mut key = *key.finalize().as_bytes();
+        key[..8].copy_from_slice(b"TFSPSHRD");
+        (key, shard, members)
+    } else {
+        (receipt.object_key.as_bytes32(), superblock, &members[1..])
+    };
 
     let selector = format!("{}@saved", pool.name);
     let scrub = || {
         let output = ctl().args(["snapshot", "scrub", &selector, "--json", "--devices"])
-            .args(&members).output().unwrap();
+            .args(members).output().unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
         assert_eq!(report["snapshot"], selector, "{report}");
         assert_eq!(report["state_source"], "offline-explicit-devices", "{report}");
         assert_eq!(report["repair_attempted"], false, "{report}");
         (output.status, report)
     };
-    let digest = || members.each_ref().map(|member| {
+    let digest = || members.iter().map(|member| {
         blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
-    });
+    }).collect::<Vec<_>>();
     let pristine = digest();
     let (status, healthy) = scrub();
     assert!(status.success(), "{healthy}");
@@ -2823,15 +2850,9 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
     assert_eq!(healthy["scope"], "retained-filesystem-snapshot");
     assert_eq!(digest(), pristine);
 
-    // Locate the receipt-named shard, not another transaction with equal bytes.
-    let mut key = blake3::Hasher::new_derive_key("TideFS pool placement receipt object key v1");
-    key.update(b"shard");
-    key.update(receipt.object_key.as_bytes());
-    key.update(&target.shard_index.to_le_bytes());
-    let mut key = *key.finalize().as_bytes();
-    key[..8].copy_from_slice(b"TFSPSHRD");
+    // Locate the receipt-named record, not another transaction with equal bytes.
     let mut located = None;
-    for member in &members {
+    for member in damage_members {
         let bytes = fs::read(member).unwrap();
         for (start, candidate) in bytes.windows(key.len()).enumerate() {
             if candidate != key || start < 56 {
@@ -2840,15 +2861,15 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
             let header = start - 56;
             let at = header + RECORD_HEADER_LEN;
             if bytes[header..header + 8] == RECORD_MAGIC_BYTES
-                && bytes.get(at..at + shard.len()) == Some(shard.as_slice())
+                && bytes.get(at..at + stored_payload.len()) == Some(stored_payload.as_slice())
             {
-                assert!(located.replace((member, at as u64)).is_none(), "duplicate shard");
+                assert!(located.replace((member, at as u64)).is_none(), "duplicate record");
             }
         }
     }
-    let (member, at) = located.expect("shard of the retained transaction superblock");
+    let (member, at) = located.expect("target of the retained transaction superblock");
     let raw = File::options().write(true).open(member).unwrap();
-    raw.write_all_at(&[shard[0] ^ 1], at).unwrap();
+    raw.write_all_at(&[stored_payload[0] ^ 1], at).unwrap();
     raw.sync_all().unwrap();
     let damaged = digest();
     assert_eq!(pristine.iter().zip(&damaged).filter(|(before, after)| before != after).count(), 1);
@@ -2857,16 +2878,17 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
     assert_eq!(fs.extract_snapshot_file_from_open_pool("saved", "/payload").unwrap(), saved);
     drop(fs);
     success(ctl().args(["snapshot", "get", &selector, "snapshot.source_type", "--devices"])
-        .args(&members).output().unwrap());
+        .args(members).output().unwrap());
     let (status, failed) = scrub();
     assert_eq!(status.code(), Some(1), "{failed}");
     assert_eq!(failed["pass"], false, "{failed}");
     assert_eq!(failed["scope"], "retained-filesystem-snapshot");
     assert!(failed.get("source_transaction_id").is_none(), "{failed}");
-    assert!(failed["scan_error"].as_str().is_some_and(|error| error.contains("erasure placement target")), "{failed}");
+    assert!(failed["scan_error"].as_str().is_some_and(|error| error.contains(damage_error)), "{failed}");
     assert_eq!(digest(), damaged);
 
-    pool.mount_again_on(&["--read-only"], &[&members[1], &members[2]]);
+    let peers: Vec<_> = members[1..].iter().map(PathBuf::as_path).collect();
+    pool.mount_again_on(&["--read-only"], &peers);
     assert_eq!(fs::read(pool.mount.join("payload")).unwrap(), live);
     let output = ctl().args(["snapshot", "scrub", &selector, "--json"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -2874,11 +2896,11 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
     assert_eq!(report["state_source"], "live-owner", "{report}");
     assert_eq!(report["pass"], false, "{report}");
     assert_eq!(report["repair_attempted"], false, "{report}");
-    assert!(report["scan_error"].as_str().is_some_and(|error| error.contains("erasure placement target")), "{report}");
+    assert!(report["scan_error"].as_str().is_some_and(|error| error.contains(damage_error)), "{report}");
     pool.export();
     assert_eq!(digest(), damaged);
 
-    raw.write_all_at(&shard[..1], at).unwrap();
+    raw.write_all_at(&stored_payload[..1], at).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(digest(), pristine);
     let (status, restored) = scrub();
