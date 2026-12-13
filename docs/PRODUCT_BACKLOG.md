@@ -13242,10 +13242,12 @@ replacement and the independently synced file and guard
 close path. The opt-in retained-close trial reduced median guest flushes
 from 2,514 to 134 and time through explicit sync from 10.450 s to
 7.062 s in three archive pairs. The injected barrier failure moved
-from `close` to `fsync`. Keep the default and test deferred error
-reporting, dirty-credit pressure and export before proposing a change
-(tidefs/tidefs@d2d0d62a). Existing carrier, allocator, repair and
-membership claims keep their current owners.
+from `close` to `fsync` (tidefs/tidefs@d2d0d62a). Clean export drained the
+retained file. A failed drain refused export, kept the labels `ACTIVE`,
+and recovered the prior synced files (tidefs/tidefs@65a9fb217). Keep the
+default and test deferred errors, dirty-credit pressure and export under
+that pressure before proposing a change. Existing carrier, allocator,
+repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

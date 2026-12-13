@@ -387,10 +387,18 @@ carrier, median time through file and directory sync fell from 10.450 s
 to 7.062 s and median guest flushes fell from 2,514 to 134. All six
 recovered the exact archive after an owner kill. These results compare
 different close contracts. Keep the trial off `master` and do not infer
-physical power-loss behavior or OpenZFS or Ceph parity. Before proposing
-a supported option, test how background or unrelated work reports its
-errors, how dirty credit behaves at saturation, and what happens on
-export and under mixed namespace operations (tidefs/tidefs@d2d0d62a).
+physical power-loss behavior or OpenZFS or Ceph parity
+(tidefs/tidefs@d2d0d62a).
+
+Clean writable export drained a retained file without a prior file
+sync. An injected member barrier failure during FUSE teardown made
+both the CLI and the owner fail export, leaving the labels `ACTIVE`.
+Read-only import recovered the previously synced file and guard. A
+subsequent writable owner verified the prior bytes and exported cleanly.
+Both cases passed twice. Before proposing a supported option, test
+background and unrelated error reporting, dirty-credit saturation,
+export under pressure, and mixed namespace operations
+(tidefs/tidefs@65a9fb217).
 
 ## Reserve a persistent intent log per dataset
 
