@@ -705,6 +705,44 @@ fn mirror_buffered_append_rechecks_live_tail_geometry() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn mirror_sync_grows_stored_short_tail_and_refuses_a_stale_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let grain = content_chunk_size() as usize;
+    let eof = 2 * grain + grain / 2;
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let mut expected = vec![0x31; eof];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let suffix = vec![0x52; grain / 2];
+    fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
+    let manifest = fs.prepare_sync_mirror_manifest(inode).unwrap().unwrap().read().unwrap().unwrap();
+    let mut image = fs.pin_mirror_partial_image(inode, &manifest).unwrap().unwrap();
+    image.replacement_manifest = Some(manifest);
+    let prepared = image.encode().unwrap().unwrap();
+    assert!(prepared.retained_manifest.is_some());
+    assert!(fs.detached_file_image_is_current(inode, &image));
+
+    let beyond = [0x63; 4096];
+    fs.write_file_by_inode(inode, (3 * grain) as u64, &beyond).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &image));
+    assert!(fs.prepare_sync_mirror_manifest(inode).unwrap().is_none());
+    fs.sync_inode(inode).unwrap();
+    expected.extend_from_slice(&suffix);
+    expected.extend_from_slice(&beyond);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn mirror_sync_replacement_rechecks_dirty_image() {
     let dir = tempfile::tempdir().unwrap();
     let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
