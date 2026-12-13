@@ -879,10 +879,12 @@ evidence that it used combined file preparation.
      On `67ef41f22` the balanced control recovered 80 MiB. The uneven
      Pool granted 80 MiB but stopped at 62 MiB. Preserve the source
      overwrite and the clone's old page through refusal or full conversion.
-     **Taken — session six:** specify what a durable file reservation
-     must retain beyond the byte total. Check fragmented and partial
-     conversion in `PoolPayloadAdmission.v` and the Pool writeback design.
-     No runtime changes.
+     **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
+     Compare equal bytes in one grain, across grain boundaries and in
+     separate files. Sync one byte per grain, pin the result with a
+     snapshot, reopen with a volume writer and spend the rest. Check
+     actual slot returns before increasing batch width. Compare scan
+     and tree costs including update work, import time and sync p95.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a

@@ -569,6 +569,74 @@ proves this. Fix turnover or refuse the initial promise. Do not narrow an
 existing grant to one convenient write size. Use the [alternating write-size
 case](foreground-storage-redesign.md#two-grants-changing-write-size-must-still-work).
 
+#### Price the shape of an unwritten range
+
+Four promised bytes can cost four slots if each belongs to a different
+empty file. Put all four in one fixed-size copy-on-write unit (a *grain*)
+and two slots suffice if the writer can alternate between them. The first
+partial fill occupies one. The next needs a new slot before it can return
+the old one. Neither rounding the byte total nor counting extents captures
+both costs. Two disjoint ranges can even share a grain.
+
+At `67ef41f22` the [filesystem](../../crates/tidefs-local-filesystem/src/lib.rs)
+finds uncovered byte ranges in `allocate_unwritten_range`. The [Pool
+runtime](../../crates/tidefs-pool-runtime/src/lib.rs) restores one `reserved`
+byte count per filesystem in `decode_pool_root`. `file_append_floor` prices
+the sum in accounting blocks and one short tail. A logical byte total
+cannot tell the allocator which grains need a first fill.
+
+**One exact case.** Count interchangeable payload slots after funding
+placement, receipts, publication, cleanup and recovery. Each batch stages
+one new slot per changed grain. Its positive width limit `W` counts
+distinct grains across all workers sharing these slots. A batch settles
+before the next one starts. Each fill converts at least one promised byte.
+It leaves a private slot whose next replacement returns that slot after
+selection and before another batch. Other writes need their own funding.
+
+| Count | Grains with outstanding promises |
+| --- | --- |
+| `F` | No reusable predecessor. The first fill permanently consumes a slot. |
+| `R` | A private predecessor, or a first fill that could leave bytes for another write. |
+
+Reserve **`F + min(W, R)` free slots**. The sets can overlap. A batch can
+consume one permanent slot per first fill and borrow at most `W` for
+replacements. Neither type of fill increases `R`. To reach the bound,
+write one byte to each fresh grain in turn, then replace as many private
+grains as the limit permits. With `S` free slots, any width fits if
+`S >= F + R`. Otherwise cap the width at `S - F` after checking `S > F`.
+If no positive width fits, do not issue the grant. Never split a required
+atomic change to fit a smaller width. Reserve its peak up front.
+
+**Where to keep the counts.** Derive each grain from dataset and inode
+identity, layout generation and logical index, not a pathname or a write
+request. Take the union of promised bytes within each grain. Keep uniform
+interiors as runs and inspect the boundary grains on a split or join. For
+small maps scan those runs. For large fragmented maps sum `F` and `R` in
+the extent tree, updating changed paths only. Combine partial grains at
+page boundaries before adding counts. Apply the width cap once at
+the shared owner, not once per subtree. A volume must not borrow this space
+because a file is closed. Select the summaries with their extent roots or
+reconstruct them before opening admission, including detached datasets.
+
+**When to reprice.** A new snapshot can pin a private predecessor. Charge
+the lost return to the snapshot before accepting it. Fund a wider batch
+before starting it. Drain the old batch before releasing any workspace
+when narrowing the limit. If slots
+have different eligible targets, a cut strands an append, or the next
+replacement cannot return its predecessor in time, use the [physical
+plan](#build-one-physical-plan-from-the-proposed-edit) instead. A mirror
+slot needs a funded pair, not two arbitrary free blocks. Do not assume a
+log can alternate between two addresses.
+
+[GrantShape.exact_peak and safe_width](../../proofs/local-root/PoolPayloadAdmission.v)
+check the fixed-slot case only. Independent search tried every nonempty
+batch and every positive conversion size on four grains, each empty or
+owing one to three bytes with or without a private slot. Widths one to
+four gave 9,604 cases. All matched the bound. In 44 of 52 groups with the
+same width and total bytes, the peak varied. This does not establish that
+the [installed mirror](../../validation/local-volume-snapshot-identity/README.md#spend-a-file-reservation-beside-a-named-volume)
+can return slots on that schedule.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote

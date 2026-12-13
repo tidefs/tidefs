@@ -273,6 +273,109 @@ Proof. intros G R. unfold replace, file_append_floor in R.
   rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
   destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.
 
+Module GrantShape.
+
+(* One row per distinct fixed-size copy-on-write grain. n counts units
+   still owed, each independently writable. A private grain returns its
+   old slot after selection, never before. All slots are interchangeable. *)
+Inductive grain := Fresh (n : nat) | Private (n : nat).
+Definition first g := match g with Fresh (S _) => 1 | _ => 0 end.
+Definition again g :=
+  match g with Fresh (S (S _)) | Private (S _) => 1 | _ => 0 end.
+Fixpoint count (f : grain -> nat) rows :=
+  match rows with nil => 0 | g :: rest => f g + count f rest end.
+
+(* Stage at most one replacement per grain. a slots stay occupied and
+   b slots turn over before the next batch. *)
+Inductive stage : list grain -> list grain -> nat -> nat -> Prop :=
+| idle rows : stage rows rows 0 0
+| skip g xs ys a b : stage xs ys a b -> stage (g :: xs) (g :: ys) a b
+| fill n k xs ys a b : k < n -> stage xs ys a b ->
+    stage (Fresh n :: xs) (Private k :: ys) (S a) b
+| rewrite_private n k xs ys a b : k < n -> stage xs ys a b ->
+    stage (Private n :: xs) (Private k :: ys) a (S b).
+
+Lemma accounting xs ys a b : stage xs ys a b ->
+  count first xs = a + count first ys /\ b <= count again xs /\
+  count again ys <= count again xs.
+Proof.
+  induction 1; cbn [count]; try lia;
+    destruct n as [|[|n]], k; cbn [first again]; lia.
+Qed.
+
+Definition bill width rows := count first rows + Nat.min width (count again rows).
+
+(* Observe staged slots now or continue after settlement, charging only
+   the net growth from earlier batches. *)
+Inductive peak (width : nat) : list grain -> nat -> Prop :=
+| now xs ys a b : stage xs ys a b -> a + b <= width -> peak width xs (a + b)
+| later xs ys a b p : stage xs ys a b -> a + b <= width ->
+    peak width ys p -> peak width xs (a + p).
+
+Lemma covered width xs p : peak width xs p -> p <= bill width xs.
+Proof.
+  unfold bill. induction 1; pose proof (accounting _ _ _ _ H); lia.
+Qed.
+
+(* A legal order that attains the bill: touch every fresh grain once,
+   leaving all possible rewrites available, then fill one rewrite batch. *)
+Lemma touch xs : 0 < count first xs ->
+  exists ys, stage xs ys 1 0 /\ count again ys = count again xs.
+Proof.
+  induction xs as [|g xs IH]; cbn [count]; [lia|].
+  destruct (first g) as [|v] eqn:E; intro H.
+  - destruct (IH ltac:(lia)) as (ys & B & A).
+    exists (g :: ys). split; [now apply skip|cbn [count]; lia].
+  - destruct g as [[|n]|n]; cbn [first] in E; try discriminate.
+    exists (Private n :: xs). split; [apply fill; [lia|constructor]|].
+    destruct n; reflexivity.
+Qed.
+
+Lemma together xs q : count first xs = 0 -> q <= count again xs ->
+  exists ys, stage xs ys 0 q.
+Proof.
+  revert q. induction xs as [|g xs IH]; intros [|q] F Q;
+    try (eexists; apply idle); cbn [count] in *; try lia.
+  destruct (again g) as [|v] eqn:E.
+  - destruct (IH (S q) ltac:(lia) ltac:(lia)) as [ys B].
+    exists (g :: ys). now apply skip.
+  - destruct g as [[|n]|[|n]]; cbn [first again] in *; try lia.
+    destruct (IH q ltac:(lia) ltac:(lia)) as [ys B].
+    exists (Private 0 :: ys). apply rewrite_private; [lia|exact B].
+Qed.
+
+Theorem exact_peak width xs : 0 < width ->
+  peak width xs (bill width xs) /\ (forall p, peak width xs p -> p <= bill width xs).
+Proof.
+  intro W. split; [|exact (covered width xs)].
+  unfold bill. remember (count first xs) as n eqn:E. revert xs E.
+  induction n; intros xs E.
+  - destruct (together xs (Nat.min width (count again xs)) ltac:(lia) ltac:(lia)) as [ys B].
+    eapply now; [exact B|lia].
+  - destruct (touch xs ltac:(lia)) as (ys & B & A).
+    pose proof (accounting _ _ _ _ B). rewrite <- A.
+    change (peak width xs (1 + (n + Nat.min width (count again ys)))).
+    eapply later; [exact B|lia|apply IHn; lia].
+Qed.
+
+Corollary safe_width width xs free : 0 < width ->
+  ((forall p, peak width xs p -> p <= free) <->
+   count first xs + count again xs <= free \/ count first xs + width <= free).
+Proof.
+  intro W. destruct (exact_peak width xs W) as [P B]. split.
+  - intro H. specialize (H _ P). unfold bill in H. lia.
+  - intros H p Hp. specialize (B _ Hp). unfold bill in B. lia.
+Qed.
+
+Example same_bytes :
+  bill 1 (Fresh 4 :: nil) = 2 /\
+  bill 1 (Fresh 1 :: Fresh 1 :: Fresh 1 :: Fresh 1 :: nil) = 4.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions exact_peak.
+Print Assumptions safe_width.
+End GrantShape.
+
 (* FUSE pressure is advisory. Admission uses a single governor snapshot,
    refreshed after inode notifications. Every category contributes to
    the global maximum: 0 is clear, 1 soft, 2 hard. *)
