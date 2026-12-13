@@ -2874,10 +2874,15 @@ authenticated offline reads, then held the claim with no live endpoint. The old
 worked again after release and member bytes were unchanged. Volume properties
 and setters are unchanged.
 
-**Taken — snajpagent 065d, offline filesystem setter ownership.** Hold
-member custody and the exact import claim across `filesystem set --devices`,
-refuse a competing claim without changing bytes, and persist the property
-before clean export. Leave Pool, volume and live setter behavior separate.
+**Offline filesystem property updates hold the exact Pool claim.** The
+`filesystem set --devices` command checks the authenticated target before
+opening the retained members for writes, and reports success only after
+close and export. The Linux FUSE regression reproduced a successful update
+under a competing claim on the old command. The new command refused that
+claim, a wrong key, a bad property, and a missing dataset without changing
+either mirror member. The update after release survived exact offline
+readback and the Pool reported `EXPORTED`. Pool, volume and live setters
+are unchanged.
 
 **Offline export keeps the selected Pool UUID.** `tidefsctl pool export
 --devices` takes the import claim for the UUID it already selected. It
