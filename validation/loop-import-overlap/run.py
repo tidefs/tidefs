@@ -187,6 +187,7 @@ def test(row):
             assert digest(merged) == before
             print(f'OFFLINE-REFUSED-UNCHANGED {command} {flags}', flush=True)
         for command, paths, success_key in (
+            (('pool', 'status', pool), (second, first), 'ok'),
             (('dataset', 'list', '--pool', pool), (second, first), 'ok'),
             (('pool', 'integrity-check', pool), (first, second), 'pass'),
         ):
@@ -194,7 +195,8 @@ def test(row):
                           env=env, text=True, capture_output=True, timeout=30)
             assert proc.returncode == 1, proc
             report = json.loads(proc.stdout)
-            assert report[success_key] is False and 'items' not in report, report
+            assert report[success_key] is False, report
+            assert 'items' not in report and 'health' not in report, report
             message = report['error']
             assert 'overlapping Pool member media ranges' in message, report
             assert all(p in message for p in paths), report
@@ -221,6 +223,11 @@ def test(row):
             assert not claim.exists(), claim
         print('ADJACENT-EXACT', flush=True)
         before_inspection = digest(merged)
+        for paths, health in (((second, first), 'ONLINE'), ((first,), 'DEGRADED')):
+            status = json.loads(ctl('pool', 'status', pool, '--json', '--devices', *paths).stdout)
+            assert status['pool_name'] == pool and status['state'] == 'EXPORTED', status
+            assert status['health'] == health and status['device_count'] == 2, status
+            assert not claim.exists() and digest(merged) == before_inspection
         catalog = json.loads(ctl('dataset', 'list', '--pool', pool, '--json',
                                  '--devices', second, first).stdout)
         assert catalog['ok'] is True, catalog
