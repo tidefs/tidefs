@@ -1067,7 +1067,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert select([second.stdout], [], [], 10)[0], "no boundary write during held leaf"
             boundary = second.stdout.readline()
             assert boundary == b"boundary\n", boundary
-            expect_refusal = zeroout in ('early-refusal', 'timeout')
+            wake_pin = expired_turn in ('wake-wait', 'wake-overlap')
+            expect_refusal = zeroout in ('early-refusal', 'timeout') and expired_turn != 'wake-wait'
             if zeroout != 'early-refusal':
                 assert not select([second.stdout], [], [], .10)[0], 'boundary request returned while pinned'
             if expired_turn:
@@ -1082,10 +1083,19 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     time.sleep(.005)
                 assert sync_held.exists(), 'clean FLUSH did not hold the member sync'
                 unchanged = raw_selector(image)
+                if wake_pin:
+                    os.write(gate, b'g')
+                    waiting = (row / 'turn-waiting').stat().st_mtime_ns
+                    deadline = time.monotonic() + 1.5
+                    while not (row / 'turn-woke').exists() and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    woke = (row / 'turn-woke').stat().st_mtime_ns
+                    assert 0 <= woke - waiting < 900_000_000, 'pin release did not wake the turn before expiry'
                 refused = bool(select([second.stdout], [], [], 1.5)[0])
-                assert refused == (expired_turn == 'overlap'), 'wrong timeout completion order'
+                assert refused == expired_turn.endswith('overlap'), 'wrong timeout completion order'
                 assert raw_selector(image) == unchanged, 'expired turn selected an inventory'
-                assert not select([first.stdout, blocker.stdout], [], [], 0)[0], 'held request replied early'
+                pending = [blocker.stdout] if wake_pin else [first.stdout, blocker.stdout]
+                assert not select(pending, [], [], 0)[0], 'held request replied early'
                 print('expired zeroout ' + ('returned during the held member sync' if refused else 'waited'), flush=True)
                 os.write(extra_sync_gate, b'g')
                 os.close(extra_sync_gate)
@@ -1096,14 +1106,18 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([second.stdout], [], [], deadline)[0], 'ioctl did not return under the held pin'
                 assert second.stdout.readline() == f'{resume_at}\n'.encode() and second.wait(timeout=5) == 0
                 direct_check(devices['sibling'], churn_payload(resume_at - 1))
-            assert first.poll() is None
-            during = raw_selector(image)
-            assert during is not None and (not during[1] or during == before), (before, during)
+            if wake_pin:
+                during = unchanged
+            else:
+                assert first.poll() is None
+                during = raw_selector(image)
+                assert during is not None and (not during[1] or during == before), (before, during)
             start = time.monotonic()
             if hold_decode:
                 assert (row / 'turn-waiting').exists(), 'sibling did not reserve a checkpoint turn'
                 (row / 'decode-arm').touch(exist_ok=False)
-            os.write(gate, b"g")
+            if not wake_pin:
+                os.write(gate, b"g")
             sibling_resumed = False
             if hold_decode:
                 stage = 'range assembly' if hold_payload_assembly else 'leaf decoding'
@@ -1137,7 +1151,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 expected_primary[offset:offset + BLOCK] = payload('primary-overwrite')[:BLOCK]
             direct_check(devices['primary'], expected_primary)
             expected = churn_payload(resume_at - 1 if expect_refusal else resume_at)
-            if zeroout == 'resume':
+            if zeroout and not expect_refusal:
                 expected = bytes(ALLOCATION)
             direct_check(devices['sibling'], expected)
             if zeroout:
@@ -1151,7 +1165,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 shrink = ctl('volume', 'resize', targets['sibling'], '--json', '--size', str(BLOCK), '--devices', member)
                 report = json.loads(shrink.stdout)
                 assert shrink.returncode == 1 and not report['ok'] and 'mapped tail' in report['error'], report
-                print(f'BLKZEROOUT synced {elapsed * 1000:.1f} ms after release; exact reopen and mapped-tail refusal', flush=True)
+                if wake_pin:
+                    print('BLKZEROOUT applied after its deadline; exact successor reopened', flush=True)
+                else:
+                    print(f'BLKZEROOUT synced {elapsed * 1000:.1f} ms after release; exact reopen and mapped-tail refusal', flush=True)
             else:
                 print(f'write {resume_at + 1} synced {elapsed * 1000:.1f} ms after release; exact reopen', flush=True)
             return
@@ -1374,7 +1391,7 @@ if __name__ == "__main__":
                             help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
                             help='stage a second primary edit on a distinct bottom path')
-        parser.add_argument('--expired-turn', choices=('wait', 'overlap'),
+        parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap'),
                             help='hold a clean member sync through the standalone checkpoint timeout')
         args = parser.parse_args()
         if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair or args.pair_mirror):

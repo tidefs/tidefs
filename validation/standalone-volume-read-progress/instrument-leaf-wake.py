@@ -13,13 +13,24 @@ def insert(path, target, hook):
 
 source = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else 'edit'
-assert mode in ('edit', 'read', 'payload')
+assert mode in ('edit', 'read', 'payload', 'deadline')
 insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs',
        '        turn.wait(event, remaining);', '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
             std::fs::File::create(std::path::PathBuf::from(dir).join("turn-waiting"))
                 .expect("QA checkpoint wait marker");
         }
 ''')
+if mode == 'deadline':
+    backend = source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    target = '        turn.wait(event, remaining);\n'
+    assert text.count(target) == 1, backend
+    backend.write_text(text.replace(target, target + '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
+            std::fs::File::create(std::path::PathBuf::from(dir).join("turn-woke"))
+                .expect("QA checkpoint wake marker");
+        }
+'''))
+    sys.exit(0)
 if mode == 'read':
     target = '        let leaf = match child {\n            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),'
     indent = '        '
