@@ -1593,6 +1593,15 @@ Paced-run log SHA-256:
 - 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
 - 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
 
+### Count scan bypasses
+
+Run `run.py --replacement hot-scan-stats` for the [full hot set](#scan-a-full-hot-set).
+The Pool and active dataset reported 256 `scan_bypasses` and 256
+`refused_fills` in both text and JSON. Neither count changed when the
+original files hit or when the new set took their place. Reimport reset
+both totals. In the separate `--pool-payload` check, a third dataset
+reached the Pool limit. The owner refused one fill with zero bypasses.
+
 ### Scan a full hot set
 
 With `run.py --replacement hot-scan-before` at `tidefs/tidefs@735270a5d`,

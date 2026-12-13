@@ -535,6 +535,20 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Count skipped scan fills
+
+At `tidefs/tidefs@fbb6603ec`, 256 skipped fills protecting a hot set
+looked like 256 failed allocations. Count `scan_bypasses` once when
+the owner decides to skip a whole-file fill. Keep the existing
+`refused_fills` total. A failed admission that reaches the governor
+doesn't increment `scan_bypasses`.
+
+Use the existing per-mount counters and saturating Pool totals. Show
+both counts in text and JSON for the Pool and active dataset mounts.
+Verify that the first scan adds 256 to each, the next pass adds neither
+and reimport resets the counters. Check that the Pool can refuse a
+fill for lack of credit without reporting a scan bypass.
+
 ### Keep a full hot set through one cold scan
 
 At `tidefs/tidefs@735270a5d` a single whole-file fill could spend both

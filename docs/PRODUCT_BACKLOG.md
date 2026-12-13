@@ -20903,9 +20903,10 @@ On a writable mount with [32 distinct offsets](../validation/mounted-ram-admissi
 the owner served all 2,048 warm reads from cached windows, up from zero.
 The eight summary slots still cost 256 bytes per mount.
 
-**Taken — session 1550, count deliberate scan bypasses in Pool status.**
-Expose the scan protection subset of refused fills for the Pool and
-active dataset mounts. Check the difference from a funding refusal.
+**Pool status separates scan bypasses from other refused fills.**
+In the [mounted check](../validation/mounted-ram-admission/README.md#count-scan-bypasses),
+the Pool and dataset each showed 256 bypasses. A refusal at the Pool's
+memory limit added no bypasses.
 
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),

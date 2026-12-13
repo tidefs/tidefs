@@ -273,6 +273,7 @@ pub(crate) struct ReadCacheStats {
     fills: u64,
     fill_bytes: u64,
     refused_fills: u64,
+    scan_bypasses: u64,
     evictions: u64,
     evicted_bytes: u64,
     sibling_evictions: u64,
@@ -307,6 +308,7 @@ impl ReadCacheStats {
             fills: self.fills.saturating_add(other.fills),
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
+            scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             evictions: self.evictions.saturating_add(other.evictions),
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
             sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
@@ -339,7 +341,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
-            self.window_summary_repeats, self.window_summary_replacements)
+            self.window_summary_repeats, self.window_summary_replacements)?;
+        write!(f, " scan_bypasses={}", self.scan_bypasses)
     }
 }
 
@@ -1681,6 +1684,7 @@ impl ReadCache {
                 return funded;
             }
         } else if self.bypass_cold_file(ino, generation, entry_len) {
+            self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
             return false;
         }
         let tables = if self.budget.is_some() {
@@ -2001,6 +2005,7 @@ mod tests {
         governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - resident).unwrap();
 
         cache.insert(4, b"4444", 2);
+        assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (1, 0));
         assert_eq!(cache.order, [1, 2, 3]);
         assert_eq!(cache.data[&1].chances, 1);
         assert_eq!(cache.data[&2].chances, 0);
@@ -3740,6 +3745,24 @@ mod tests {
         assert_eq!(cache.order, [5, 6, 7, 8]);
         assert_eq!((cache.stats.refused_fills, cache.stats.evictions), (4, 4));
         assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn scan_bypasses_count_only_skipped_fills_and_survive_retirement() {
+        let (mut cache, _) = hot_mounted_set();
+        cache.insert(5, b"new", 7);
+        cache.insert(5, b"new", 7);
+        assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (1, 1));
+        cache.clear();
+        let combined = cache.stats.plus(cache.stats);
+        assert_eq!((combined.refused_fills, combined.scan_bypasses), (2, 2));
+        assert!(combined.to_string().contains("scan_bypasses=2"));
+        let (mut full, _) = hot_mounted_set();
+        full.stats.refused_fills = u64::MAX;
+        full.stats.scan_bypasses = u64::MAX;
+        full.insert(5, b"new", 7);
+        assert_eq!(full.stats.scan_bypasses, u64::MAX);
+        assert_eq!(full.stats.plus(combined).scan_bypasses, u64::MAX);
     }
 
     #[test]

@@ -532,6 +532,13 @@ last skipped file at the same generation and length can compete for
 space. After one pass, the owner resumes normal replacement. A skipped
 fill cannot take credit from another mount.
 
+To see how many fills the owner skipped to protect the hot set, check
+`mounted_read_cache.activity.scan_bypasses`. For an active dataset,
+check `datasets[].mount_activity.scan_bypasses`. These counts are part
+of `refused_fills`. A rise in both by the same amount means the owner
+skipped those fills for scan protection. Other refusals can have several
+causes, including a lack of credit.
+
 When a managed mount cannot fund a copy, the first refusal leaves all
 datasets untouched. A repeat for the same inode, generation and range
 can take one unreferenced entry from a larger sibling. The entry must

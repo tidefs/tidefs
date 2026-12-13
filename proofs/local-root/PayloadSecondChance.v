@@ -135,3 +135,22 @@ Proof. unfold scan_step, skip_cold. now destruct (skipped <? length xs). Qed.
 Print Assumptions cold_skip_preserves_queue.
 Print Assumptions cold_scan_ends.
 Print Assumptions repeated_candidate_can_compete.
+
+(* Activity is (refused fills, scan bypasses). The two counters saturate
+   separately on a sample and when adding retired or active mounts. *)
+Definition merge_refusals cap (left right : nat * nat) :=
+  (Nat.min cap (fst left + fst right), Nat.min cap (snd left + snd right)).
+Definition refusal_event (bypass : bool) := (1, if bypass then 1 else 0).
+Theorem scan_bypasses_are_refusals cap a b c d : b <= a -> d <= c ->
+  let counts := merge_refusals cap (a,b) (c,d) in snd counts <= fst counts.
+Proof. unfold merge_refusals. simpl. lia. Qed.
+Theorem ordinary_refusal_preserves_bypasses cap a b : b <= cap ->
+  snd (merge_refusals cap (a,b) (refusal_event false)) = b.
+Proof. unfold merge_refusals, refusal_event. simpl. lia. Qed.
+Theorem scan_bypass_counts_once cap a b :
+  merge_refusals cap (a,b) (refusal_event true) =
+  (Nat.min cap (a+1), Nat.min cap (b+1)).
+Proof. reflexivity. Qed.
+Print Assumptions scan_bypasses_are_refusals.
+Print Assumptions ordinary_refusal_preserves_bypasses.
+Print Assumptions scan_bypass_counts_once.

@@ -508,13 +508,28 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
-def hot_scan(pool, paths, contents, bound, protect):
+def hot_scan(pool, paths, contents, bound, mode):
+    protect = mode != 'hot-scan-before'
     # Keep both sets open. Send each read through the owner, not the
     # kernel page cache. Include the cost of dropping clean pages.
     size = len(contents(0))
     with ExitStack() as stack:
         handles = [stack.enter_context(path.open('rb', buffering=0)) for path in paths]
         expected = [contents(i) for i in range(len(paths))]
+
+        def check_skips(count):
+            if mode != 'hot-scan-stats':
+                return
+            cache = pool.status()['mounted_read_cache']
+            [row] = cache['datasets']
+            for counters in (cache['activity'], row['mount_activity']):
+                assert counters['scan_bypasses'] == counters['refused_fills'] == count, counters
+            text = pool.status(text=True).splitlines()
+            for label in ('activity since import:', 'active mounts:'):
+                [line] = [line for line in text if label in line]
+                for key in ('scan_bypasses', 'refused_fills'):
+                    assert f'{key}={count}' in line.split(), line
+            print('Pool and dataset scan bypasses:', count, flush=True)
 
         def read_set(label, start, hits, refused, evicted):
             before = pool.activity()
@@ -536,15 +551,20 @@ def hot_scan(pool, paths, contents, bound, protect):
         read_set('first reuse', 0, bound, 0, 0)
         hot = read_set('second reuse', 0, bound, 0, 0)
         assert hot['two_chance_bytes'] == bound * size, hot
+        check_skips(0)
         keep = bound if protect else 0
         scanned = read_set('scan', bound, 0, keep, bound - keep)
+        check_skips(keep)
         assert scanned['two_chance_bytes'] == keep * size, scanned
         assert scanned['table_bytes'] == hot['table_bytes'], (hot, scanned)
         read_set('original set', 0, keep, 0, bound - keep)
         read_set('new set', bound, 0, 0, bound)
         read_set('new reuse', bound, bound, 0, 0)
+        check_skips(keep)
     pool.export()
     pool.mount('reopen')
+    if mode == 'hot-scan-stats':
+        pool.activity(scan_bypasses=0, refused_fills=0)
     pool.payload_residency()
     for i in [0, bound, 2 * bound - 1]:
         assert paths[i].read_bytes() == contents(i), i
@@ -557,7 +577,7 @@ def replacement(cli, scratch, expected):
     # probing (and potentially refilling) either of the eviction candidates.
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
-    cold_scan = expected in ('hot-scan-before', 'hot-scan')
+    cold_scan = expected in ('hot-scan-before', 'hot-scan', 'hot-scan-stats')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -601,7 +621,7 @@ def replacement(cli, scratch, expected):
 
         pool.mount('replacement')
         if cold_scan:
-            hot_scan(pool, paths, contents, bound, expected == 'hot-scan')
+            hot_scan(pool, paths, contents, bound, expected)
             return
         with ExitStack() as reads:
             def read_file(i):
@@ -1301,7 +1321,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             else:
                 assert pending.read(request) == waiting_data
                 assert retained(charges) == before
-                pool.activity(hits=0, refused_fills=1, sibling_evictions=0)
+                pool.activity(hits=0, refused_fills=1, sibling_evictions=0, scan_bypasses=0)
                 refused = 1
 
             def reread():
@@ -2312,7 +2332,8 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances',
-                                                'trim', 'trim-before', 'hot-scan-before', 'hot-scan'],
+                                                'trim', 'trim-before', 'hot-scan-before', 'hot-scan',
+                                                'hot-scan-stats'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
