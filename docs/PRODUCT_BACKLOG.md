@@ -907,6 +907,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     access, selector or media checks to meet the deadline.
     [Owner RSS peaked near 409 MiB](../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
     with both 1 and 2 GiB guest RAM. Measure map allocations separately.
+    **Taken — session six:** measure simultaneous map entries, owned
+    vector capacity and raw candidates during cold receipt scans on the
+    re-exported mirror. Diagnostic only, no reader changes.
     Compare [compact ceiling checks](design/adaptive-storage.md#check-a-mirror-ceiling-without-two-maps-of-receipts)
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.
