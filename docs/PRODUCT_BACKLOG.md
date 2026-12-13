@@ -3710,6 +3710,10 @@ extra blank image. `set`, `get`, and `list-props` now refuse that input.
 The live claim and blank image stay unchanged, and the original value is
 still present after export. An exact roster and name-only access still work.
 
+**Taken — snajpagent bb61, unused devices before dataset owner routing.**
+Reject unselected explicit paths during the shared dataset scan, before a
+mutation or inventory can fall back to the live owner. Snapshot routing is separate.
+
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
 blank image. The read-only helper now requires every supplied path to select
