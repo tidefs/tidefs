@@ -72,13 +72,18 @@ def timed(target, clients):
                     assert os.pwrite(fd, buf, 0) == GRAIN
                     os.fsync(fd)
                 start.wait()
-                for data in inputs[WARM:]:
+                for step, data in enumerate(inputs[WARM:]):
                     buf[:] = data
                     before = time.monotonic_ns()
-                    assert os.pwrite(fd, buf, 0) == GRAIN
-                    written = time.monotonic_ns()
-                    os.fsync(fd)
-                    done = time.monotonic_ns()
+                    stage = "pwrite"
+                    try:
+                        assert os.pwrite(fd, buf, 0) == GRAIN
+                        written = time.monotonic_ns()
+                        stage = "fsync"
+                        os.fsync(fd)
+                        done = time.monotonic_ns()
+                    except OSError as error:
+                        raise RuntimeError(f"client {index} step {step} {stage}: {error}") from error
                     rows.append((done - before, written - before, done - written))
                 return rows, done
         finally:
@@ -201,13 +206,24 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
         verify(target / "alpha", body(0, STEPS - 1))
         verify(target / "beta", body(1, STEPS - 1) if clients == 2 else expected[1])
         row["reopen_read_ms"] = round((time.monotonic_ns() - begin) / 1e6, 4)
+        retained = root / "retained"
+        if zfs_created:
+            # The .zfs automount is not available in the private namespace.
+            # An explicitly mounted clone reads the same snapshot closure.
+            retained.mkdir()
+            command("zfs", "clone", "-o", f"mountpoint={retained}", "-o", "readonly=on",
+                    f"{name}@retained", f"{name}/verify")
+            assert mounted(retained)
         for index, file in enumerate(FILES):
             if kind == "arena":
                 assert pread(member, DATA + index * GRAIN, GRAIN) == expected[index]
             elif kind == "stock":
                 assert command(stock, "snapshot", "extract", f"{name}@retained", file, env=env) == expected[index]
             else:
-                verify(target / ".zfs" / "snapshot" / "retained" / file, expected[index])
+                verify(retained / file, expected[index])
+        if zfs_created:
+            command("zfs", "destroy", f"{name}/verify")
+            assert not mounted(retained)
         if kind == "arena":
             copies = [pread(member, offset, FRAME) for offset in COPIES]
             assert copies[0] == copies[1] == copies[2]
