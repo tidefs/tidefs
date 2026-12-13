@@ -68,12 +68,43 @@ def main():
                 assert expected_error in result.stderr, result
         assert (digest(blank), digest(member)) == before
 
+        backup_offset = MEMBER_SIZE - LABEL_AREA
+
+        def flip_checksum(label_offset):
+            with member.open('r+b') as image:
+                checksum = label_offset + BASE_LABEL_SIZE - 32
+                image.seek(checksum)
+                original = image.read(1)[0]
+                image.seek(checksum)
+                image.write(bytes([original ^ 1]))
+
+        flip_checksum(0)
+        assert healthy_scan() == expected_guid
+        flip_checksum(backup_offset)
+        damaged = (digest(blank), digest(member))
+        text = run('pool', 'scan', '--devices', member)
+        invalid = 'invalid TideFS label at offset 0: checksum mismatch'
+        assert text.returncode == 0 and f'label: {invalid}' in text.stdout, text
+        assert 'pool_guid=' not in text.stdout and 'device_guid=' not in text.stdout, text
+        scan = run('pool', 'scan', '--json', '--devices', blank, member)
+        assert scan.returncode == 0, scan
+        rows = {r['device_path']: r for r in json.loads(scan.stdout)['devices']}
+        assert rows[str(blank)]['label_status'] == 'no label', rows
+        rejected = rows[str(member)]
+        assert rejected['label_status'] == invalid and not rejected['label_valid'], rejected
+        assert not rejected['has_tidefs_label'], rejected
+        assert rejected['pool_guid'] is None and rejected['device_guid'] is None, rejected
+        assert (digest(blank), digest(member)) == damaged
+        flip_checksum(0)
+        flip_checksum(backup_offset)
+        assert (digest(blank), digest(member)) == before
+
         with member.open('r+b') as image:
             image.write(bytes(LABEL_AREA))
         before = (digest(blank), digest(member))
         assert healthy_scan() == expected_guid
         assert (digest(blank), digest(member)) == before
-        print('Pool label scan distinguished read failures, blank media and readable backup.')
+        print('Pool label scan distinguished read failures, invalid labels, blank media, and a valid backup.')
 
 
 if __name__ == '__main__':
