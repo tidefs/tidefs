@@ -5577,6 +5577,11 @@ without preserving all three inputs. Attribution SHA-256:
 
 ### Installed support bundle
 
+**Taken — snajpagent 065d, offline Pool evidence in `tidefsctl diag`.**
+Report mixed label state and a missing committed root as limited evidence,
+not a verified exported Pool. Keep the report independent of member order
+and leave ordinary import and the live-owner protocol unchanged.
+
 The default sandboxed Nix install from `tidefs/tidefs@04696f7d` produced
 redacted bundles with both `tidefsctl diag --json` and
 `tidefsctl diag --output <DIR>` on Linux `7.0.0-44-generic`. Both outputs
