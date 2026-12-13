@@ -69,6 +69,7 @@ pub struct FilesystemQueue<'a> {
     seq: Option<Nz>,
     voter: u64,
     pending: Option<Pending>,
+    first_failed_route: Option<(u64, io::ErrorKind)>,
 }
 
 impl Client {
@@ -93,6 +94,7 @@ impl Client {
             seq: Some(Nz::MIN),
             voter: first,
             pending: None,
+            first_failed_route: None,
         })
     }
 }
@@ -100,6 +102,13 @@ impl Client {
 impl FilesystemQueue<'_> {
     pub fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Diagnostic for the most recent observation or edit. A later voter
+    /// can still succeed. Use only alongside the actual result, never to
+    /// decide whether to retry or release the grant.
+    pub fn first_failed_route(&self) -> Option<(u64, io::ErrorKind)> {
+        self.first_failed_route
     }
 
     fn open(&self) -> io::Result<()> {
@@ -115,6 +124,7 @@ impl FilesystemQueue<'_> {
         req: FilesystemObservation<'_>,
         publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
+        self.first_failed_route = None;
         self.open()?;
         let mut publish = Some(publish);
         let mut err = denied();
@@ -130,8 +140,13 @@ impl FilesystemQueue<'_> {
                     self.voter = id;
                     return Ok(v);
                 }
-                Err(e) if publish.is_some() => err = e,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.first_failed_route.get_or_insert((id, e.kind()));
+                    if publish.is_none() {
+                        return Err(e);
+                    }
+                    err = e;
+                }
             }
         }
         Err(err)
@@ -155,6 +170,7 @@ impl FilesystemQueue<'_> {
     }
 
     async fn submit(&mut self, req: Edit<'_>) -> io::Result<()> {
+        self.first_failed_route = None;
         if !req.valid() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -180,6 +196,7 @@ impl FilesystemQueue<'_> {
     /// that barrier fails, the rejected edit is no longer pending.
     pub async fn sync(&mut self, on_refused: impl FnOnce()) -> io::Result<()> {
         if self.pending.is_some() {
+            self.first_failed_route = None;
             match self.resolve_pending().await {
                 Ok(()) => (),
                 // A transport error alone cannot confirm NoSpace.
@@ -228,8 +245,15 @@ impl FilesystemQueue<'_> {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
                 // An authenticated negative reply is not a new local root.
-                Ok(_) => return Err(denied()),
-                Err(e) => err = e,
+                Ok(_) => {
+                    let e = denied();
+                    self.first_failed_route.get_or_insert((id, e.kind()));
+                    return Err(e);
+                }
+                Err(e) => {
+                    self.first_failed_route.get_or_insert((id, e.kind()));
+                    err = e;
+                }
             }
         }
         Err(err)

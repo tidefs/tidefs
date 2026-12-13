@@ -24,6 +24,7 @@ const TTL: Duration = Duration::ZERO;
 
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
+    first_write_failure: &'q mut Option<String>,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
@@ -88,6 +89,20 @@ impl Adapter<'_, '_> {
             PosixAttrs::canonical_file(self.owner, true, file.size, file.links),
         )
     }
+    // Never write to a potentially blocked log while serving the kernel.
+    // Only the first error survives. Neither file operands nor arbitrary
+    // peer error messages belong in the mount summary.
+    fn remember_write_failure(&mut self, step: &str) {
+        self.first_write_failure.get_or_insert_with(|| {
+            let mut line = format!("first write EIO during {step}");
+            if let Some((slot, kind)) = self.queue.first_failed_route() {
+                use std::fmt::Write;
+                let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
+            }
+            line
+        });
+    }
+
     fn permit_mutation(&self) -> Result<(), i32> {
         if self.writes_need_remount {
             Err(libc::EIO)
@@ -296,7 +311,13 @@ impl Filesystem for Adapter<'_, '_> {
         };
         let (file, _) = match self.read_file(node, 0, 0) {
             Ok(found) => found,
-            Err(e) => return reply.error(e),
+            Err(e) => {
+                // A previous unresolved request can also block this check.
+                if e == libc::EIO && !self.queue.pending() {
+                    self.remember_write_failure("inode check; edit not submitted");
+                }
+                return reply.error(e);
+            }
         };
         let grew = end > u64::from(file.size);
         match self
@@ -307,8 +328,17 @@ impl Filesystem for Adapter<'_, '_> {
                 self.writes_need_remount |= reply.try_written(data.len() as u32).is_err() && grew
             }
             Err(e) => {
-                self.writes_need_remount |= grew && self.queue.pending();
-                reply.error(mutation_errno(e));
+                let pending = self.queue.pending();
+                self.writes_need_remount |= grew && pending;
+                let errno = mutation_errno(e);
+                if errno == libc::EIO {
+                    self.remember_write_failure(if pending {
+                        "edit; outcome pending at failure"
+                    } else {
+                        "edit; no pending request at failure"
+                    });
+                }
+                reply.error(errno);
             }
         }
     }
@@ -460,6 +490,7 @@ pub fn run_quorum_mount(
     path: &Path,
     queue: &mut FilesystemQueue<'_>,
     runtime: &tokio::runtime::Runtime,
+    first_write_failure: &mut Option<String>,
 ) -> io::Result<()> {
     let path = path.canonicalize()?;
     if fs::read_dir(&path)?.next().is_some()
@@ -471,6 +502,7 @@ pub fn run_quorum_mount(
     }
     let mut adapter = Adapter {
         queue,
+        first_write_failure,
         runtime,
         owner: (
             rustix::process::geteuid().as_raw(),

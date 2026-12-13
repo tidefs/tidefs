@@ -19,6 +19,36 @@ Theorem pending_resolves_only_after_exact_quorum exact quorum :
   resolve Pending exact quorum = Idle -> exact = true /\ quorum = true.
 Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|discriminate]. Qed.
 
+(* History, not authority. An inode check cannot submit an edit. A write
+   blocked by an earlier pending request must not be attributed to this one.
+   [route] abstracts the optional voter slot and error class, never operands. *)
+Inductive write_step := InodeCheck | EditStep.
+Record write_failure := Failure { step : write_step; pending_at_error : bool;
+                                  route : option (nat * nat) }.
+Definition remember_write (prior : option write_failure) before after at_step eio failed_route :=
+  match prior, before, eio with
+  | None, Idle, true =>
+      match at_step, after with
+      | InodeCheck, Idle => Some (Failure InodeCheck false failed_route)
+      | EditStep, Pending => Some (Failure EditStep true failed_route)
+      | EditStep, Idle => Some (Failure EditStep false failed_route)
+      | _, _ => None
+      end
+  | _, _, _ => prior
+  end.
+
+Theorem first_write_failure_sticks first before after at_step eio r :
+  remember_write (Some first) before after at_step eio r = Some first.
+Proof. reflexivity. Qed.
+Theorem write_report_pending_exact before after at_step eio r recorded :
+  remember_write None before after at_step eio r = Some recorded ->
+  before = Idle /\ eio = true /\ step recorded = at_step /\ route recorded = r /\
+  (pending_at_error recorded = true <-> at_step = EditStep /\ after = Pending).
+Proof.
+  destruct before, after, at_step, eio; simpl; try discriminate;
+    intros [= <-]; simpl; intuition discriminate.
+Qed.
+
 (* The adapter captures the previously verified ordered rows at open. The
    existing DirectoryPage theorems apply only after fresh admission. *)
 Definition directory_rows {A} s majority (captured : list A) :=

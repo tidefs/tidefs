@@ -55,6 +55,28 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
+### Diagnose a failed mounted write
+
+Two `pwrite` calls can leave identical published journals but different
+recovery obligations. At `6dd95399e` a failed inode observation stops
+before submission. A lost edit reply leaves the original request pending,
+even if no voter has published it. A later sync can complete that request.
+The last voter contacted need not explain why the preferred route failed.
+
+Keep the first write `EIO` at the inode check or edit step per mount.
+Record the step, whether an edit was pending then, and the first failed
+voter slot and error kind if available. Do not retain error text or file
+operands. A second write blocked by an existing pending edit is not a new
+failure to submit. A confirmed `ENOSPC` is not an unknown outcome.
+
+Report once on standard error after the kernel session and grant-return
+attempt. Logging inside a FUSE callback could stall sync on a full pipe.
+This costs constant memory and no new messages or worker. A killed holder
+can lose the report. It neither decides the write nor describes current
+ownership. Reject the change if the mounted journal cuts disagree with
+the recorded step, a later error masks it, or reporting changes errno,
+exact retry, grant return or the exit status.
+
 ### Reserve replay space for clustered filesystem edits
 
 **Fresh admission.** Each append-only voter offers a lifetime limit net
