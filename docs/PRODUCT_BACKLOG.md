@@ -1007,10 +1007,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     every trial. Reducing only the separate flush leaves most of that tail.
     **Foreground checkpoint:** [one complete trace](../validation/sustained-mirror-zvol/README.md#foreground-checkpoint-during-the-volume-tail)
     located 198.339 s of a 203.208 s volume `pwrite` tail in the
-    pre-write checkpoint call. The same run failed cold FUSE readiness.
-    **Taken — session four:** recover the exact retained data after that
-    timeout, then separate time spent preparing the checkpoint from time
-    selecting it. Do not change recovery barriers or the overwrite design.
+    pre-write checkpoint call. The first cold FUSE boot timed out; a
+    separate boot of the resulting active members verified exact content
+    and rollback. Import readiness still missed its original bound.
+    **Taken — session four:** separate time spent preparing the checkpoint
+    from time selecting it. Preserve recovery barriers and coordinate the
+    result with the serial overwrite design.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.

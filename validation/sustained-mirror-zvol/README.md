@@ -914,8 +914,20 @@ The first cold boot saw both labels `EXPORTED` but reached 500 readiness
 polls without a FUSE mount. It never reached the content checks. A boot
 of byte-identical copies of the resulting members saw both labels
 `ACTIVE` and refused the clean-export leg before mounting, as designed.
-That second boot does not establish whether the data survived. Keep the
-failed readiness result separate from the write-side measurement.
+A separate recovery boot started with new copies of those same active
+members and extended only its initial FUSE readiness bound. The installed
+CLI was unchanged. It read the first verified file after 27.996 s, then
+checked the live file, live volume, saved file and clone. It verified the
+rolled-back volume after another import and exported cleanly. The original
+media stayed byte-identical. This recovers the retained data; it does not
+turn the initial clean reopen into a pass.
+
+To collect a comparable diagnostic, add `--mounted-write-trace` to the
+`--profile mixed` command. Use an unstripped CLI and a guest kernel with
+uprobes and built-in virtio console support. The runner captures one TideFS
+write arm and checks cold recovery and rollback before reporting its timing.
+The diagnostic does not run OpenZFS or score acceptance. It retains the
+compressed capture and any failed trial's console and member images.
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -923,6 +935,7 @@ failed readiness result separate from the write-side measurement.
 | Write and export console | `75924aad6bc3c9bba66f6bf99c219d54ec848c47b33738d18941dd8bea450594` |
 | Cold FUSE readiness timeout | `8d35fa14ef907dcb93ed214ee885d34f02615c5e11c83f64aadb285f305f85da` |
 | Cold retry refusal on active labels | `0bb1802ac0466badbb59e306a9df375a1dea1185e2a03dc4e5c2dcc539304e83` |
+| Exact active-member recovery and rollback | `63feaf6369794ba0acb46987170a4c4797f2d6a5c5cfcf0dcfc867c065fe2e97` |
 
 
 ## Adjacent normal selector write trial
