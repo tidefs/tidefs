@@ -38430,12 +38430,21 @@ offline. The 64-frame control passed too. A separate raw VM run recovered
 an interrupted batch of six reused slots and repaired a cut between root
 copies. These tests cover the current flat filesystem and edit set only.
 
-**Taken — session four, independent packaged append-only replay.**
-Check the two cuts on separate overwrites and the exact missing-selector
-repair on the disconnected `5a17a5eb` install with its packaged Linux 7.3.8.
-This verifies the already landed append-only change on raw VM members. It
-does not claim fresh reclaimable-voter admission, credit renewal or general
-allocator work.
+**Independent packaged append-only replay.** On December 13, 2026, the
+[disconnected `5a17a5eb` install](../validation/offline-transfer/README.md#offline-verified-5a17a5eb)
+passed the 108-frame raw VM case on packaged Linux 7.3.8. The sixth and
+seventh overwrites lost the same voter before its backup selector; a
+third cut left only the backup selector durable. The cold restart at
+zero append credit repaired exactly one 4 KiB sector. All three member
+and journal pairs verified the same seven edits. The original and
+replacement FUSE mounts read the exact synced data and returned the grant.
+
+Rocq checked the replay offer, minimum-voter bound and boundary examples
+before the VM run. The model assumes the frame charges; the test checks
+actual disk changes. This run does not cover physical power loss, the
+107-frame refusal, or fresh reclaimable-voter admission. VM run log
+SHA-256: `ba360e23efc7509aef962ccc92a8963e80c3a3d6b4adec3b43b75e48d15c2c89`.
+Rocq log SHA-256: `4971b469aac1abe92fe1e3cc5168efa6574a5215848073a95830c19aa617a291`.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
