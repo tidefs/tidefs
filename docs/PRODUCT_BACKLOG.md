@@ -12918,9 +12918,11 @@ versus 55.19 MiB/s for OpenZFS; first buffered reads reached 88.40 versus
 found 64 owner member barriers for 16 hosted writes, versus 40 on ordinary
 TideFS. A [second completion slot](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#two-read-completions-on-one-mount)
 routed all 16 reads through the shared service at two clients, up from eight.
-The two-slot rerun still missed the OpenZFS target. Next, reduce the ordered
-persistence work. Already acknowledged dirty buffers still need a separate
-ready commit set.
+The two-slot rerun still missed the OpenZFS target. Sharing the [body and
+parent barrier](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#one-barrier-for-the-body-and-parent)
+cut the two-client barrier count from 64 to 48 without changing selection.
+Hosted writes reached 16.91 MiB/s versus 52.51 MiB/s for OpenZFS. Already
+acknowledged dirty buffers still need a separate ready commit set.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 

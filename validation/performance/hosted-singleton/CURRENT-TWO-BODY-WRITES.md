@@ -453,3 +453,31 @@ The candidate stays off `master`.
 | Same-mount width log | `72f15caa57a0db78d10f1c9a34048242bf2b74ce86f7b173039cd4a5b57a5a2c` |
 | 32 untraced rows | `45216b997b707b164fe0bfefce25abec9ab6e3b630209beddc097b29a1cc30a2` |
 | 18 diagnostic rows | `5653bda71e5b70d46c61d5ca26618f3bf561f152eb89e2db23593e259871a02c` |
+
+
+## One barrier for the body and parent
+
+The Pool keeps the exact detached slot reserved after worker completion.
+The immutable parent's existing member barrier covers both writes. The owner
+checks both records after that barrier, before selecting either root copy.
+Reusing an existing parent receipt cannot substitute for a new barrier.
+
+A process cut after the barrier and a separate fault that damaged the body
+before readback both left the selector copies at B's previously synced root.
+Read-only import returned B's exact bytes and A's empty predecessor. These
+are process and damage tests, not a physical power-loss test.
+
+In each two-client diagnostic repeat, the owner issued 48 member `fdatasync`
+calls instead of 64 for 16 hosted writes. The 16 selector writes stayed the
+same. In the untraced matched runs, hosted writes reached 16.91 MiB/s at
+15.968 ms p95, versus 18.07 MiB/s at 15.832 ms for ordinary TideFS and 52.51
+MiB/s at 11.377 ms for OpenZFS. All 32 measured runs passed exact readback.
+The two TideFS revisions ran in separate batches, so the count reduction
+is established but a paired speedup is not. Keep the candidate off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment report and reproducer | `b0ac0ee225c983da85fd518ec4e6691a78bb9c4f` |
+| Mounted barrier faults | `bf11a4c45495ba14fa5030a2001cd5c38c70d2e40828d09b464e4f6611952c56` |
+| 18 diagnostic rows | `d0b65b389a395763bb84810edb988874955b201c0bcd6212d2079c056470f31e` |
+| 32 untraced rows | `34644cf5088e8c6356081e5f069e749b910ffa23a325197226290f98a1a5c7ed` |
