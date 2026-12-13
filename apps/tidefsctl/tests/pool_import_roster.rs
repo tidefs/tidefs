@@ -176,6 +176,63 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_does_not_count_a_cloned_member_as_a_peer() {
+    let work = tempfile::tempdir().unwrap();
+    let name = "cloned-status-roster";
+    let config = PoolCreateConfig {
+        pool_name: name.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(2),
+        encryption_key: None,
+        clustered: false,
+    };
+    let [first, second] = ["first", "second"].map(|leaf| {
+        let path = work.path().join(leaf);
+        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+        path
+    });
+    let members = [first, second];
+    let pool = PoolCreator::create_pool(&members, &config).unwrap();
+    let cloned = work.path().join("clone");
+    fs::copy(&members[0], &cloned).unwrap();
+    let claim_name = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import/").join(claim_name);
+    let before = members.each_ref().map(|member| digest(member));
+    let cloned_before = digest(&cloned);
+    let status = |paths: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "status", name, "--json", "--devices"])
+            .args(paths)
+            .output()
+            .unwrap()
+    };
+    let refused = status(&[&members[0], &cloned]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("health").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains("claim the same Pool member index 0"), "{report}");
+    for path in [&members[0], &cloned] {
+        assert!(error.contains(path.to_str().unwrap()), "{report}");
+    }
+    let complete: &[&Path] = &[&members[0], &members[1]];
+    let degraded: &[&Path] = &[&members[0]];
+    for (paths, health) in [(complete, "ONLINE"), (degraded, "DEGRADED")] {
+        let result = status(paths);
+        assert!(result.status.success(), "{result:?}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["state"], "EXPORTED", "{report}");
+        assert_eq!(report["device_count"], 2, "{report}");
+        assert_eq!(report["health"], health, "{report}");
+    }
+    assert_eq!(members.each_ref().map(|member| digest(member)), before);
+    assert_eq!(digest(&cloned), cloned_before);
+    assert!(!claim.exists(), "offline status leaked the Pool claim");
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with FUSE and an empty /run/tidefs"]
 fn pool_import_refuses_ambiguous_mounted_roster_before_writing() {
     let work = tempfile::tempdir().unwrap();

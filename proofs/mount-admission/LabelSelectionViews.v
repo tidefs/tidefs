@@ -109,6 +109,37 @@ Section DistinctBackings.
   Qed.
 End DistinctBackings.
 
+Section AssemblyIdentity.
+  Context {member index guid : Type}.
+  Variable index_of : member -> index.
+  Variable guid_of : member -> guid.
+  Variable same_index : index -> index -> bool.
+  Variable same_guid : guid -> guid -> bool.
+  Hypothesis index_reflexive : forall id, same_index id id = true.
+  Hypothesis guid_reflexive : forall id, same_guid id id = true.
+
+  Definition assembly_identity_admitted (members : list member) :=
+    andb (distinct_backings same_index (map index_of members))
+         (distinct_backings same_guid (map guid_of members)).
+
+  Theorem repeated_member_index_refuses_assembly first m rest :
+    In (index_of m) (map index_of rest) ->
+    assembly_identity_admitted (first ++ m :: rest) = false.
+  Proof.
+    intros H. unfold assembly_identity_admitted. rewrite map_app. simpl.
+    now rewrite (repeated_backing_refuses_selection same_index index_reflexive _ _ _ H).
+  Qed.
+
+  Theorem repeated_member_guid_refuses_assembly first m rest :
+    In (guid_of m) (map guid_of rest) ->
+    assembly_identity_admitted (first ++ m :: rest) = false.
+  Proof.
+    intros H. unfold assembly_identity_admitted. rewrite (map_app guid_of). simpl.
+    rewrite (repeated_backing_refuses_selection same_guid guid_reflexive _ _ _ H).
+    now destruct (distinct_backings same_index (map index_of (first ++ m :: rest))).
+  Qed.
+End AssemblyIdentity.
+
 Section LabelReport.
   Context {copy : Type}.
 

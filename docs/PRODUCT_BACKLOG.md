@@ -2836,11 +2836,12 @@ Two distinct block nodes for the same read-only Linux loop also refuse;
 one alias remains usable and backing bytes are unchanged. This check is
 not a change to overlap geometry, distinct cloned media, or held custody.
 
-**Taken — snajpagent ba0690, repeated member labels at Pool assembly.**
-Refuse duplicate member indices or GUIDs in the selected Pool roster.
-Check an exported Pool status request with a separate clone of one
-member and retain the genuine complete and degraded controls. Label-only
-inventory and backing range detection are separate.
+**Pool assembly rejects repeated member indices and GUIDs.** The previous
+Linux CLI reported `ONLINE` for an exported two-member Pool when given one
+member and a separate byte-for-byte clone of it. Offline `pool status` now
+refuses that input, reports both paths, and leaves media and claims unchanged.
+The genuine pair still reports `ONLINE`, and one genuine member reports
+`DEGRADED`. This does not change label-only inventory or backing range checks.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous

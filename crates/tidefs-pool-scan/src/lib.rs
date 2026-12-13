@@ -2440,6 +2440,22 @@ pub enum AssemblyError {
         /// Actual count.
         found: u32,
     },
+    /// Two selected labels claim the same member index.
+    DuplicateMemberIndex {
+        /// Repeated member index.
+        index: u32,
+        /// First path to claim the index.
+        first: PathBuf,
+        /// Other path claiming the index.
+        repeated: PathBuf,
+    },
+    /// Two selected labels claim the same member GUID.
+    DuplicateMemberGuid {
+        /// First path to claim the GUID.
+        first: PathBuf,
+        /// Other path claiming the GUID.
+        repeated: PathBuf,
+    },
     /// Devices in the same pool have mismatched pool-wide redundancy policy.
     RedundancyPolicyMismatch {
         /// The device path.
@@ -2501,6 +2517,22 @@ impl std::fmt::Display for AssemblyError {
                     device_path.display()
                 )
             }
+            Self::DuplicateMemberIndex {
+                index,
+                first,
+                repeated,
+            } => write!(
+                f,
+                "{} and {} claim the same Pool member index {index}",
+                first.display(),
+                repeated.display()
+            ),
+            Self::DuplicateMemberGuid { first, repeated } => write!(
+                f,
+                "{} and {} claim the same Pool member GUID",
+                first.display(),
+                repeated.display()
+            ),
             Self::RedundancyPolicyMismatch {
                 device_path,
                 expected,
@@ -2629,7 +2661,8 @@ impl PoolAssembler {
 
         // Build leaves sorted by device_index and verify consistency.
         let mut leaves: Vec<DeviceType> = Vec::with_capacity(candidates.len());
-        let mut seen_indices: Vec<u32> = Vec::with_capacity(candidates.len());
+        let mut seen_indices = BTreeMap::new();
+        let mut seen_guids = BTreeMap::new();
 
         for entry in &candidates {
             let index = entry.device_index.unwrap_or(0);
@@ -2664,11 +2697,24 @@ impl PoolAssembler {
                 }
             }
 
-            seen_indices.push(index);
+            if let Some(first) = seen_indices.insert(index, &entry.device_path) {
+                return Err(AssemblyError::DuplicateMemberIndex {
+                    index,
+                    first: first.clone(),
+                    repeated: entry.device_path.clone(),
+                });
+            }
+            let guid = entry.device_guid.unwrap_or([0u8; 16]);
+            if let Some(first) = seen_guids.insert(guid, &entry.device_path) {
+                return Err(AssemblyError::DuplicateMemberGuid {
+                    first: first.clone(),
+                    repeated: entry.device_path.clone(),
+                });
+            }
 
             leaves.push(DeviceType::Leaf {
                 device_path: entry.device_path.clone(),
-                device_guid: entry.device_guid.unwrap_or([0u8; 16]),
+                device_guid: guid,
                 device_index: index,
                 capacity_bytes: entry.device_capacity_bytes.unwrap_or(entry.size_bytes),
                 device_class: entry.device_class.unwrap_or(DeviceClass::Hdd),
@@ -2691,15 +2737,15 @@ impl PoolAssembler {
         let mut missing: Vec<u32> = Vec::new();
         if ref_count > found_count {
             for idx in 0..ref_count {
-                if !seen_indices.contains(&idx) {
+                if !seen_indices.contains_key(&idx) {
                     missing.push(idx);
                 }
             }
         } else {
             // Check for contiguous indices; detect gaps.
-            let max_idx = seen_indices.iter().copied().max().unwrap_or(0);
+            let max_idx = seen_indices.keys().next_back().copied().unwrap_or(0);
             for idx in 0..=max_idx {
-                if !seen_indices.contains(&idx) {
+                if !seen_indices.contains_key(&idx) {
                     missing.push(idx);
                 }
             }
@@ -3763,6 +3809,25 @@ mod tests {
             AssemblyError::MultiplePools { .. } => {}
             e => panic!("expected MultiplePools, got {e:?}"),
         }
+    }
+
+    #[test]
+    fn assemble_rejects_repeated_indices_and_guids_independently() {
+        let pool = [0x44; 16];
+        let first = make_labeled_entry(pool, [1; 16], 0, 2, 1, "pair", PoolState::Exported);
+        let second = make_labeled_entry(pool, [2; 16], 1, 2, 1, "pair", PoolState::Exported);
+        let mut repeated_index = second.clone();
+        repeated_index.device_index = first.device_index;
+        let mut repeated_guid = second;
+        repeated_guid.device_guid = first.device_guid;
+        assert!(matches!(
+            PoolAssembler::assemble(&[first.clone(), repeated_index], None),
+            Err(AssemblyError::DuplicateMemberIndex { index: 0, .. })
+        ));
+        assert!(matches!(
+            PoolAssembler::assemble(&[first, repeated_guid], None),
+            Err(AssemblyError::DuplicateMemberGuid { .. })
+        ));
     }
 
     #[test]
