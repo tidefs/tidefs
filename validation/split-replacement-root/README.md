@@ -68,3 +68,28 @@ empty snapshot, all 64 MiB of each, through ublk.
 
 This test does not qualify rebuilt-pair grant activation, an independent
 fence, or a physical power cut.
+
+## Controls before replacement selection and after acknowledgement
+
+Append `controls` to the same command to run these two cases instead of
+the split-selector cases:
+
+- Cut the guest after both original members prepare but before either
+  selects. On each isolated survivor, cut the rebuild after the append
+  barrier restores the old canonical root, while the candidate has no
+  selected receipt. Require a fresh read-only inspection to leave the
+  survivor unchanged. Retry with the same candidate and verify the full
+  predecessor volume and its separate empty snapshot through ublk.
+- On separate members, cut after 64 successful direct 4 KiB ublk writes
+  and `fdatasync` calls, before closing the live descriptor. Both
+  original members must have advanced their selectors. Isolate each
+  member and rebuild it onto a blank candidate. Verify the full
+  acknowledged successor and its empty snapshot through ublk.
+
+All 19 boots passed on a fresh disconnected install of the same signed
+`tidefs/tidefs@149c5fa8f` package. At the restore cut, both survivors still
+selected generation 38, birth 433. The old root reappeared at birth 449,
+above the shadowing prepare at birth 443. Both prior-volume and both
+acknowledged-volume checks read all 16,384 pages, plus the 64 MiB snapshot.
+Evidence and cut image manifest, `m2-signed-restore-control.9Av8sV`:
+`69b09be2cfebbc123bbc648087c64e849385d2ca7ad8f82cdbbbab2a2ecc4953`.

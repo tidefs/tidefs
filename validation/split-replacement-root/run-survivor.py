@@ -12,9 +12,10 @@ import tempfile
 
 home = Path(__file__).absolute().parent
 source = home.parents[1]
-if len(sys.argv) != 5:
-    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY')
+if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] != "controls"):
+    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY [controls]')
 cli, kernel, dest = (Path(sys.argv[n]).resolve() for n in (1, 2, 4))
+controls = len(sys.argv) == 6
 ublk = None if sys.argv[3] == 'builtin' else Path(sys.argv[3]).resolve(strict=True)
 power = runpy.run_path(str(source / 'validation/power-cut/run.py'))
 assert shutil.disk_usage(dest.parent).free > (3 << 30)
@@ -82,6 +83,30 @@ def choices(path):
 prior = {path: choices(path) for path in (left, right)}
 for normal_a, normal_b, witness in prior.values():
     assert len(normal_a) == 80 and any(normal_a[8:16]) and normal_a == normal_b == witness
+if controls:
+    ack = dest / 'acknowledged'
+    ack.mkdir()
+    ack_members = tuple(ack / path.name for path in (left, right))
+    for original, member in zip((left, right), ack_members, strict=True):
+        sp.run(['cp', '--sparse=always', original, member], check=True, timeout=30)
+    boot(ack, 'write-acked', *ack_members, cut_when=('M2:mirror-durable-writes 64 ',))
+    for member, old in zip(ack_members, prior.values(), strict=True):
+        current = choices(member)
+        assert current == [current[0]] * 3 and current[0] != old[0]
+        survivor_hash = digest(member)
+        loc = ack / member.stem
+        loc.mkdir()
+        boot(loc, 'inspect', member, expect=('M2:survivor-inspect',))
+        assert digest(member) == survivor_hash
+        candidate = loc / 'replacement.raw'
+        disk(candidate)
+        boot(loc, 'rebuild-acked', member, candidate, expect=('M2:survivor-rebuild-acked',))
+        boot(loc, 'check-acked', member, candidate, expect=('M2:mirror-check-exact pages=16384',
+             'M2:survivor-acknowledged-and-empty-snapshot-exact'))
+        member.unlink()
+        candidate.unlink()
+    print('M2:acknowledged-mirror-rebuilt-from-either-member', flush=True)
+
 boot(dest, 'write', left, right, cut_when=('M2:prepare-sync-issued',
      'M2:mixed-mirror-both-pairs-synced ', 'M2:mixed-all-prepared-before-selector '),
      forbid=('M2:prepare-unexpected-ack',))
@@ -134,6 +159,26 @@ for side, original in (('left', left), ('right', right)):
     previous_birth, key, previous_root = framed_root(survivor, birth=num(previous_choices[0]) - 1)
     shadow_birth, _, shadow_root = framed_root(survivor, key=key)
     assert shadow_birth == num(previous_choices[2]) - 1 > previous_birth and shadow_root != previous_root
+    if controls:
+        boot(loc, 'replace-restore', survivor, candidate,
+             cut_when=('M2:restore-cut-issued', 'M2:fuse-root-payload-durable '),
+             forbid=('M2:interrupted-rebuild-unexpected-completion',))
+        assert choices(survivor) == [previous_choices[0]] * 3
+        assert all(choice[8:16] == bytes(8) for choice in choices(candidate))
+        corrected_birth, _, corrected_root = framed_root(survivor, key=key)
+        assert corrected_birth > shadow_birth and corrected_root == previous_root
+        assert framed_root(candidate, key=key)[2] == previous_root
+        print(side, 'before replacement selection: prior root restored at', corrected_birth,
+              'shadowed', shadow_birth, flush=True)
+        restored_hash = digest(survivor)
+        boot(loc, 'inspect-pending', survivor, expect=('M2:survivor-inspect-pending',))
+        assert digest(survivor) == restored_hash
+        boot(loc, 'resume', survivor, candidate, expect=('M2:survivor-resume',))
+        boot(loc, 'check', survivor, candidate, expect=('M2:mirror-seed-check-exact pages=16384',
+             'M2:survivor-predecessor-and-empty-snapshot-exact'))
+        survivor.unlink()
+        candidate.unlink()
+        continue
     mode = 'replace-cut' if side == 'left' else 'replace-cut-candidate'
     boot(loc, mode, survivor, candidate,
          cut_when=('M2:interrupted-rebuild-issued', 'M2:mixed-first-member-selected '),
@@ -185,4 +230,5 @@ for side, original in (('left', left), ('right', right)):
          'M2:survivor-predecessor-and-empty-snapshot-exact'))
     survivor.unlink()
     candidate.unlink()
-print('M2:both-corrupt-roots-refused-and-untouched-controls-retried', flush=True)
+print('M2:both-restored-roots-retried-before-any-selection' if controls else
+      'M2:both-corrupt-roots-refused-and-untouched-controls-retried', flush=True)

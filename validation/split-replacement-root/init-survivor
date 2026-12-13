@@ -11,7 +11,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mode=
 for word in $(cat /proc/cmdline); do case "$word" in tidefs_m2=*) mode=${word#*=};; esac; done
-case "$mode" in seed|write|inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse|check) ;; *) exit 2;; esac
+case "$mode" in seed|write|write-acked|inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse|check|check-acked) ;; *) exit 2;; esac
 [ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]
 [ -b /dev/vda ] && [ "$(cat /sys/block/vda/size)" = 524288 ]
 set -- /dev/vda
@@ -64,8 +64,12 @@ write)
     echo M2:prepare-sync-issued
     dd if=/attempt of=/dev/ublkb0 bs=4096 seek=6 count=1 oflag=direct conv=notrunc,fsync
     echo M2:prepare-unexpected-ack; exit 5;;
-inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse)
-    if [ "$mode" != "${mode#replace-cut}" ]; then
+write-acked)
+    attach --devices "$@"
+    consumer write /dev/ublkb0 smoke
+    exit 5;;
+inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse)
+    if [ "$mode" != "${mode#replace-}" ]; then
         LD_PRELOAD=/checkpoint-cut.so mount_owner --read-only --rebuild-only --devices /dev/vda
     else
         mount_owner --read-only --rebuild-only --devices /dev/vda
@@ -80,15 +84,19 @@ inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse)
     if touch /mnt/forbidden 2>/error; then exit 5; fi
     grep -Fq 'Read-only file system' /error
     case "$mode" in
-        inspect|replace-cut|replace-cut-candidate) jq -e '.replacement == null' /status;;
+        inspect|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked) jq -e '.replacement == null' /status;;
         resume|refuse|inspect-pending) jq -e '.replacement != null and .replacement.old_device_guid == $missing and .replacement.complete == false and .replacement.new_device_path == "/dev/vdb" ' --arg missing "$missing" /status;;
     esac
     if [ "$mode" != inspect ] && [ "$mode" != inspect-pending ]; then
-        if [ "$mode" != "${mode#replace-cut}" ]; then
-            touch /observe-receipt /cut-selector /arm
-            if [ "$mode" = replace-cut-candidate ]; then touch /cut-rebuild-candidate-selector; fi
-            echo M2:interrupted-rebuild-issued
-        fi
+        case "$mode" in
+            replace-cut|replace-cut-candidate)
+                touch /observe-receipt /cut-selector /arm
+                if [ "$mode" = replace-cut-candidate ]; then touch /cut-rebuild-candidate-selector; fi
+                echo M2:interrupted-rebuild-issued;;
+            replace-restore)
+                touch /arm
+                echo M2:restore-cut-issued;;
+        esac
         if [ "$mode" = refuse ]; then
             rc=0
             tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result 2>/error || rc=$?
@@ -103,21 +111,29 @@ inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse)
         fi
         tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result
         jq -e '.status == "completed" and .topology_committed and .namespace_read_only and .objects_failed == 0 and .objects_total > 0 and .verified_receipt_count == .objects_total' /result
-        if [ "$mode" != "${mode#replace-cut}" ]; then
+        if [ "$mode" != "${mode#replace-}" ]; then
             echo M2:interrupted-rebuild-unexpected-completion
             exit 5
         fi
     fi
     tidefsctl pool export "$pool"; wait "$owner"
     echo "M2:survivor-$mode";;
-check)
+check|check-acked)
     attach --devices "$@"
-    consumer seed-check /dev/ublkb0 smoke
+    if [ "$mode" = check-acked ]; then
+        consumer check /dev/ublkb0 smoke
+    else
+        consumer seed-check /dev/ublkb0 smoke
+    fi
     detach
     tidefsctl snapshot rollback "$pool/data@saved" --devices "$@"
     attach --devices "$@"
     truncate -s 67108864 /expected-empty
     cmp /expected-empty /dev/ublkb0
     detach
-    echo M2:survivor-predecessor-and-empty-snapshot-exact;;
+    if [ "$mode" = check-acked ]; then
+        echo M2:survivor-acknowledged-and-empty-snapshot-exact
+    else
+        echo M2:survivor-predecessor-and-empty-snapshot-exact
+    fi;;
 esac

@@ -708,11 +708,12 @@ evidence that it used combined file preparation.
     old 64 MiB volume and its empty snapshot through ublk. See the
     [installed split-rebuild result](../validation/split-replacement-root/README.md).
     This is separate from rebuilt-pair grant activation.
-    **Taken — session b851, signed rebuild before replacement selection and after ublk acknowledgement.**
-    Qualify the restart after restoring the prior canonical root but before
-    any replacement selector, and the isolated rebuild after 64 successful
-    ublk flushes. Use the same signed package and verify live and snapshot
-    bytes through the real ublk node after fresh import.
+    On the same package, both original survivors also retried a cut
+    after restoring the old root but before any replacement selection.
+    A separate control cut after 64 acknowledged ublk writes rebuilt
+    the exact new volume from either original member. All four fresh
+    ublk boots verified the full live volume and its empty snapshot.
+    See the [two installed controls](../validation/split-replacement-root/README.md#controls-before-replacement-selection-and-after-acknowledgement).
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
