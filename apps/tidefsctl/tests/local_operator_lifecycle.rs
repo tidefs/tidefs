@@ -6221,9 +6221,9 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
     let pool_name = pool.name.clone();
-    let prune = || {
+    let prune = |keep: &str| {
         let mut cmd = ctl();
-        cmd.args(["snapshot", "prune", &pool_name, "--keep-latest", "1", "--devices"])
+        cmd.args(["snapshot", "prune", &pool_name, "--keep-latest", keep, "--devices"])
             .args(&members);
         cmd
     };
@@ -6237,21 +6237,45 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
     let before = digest();
     let held = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
         let record = fs::read(&claim).unwrap();
-        let output = prune().output().unwrap();
+        let output = prune("1").output().unwrap();
         assert_eq!(fs::read(&claim).unwrap(), record);
         output
     }).unwrap();
     assert_eq!(held.status.code(), Some(1), "prune bypassed the Pool claim: {held:?}");
     assert!(held.stdout.is_empty(), "{held:?}");
     assert!(String::from_utf8_lossy(&held.stderr).contains("refusing to fall back"), "{held:?}");
-    let wrong_key = prune().env(KEY, "43".repeat(32)).output().unwrap();
+    let wrong_key = prune("1").env(KEY, "43".repeat(32)).output().unwrap();
     assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
     assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
     assert!(String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"), "{wrong_key:?}");
     assert!(!claim.exists());
     assert_eq!(digest(), before);
 
-    let result = String::from_utf8(success(prune().output().unwrap())).unwrap();
+    // Watch transient writes too: a label can be activated and then restored
+    // with an unchanged final digest. Keep three selects nothing; keep two
+    // selects only the held snapshot.
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let watcher = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    for member in &members {
+        inotify::add_watch(&watcher, member, WatchFlags::MODIFY).unwrap();
+    }
+    for (keep, skipped) in [("3", "-"), ("2", "held")] {
+        let report = String::from_utf8(success(prune(keep).output().unwrap())).unwrap();
+        assert!(report.lines().any(|line| line == "pruned snapshots: -"), "{report}");
+        assert!(report.lines().any(|line| line == format!("skipped held snapshots: {skipped}")), "{report}");
+    }
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let mut events = inotify::Reader::new(&watcher, &mut buffer);
+    match events.next() {
+        Err(rustix::io::Errno::WOULDBLOCK) => {}
+        Ok(_) => panic!("a no-op prune modified an exported member"),
+        Err(error) => panic!("member write watch: {error}"),
+    }
+    drop(watcher);
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+
+    let result = String::from_utf8(success(prune("1").output().unwrap())).unwrap();
     assert!(result.lines().any(|line| line == "pruned snapshots: disposable"), "{result}");
     assert!(result.lines().any(|line| line == "skipped held snapshots: held"), "{result}");
     assert!(!claim.exists());
