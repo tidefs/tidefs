@@ -381,9 +381,7 @@ impl PoolExportCompletion {
             if shutdown.load(Ordering::Acquire) {
                 return Ok(());
             }
-            // Check every carrier before detaching any of them. A visible
-            // alias keeps the FUSE session alive after its original unmount.
-            mounts.refuse_visible_aliases()?;
+            mounts.check_export_mounts()?;
             // Serialize export and attachment even when there is no primary FUSE session.
             if let Err(error) = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT)) {
                 return combine_completion_results(mounts.close_result(), Err(error));
@@ -442,14 +440,24 @@ struct FuseMountIdentity {
 }
 
 #[cfg(target_os = "linux")]
-fn mountinfo_rows(table: &[u8]) -> impl Iterator<Item = (&[u8], &[u8], &[u8], &[u8])> {
+struct MountInfoRow<'a> {
+    id: u64,
+    parent: u64,
+    device: &'a [u8],
+    path: &'a [u8],
+    kind: &'a [u8],
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_rows(table: &[u8]) -> impl Iterator<Item = MountInfoRow<'_>> {
     table.split(|byte| *byte == b'\n').filter_map(|row| {
         let mut fields = row.split(|byte| *byte == b' ');
-        let id = fields.next()?;
-        let device = fields.nth(1)?;
+        let id = mountinfo_number(fields.next()?)?;
+        let parent = mountinfo_number(fields.next()?)?;
+        let device = fields.next()?;
         let path = fields.nth(1)?;
         fields.find(|field| *field == b"-")?;
-        Some((id, device, path, fields.next()?))
+        Some(MountInfoRow { id, parent, device, path, kind: fields.next()? })
     })
 }
 
@@ -514,39 +522,42 @@ impl FuseExportUnmount {
 
     fn mount_from_table(path: &Path, table: &[u8]) -> Result<FuseMountIdentity, String> {
         let escaped = Self::mountinfo_path(path);
-        let mut rows = mountinfo_rows(table).filter(|(_, _, mountpoint, _)| *mountpoint == escaped);
-        let identity = rows.next().and_then(|(id, device, _, kind)| {
-            if !is_fuse_type(kind) || rows.next().is_some() {
+        let mut rows = mountinfo_rows(table).filter(|row| row.path == escaped);
+        let identity = rows.next().and_then(|row| {
+            if !is_fuse_type(row.kind) || rows.next().is_some() {
                 return None;
             }
-            Some(FuseMountIdentity { id: mountinfo_number(id)?, device: mountinfo_device(device)? })
+            Some(FuseMountIdentity { id: row.id, device: mountinfo_device(row.device)? })
         });
         identity.ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
     }
 
-    fn refuse_visible_alias(&self, table: &[u8]) -> Result<(), String> {
+    /// Return whether the captured mount is still present, refusing any aliases.
+    fn check_visible_mount(&self, table: &[u8]) -> Result<bool, String> {
         let escaped = Self::mountinfo_path(&self.path);
-        for (id, device, path, kind) in mountinfo_rows(table) {
+        let mut present = false;
+        for row in mountinfo_rows(table) {
             // Bind mounts of the whole filesystem or a subtree have the
             // same superblock device, not necessarily the same mount ID.
-            if is_fuse_type(kind) && mountinfo_device(device) == Some(self.identity.device)
-                && (path != escaped || mountinfo_number(id) != Some(self.identity.id))
-            {
-                return Err(format!(
-                    "FUSE mount at {} also appears at {}; remove the alias before unmounting",
-                    self.path.display(), String::from_utf8_lossy(path),
-                ));
+            if is_fuse_type(row.kind) && mountinfo_device(row.device) == Some(self.identity.device) {
+                if row.path != escaped || row.id != self.identity.id {
+                    return Err(format!(
+                        "FUSE mount at {} also appears at {}; remove the alias before unmounting",
+                        self.path.display(), String::from_utf8_lossy(row.path),
+                    ));
+                }
+                present = true;
             }
         }
-        Ok(())
+        Ok(present)
     }
 
     fn unmount(&self, allow_absent: bool) -> Result<(), String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        self.refuse_visible_alias(&table)?;
+        self.check_visible_mount(&table)?;
         if allow_absent {
             let escaped = Self::mountinfo_path(&self.path);
-            if !mountinfo_rows(&table).any(|(_, _, path, _)| path == escaped) {
+            if !mountinfo_rows(&table).any(|row| row.path == escaped) {
                 // A former request or an external unmount may have detached
                 // this path without ending the FUSE session.
                 return Ok(());
@@ -943,13 +954,29 @@ impl SecondaryFilesystemMounts {
         (primary, paths)
     }
 
-    fn refuse_visible_aliases(&self) -> Result<(), String> {
+    fn check_export_mounts(&self) -> Result<(), String> {
         let mut carriers = self.primary_mount.iter().chain(self.mounts.iter().map(|mount| &mount.unmount)).peekable();
         if carriers.peek().is_none() {
             return Ok(());
         }
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        carriers.try_for_each(|mount| mount.refuse_visible_alias(&table))
+        let mut present = std::collections::BTreeSet::new();
+        for mount in carriers {
+            if mount.check_visible_mount(&table)? {
+                present.insert(mount.identity.id);
+            }
+        }
+        // Check the whole graph before detaching any carrier. A foreign
+        // subtree starts at an unmanaged child of an owned mount.
+        if let Some(row) = mountinfo_rows(&table)
+            .find(|row| present.contains(&row.parent) && !present.contains(&row.id))
+        {
+            return Err(format!(
+                "unmanaged mount at {}; unmount it before exporting the Pool",
+                String::from_utf8_lossy(row.path)
+            ));
+        }
+        Ok(())
     }
 
     fn sole_writable_root_is_serving(&self) -> bool {

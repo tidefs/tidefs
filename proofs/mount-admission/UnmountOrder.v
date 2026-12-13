@@ -2,7 +2,7 @@
 (* The in-process FUSE fixture owns the backing store. Detaching the mount
    does not acknowledge the worker's final access to that store. This is
    an ordering model, not a model of successful persistence or liveness. *)
-Require Import List.
+From Stdlib Require Import Bool List PeanoNat.
 Import ListNotations.
 
 Inductive event := Unmount | WorkerExit | Join | RemoveStore | ReopenStore | Wait.
@@ -48,3 +48,30 @@ Proof. destruct p; cbv [read_after_reopen step]; intuition congruence. Qed.
 Example prior_cache_can_mask_missing_store_value :
   read_after_reopen Joined None (Some 42) = Some 42.
 Proof. reflexivity. Qed.
+
+(* The owner checks one mount graph snapshot before requesting any detach.
+   A foreign subtree has a first unmanaged edge from an owned mount.
+   Other namespaces and mount changes after the snapshot are not modeled. *)
+Definition registered (mounts : list nat) id := existsb (Nat.eqb id) mounts.
+Definition foreign_child mounts (edge : nat * nat) :=
+  registered mounts (fst edge) && negb (registered mounts (snd edge)).
+Definition export_mounts graph mounts :=
+  if existsb (foreign_child mounts) graph then [] else mounts.
+
+Lemma unmanaged_child_refuses_export_before_any_detach graph mounts parent child :
+  In (parent, child) graph -> In parent mounts -> ~ In child mounts ->
+  export_mounts graph mounts = [].
+Proof.
+  intros Hedge Hparent Hchild.
+  assert (Hp : registered mounts parent = true).
+  { apply existsb_exists. exists parent. split; auto. apply Nat.eqb_refl. }
+  assert (Hc : registered mounts child = false).
+  { destruct (registered mounts child) eqn:H; auto.
+    apply existsb_exists in H as [id [Hin Heq]]. apply Nat.eqb_eq in Heq.
+    subst id. contradiction. }
+  assert (H : existsb (foreign_child mounts) graph = true).
+  { apply existsb_exists. exists (parent, child). split; auto.
+    change (registered mounts parent && negb (registered mounts child) = true).
+    now rewrite Hp, Hc. }
+  unfold export_mounts. now rewrite H.
+Qed.
