@@ -3290,7 +3290,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offline_rollback_refuses_a_recreated_snapshot_at_the_admitted_name() {
+    fn offline_snapshot_mutations_refuse_a_recreated_snapshot_at_the_admitted_name() {
         use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
         use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
 
@@ -3321,10 +3321,12 @@ mod tests {
         runtime.create_volume_snapshot(target).unwrap();
         write(&mut runtime, 0x22);
         drop(runtime);
+        let admitted_destroy = inspect().check_volume_snapshot_destroy(target).unwrap();
         let admitted = match inspect_offline_rollback(inspect().into_pool(), &options, "data", target).unwrap() {
             OfflineRollbackTarget::Volume(reference) => reference,
             OfflineRollbackTarget::Filesystem { .. } => panic!("expected a volume snapshot"),
         };
+        assert_eq!(admitted_destroy, admitted);
 
         // Publish a second selected state on the same roster, as a recovery
         // could present to the writer. It preserves the name, not the root.
@@ -3335,18 +3337,30 @@ mod tests {
         let generation = runtime.generation();
         let replacement = rollback_snapshot_reference(&runtime, target).unwrap();
         assert_ne!(replacement, admitted);
+        assert!(matches!(
+            runtime.destroy_admitted_volume_snapshot(target, admitted_destroy),
+            Err(tidefs_pool_runtime::PoolRuntimeError::InvalidSnapshot(
+                "destroy target changed identity during writable recovery"
+            ))
+        ), "destroy deleted a different snapshot");
         match restore_admitted_volume_snapshot(runtime.into_pool(), target, admitted) {
             Err(OfflineSnapshotError::Refused(error)) => assert!(error.contains("changed identity"), "{error}"),
             _ => panic!("rollback used a different snapshot"),
         }
         let reopened = inspect();
         assert_eq!(reopened.generation(), generation);
+        assert_eq!(reopened.check_volume_snapshot_destroy(target).unwrap(), replacement);
         assert_eq!(reopened.open_volume("data").unwrap().read_blocks(&reopened, 0, 1).unwrap(), [0x33; 4096]);
         drop(reopened);
 
         assert!(restore_admitted_volume_snapshot(open().into_pool(), target, replacement).is_ok());
         let reopened = inspect();
         assert_eq!(reopened.open_volume("data").unwrap().read_blocks(&reopened, 0, 1).unwrap(), [0x22; 4096]);
+        drop(reopened);
+
+        let destroyed = open().destroy_admitted_volume_snapshot(target, replacement).unwrap();
+        assert_eq!(destroyed.snapshot.snapshot_id, replacement.dataset_id);
+        assert!(inspect().list_volume_snapshots().unwrap().is_empty());
     }
 
     #[cfg(feature = "remote-snapshot")]
