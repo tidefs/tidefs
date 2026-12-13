@@ -413,6 +413,35 @@ checks; publication and retirement still use the existing Pool path.
 | Fixed release CLI on the tested revision | `c8ec31d4a5082a14967f5b7a1cfb9bdcbeef43ca6bf3108ec6d203d93f147530` |
 | Integrated runs | `1595ec0047bf45605380038622ebc44112a1af17aac116a068756a6571191f1f` |
 
+## Coalesce sparse packs beside a full pack
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL output-subset`.
+The leaf contains a fully retained 256 KiB pack and two 64 KiB packs
+with one retained 4 KiB page each. The stock CLI from `tidefs/tidefs@df02066bc`
+returned no former keys after a separate 64 KiB move failed with `ENOSPC`.
+
+On `tidefs/tidefs@872ef3c05`, one turn returned the two sparse pack keys
+and published an 8 KiB pack. Retirement raised free 4 KiB backing blocks
+from 663 to 695; the previously refused move succeeded, leaving 677.
+The original descriptor (disk sequence 12) read all affected ranges,
+including the unchanged full pack. A separate boot recovered the full
+64 MiB live volume and 64 MiB snapshot exactly and refused the stale
+attachment. `output-subset-before` and `output-subset-after` cut the VM
+at the first selector before the write and after its sync. Each cold
+boot verified the appropriate retirement authority and exact volume bytes.
+
+The [checked rules](../../proofs/local-root/VolumeHandleRetirement.v)
+bound the prefix by source count and distinct retained bytes, and keep
+all sources if they fit both bounds. The Pool authenticates nominated
+slices and enforces the output bound again before publication.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock refusal | `e5a6081f93a0edb459b74edf0842a0c0edef8d84a06487bcde3dc5aa3269492e` |
+| Tested release CLI | `cd3dc72b7915c3770c1c49af05898fddc91b800f35ca739478e1f639a71f0964` |
+| Controls and live/cold markers | `21160621f6a4c19dcc5c7f8a048afc8f068c9ce4da484e6360a24ee94b6ce7a8` |
+| Rocq check and generated rule comparison | `8bd68544cb4bb5409677628a5c9cd8de323e426341ab02793d062ec1e66455e2` |
+
 ## Count distinct bytes against the coalescing limit
 
 In `shared-wide`, nine logical ranges retain the same 32 KiB tail. The

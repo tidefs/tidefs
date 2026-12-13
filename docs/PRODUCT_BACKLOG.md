@@ -1645,10 +1645,12 @@ reused the freed space on the original descriptor and recovered both full
 images. The scan still bounds and authenticates metadata and follows named
 pack ranges across selected volumes, snapshots, and open reader pins.
 
-**Taken — session 926a, bounded coalescing beside a full retained pack.**
-Check one raw singleton ublk leaf with a full 256 KiB pack beside sparse
-packs. Keep the four-source and 256 KiB limits and leave untouched all
-ranges outside the fitting subset.
+**Coalescing can compact sparse packs beside a full pack.**
+A raw singleton ublk leaf with three sources exceeded the 256 KiB output
+limit. The [live and cold test](../validation/pack-power/README.md#coalesce-sparse-packs-beside-a-full-pack)
+selected the two that fit, reused the space on the original descriptor,
+and preserved the full pack and snapshot. The four-source and 256 KiB
+limits remain unchanged.
 
 **Coalescing can reclaim part of a leaf with more than four source packs.**
 The raw singleton ublk owner coalesced the four sparse packs and left
