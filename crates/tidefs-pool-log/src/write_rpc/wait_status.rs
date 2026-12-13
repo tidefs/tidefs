@@ -14,8 +14,42 @@ pub(super) fn query(opcode: u8) -> bool {
 pub(super) const REPLY: u16 = 0x0312;
 const PREFIX: usize = 40; // request digest and applied index; zero index means no authorized snapshot
 const ROW: usize = 34; // holder, incarnation, serial, access, recall requested
-pub(super) fn valid_len(len: usize) -> bool {
+fn valid_snapshot_len(len: usize) -> bool {
     (PREFIX..=PREFIX + ROW * MAX_HOLDERS).contains(&len) && (len - PREFIX).is_multiple_of(ROW)
+}
+pub(super) fn valid_len(opcode: u8, len: usize) -> bool {
+    if opcode == VOLUME_QUERY {
+        len.checked_sub(8).is_some_and(valid_snapshot_len)
+    } else {
+        valid_snapshot_len(len)
+    }
+}
+
+/// One applied block reservation view. The ticket is visible only to its
+/// authenticated writer, and is not an acquisition or cancellation receipt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VolumeReservations {
+    pub grants: WriterWait,
+    pub own_pending_writer_ticket: Option<Nz>,
+}
+
+impl VolumeReservations {
+    pub(super) fn encode(&self, hash: [u8; 32]) -> Vec<u8> {
+        let mut reply = encode(hash, Some(&self.grants));
+        reply.extend(self.own_pending_writer_ticket.map_or(0, Nz::get).to_le_bytes());
+        reply
+    }
+
+    fn decode(b: &[u8]) -> io::Result<Self> {
+        if !valid_len(VOLUME_QUERY, b.len()) { return Err(bad()); }
+        let (view, ticket) = b.split_at(b.len() - 8);
+        let grants = decode(view, Nz::MIN)?.ok_or_else(bad)?;
+        let own_pending_writer_ticket = Nz::new(n(ticket, 0));
+        if own_pending_writer_ticket.is_some_and(|ticket| ticket > grants.applied_index) {
+            return Err(bad());
+        }
+        Ok(Self { grants, own_pending_writer_ticket })
+    }
 }
 pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>) -> Vec<u8> {
     let mut b = Vec::with_capacity(PREFIX + ROW * view.map_or(0, |v| v.blockers.len()));
@@ -36,7 +70,7 @@ pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>) -> Vec<u8> {
     b
 }
 fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
-    if !valid_len(b.len()) {
+    if !valid_snapshot_len(b.len()) {
         return Err(bad());
     }
     let Some(applied_index) = Nz::new(n(b, 32)) else {
@@ -79,7 +113,7 @@ impl Client {
         &self,
         id: u64,
         roster: [u8; 32],
-    ) -> io::Result<WriterWait> {
+    ) -> io::Result<VolumeReservations> {
         self.volume_reservations(id, super::acquire::operator_scope(&self.domain), roster)
             .await
     }
@@ -92,19 +126,15 @@ impl Client {
         id: u64,
         scope: Scope,
         roster: [u8; 32],
-    ) -> io::Result<WriterWait> {
+    ) -> io::Result<VolumeReservations> {
         if !self.domain.canonical_volume()
             || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
         {
             return Err(bad());
         }
-        decode(
-            &self
-                .acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN.get(), Some(roster))
-                .await?,
-            Nz::MIN,
-        )?
-        .ok_or_else(|| io::Error::other("no applied reservation position"))
+        VolumeReservations::decode(
+            &self.acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN.get(), Some(roster)).await?,
+        )
     }
 
     /// Inspect committed reservations after a denied filesystem write attempt.
@@ -149,6 +179,23 @@ impl Client {
 mod tests {
     use super::*;
     #[test]
+    fn block_status_requires_a_confirmed_snapshot_and_bounds_the_ticket() {
+        let at = Nz::new(9).unwrap();
+        let status = VolumeReservations {
+            grants: WriterWait { applied_index: at, blockers: vec![] },
+            own_pending_writer_ticket: Some(at),
+        };
+        let mut bytes = status.encode([0; 32]);
+        assert_eq!(VolumeReservations::decode(&bytes).unwrap(), status);
+        assert!(VolumeReservations::decode(&bytes[..PREFIX]).is_err());
+        bytes[PREFIX] = at.get() as u8 + 1;
+        assert!(VolumeReservations::decode(&bytes).is_err());
+        bytes[PREFIX] = 0;
+        assert_eq!(VolumeReservations::decode(&bytes).unwrap().own_pending_writer_ticket, None);
+        bytes[32] = 0;
+        assert!(VolumeReservations::decode(&bytes).is_err());
+    }
+    #[test]
     fn bounded_status_is_distinct_from_absent_or_malformed() {
         let t = Nz::new(9).unwrap();
         let mut b = encode([0; 32], None);
@@ -168,9 +215,9 @@ mod tests {
         };
         let b = encode([7; 32], Some(&v));
         assert_eq!(decode(&b, t).unwrap(), Some(v));
-        assert!(!valid_len(b.len() + ROW));
-        assert!(!valid_len(b.len() - 1));
-        assert!(!valid_len(usize::MAX));
+        assert!(!valid_len(QUERY, b.len() + ROW));
+        assert!(!valid_len(QUERY, b.len() - 1));
+        assert!(!valid_len(QUERY, usize::MAX));
         for (i, x) in [
             (32, 8),
             (PREFIX + 16, 0),

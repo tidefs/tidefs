@@ -409,12 +409,13 @@ impl Voter {
     pub(crate) async fn volume_reservation_status(
         &self,
         roster: [u8; 32],
-    ) -> io::Result<tidefs_delegation_rpc::authority::WriterWait> {
+        writer: Option<&tidefs_delegation_rpc::authority::EnrolledHolder>,
+    ) -> io::Result<crate::write_rpc::VolumeReservations> {
         if !self.domain.canonical_volume() || self.block_genesis_seal() != Some(roster) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.barrier().await?;
-        self.applied.volume_reservation_status()
+        self.applied.volume_reservation_status(writer)
     }
 
     pub(crate) async fn retire_block_holder(

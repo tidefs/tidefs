@@ -47,6 +47,29 @@ Theorem ticket_recovery_without_pending_is_inert q w t enrolled majority :
  waiter q = None -> recover_ticket q w t enrolled majority = q.
 Proof. intro H. unfold recover_ticket, cancel. now rewrite H; destruct (_ && _). Qed.
 
+(* The scope abstracts the exact enrolled leaf and holder incarnation.
+   No read quorum is unknown; a confirmed view may lack an own ticket. *)
+Definition inspect_ticket (q : queue) (scope : option nat) (majority : bool) : option (option nat) :=
+ if majority then Some (match scope, waiter q with
+                        | Some caller, Some (owner, t) => if owner =? caller then Some t else None
+                        | _, _ => None end)
+ else None.
+
+Theorem own_ticket_status_is_exact q caller majority ticket :
+ inspect_ticket q caller majority = Some (Some ticket) ->
+ exists owner, caller = Some owner /\ waiter q = Some (owner, ticket) /\ majority = true.
+Proof.
+ destruct majority; [|discriminate].
+ destruct caller as [w|]; [|discriminate].
+ unfold inspect_ticket; destruct (waiter q) as [[a t]|] eqn:W; [|discriminate].
+ destruct (a =? w) eqn:E; [|discriminate].
+ apply Nat.eqb_eq in E. intros H. inversion H. subst. now exists w.
+Qed.
+
+Theorem own_ticket_status_without_barrier_is_unknown q caller :
+ inspect_ticket q caller false = None.
+Proof. reflexivity. Qed.
+
 Theorem queued_writer_still_needs_each_release b w t h g es : holds b h g ->
  Forall (fun e => ~discards h g e) es ->
  let after := fold_left (waiting_step w) es (reservations (enqueue b w t)) in

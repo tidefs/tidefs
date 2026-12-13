@@ -14,6 +14,7 @@ use tidefs_delegation_rpc::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 #[path = "wait_status.rs"]
 mod wait_status;
+pub use wait_status::VolumeReservations;
 const CALL: u16 = 0x0305;
 const REPLY: u16 = 0x0306;
 const DOMAIN_OFFSET: usize = 41;
@@ -342,29 +343,29 @@ impl Server {
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
         }
         if wait_status::query(b[40]) {
-            let snapshot = if volume_status {
-                if !is_operator && !e.is_some_and(|e| e.maximum == Access::Write) {
-                    return Err(denied());
-                }
-                Some(
-                    v.volume_reservation_status(b[REQUEST..].try_into().unwrap())
-                        .await?,
-                )
+            let reply = if volume_status {
+                let writer = if is_operator {
+                    None
+                } else {
+                    Some(&e.filter(|e| e.maximum == Access::Write).ok_or_else(denied)?.holder)
+                };
+                v.volume_reservation_status(b[REQUEST..].try_into().unwrap(), writer)
+                    .await?.encode(hash)
             } else {
                 let e = e.ok_or_else(denied)?;
                 if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
                     return Err(denied());
                 }
                 v.barrier().await?;
-                v.inspect(|t| {
+                let snapshot = v.inspect(|t| {
                     if filesystem_status {
                         t.busy_writer_reservations(&e.holder, seq)
                     } else {
                         t.writer_wait(&e.holder, seq)
                     }
-                })
+                });
+                wait_status::encode(hash, snapshot.as_ref())
             };
-            let reply = wait_status::encode(hash, snapshot.as_ref());
             return send(
                 s,
                 &header(
@@ -717,7 +718,7 @@ impl Client {
             s.read_exact(&mut head).await?;
             let len = u32::from_le_bytes(head[16..20].try_into().unwrap()) as usize;
             let status = wait_status::query(opcode);
-            let kind = if status && wait_status::valid_len(len) {
+            let kind = if status && wait_status::valid_len(opcode, len) {
                 wait_status::REPLY
             } else if (opcode == PUBLISHED_ROUTE && (32..=32 + MAX_REPLACEMENT).contains(&len)) || len == match opcode {
                 LEARNER_ADMIT | REPLACEMENT => 40,

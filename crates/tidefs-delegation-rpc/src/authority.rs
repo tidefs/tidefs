@@ -337,11 +337,15 @@ impl Reservations {
     }
     /// No information for a foreign principal, stale ticket or completed attempt.
     pub fn writer_wait(&self, owner: &EnrolledHolder, ticket: Nz) -> Option<WriterWait> {
-        let (current, enrolled) = self.waiting.as_ref()?;
-        if *current != ticket || enrolled != owner {
+        if self.own_waiting_ticket(owner)? != ticket {
             return None;
         }
         self.reservation_snapshot()
+    }
+    /// A pending ticket is visible only to the same enrolled leaf and scope.
+    pub fn own_waiting_ticket(&self, owner: &EnrolledHolder) -> Option<Nz> {
+        let (ticket, enrolled) = self.waiting.as_ref()?;
+        (enrolled == owner).then_some(*ticket)
     }
     /// Local applied projection only. A network caller must be authorized and
     /// pass a current leader read barrier before using it as live status.

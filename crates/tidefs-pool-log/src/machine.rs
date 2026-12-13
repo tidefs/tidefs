@@ -591,7 +591,8 @@ impl Machine {
 
     pub(super) fn volume_reservation_status(
         &self,
-    ) -> std::io::Result<tidefs_delegation_rpc::authority::WriterWait> {
+        writer: Option<&tidefs_delegation_rpc::authority::EnrolledHolder>,
+    ) -> std::io::Result<crate::write_rpc::VolumeReservations> {
         use std::io::ErrorKind;
         // Do not wait behind disk apply or expose the table if applying an
         // entry advanced it but failed before advancing the applied cursor.
@@ -603,7 +604,10 @@ impl Machine {
         if s.last.map(|id| id.index) != Some(view.applied_index.get()) {
             return Err(ErrorKind::WouldBlock.into());
         }
-        Ok(view)
+        Ok(crate::write_rpc::VolumeReservations {
+            grants: view,
+            own_pending_writer_ticket: writer.and_then(|owner| s.table.own_waiting_ticket(owner)),
+        })
     }
 
     pub(super) fn volume_maintenance_status(

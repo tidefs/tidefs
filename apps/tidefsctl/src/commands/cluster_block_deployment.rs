@@ -1039,6 +1039,8 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         }
         return Ok(false);
     };
+    let ticket = view.own_pending_writer_ticket;
+    let view = view.grants;
     let mode = |value| {
         if value == Access::Write {
             "write"
@@ -1051,12 +1053,13 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
             "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
             "mode": mode(g.mode), "recall_requested": g.recall_requested,
         })).collect();
-        println!(
-            "{}",
-            serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+        let mut report = serde_json::json!({"pool_id": pool, "dataset_id": dataset,
             "status": "confirmed", "source": "quorum", "voter_slot": slot,
-            "applied_index": view.applied_index, "grants": grants})
-        );
+            "applied_index": view.applied_index, "grants": grants});
+        if writer.is_some() {
+            report["own_pending_writer_ticket"] = serde_json::json!(ticket);
+        }
+        println!("{report}");
     } else {
         println!(
             "Volume {pool}/{dataset}: quorum confirmed by voter {slot} at applied index {}",
@@ -1078,6 +1081,9 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
                     "not requested"
                 }
             );
+        }
+        if let Some(ticket) = ticket {
+            println!("Your pending writer ticket: {ticket}");
         }
         println!("Reservation status only; not device liveness or fencing evidence.");
     }

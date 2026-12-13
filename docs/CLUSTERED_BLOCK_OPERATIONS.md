@@ -74,9 +74,21 @@ either edit changes the roster seal.
 
 A stopped writer can leave a ticket in the quorum even if no device ever
 attached and `volume-status` reports no grants. Confirm that the waiting
-process has stopped. Use the exact number from its `queued writer ticket`
-message, not a grant serial. Use the original enrolled writer's valid
-certificate and private key:
+process has stopped. If its `queued writer ticket` message is lost, query
+with that writer’s original, still-valid credential:
+
+```sh
+tidefsctl cluster volume-status --deployment /secure/deployment.toml \
+  --holder "$HOLDER_ID" --private-key /secure/writer.key --json
+```
+
+A confirmed view reports `own_pending_writer_ticket` as the exact number
+or `null` if that writer has no pending ticket. Other writers cannot see
+it, and `--operator` omits the field. An `unknown` result does not tell you
+whether a ticket still exists. Use CLI and voter binaries from the same
+build: older voter replies lack the ticket field. A ticket is not a grant
+serial or a fence.
+Use its exact number to cancel:
 
 ```sh
 tidefsctl cluster volume-cancel-writer-ticket \
@@ -93,8 +105,8 @@ check fresh reservation status. Exit `1` reports invalid local inputs.
 Cancellation does not undo recalls, return any grant, reset a holder's
 activation marker, or fence a host. Do not retry the old attachment; use a
 new enrolled holder after all existing grants have drained and returned.
-This command requires the logged ticket and the original, still-valid
-credential. It cannot cancel an unknown ticket or use a reissued leaf.
+Cancellation still requires the exact ticket and the original, still-valid
+credential. It cannot use a reissued writer leaf.
 
 ### Recover an expired operator certificate
 

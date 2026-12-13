@@ -212,7 +212,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     assert!(operator.try_acquire(old, &operator_handle, Access::Read, Nz::MIN).await.is_err());
     assert!(operator.try_acquire(old, &operator_handle, Access::Write, Nz::MIN).await.is_err());
     assert!(operator.retire_block_holder(old, operator_wire_scope, seal).await.is_err());
-    assert!(operator.operator_volume_reservations(old, seal).await.unwrap().blockers.is_empty());
+    assert!(operator.operator_volume_reservations(old, seal).await.unwrap().grants.blockers.is_empty());
     let addr = "127.0.0.1:56001".parse().unwrap();
     let leaf = &creds[10].cert;
     let candidate = BlockLearner::verified(addr, "localhost".into(), leaf, &roster, roots.clone().into()).unwrap();
@@ -260,7 +260,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     let last = nodes[&old].metrics().last_log_index;
     let observed = operator.operator_volume_reservations(old, seal).await.unwrap();
     assert_eq!(observed, client.volume_reservations(old, scope, seal).await.unwrap());
-    let [blocker] = observed.blockers.as_slice() else { panic!("expected one live writer") };
+    let [blocker] = observed.grants.blockers.as_slice() else { panic!("expected one live writer") };
     assert_eq!((blocker.holder, blocker.incarnation, blocker.serial, blocker.mode),
         (scope.holder, scope.incarnation, grant.serial, Access::Write));
     assert_eq!(nodes[&old].metrics().last_log_index, last);
