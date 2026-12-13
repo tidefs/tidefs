@@ -9629,17 +9629,11 @@ prepare. This run does not cover failed append data/flushes or physical
 power loss. Guest b851 `m3-signed-native-publish-lost.vPxT4D` evidence
 SHA-256 `5af677ddcd47d4db493e9d92c4adba043aa0b02f1297538306979827a1975232`.
 
-**Taken — session b851, exact native predecessor read after failed prepare.**
-Reconcile shared native read-only admission in `ordinary/receipt.rs`
-with the singleton prepare contract: an authenticated all-old selector
-rail does not select an unacknowledged append. Verify the exact selected
-receipt and its retained paired root and dependencies, not the latest
-root by physical position. Prove refusal for damaged selected bytes and
-no writable authority from a missing successor witness. Re-run the
-isolated witness fault through native block and native VFS; distinguish
-an all-old authenticated rail from a missing/conflicting rail and a
-selected-but-damaged successor. Audit the separate native append path
-and buffered rotation independently before claiming their durability.
+**Specified exact native predecessor reads after failed prepare.**
+An unwitnessed append cannot grant writable authority. The native reader
+can use the retained pair only when every authenticated choice still
+names that receipt and the bounded window is settled. It checks the
+selected bytes and dependencies, never the latest root by position.
 Coq 8.20.1 checked the read-only admission rule in
 `PreparedReceiptWitness.v` and the existing `ReceiptedCheckpoint.v`
 (45 closed assumptions). Guest `m3-native-predecessor-proof.ard9mg`
@@ -9663,8 +9657,33 @@ only the exact settled rail admitted the hidden predecessor. A missing
 witness or a damaged selected pair still refused without writing. Guest
 `m3-native-predecessor-controls.ACoNmW` evidence SHA-256
 `71f7a8f20b0cf5eba5bb251ba1e062e6c882fc8558ac8cf8115a2f820f3d7b45`.
-These are module-substitution checks. Re-run the fault cases from a
-single signed offline package before claiming package correspondence.
+**The installed offline package confirms the native recovery fix.**
+The QA-signed package at `tidefs/tidefs@6cb846466` installed in an empty
+offline store, rejected all eight invalid-package controls, and passed the
+28 targeted recovery boots with its own Linux 7.3.8 kernel, CLI and native
+modules. A rejected witness write returned `EIO` on both native carriers.
+Read-only native block and VFS then agreed with ublk and FUSE on the exact
+prior bytes and namespace. Neither native writer could reopen the
+unwitnessed append. Each rejected normal-selector write returned `EIO`;
+cold block and ublk read the exact new bytes selected by the surviving
+normal. Missing old witness and damaged selected-root controls refused
+without writing. The five traced block/VFS cuts killed QEMU after caller
+completion; they did not cut physical power.
+
+Guest b851 package `m3-offline-native-predecessor.efkAXM`: transfer SHA-256
+`afbb610e0e5bf4139a706574061a4014e467cf22ff0d241e229fc1ff8e068244`,
+manifest SHA-256 `231ea6ed0bade2f90deaf73c66cd24ad9a1e5f35a7cd8b292c87c98d45c22178`.
+The 20-boot fault run `m3-signed-native-predecessor.NAsIgF` and eight-boot
+prepared-root run `m3-signed-native-predecessor-controls.oNAKyl` have
+manifest SHA-256 `50420d97dae87ba2e96889a60e0efc3babc89d7ac3d3dc76868617627e235181`
+and `f1eea31acd501473be3228330846adbbb38cef6f81ecb3fbd1eeae93a6f4f811`.
+
+**Taken — session b851, native lower write errors on range append and rollover.**
+Run the ordinary native VFS range-prefix and head write-error checks and
+the native block span-selector rollover faults on the installed package.
+Record the exact published prefix and the cold carrier result. Keep this
+separate from userspace inline folding and from the serial span handoff.
+Neither buffered path inherits the handoff's durability result.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
