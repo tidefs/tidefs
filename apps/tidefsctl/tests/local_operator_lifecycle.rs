@@ -642,7 +642,7 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
 
 #[cfg(feature = "replication-io")]
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_send_refuses_existing_destinations() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-send-destination");
@@ -676,9 +676,25 @@ fn live_snapshot_send_refuses_existing_destinations() {
     let stream = fs::read(fresh).unwrap();
     assert!(stream.starts_with(b"VFSSEND1"));
     assert!(stream.windows(payload.len()).any(|bytes| bytes == payload));
+
+    let on_mount = pool.mount.join("same-pool.vfs");
+    let send_on_mount = || {
+        bounded_mount_ctl(
+            &pool.mount,
+            &["snapshot", "send", &pool.name, "--output", on_mount.to_str().unwrap()],
+        )
+    };
+    success(send_on_mount());
+    assert_eq!(fs::read(&on_mount).unwrap(), stream);
+    let refused = send_on_mount();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires a new output file"));
+    assert_eq!(fs::read(&on_mount).unwrap(), stream);
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
     pool.export();
     pool.mount_again(&["--read-only"]);
     assert_eq!(fs::read(witness).unwrap(), payload);
+    assert_eq!(fs::read(on_mount).unwrap(), stream);
     pool.export();
 }
 
@@ -5483,6 +5499,33 @@ fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pag
     pool.export();
 }
 
+fn bounded_mount_ctl(path: &Path, args: &[&str]) -> Output {
+    // Capture only our mount's kernel connection before a regression can
+    // block lookup in it. Abort it on timeout so the fixture can unwind.
+    let mount = success(
+        Command::new("findmnt")
+            .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+            .arg(path)
+            .output()
+            .unwrap(),
+    );
+    let mount = String::from_utf8(mount).unwrap();
+    let (device, kind) = mount.trim().split_once(' ').unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    let result = Command::new("timeout")
+        .args(["-k", "2", "12", env!("CARGO_BIN_EXE_tidefsctl")])
+        .args(args)
+        .env(KEY, "42".repeat(32))
+        .output()
+        .unwrap();
+    if matches!(result.status.code(), Some(124 | 137)) {
+        fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+        panic!("snapshot output blocked on its own FUSE engine: {result:?}");
+    }
+    result
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
@@ -5499,33 +5542,12 @@ fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
     success(ctl().args(["snapshot", "create", &target]).output().unwrap());
     fs::write(&file, b"live successor").unwrap();
 
-    // Capture only our mount's kernel connection before a regression can
-    // block lookup in it. Abort it on timeout so the fixture can unwind.
-    let mount = success(
-        Command::new("findmnt")
-            .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
-            .arg(&pool.mount)
-            .output()
-            .unwrap(),
-    );
-    let mount = String::from_utf8(mount).unwrap();
-    let (device, kind) = mount.trim().split_once(' ').unwrap();
-    assert!(kind == "fuse" || kind.starts_with("fuse."));
-    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
     let output = pool.mount.join("extracted");
     let extract = || {
-        let result = Command::new("timeout")
-            .args(["-k", "2", "12", env!("CARGO_BIN_EXE_tidefsctl")])
-            .args(["snapshot", "extract", &target, "file", "-o"])
-            .arg(&output)
-            .env(KEY, "42".repeat(32))
-            .output()
-            .unwrap();
-        if matches!(result.status.code(), Some(124 | 137)) {
-            fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
-            panic!("snapshot output blocked on its own FUSE engine: {result:?}");
-        }
-        result
+        bounded_mount_ctl(
+            &pool.mount,
+            &["snapshot", "extract", &target, "file", "-o", output.to_str().unwrap()],
+        )
     };
     success(extract());
     assert_eq!(fs::read(&output).unwrap(), saved);
