@@ -372,6 +372,26 @@ still refused takeover while a worker held custody
 one experimental arena. It does not show that the extra transfer or
 its barrier belongs in the archive fast path.
 
+The retained-close trial kept already-admitted data and its Pool space
+claim in the owner across both FUSE `FLUSH` and `RELEASE`. It issued no
+durable receipt at close. In the focused Linux tests, a live reader saw
+the dirty bytes after close. Killing the owner before sync recovered the
+empty predecessor. Killing it after file and directory sync recovered
+the exact new bytes. The injected member barrier failure moved from
+ordinary `close` to explicit `fsync`; the failed sync fenced subsequent
+syncs. Changing only `FLUSH` was insufficient because last-handle
+`RELEASE` could still issue the barrier after close had returned.
+
+In three alternating archive pairs on the same binary and SSD-backed
+carrier, median time through file and directory sync fell from 10.450 s
+to 7.062 s and median guest flushes fell from 2,514 to 134. All six
+recovered the exact archive after an owner kill. These results compare
+different close contracts. Keep the trial off `master` and do not infer
+physical power-loss behavior or OpenZFS or Ceph parity. Before proposing
+a supported option, test how background or unrelated work reports its
+errors, how dirty credit behaves at saturation, and what happens on
+export and under mixed namespace operations (tidefs/tidefs@d2d0d62a).
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,

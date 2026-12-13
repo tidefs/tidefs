@@ -13239,8 +13239,13 @@ reused an interrupted write's slot after worker completion. A later
 sync selected a new allocation birth, and cold reopen found only the
 replacement and the independently synced file and guard
 (tidefs/tidefs@c143a265). This check does not qualify the ordinary
-close path. Existing carrier, allocator, repair and membership claims
-keep their current owners.
+close path. The opt-in retained-close trial reduced median guest flushes
+from 2,514 to 134 and time through explicit sync from 10.450 s to
+7.062 s in three archive pairs. The injected barrier failure moved
+from `close` to `fsync`. Keep the default and test deferred error
+reporting, dirty-credit pressure and export before proposing a change
+(tidefs/tidefs@d2d0d62a). Existing carrier, allocator, repair and
+membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
