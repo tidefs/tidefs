@@ -5828,15 +5828,16 @@ mod tests {
         let live = fs.inode(inode).unwrap();
         // A busy lease is not a reason to block while owning the Pool.
         let reader = fs.mounted_content_reader();
-        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: held, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, None, None, None).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { reference: held_row, payload: held, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, None, None, None).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(held, PredecessorChunkPayload::Leased(_)));
-        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { payload: guarded, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, None, None, None).unwrap() else {
+        let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { reference: guarded_row, payload: guarded, .. })) = reader.capture_chunk_predecessors(inode, &committed, 2, None, None, None).unwrap() else {
             panic!("expected a materialized tail");
         };
         assert!(matches!(guarded, PredecessorChunkPayload::Owned(_)));
-        assert_eq!(held.read().unwrap(), guarded.read().unwrap());
+        assert_eq!(held_row, guarded_row);
+        assert_eq!(held.read(&held_row).unwrap(), guarded.read(&guarded_row).unwrap());
         for recalculate_checksum in [false, true] {
             let Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized { mut reference, birth, payload })) = reader
                 .capture_chunk_predecessors(inode, &committed, 2, None, None, None).unwrap() else {
