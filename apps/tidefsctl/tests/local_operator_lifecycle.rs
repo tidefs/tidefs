@@ -896,6 +896,69 @@ fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
 }
 
 #[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
+fn offline_dataset_rename_refuses_invalid_destinations_without_member_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "rename-destination");
+    json(pool.create().arg("--no-mount"));
+    let qualified = |name| format!("{}/{name}", pool.name);
+    for (kind, path, extra) in [
+        ("volume", "volume", &["--size", "1MiB"][..]),
+        ("filesystem", "file", &[][..]),
+        ("snapshot", "volume@s", &[][..]),
+    ] {
+        success(
+            ctl()
+                .args([kind, "create", &qualified(path)])
+                .args(extra)
+                .arg("--devices")
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let dataset_id = |name| {
+        let report = json(ctl()
+            .args(["volume", "get", &qualified(name), "identity.guid", "--devices"])
+            .arg(&pool.member));
+        report["value"].as_str().unwrap().to_owned()
+    };
+    let original = dataset_id("volume");
+    let trace = work.path().join("member-writes");
+    let rename = |kind, source, destination| {
+        let output = Command::new("strace")
+            .args(["-f", "-qq", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2"])
+            .arg("-P")
+            .arg(&pool.member)
+            .arg("-o")
+            .arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([kind, "rename", &qualified(source), &qualified(destination), "--devices"])
+            .arg(&pool.member)
+            .env(KEY, "42".repeat(32))
+            .output()
+            .unwrap();
+        (output, fs::read_to_string(&trace).unwrap())
+    };
+    let oversized_snapshot = "n".repeat(254);
+    for (kind, source, destination, why) in [
+        ("volume", "volume", "file", "already exists"),
+        ("filesystem", "file", "missing/new", "parent"),
+        ("volume", "volume", oversized_snapshot.as_str(), "invalid"),
+    ] {
+        let (output, writes) = rename(kind, source, destination);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(why), "{output:?}");
+        assert!(writes.is_empty(), "refused {kind} rename wrote the member: {writes}");
+    }
+    // Verify that the same tracer sees member writes when a rename commits.
+    let (output, writes) = rename("volume", "volume", "approved");
+    success(output);
+    assert!(!writes.is_empty());
+    assert_eq!(dataset_id("approved"), original);
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
 fn offline_dataset_create_admits_before_any_member_write() {
     let work = tempfile::tempdir().unwrap();
