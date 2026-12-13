@@ -745,12 +745,17 @@ this command.
 - Installed CLI SHA-256: `bd9fbcca8f37ed75d0ecb916e41a4765331d3d85beb30983c5c433c1bb98270e`.
 - Abandoned ticket recovery (eight Linux boots): `2edd091341d3f7f65d80670fc21c3d248e87881b22b7392d12b3a5209e2d486d`.
 
-**Taken — session nine, rebuild a stopped block member after credential expiry:**
-Separate local member replay from live TLS startup for original and promoted
-block voters. Use the original sealed identities and keys, verified seed or
-interrupted rebuild, and surviving committed journal. Do not start a listener
-or weaken live certificate admission. Verify recovery and subsequent live
-renewal with the installed Linux block carrier.
+**Delivered — session nine, rebuild a stopped block member after credential expiry:**
+The installed CLI previously refused offline replay after the original
+consensus leaf expired. Both an original voter and final promoted slot 4
+now rebuild from the verified seed and original journal without starting
+Raft or opening listeners. The Linux tests cut the first member sync and
+resumed in another kernel. Wrong keys, journal ID, and a missing journal
+were refused; slot 4 also refused a same-key replacement for its original
+DER. After separate credential renewal, each recovered majority served
+exact old and new ublk data and committed the writer return. This does not
+recover a lost journal, admit a new key, or extend live TLS validity.
+See [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk).
 
 ### Shared storage implementation
 
