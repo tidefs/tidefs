@@ -1097,8 +1097,8 @@ fn handle_pool_import(
         ),
     );
 
-    let config = assemble_device_pool_config(&devices, "import");
-    ensure_device_pool_name(&pool_name, "import", &config);
+    let config = named_device_pool_config(&devices, &pool_name)
+        .unwrap_or_else(|error| exit_background_import_error(&pool_name, json, &error));
     super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "pool",
         "import",
@@ -1131,15 +1131,17 @@ fn handle_pool_import(
             "already_owned": false,
         })),
         Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string())),
-        Err(err) => {
-            if json {
-                println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool_name, "error": err}));
-            } else {
-                eprintln!("tidefsctl pool import: {err}");
-            }
-            process::exit(1);
-        }
+        Err(error) => exit_background_import_error(&pool_name, json, &error),
     }
+}
+
+fn exit_background_import_error(pool: &str, json: bool, error: &str) -> ! {
+    if json {
+        println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool, "error": error}));
+    } else {
+        eprintln!("tidefsctl pool import: {error}");
+    }
+    process::exit(1);
 }
 
 // ---------------------------------------------------------------------------
