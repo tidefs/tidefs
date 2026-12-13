@@ -31564,6 +31564,12 @@ exact bytes. The append, changed-pack, removed-pack and damaged-pack
 checks also passed. This covers local follow without S3 and does not
 qualify physical NVMe performance or a cluster-wide limit.
 
+**Taken — Pool cache delivery:** check auxiliary charge before starting a mirror
+transfer. Use the existing exact receipt and admitted pack directory. Test a
+deferred mirror retry after the kernel hard ceiling changes, while the local
+copy and independent sibling remain readable. Do not change remote authority,
+local recovery, or claim a remote quota.
+
 **Mirrored auxiliary packs survive a disjoint append that hits quota.**
 The [Linux ublk and ext4 regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
 kept the original inode readable through repeated `EDQUOT`, served the new
