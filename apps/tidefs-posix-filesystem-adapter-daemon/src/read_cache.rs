@@ -226,15 +226,15 @@ const MAX_CHANCES: u8 = 2;
 
 const FIRST_READ_SLOTS: usize = 256;
 const MAX_MOUNT_SLOTS: usize = 1024;
-// A cold walk up to the ceiling displaces 768 files. Keep those bits
-// even when consecutive inode numbers start partway through a group.
-const FILE_RETURN_GROUPS: usize = MAX_MOUNT_SLOTS / 64;
+// A walk to the ceiling displaces 768 files. At most two groups of
+// 64 consecutive inode numbers in that span map to the same pair.
+const FILE_RETURN_PAIRS: usize = MAX_MOUNT_SLOTS / 64 / 2;
 
 // Keep only cold victim identities, never data. Exact tags make a
 // collision forget demand rather than grant a slot to another inode.
 #[derive(Debug, Default)]
 struct FileReturns {
-    groups: [(u64, u64); FILE_RETURN_GROUPS],
+    pairs: [[(u64, u64); 2]; FILE_RETURN_PAIRS],
     // Shorter runs also occur while switching between sets that fit.
     displaced: usize,
 }
@@ -243,20 +243,26 @@ impl FileReturns {
     // Report the number of identities a different group displaced.
     fn remember(&mut self, ino: u64) -> u64 {
         let group = ino / 64;
-        let slot = &mut self.groups[group as usize % FILE_RETURN_GROUPS];
-        let mut lost = 0;
-        if slot.0 != group {
-            lost = u64::from(slot.1.count_ones());
-            *slot = (group, 0);
+        let [recent, older] = &mut self.pairs[group as usize % FILE_RETURN_PAIRS];
+        // Keep the most recently recorded group first. Reuse an empty
+        // front slot unless the other slot already holds this group.
+        if recent.0 != group && (older.0 == group || recent.1 != 0) {
+            std::mem::swap(recent, older);
         }
-        slot.1 |= 1 << (ino % 64);
+        let mut lost = 0;
+        if recent.0 != group {
+            lost = u64::from(recent.1.count_ones());
+            *recent = (group, 0);
+        }
+        recent.1 |= 1 << (ino % 64);
         self.displaced = (self.displaced + 1).min(FIRST_READ_SLOTS);
         lost
     }
 
     fn take(&mut self, ino: u64) -> bool {
         let group = ino / 64;
-        let (tag, bits) = &mut self.groups[group as usize % FILE_RETURN_GROUPS];
+        let [recent, older] = &mut self.pairs[group as usize % FILE_RETURN_PAIRS];
+        let (tag, bits) = if recent.0 == group { recent } else { older };
         let bit = 1 << (ino % 64);
         if *tag != group || *bits & bit == 0 {
             return false;
@@ -3993,6 +3999,7 @@ mod tests {
         let mut history = FileReturns::default();
         history.remember(0);
         history.remember(1024);
+        assert!(history.take(0));
         assert!(!history.take(0));
         assert!(history.take(1024));
         assert!(!history.take(1024));
@@ -4028,6 +4035,46 @@ mod tests {
     }
 
     #[test]
+    fn paired_returns_reuse_empty_groups_and_keep_recent_victims() {
+        let mut history = FileReturns::default();
+        assert_eq!(std::mem::size_of_val(&history.pairs), 16 * size_of::<(u64, u64)>());
+        for ino in [0, 1024, 1, 1025, 2] {
+            assert_eq!(history.remember(ino), 0);
+        }
+        // Group zero is now more recent. A third live group displaces
+        // the two pending identities in the other slot.
+        assert_eq!(history.remember(2048), 2);
+        assert!(!history.take(1024));
+        assert!(history.take(2048));
+        assert_eq!(history.remember(3072), 0);
+        for ino in [2, 1, 0, 3072] {
+            assert!(history.take(ino));
+            assert!(!history.take(ino));
+        }
+    }
+
+    #[test]
+    fn sparse_rotation_keeps_both_groups_but_invalidation_cancels_one_return() {
+        let mut cache = ReadCache::mounted();
+        assert!(cache.set_budget(Governor::mounted_read_cache(), [1; 16].into()));
+        for base in [0, 1024, 2048] {
+            for ino in base..base + 256 {
+                cache.insert(ino, b"old", 7);
+            }
+        }
+        assert_eq!((cache.stats.evictions, cache.stats.file_history_losses), (512, 0));
+        cache.invalidate(1);
+        for ino in (0..256).chain(1024..1280) {
+            if ino != 1 {
+                cache.insert(ino, b"new", 8);
+            }
+        }
+        assert_eq!((cache.stats.slot_expansions, cache.data.len()), (511, 767));
+        cache.insert(1, b"new", 9);
+        assert_eq!((cache.stats.slot_expansions, cache.data.len()), (511, 767));
+    }
+
+    #[test]
     fn file_history_losses_count_only_remaining_identities_on_collision() {
         let mut history = FileReturns::default();
         for ino in 0..64 {
@@ -4035,15 +4082,16 @@ mod tests {
         }
         assert_eq!(history.remember(0), 0);
         assert!(history.take(63));
-        assert_eq!(history.remember(1024), 63);
+        assert_eq!(history.remember(1024), 0);
+        assert_eq!(history.remember(2048), 63);
         assert!(history.take(1024));
         assert_eq!(history.remember(0), 0);
 
         let (mut cache, _) = displaced_files();
         assert_eq!(cache.stats.file_history_losses, 0);
         cache.invalidate(1);
-        // Evict the remaining residents and then inode 1024. It conflicts
-        // with group zero, whose only pending identities are now 2..=63.
+        // After 512 joins group zero's pair, 1024 needs a third tag.
+        // Group zero's only pending identities are now 2..=63.
         for ino in 1024..=1280 {
             cache.insert(ino, b"new", 7);
         }

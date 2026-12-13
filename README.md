@@ -546,11 +546,11 @@ For an active dataset, check `datasets[].mount_activity`:
 - `slot_fallbacks` counts attempts that went back to normal replacement
   because the owner couldn't allocate the tables or pay for the slot.
   Replacement can succeed, so a fallback need not increase `refused_fills`.
-- `file_history_losses` counts evicted inode numbers the owner forgot
-  because a different group of inode numbers needed the same history
-  slot. One collision can erase several numbers. A forgotten file might
-  return without qualifying for an extra slot. This counter doesn't
-  tell you whether it returned.
+- `file_history_losses` counts evicted inode numbers the owner forgot.
+  The owner keeps two groups of inode numbers in each history pair.
+  A third group can displace several numbers at once. A forgotten
+  file might return without qualifying for an extra slot. This counter
+  doesn't tell you whether it returned.
 
 For current occupancy, compare `whole_files`, `whole_file_bytes` and
 `table_bytes` in `datasets[].mount_residency`.

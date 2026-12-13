@@ -549,6 +549,23 @@ cache, so it need not increase `refused_fills`. Saturate both counters
 on update and aggregation. Compare Pool and dataset text and JSON for
 512 small files and for 512 files that fit only by replacement.
 
+### Pair the whole-file history slots
+
+At `tidefs/tidefs@4757136c7` a cold victim displaced a whole group of
+inode numbers 1,024 apart even if most history slots were empty. Use
+the same 16 slots as eight pairs. Select a pair by the group number
+modulo eight. Put the most recently recorded group first. Keep an
+existing group intact when adding a bit. Use a vacant slot before
+displacing the older group. Count only the bits displaced by a third
+live group. A return or invalidation clears only its exact tag and bit,
+without promoting the group. No history lookup runs on a payload hit.
+
+A run of 768 consecutive victims covers at most 13 groups, so no pair
+needs a third slot. Compare three runs of 256 files spaced 1,024 inode
+numbers apart. On a first scan, only the first two runs need history.
+The last 256 files remain resident. Keep the existing eligibility,
+funding and generation checks for each returning file.
+
 ### Count forgotten file identities
 
 At `tidefs/tidefs@617839b72`, an operator could see how many attempts
@@ -572,8 +589,8 @@ tables. A repeated walk of 512 files can miss on each pass.
 
 Keep the 256 slots for first reads. Record cold whole-file victims of
 single-slot replacements in 16 fixed groups of 64 inode numbers.
-Each group has an exact tag and a membership bitmap. A collision loses
-evidence. Invalidation clears the bit even for a nonresident inode.
+Each group has an exact tag and a membership bitmap. Invalidation clears
+the bit even for a nonresident inode.
 Clear the history on a reset or when the clock spends chances. The bits
 can only propose admission. The owner still reads and validates the
 current bytes and generation before offering a complete file.
@@ -589,8 +606,8 @@ lose evidence of the first returns before they reached the queue. The
 first pass displaces 768 files. For consecutive inode numbers, these span
 at most 13 groups, including the two partial groups at the ends. Using
 16 groups instead of eight adds 128 bytes of fixed history per cache.
-`PayloadSecondChance.no_alias_in_cold_run` covers this span. More widely
-spaced groups can still collide.
+`PayloadSecondChance.two_slots_cover_cold_run` covers this span. More
+widely spaced groups can still collide.
 
 Let one returning file buy one extra slot, up to 1,024 resident entries.
 Consume its bit on use. Require a cold queue head, local byte room and

@@ -232,22 +232,6 @@ Print Assumptions turn_same_entries.
 Print Assumptions turn_same_charge_and_chances.
 Print Assumptions turn_keeps_fills_last.
 
-(* In a rotation of 1024 consecutive inodes, 256 remain resident.
-   Distinct groups among the 768 cold victims need distinct slots even
-   when the first victim is not at a group boundary. *)
-Theorem no_alias_in_cold_run x y : x <= y -> y < x + 768 ->
-  (x / 64) mod 16 = (y / 64) mod 16 -> x / 64 = y / 64.
-Proof.
-  pose proof (Nat.div_mod x 64 ltac:(lia)).
-  pose proof (Nat.div_mod y 64 ltac:(lia)).
-  pose proof (Nat.mod_upper_bound x 64 ltac:(lia)).
-  pose proof (Nat.mod_upper_bound y 64 ltac:(lia)).
-  pose proof (Nat.div_mod (x / 64) 16 ltac:(lia)).
-  pose proof (Nat.div_mod (y / 64) 16 ltac:(lia)).
-  lia.
-Qed.
-Print Assumptions no_alias_in_cold_run.
-
 (* An optional slot consumes a return bit, never sibling credit.
    Failure leaves the existing queue for ordinary replacement. *)
 Definition returning_slot (seen cold : bool) (n before after local spare : nat) :=
@@ -334,3 +318,47 @@ Proof. lia. Qed.
 Print Assumptions same_group_preserves_history.
 Print Assumptions replacement_counts_pending.
 Print Assumptions history_loss_merge.
+
+(* An empty group has no live bits. For a new tag, the most recently
+   remembered live group survives even when both slots were occupied. *)
+Definition pair_survivor (recent older incoming : nat) (live : bool) :=
+  if Nat.eqb recent incoming then older
+  else if Nat.eqb older incoming || live then recent else older.
+Theorem pair_preserves_other_tag recent older incoming live :
+  recent <> incoming -> live = true -> pair_survivor recent older incoming live = recent.
+Proof.
+  intros H ->. unfold pair_survivor. rewrite (proj2 (Nat.eqb_neq _ _) H).
+  now rewrite orb_true_r.
+Qed.
+Theorem pair_reuses_empty_front recent older incoming : older <> incoming ->
+  pair_survivor recent older incoming false = older.
+Proof.
+  intro H. unfold pair_survivor. rewrite (proj2 (Nat.eqb_neq _ _) H).
+  now destruct (recent =? incoming).
+Qed.
+Theorem pair_keeps_two_tags a b : a <> b ->
+  pair_survivor a b b true = a /\ pair_survivor a b a true = b.
+Proof.
+  intro H. split; [now apply pair_preserves_other_tag|].
+  unfold pair_survivor. now rewrite Nat.eqb_refl.
+Qed.
+Theorem two_slots_cover_cold_run x y z :
+  x <= y -> y <= z -> z < x + 768 ->
+  x / 64 mod 8 = y / 64 mod 8 -> y / 64 mod 8 = z / 64 mod 8 ->
+  x / 64 = y / 64 \/ y / 64 = z / 64.
+Proof.
+  pose proof (Nat.div_mod x 64 ltac:(lia)).
+  pose proof (Nat.div_mod y 64 ltac:(lia)).
+  pose proof (Nat.div_mod z 64 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound x 64 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound y 64 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound z 64 ltac:(lia)).
+  pose proof (Nat.div_mod (x / 64) 8 ltac:(lia)).
+  pose proof (Nat.div_mod (y / 64) 8 ltac:(lia)).
+  pose proof (Nat.div_mod (z / 64) 8 ltac:(lia)).
+  lia.
+Qed.
+Print Assumptions pair_preserves_other_tag.
+Print Assumptions pair_reuses_empty_front.
+Print Assumptions pair_keeps_two_tags.
+Print Assumptions two_slots_cover_cold_run.

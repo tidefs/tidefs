@@ -23315,14 +23315,12 @@ In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an
 the second reader hit the cache after unlink. Closing it released all
 65,724 bytes, including the tables. The old owner kept the full charge.
 
-**Taken — session 1550, preserve colliding groups in mounted read history.**
-Use the existing storage for two competing groups of cold files. Compare
-returns, observed losses and credit on a sparse rotation.
-
-**Pool status counts forgotten whole-file identities.**
-In the [history collision check](../validation/mounted-ram-admission/README.md#count-forgotten-inode-numbers),
-the third eviction displaced two inode numbers. Both the Pool and the
-active dataset reported two `file_history_losses` and no `slot_fallbacks`.
+**Mounted read history keeps two groups of evicted files per pair.**
+In a [rotation of 768 files](../validation/mounted-ram-admission/README.md#reread-files-with-distant-inode-numbers),
+the owner hit all 768 files per warm pass, up from zero. Elapsed time
+varied. A [third competing group](../validation/mounted-ram-admission/README.md#count-forgotten-inode-numbers)
+still displaced two inode numbers. The Pool and dataset each reported
+two `file_history_losses` and no `slot_fallbacks`.
 
 **A managed mount can retain up to 1,024 returning files.**
 In the [1,024-file rotation](../validation/mounted-ram-admission/README.md#reread-1024-small-files),

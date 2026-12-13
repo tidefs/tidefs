@@ -1656,16 +1656,45 @@ and hit the cache. Application time includes the advice and byte checks.
 
 ### Count forgotten inode numbers
 
-Run `--replacement file-history-loss` to distinguish a history collision
-from a shortage of credit. Read two files with inode numbers in the same
-group of 64. Read a third file whose inode number is 1,024 higher than
-the first. Keep the files open and read 256 more files of 8 KiB each.
+Run `--replacement file-history-loss-before` with the release CLI at
+`tidefs/tidefs@4757136c7` and `--replacement file-history-loss` with the
+paired history. Read two files in the same group of 64 inode numbers.
+Read files whose inode numbers are 1,024 and 512 higher than the first,
+in that order. Keep the four files open and read 256 more files of 8 KiB
+each. Compare `file_history_losses` in the Pool and dataset counters
+in both `pool status` formats. Check that reimport resets the count.
 
-After the first two evictions, `pool status` showed zero
-`file_history_losses`. The third eviction replaced both numbers in
-one history slot. The Pool and dataset each reported two losses in
-text and JSON. Both samples showed 256 resident files, no attempts to
-expand and no refused fills. Reimport reset the count to zero.
+The old build forgot both numbers on the third eviction. The paired
+history kept them until the fourth eviction brought in a third group.
+Both builds kept 256 resident files, made no attempts to expand and
+refused no fills.
+
+### Reread files with distant inode numbers
+
+In both run orders, the paired history reduced `file_history_losses`
+from 2,560 to zero across four passes. The old owner missed on all
+four passes. The new owner hit 256 files on the second pass and all
+768 on each of the next two. The history still used 256 bytes for its
+tags and bitmaps. Retaining 512 more files raised the charge for file
+data and tables from 2,120,208 to 6,341,648 bytes. The dataset limit
+stayed at 16 MiB. Elapsed time fell in the first run and rose in the
+second, so these runs don't establish a speedup.
+
+Use `--replacement sparse-rotation-before` with the release CLI at
+`tidefs/tidefs@4757136c7` and `--replacement sparse-rotation` with the
+paired history. Reverse the order on run 2. Read three runs of 256
+files of 8 KiB each on a writable mount. The starting inode numbers
+are 1,024 apart. Keep all 768 readers open. The timer includes advice
+to drop clean kernel pages, reads and byte comparisons. After each
+pass, compare the Pool and dataset counters and charges. Export and
+reimport to check the reset.
+
+| Build | Run | First pass ms | Return ms | Third pass ms | Fourth pass ms | Total ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 1 | 366.215 | 308.578 | 246.850 | 251.377 | 1173.021 |
+| After | 1 | 221.092 | 239.582 | 139.283 | 118.416 | 718.373 |
+| Before | 2 | 258.995 | 249.740 | 246.429 | 198.844 | 954.008 |
+| After | 2 | 466.762 | 656.267 | 573.344 | 185.368 | 1881.740 |
 
 ### Check slot decisions
 

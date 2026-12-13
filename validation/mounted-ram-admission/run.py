@@ -620,11 +620,11 @@ def check_single_dataset_activity(pool, want):
             assert f'{key}={value}' in line.split(), line
 
 
-def file_history_loss(pool, paths, contents, bound):
-    # The first two evictions share a group. The third victim replaces
-    # both identities in that slot without changing the resident count.
-    first, second, distant = (paths[i].stat().st_ino for i in (0, 1, 1024))
-    assert first // 64 == second // 64 and distant == first + 1024, (first, second, distant)
+def file_history_loss(pool, paths, contents, bound, before):
+    # The first two evictions share a group. Both distant groups use
+    # the same pair, but only the first shares the old direct slot.
+    first, second, distant, third = (paths[i].stat().st_ino for i in (0, 1, 1024, 512))
+    assert first // 64 == second // 64 and distant == first + 1024 and third == first + 512
     with ExitStack() as stack:
         def read(i):
             handle = stack.enter_context(paths[i].open('rb', buffering=0))
@@ -638,11 +638,13 @@ def file_history_loss(pool, paths, contents, bound):
             pool.payload_residency(files=bound, file_bytes=bound * len(contents(0)))
             print('Pool and dataset:', want, flush=True)
 
-        for i in (0, 1, 1024, *range(2, bound + 1)):
+        for i in (0, 1, 1024, 512, *range(2, bound)):
             read(i)
         check(2, 0)
+        read(bound)
+        check(3, 2 if before else 0)
         read(bound + 1)
-        check(3, 2)
+        check(4, 2)
     pool.export()
     pool.mount('reopen')
     pool.activity(file_history_losses=0, evictions=0)
@@ -653,12 +655,15 @@ def file_history_loss(pool, paths, contents, bound):
 
 def returning_files(pool, paths, contents, bound, mode):
     size = len(contents(0))
-    expand = mode in ('returning', 'slot-stats', 'long-rotation')
-    check_slots = mode.startswith('slot-') or mode.startswith('long-rotation')
+    sparse = mode in ('sparse-rotation', 'sparse-rotation-before')
+    expand = mode in ('returning', 'slot-stats', 'long-rotation', 'sparse-rotation')
+    check_slots = sparse or mode.startswith('slot-') or mode.startswith('long-rotation')
     additional = len(paths) - bound
 
-    def check_activity(expansions, fallbacks):
+    def check_activity(expansions, fallbacks, losses=0):
         want = dict(slot_expansions=expansions, slot_fallbacks=fallbacks, refused_fills=0)
+        if sparse:
+            want['file_history_losses'] = losses
         check_single_dataset_activity(pool, want)
         print('Pool and dataset slot decisions:', want, flush=True)
 
@@ -703,7 +708,10 @@ def returning_files(pool, paths, contents, bound, mode):
             if check_slots:
                 if attempts:
                     assert cache['retained_bytes'] + size > cache['dataset_limit_bytes'], cache
-                check_activity(additional if active else 0, turn * attempts)
+                # With one slot per group index, the second evicted run
+                # overwrites the first. Each subsequent eviction loses one.
+                losses = bound + turn * len(paths) if sparse and not expand else 0
+                check_activity(additional if active else 0, turn * attempts, losses)
             print('Files, table bytes, total:', count, residency['table_bytes'],
                   cache['retained_bytes'], flush=True)
     pool.export()
@@ -819,8 +827,9 @@ def replacement(cli, scratch, expected):
     if expected in ('slot-fallback', 'slot-fallback-before'):
         # Room for the current 256 files and tables, but not a 257th copy.
         regular = PAYLOAD_LIMIT // 2 // bound - 128
-    history_loss = expected == 'file-history-loss'
-    cold_scan = returns or byte_scan or history_loss or expected.startswith(('hot-scan', 'mixed-scan'))
+    history_loss = expected in ('file-history-loss', 'file-history-loss-before')
+    sparse = expected in ('sparse-rotation', 'sparse-rotation-before')
+    cold_scan = returns or byte_scan or history_loss or sparse or expected.startswith(('hot-scan', 'mixed-scan'))
     if byte_scan:
         regular = 128 << 10
         bound = PAYLOAD_LIMIT // 2 // regular - 1
@@ -837,6 +846,8 @@ def replacement(cli, scratch, expected):
         count = bound * 2 if cold_scan else bound + 1
         if long_rotation or history_loss:
             count = 1025 if history_loss else 1024
+        if sparse:
+            count = 2048 + bound
         paths = [pool.mnt / f'entry-{i}' for i in range(count)]
         def contents(i):
             if cold_scan:
@@ -845,7 +856,8 @@ def replacement(cli, scratch, expected):
         for i, path in enumerate(paths):
             data = contents(i)
             with path.open('xb') as f:
-                assert f.write(data) == len(data)
+                if not sparse or i % 1024 < bound:
+                    assert f.write(data) == len(data)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
 
@@ -870,7 +882,16 @@ def replacement(cli, scratch, expected):
 
         pool.mount('replacement')
         if history_loss:
-            file_history_loss(pool, paths, contents, bound)
+            file_history_loss(pool, paths, contents, bound, expected.endswith('-before'))
+            return
+        if sparse:
+            # Keep all 768 readers open. The gaps between runs only
+            # allocate inode numbers and never supply payloads.
+            indices = [base + i for base in (0, 1024, 2048) for i in range(bound)]
+            selected = [paths[i] for i in indices]
+            first = selected[0].stat().st_ino
+            assert all(p.stat().st_ino == first + i for p, i in zip(selected, indices))
+            returning_files(pool, selected, lambda i: contents(indices[i]), bound, expected)
             return
         if returns:
             returning_files(pool, paths, contents, bound, expected)
@@ -2601,7 +2622,9 @@ if __name__ == '__main__':
                                                 'returning', 'returning-before',
                                                 'slot-stats', 'slot-fallback', 'slot-fallback-before',
                                                 'long-rotation', 'long-rotation-before', 'read-fences',
-                                                'last-close', 'last-close-before', 'file-history-loss'],
+                                                'last-close', 'last-close-before',
+                                                'file-history-loss', 'file-history-loss-before',
+                                                'sparse-rotation', 'sparse-rotation-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
