@@ -85,6 +85,15 @@ Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 runner kills the installed installer at the payload sync, then checks that
 seed discovery and a retry on the nonblank disk fail.
 
+Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
+with an expired, unused holder certificate. The runner writes and verifies
+two blocks through ublk, then kills all three voters. It advances only the
+nested guest clocks and reopens the same disks, journals, and deployment.
+The expired credential must fail without opening a device. A valid holder
+must then read both original blocks, sync a third, verify all three, and
+return its grant. This does not test expiration of a live grant or credential
+renewal.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

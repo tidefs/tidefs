@@ -384,7 +384,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -435,6 +435,18 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'refused writer left an endpoint'
         grant_view
         echo 'CUT-LOST-READER-BLOCKS-WRITER'
+        poweroff -f
+    fi
+    if [ "$mode" = probe-expired-holder ]; then
+        rc=0
+        (writer) >/probe.log 2>&1 || rc=$?
+        cat /probe.log
+        [ "$rc" = 1 ] && grep -F 'selected holder certificate' /probe.log | grep -iq expired ||
+            fail 'missing local refusal for the expired holder certificate'
+        [ ! -e "$socket" ] && [ -d /sys/class/ublk-char ] &&
+            [ -z "$(busybox ls /sys/class/ublk-char)" ] ||
+            fail 'expired holder left an endpoint or device'
+        echo 'CUT-EXPIRED-HOLDER-REFUSED'
         poweroff -f
     fi
     if [ "$mode" = probe-maintenance ]; then

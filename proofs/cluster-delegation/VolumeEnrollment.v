@@ -407,3 +407,40 @@ Qed.
 Theorem source_preflight_needs_a_committed_grant rows domain services source sink key valid :
   writer_may_serve (source_preflight rows domain services source sink key valid) false = false.
 Proof. destruct valid; [apply reader_projection_needs_a_committed_grant|reflexivity]. Qed.
+
+(* A deployment has one set of exact holder pins, including expired sealed
+   rows. The historical check confirms chain and client purpose for recovery;
+   it is never a substitute for current authentication. A new deployment
+   cannot use the historical branch. *)
+Inductive holder_check := Current | Expired | Invalid.
+
+Definition retain_holder (new_deployment : bool) check (verified_at_expiry : bool)
+    (leaf : nat) : option nat :=
+  match check with
+  | Current => Some leaf
+  | Expired => if negb new_deployment && verified_at_expiry then Some leaf else None
+  | Invalid => None
+  end.
+
+Definition use_holder retained current_tls presented committed_grant :=
+  match retained with
+  | Some leaf => current_tls && (leaf =? presented) && committed_grant
+  | None => false
+  end.
+
+Theorem verified_expiry_preserves_holder_pin leaf :
+  retain_holder false Expired true leaf = retain_holder true Current false leaf.
+Proof. reflexivity. Qed.
+
+Theorem expiry_does_not_enroll_or_authenticate leaf presented grant verified :
+  retain_holder true Expired verified leaf = None /\
+  use_holder (retain_holder false Expired verified leaf) false presented grant = false.
+Proof. now destruct verified. Qed.
+
+Theorem live_holder_still_requires_exact_current_credential retained live presented grant :
+  use_holder retained live presented grant = true ->
+  retained = Some presented /\ live = true /\ grant = true.
+Proof.
+  destruct retained as [leaf|]; [|discriminate]. simpl.
+  rewrite !andb_true_iff, Nat.eqb_eq. intros [[H ->] G]. auto.
+Qed.

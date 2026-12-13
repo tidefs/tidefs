@@ -469,12 +469,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session nine, clustered block holder expiry:** reproduce a voter
-restart refusal caused by an unrelated, unused holder certificate expiring.
-Keep the exact sealed holder row, require current authentication for live
-use, and verify exact data through a healthy holder after restarting the
-voters. Scope: the clustered block deployment and installed ublk check;
-no certificate rotation, grant release, or clustered FUSE change.
+**Clustered block restart survives expiry of an unused holder.** The
+installed [ublk restart check](../validation/clustered-ublk-cut/README.md#prepare-the-initial-voter-media)
+reproduced the refusal on the earlier package. With the fix, all three
+voters reopened their original journals with the same sealed roster. The
+expired holder obtained no device; a valid successor verified two old
+blocks, synced a third, verified all three, and returned its grant. This
+does not rotate keys, release stale grants, or change clustered FUSE.
 
 ### Shared storage implementation
 

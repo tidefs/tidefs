@@ -10,8 +10,8 @@ use rustix::fs::{open, Mode, OFlags};
 use rustls::{
     client::{danger::ServerCertVerifier, WebPkiServerVerifier},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
-    server::WebPkiClientVerifier,
-    RootCertStore,
+    server::{danger::ClientCertVerifier, WebPkiClientVerifier},
+    CertificateError, RootCertStore,
 };
 use serde::Deserialize;
 
@@ -422,10 +422,36 @@ struct Validated {
     services: [Peer; 3],
     holders: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
+    clients: Arc<dyn ClientCertVerifier>,
+}
+
+#[derive(Clone, Copy)]
+enum Validation {
+    NewDeployment,
+    ExistingDeployment,
+}
+
+fn validate_holder_row(
+    verifier: &dyn ClientCertVerifier,
+    leaf: &CertificateDer<'_>,
+    now: UnixTime,
+    validation: Validation,
+) -> Result<(), rustls::Error> {
+    match verifier.verify_client_cert(leaf, &[], now) {
+        Ok(_) => Ok(()),
+        Err(rustls::Error::InvalidCertificate(CertificateError::ExpiredContext { not_after, .. }))
+            if matches!(validation, Validation::ExistingDeployment) =>
+        {
+            // Retain the exact roster row, not a credential for a live session.
+            // An expiry error alone does not establish its chain or purpose.
+            verifier.verify_client_cert(leaf, &[], not_after).map(|_| ())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl Deployment {
-    fn validate(self, base: &Path) -> io::Result<Validated> {
+    fn validate(self, base: &Path, validation: Validation) -> io::Result<Validated> {
         let domain = Domain {
             pool: identity(&self.seed.pool_id).map_err(bad)?,
             dataset: identity(&self.seed.dataset_id).map_err(bad)?,
@@ -510,7 +536,7 @@ impl Deployment {
                     "deployment holder IDs and all TLS public keys must be distinct",
                 ));
             }
-            clients.verify_client_cert(&leaf, &[], now).map_err(|e| {
+            validate_holder_row(clients.as_ref(), &leaf, now, validation).map_err(|e| {
                 configuration_error(&format!("holder {} certificate", canonical_hex(id)), e)
             })?;
             entries.push(Enrollment {
@@ -548,15 +574,20 @@ impl Deployment {
                 .map_err(|_| bad("expected three services"))?,
             holders: entries,
             operator,
+            clients,
         })
     }
 }
 
 fn validate(path: &Path) -> io::Result<Validated> {
+    validate_for(path, Validation::ExistingDeployment)
+}
+
+fn validate_for(path: &Path, validation: Validation) -> io::Result<Validated> {
     let base = path
         .parent()
         .ok_or_else(|| bad("missing deployment directory"))?;
-    load(path)?.validate(base)
+    load(path)?.validate(base, validation)
 }
 
 impl Validated {
@@ -653,7 +684,15 @@ impl Validated {
         self.holder_identity(enrollment, private_key)
     }
 
+    fn check_live_holder(&self, enrollment: &Enrollment) -> io::Result<()> {
+        self.clients
+            .verify_client_cert(&enrollment.holder.leaf, &[], UnixTime::now())
+            .map(|_| ())
+            .map_err(|e| configuration_error("selected holder certificate", e))
+    }
+
     fn holder_identity(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
+        self.check_live_holder(enrollment)?;
         let private_key = key(private_key)?;
         let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
@@ -676,7 +715,9 @@ impl Validated {
         remote: &str,
     ) -> io::Result<(HolderIdentity, Scope)> {
         let local = self.holder(local, private_key, Access::Read)?;
-        let remote = self.enrollment(remote, Access::Read)?.holder.scope;
+        let remote = self.enrollment(remote, Access::Read)?;
+        self.check_live_holder(remote)?;
+        let remote = remote.holder.scope;
         if local.scope == remote {
             return Err(bad("expected distinct reader and source holders"));
         }
@@ -1180,6 +1221,11 @@ fn rebuild_member_offline(
 }
 
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
+    let validation = if args.create {
+        Validation::NewDeployment
+    } else {
+        Validation::ExistingDeployment
+    };
     let Prepared {
         domain,
         volume,
@@ -1188,7 +1234,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         peer_addr,
         service_addr,
         source,
-    } = validate(&args.deployment)?.prepare(&args)?;
+    } = validate_for(&args.deployment, validation)?.prepare(&args)?;
     if args.check {
         println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
             args.slot, canonical_hex(domain.pool), canonical_hex(domain.dataset), domain.volume_bytes);

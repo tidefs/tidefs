@@ -5,7 +5,7 @@ use super::super::{
     volume_bundle::{publish, save},
     SeedReport,
 };
-use super::{bad, identity, load, Deployment, Endpoint, HolderConfig, Role, Seed, VoterConfig};
+use super::{bad, identity, load, Deployment, Endpoint, HolderConfig, Role, Seed, Validation, VoterConfig};
 use crate::commands::authz::require_local_only;
 use crate::parser::parse_dataset_path;
 use std::{
@@ -125,7 +125,7 @@ pub(in crate::commands) fn run(args: Args) -> io::Result<()> {
         };
         let text = toml::to_string(&deployment).map_err(io::Error::other)?;
         save(stage, DEPLOYMENT, text.as_bytes(), 0o644)?;
-        load(&stage.join(DEPLOYMENT))?.validate(stage)?;
+        load(&stage.join(DEPLOYMENT))?.validate(stage, Validation::NewDeployment)?;
         Ok(())
     })?;
     println!("{}", args.out.join(DEPLOYMENT).display());
