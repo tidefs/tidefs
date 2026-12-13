@@ -907,7 +907,7 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen || self.pool.mutation_requires_reopen()
+        self.publication_requires_reopen || self.pool.mutation_requires_reopen() || self.root.reclaim_debt_format
     }
 
     /// Finish a local carrier's final barrier after admission. A failed
@@ -2127,7 +2127,59 @@ impl PoolRuntime {
         self.validate_root_publication(&next)?;
         let held = self.held_administrative_payload_bytes()?;
         self.publish_root_with_required_dependencies(next, &entries, Some(held))?;
-        self.publication_requires_reopen = true;
+        Ok(true)
+    }
+
+    /// Only the migrating owner can append: ordinary writable opens of this
+    /// format and all other publications through this owner stay fenced.
+    /// Call under the same owner that checked the selected base and batches.
+    pub fn append_verified_reclaim_debt(
+        &mut self, generation: u64, predecessor: [u8; 32],
+        rows: &[tidefs_types_reclaim_queue_core::ReclaimQueueEntry],
+    ) -> Result<bool> {
+        use filesystem_reclaim_index::{MAX_DEBT_ROWS, debt_batch_key, debt_index, with_active_batch};
+        use tidefs_types_reclaim_queue_core::ReclaimQueueEntry;
+        let id = ROOT_DATASET_ID;
+        if self.publication_requires_reopen || self.pool.mutation_requires_reopen() {
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        if !self.root.reclaim_debt_format || self.pool.is_read_only() || !self.can_protect_ordinary_root()
+            || self.pending_metadata.is_some() || self.pool.raw_singleton_read_pins_active()
+            || self.raw_canonical_selection.is_none()
+            || self.raw_canonical_selection != self.pool.raw_canonical_selection()
+            || self.root.generation != generation
+            || self.root.filesystem_reclaim_indexes.get(&id) != Some(&predecessor)
+            || rows.is_empty() || rows.len() > MAX_DEBT_ROWS
+        {
+            return Ok(false);
+        }
+        let index = read_filesystem_reclaim_index(&self.pool, filesystem_reclaim_index_key(id, &predecessor), predecessor)?;
+        let previous = debt_index(&index)?;
+        let mut bytes = if let Some((count, digest)) = previous.active {
+            if count + rows.len() > MAX_DEBT_ROWS { return Ok(false); }
+            let key = debt_batch_key(id, digest);
+            let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+                .ok_or(PoolRuntimeError::CorruptRoot("selected active reclaim debt is missing"))?;
+            if receipt.payload_digest != *digest || bytes.len() != count * ReclaimQueueEntry::ENCODED_SIZE {
+                return Err(PoolRuntimeError::CorruptRoot("selected active reclaim debt differs"));
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        bytes.extend(rows.iter().flat_map(|row| row.encode()));
+        let digest = blake3::hash(&bytes);
+        let envelope = with_active_batch(&index, bytes.len() / ReclaimQueueEntry::ENCODED_SIZE, digest.as_bytes())?;
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        let batch = [(debt_batch_key(id, digest.as_bytes()), bytes)];
+        let mut entries = Vec::with_capacity(2);
+        append_reclaim_update(&mut next, FilesystemReclaimQueueUpdate {
+            dataset_id: id, index: &envelope, pages: &batch,
+        }, &mut entries)?;
+        // No catalog or semantic root changes are part of this private turn.
+        let held = self.held_administrative_payload_bytes()?;
+        self.publish_root_with_required_dependencies(next, &entries, Some(held))?;
         Ok(true)
     }
 

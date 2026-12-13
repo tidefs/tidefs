@@ -23,6 +23,7 @@ tidefs-dataset-properties = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 tidefs-pool-scan = { workspace = true }
 tidefs-space-accounting = { workspace = true }
+tidefs-types-reclaim-queue-core = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

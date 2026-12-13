@@ -67,6 +67,17 @@ pub fn empty_debt_index(base: [u8; 32]) -> [u8; 8 + 32 + 2 * ROW_BYTES] {
     bytes
 }
 
+pub(super) fn with_active_batch(index: &[u8], count: usize, digest: &[u8; 32]) -> Result<Vec<u8>> {
+    debt_index(index)?;
+    if !(1..=MAX_DEBT_ROWS).contains(&count) || *digest == [0; 32] {
+        return Err(PoolRuntimeError::CorruptRoot("invalid active reclaim debt batch"));
+    }
+    let mut next = index.to_vec();
+    next[74..76].copy_from_slice(&(count as u16).to_le_bytes());
+    next[76..].copy_from_slice(digest);
+    Ok(next)
+}
+
 pub fn debt_index(bytes: &[u8]) -> Result<DebtIndex<'_>> {
     const LEN: usize = 8 + 32 + 2 * ROW_BYTES;
     fn batch(bytes: &[u8]) -> Result<Option<(usize, &[u8; 32])>> {
