@@ -17,9 +17,11 @@ file's distinctive bytes. The buffered write must succeed in all cases:
 
 - `write` (the default) refuses one `pwrite64`. Close returns `EIO`. The dirty bytes must still
   be readable, and the next independent file must close successfully.
-  The client synchronizes both files and their directory and immediately
-  kills the mount owner. A fresh mount checks all three names, sizes and
-  contents on two passes.
+  An independent process must conflict with the original POSIX record lock
+  before that close and acquire it after the close while a duplicate
+  descriptor stays open. The client then syncs both files and their
+  directory and kills the mount owner. A fresh mount checks all three
+  names, sizes, and contents twice.
 - `barrier` lets the entire target append succeed, then refuses the next
   `fsync` or `fdatasync` of that member. Close returns `EIO`. The affected file read, file and
   directory sync, and independent create must refuse before reopen. The

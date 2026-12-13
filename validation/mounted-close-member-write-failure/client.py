@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import errno
+import fcntl
 import hashlib
 import os
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,6 +37,28 @@ def expect_eio(operation, call):
         raise AssertionError(f'{operation} succeeded despite member failure')
 
 
+def independent_write_lock(path):
+    program = """
+import errno, fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY)
+try:
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 23)
+except OSError as error:
+    assert error.errno in {errno.EACCES, errno.EAGAIN}, error
+    print('conflict')
+else:
+    print('acquired')
+    fcntl.lockf(fd, fcntl.LOCK_UN, 1, 23)
+finally:
+    os.close(fd)
+"""
+    result = subprocess.run([sys.executable, '-IBc', program, str(path)],
+                            check=True, capture_output=True, text=True, timeout=5)
+    state = result.stdout.strip()
+    assert state in {'conflict', 'acquired'}, (state, result.stderr)
+    return state
+
+
 if kind == 'rewrite':
     assert cut
     assert (root/'fault').read_bytes() == b''
@@ -58,6 +82,11 @@ elif kind == 'write':
         fd = os.open(fault, os.O_WRONLY)
     else:
         fd = os.open(fault, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    duplicate = None
+    if stage == 'write':
+        duplicate = os.dup(fd)
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 23)
+        assert independent_write_lock(fault) == 'conflict'
     assert os.write(fd, contents['fault']) == 4096
     if cut:
         try:
@@ -70,6 +99,10 @@ elif kind == 'write':
         sys.exit(0)
     expect_eio('target close', lambda: os.close(fd))
     if stage == 'write':
+        state = independent_write_lock(fault)
+        assert state == 'acquired', state
+        os.close(duplicate)
+        print('target close released the process record lock', flush=True)
         assert fault.read_bytes() == contents['fault']
         nxt.write_bytes(contents['next'])
         sync(fault)
