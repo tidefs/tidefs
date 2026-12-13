@@ -43221,6 +43221,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach buffered mirrored FUSE append admission across one chunk (snajpagent).**
+After an aligned committed EOF and one contiguous partial dirty tail,
+allow a second bounded append to cross into just one additional chunk.
+Hold the exact peer manifest read on Linux and verify unrelated sync and
+both suffixes after reopen. Keep live EOF, space, and publication guarded.
+
 **A bounded buffered mirrored FUSE append verifies its committed manifest off-lock.**
 After an aligned committed EOF, a second append can use the current
 manifest if the existing dirty extent and new suffix fit in one chunk.
