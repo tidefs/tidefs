@@ -7840,11 +7840,25 @@ SHA-256 `c3c1f1c9e865267218165ae6cb5708026c85d2a2f9949e575bdc9d50970276b6`.
 The [physical NVMe test](../validation/power-cut/PHYSICAL.md) and on-board
 FPGA acceptance still require hardware.
 
-**Taken — session b851, native alias unlink after an acknowledged range write.**
-Compare the nonfinal hard-link removal on the signed native mount and ext4
-under the same Linux kernel. Separate data sync from a full file checkpoint,
-keep the writer open, and check cold bytes and links. Scope: the ordinary
-native VFS alias path, not writable orphans or the shared manifest layout.
+**Native full sync and alias unlink fail after an acknowledged overwrite.**
+On signed `tidefs/tidefs@d9e08a7ee`, native `O_DSYNC` overwrite and
+`fdatasync` succeeded on the two-link inode. `fsync` on a fresh copy
+returned `EOPNOTSUPP`; `unlinkat` returned the same error after either
+barrier attempt. Neither barrier changed the member, and the unlink
+refusal also left it unchanged. After each VM cut, independent native
+read-only and FUSE imports returned the exact changed bytes and both
+links. On the same Linux 7.3.8 kernel, ext4 accepted both barriers and
+the unlink, then recovered the changed bytes at the surviving inode.
+This held for same- and cross-directory aliases, with zero and twenty
+long sibling entries. The native single-link `fsync` control passed.
+Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
+`84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
+
+**Taken — session b851, native full file sync on a linked inode.**
+Check how a bounded checkpoint can preserve both names of one inode and
+its acknowledged data, then test it on the ordinary native VFS path.
+Keep the pending-alias unlink refusal in place until its own publication
+can preserve the data floor. No new manifest format or writable orphan.
 
 **Signed install passes native alias unlink with an open writer.**
 `tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
