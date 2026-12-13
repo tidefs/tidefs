@@ -7649,12 +7649,24 @@ boots passed. The unchanged `generic/001` passed all three pairs: 112.56 s
 median versus ext4 at 19.47 s, still 5.78× against a 1.25× limit. This
 removes about 5% of the previous native time, not the flat manifest cost.
 
-**Taken — session b851, installed native `generic/001` performance.**
-Use the signed `tidefs/tidefs@2076d7804` CLI, VFS module and Linux 7.3.8
-kernel on fresh 2 GiB members. Run the pinned row without tracing three
-times each against ext4, alternating arms. Keep the approved 1.25× median
-limit and distinguish this comparison from OpenZFS parity. This is a
-measurement, not another native manifest implementation.
+**The signed native install misses the untraced `generic/001` limit.**
+An empty, disconnected Nix store installed `tidefs/tidefs@2076d7804`.
+The packaged CLI and native VFS module used Linux 7.3.8. Both arms ran the
+unchanged pinned row with `relatime`, fresh 2 GiB members, two virtual CPUs,
+768 MiB RAM and `cache=none`. Boot and installation were outside the timed
+row. All six runs passed, in order ext4, TideFS, TideFS, ext4, ext4, TideFS.
+
+| Filesystem | Run 1 | Run 2 | Run 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| ext4 | 2.685 s | 2.553 s | 2.621 s | 2.621 s |
+| native TideFS | 93.377 s | 92.978 s | 92.786 s | 92.978 s |
+
+TideFS took 35.47× the ext4 median; the 1.25× ceiling was 3.277 s.
+This run rules out syscall tracing as the reason for the gap. It does not
+measure a regression against the earlier traced runs, explain the whole gap,
+or qualify the separate equal-durability OpenZFS comparison. Guest b851
+`m3-signed-native-generic001.RE12cv` evidence manifest:
+`d144ec11fd8d38c44ffe3286fa30ff6060e9af2ccca4ed348cf914ef11ff15af`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
