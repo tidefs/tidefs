@@ -2138,7 +2138,14 @@ fn prepare_mount(
             #[cfg(not(feature = "root-bound-allocation-trial"))]
             pool.enable_hosted_batch_writer(directory.into(), &fence)
                 .map_err(|error| format!("configure host append writer: {error}"))?;
-            adapter = adapter.with_hosted_append(shared_pool_owner.clone());
+            #[cfg(feature = "root-bound-allocation-trial")]
+            if pool.trial_detached_file_enabled() && std::env::var_os("TIDEFS_QA_DETACHED_WRITE_INGRESS").is_some() {
+                adapter = adapter.with_hosted_ingress(shared_pool_owner.clone());
+            } else {
+                adapter = adapter.with_hosted_append(shared_pool_owner.clone());
+            }
+            #[cfg(not(feature = "root-bound-allocation-trial"))]
+            { adapter = adapter.with_hosted_append(shared_pool_owner.clone()); }
             hosted_write_fence = Some(fence);
         }
     }

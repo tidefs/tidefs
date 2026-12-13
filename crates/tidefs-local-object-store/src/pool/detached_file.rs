@@ -41,6 +41,8 @@ pub(super) struct State {
     completed_write: Option<DetachedBody>,
     #[cfg(target_os = "linux")]
     transfer_slots: Arc<AtomicU32>,
+    #[cfg(target_os = "linux")]
+    transfer_keys: BTreeMap<ObjectKey, u8>,
 }
 
 /// A live position is admitted while holding the Pool owner. A slot enters
@@ -225,9 +227,9 @@ impl Pool {
         {
             return Err(invalid());
         }
-        // A single outstanding host write keeps its exact slot. The Pool
-        // can still allocate unrelated bodies and publish its own roots.
-        if self.detached_file.transfer_slots.load(Ordering::Acquire) != 0 {
+        // Two independent frames can be held, even when both belong to
+        // the same Pool. They may not propose the same immutable key.
+        if self.detached_file.transfer_keys.len() >= 2 || self.detached_file.transfer_keys.contains_key(&key) {
             return Err(crate::store::io_error("reserve hosted detached body", &self.config.root_path,
                 std::io::ErrorKind::WouldBlock.into()));
         }
@@ -245,6 +247,7 @@ impl Pool {
         let bit = 1 << slot;
         let slots = Arc::clone(&self.detached_file.transfer_slots);
         slots.fetch_or(bit, Ordering::Release);
+        self.detached_file.transfer_keys.insert(key, slot);
         Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, bit }, arena }))
     }
 
@@ -255,7 +258,8 @@ impl Pool {
         if self.trial_body_group()?.as_ref() != Some(&pending.arena)
             || self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
             || !Arc::ptr_eq(&self.detached_file.transfer_slots, &pending.slot.slots)
-            || self.detached_file.transfer_slots.load(Ordering::Acquire) != pending.slot.bit
+            || self.detached_file.transfer_slots.load(Ordering::Acquire) & pending.slot.bit == 0
+            || self.detached_file.transfer_keys.get(&pending.body.key) != Some(&pending.body.slot)
             || self.occupied_detached_file_slots() & (1 << pending.body.slot) != 0
             || pending.body.birth > self.reserved_placement_receipt_generation_through
         { return Err(invalid()); }
@@ -263,6 +267,7 @@ impl Pool {
             return Ok(Some(pending));
         }
         if keep { self.detached_file.completed_write = Some(pending.body); }
+        self.detached_file.transfer_keys.remove(&pending.body.key);
         pending.slot.release();
         Ok(None)
     }
@@ -336,7 +341,7 @@ impl PoolStoreMut<'_> {
             }
         }
         #[cfg(target_os = "linux")]
-        let completed = pool.detached_file.completed_write;
+        let completed = pool.detached_file.completed_write.filter(|body| rows.iter().any(|(key, _)| *key == body.key));
         #[cfg(not(target_os = "linux"))]
         let completed: Option<DetachedBody> = None;
         let mut bodies = Vec::with_capacity(rows.len());
@@ -362,7 +367,7 @@ impl PoolStoreMut<'_> {
         let mut parents = pool.put_prepublication_batch_with_receipts(IoClass::Data, &[(parent, &encode(&leaves))])?;
         let (receipt, _) = parents.pop().ok_or_else(invalid)?;
         #[cfg(target_os = "linux")]
-        { pool.detached_file.completed_write = None; }
+        { if completed.is_some() { pool.detached_file.completed_write = None; } }
         pool.detached_file.pending.extend(bodies.into_iter().map(|body| (body.key, body)));
         Ok(receipt)
     }

@@ -2755,6 +2755,22 @@ impl DetachedFileImage {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+pub struct DetachedIngress {
+    record: InodeRecord,
+    mount: u64,
+    version: u64,
+    pending: tidefs_local_object_store::pool::PendingDetachedFileWrite,
+    data: Vec<u8>,
+    deadline: Instant,
+}
+
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+impl DetachedIngress {
+    pub fn remaining(&self) -> std::time::Duration { self.deadline.saturating_duration_since(Instant::now()) }
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.pending.readiness() }
+}
+
 struct PreparationCredits {
     limit: usize,
     state: Mutex<PreparationState>,
@@ -3649,6 +3665,81 @@ impl SharedPoolDatasetOwner {
         let mount = owner.dataset_mount_id();
         drop(owner);
         Ok(FileFlush::Captured(CapturedFileFlush { inode, dataset: self.dataset, mount, image, permit }))
+    }
+
+    /// Transfer one fresh plain file body before the write enters the dirty overlay.
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    pub fn post_detached_ingress(&self, inode: InodeId, data: &[u8]) -> std::result::Result<Option<DetachedIngress>, Errno> {
+        if self.attached || self.dataset != ROOT_DATASET_ID || cfg!(feature = "policy-observation")
+            || data.len() != 128 * 1024 || data.len() != content_chunk_size() as usize
+            || data.iter().all(|&b| b == 0)
+        {
+            return Ok(None);
+        }
+        let map = |error| vfs_engine_impl::map_errno(&error);
+        let mut owner = self.try_borrow_checked()?;
+        let record = owner.inode(inode).map_err(map)?;
+        if !owner.store.pool().trial_detached_file_enabled() || !Self::plain_member_file(&owner, &record)
+            || !owner.allows_detached_file_encoding() || owner.has_buffered_file_state(inode)
+            || owner.inode_has_pending_sync_work(inode) || record.size != 0 || record.nlink == 0
+            || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
+        {
+            return Ok(None);
+        }
+        owner.ensure_mutation_allowed("post fresh detached file write").map_err(map)?;
+        let mut next = record.clone();
+        // Versioned leaf keys include the inode. Distinct inodes may propose
+        // the same version without changing the live filesystem generation.
+        next.data_version = owner.filesystem.state.generation.checked_add(1).ok_or(Errno::EFBIG)?;
+        let key = owner.object_keyspace().content_chunk(inode, next.data_version, 0);
+        let wire = crate::encoding::encode_content_chunk(&next, 0, data, &owner.filesystem.content_compression_policy)
+            .map_err(map)?;
+        let mount = owner.dataset_mount_id();
+        let pending = owner.owner.store.pool_mut().trial_post_detached_file_write(key, &wire)
+            .map_err(|error| map(error.into()))?;
+        Ok(pending.map(|pending| DetachedIngress { record, mount, version: next.data_version,
+            pending, data: data.to_vec(), deadline: Instant::now() + std::time::Duration::from_secs(5) }))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    pub fn collect_detached_ingress(&self, transfer: DetachedIngress, accept: bool,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> std::result::Result<std::result::Result<u32, DetachedIngress>, Errno> {
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        if self.attached || self.dataset != ROOT_DATASET_ID || transfer.remaining().is_zero() { return Err(Errno::EIO); }
+        let DetachedIngress { record, mount, version, pending, data, deadline } = transfer;
+        let inode = record.inode_id;
+        let map = |error| vfs_engine_impl::map_errno(&error);
+        let mut owner = self.lock_selected();
+        if owner.dataset_mount_id() != mount { return Err(Errno::EIO); }
+        owner.ensure_mutation_allowed("collect fresh detached file write").map_err(map)?;
+        let current = accept && owner.inode(inode).is_ok_and(|live| {
+            live.generation == record.generation && live.metadata_version == record.metadata_version
+                && live.data_version == record.data_version && live.size == 0 && live.nlink == record.nlink
+                && Self::plain_member_file(&owner, &live)
+        }) && !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode)
+            && owner.allows_detached_file_encoding()
+            && owner.filesystem.state.generation.saturating_add(1) >= version;
+        if let Some(pending) = owner.store.pool_mut().trial_collect_detached_file_write(pending, current)
+            .map_err(|error| map(error.into()))?
+        {
+            return Ok(Err(DetachedIngress { record, mount, version, pending, data, deadline }));
+        }
+        if !current { return Err(if accept { Errno::EAGAIN } else { Errno::EINTR }); }
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            let result = (|| {
+                let ancestors = owner.quota_ancestors_for_inode(inode);
+                owner.write_file_by_inode_with_ancestors(inode, &ancestors, "fresh detached FUSE write", 0, &data, None, Some(version))?;
+                let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
+                owner.flush_write_buffer_with_prepared(inode, None)?;
+                Ok(data.len() as u32)
+            })();
+            if !owner.store.pool_mut().trial_finish_detached_file_write() && result.is_ok() {
+                owner.arm_mutation_reopen_fence();
+                return Err(FileSystemError::CorruptState { reason: "fresh write did not adopt its verified frame" });
+            }
+            result
+        }).map(Ok).map_err(map)
     }
 
     /// Submit one complete, untransformed leaf of a new buffered file.
@@ -13456,7 +13547,7 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None, None)
     }
 
     pub(crate) fn write_file_by_inode(
@@ -13483,6 +13574,7 @@ impl PoolDatasetOwner {
             offset,
             bytes,
             retained,
+            None,
         )
     }
 
@@ -13494,6 +13586,7 @@ impl PoolDatasetOwner {
         offset: u64,
         bytes: &[u8],
         retained: Option<RetainedPatchManifest>,
+        reserved_data_version: Option<u64>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("write mounted file by inode")?;
         let initial_record = self.inode(inode_id)?.clone();
@@ -13764,7 +13857,7 @@ impl PoolDatasetOwner {
         let tick = self.bump_generation();
         let mut pending_record = record.clone();
         pending_record.size = new_size;
-        pending_record.data_version = tick;
+        pending_record.data_version = reserved_data_version.unwrap_or(tick);
         pending_record.metadata_version = tick;
         Self::advance_subtree_revision(&mut pending_record);
         let write_time = crate::types::current_posix_time_ns()

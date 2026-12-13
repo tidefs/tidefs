@@ -36,17 +36,19 @@ impl Channel {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn wait_for_kernel(
+    pub(crate) fn wait_for_kernel<const N: usize>(
         &self,
-        completions: [Option<std::os::fd::BorrowedFd<'_>>; 2],
+        completions: [Option<std::os::fd::BorrowedFd<'_>>; N],
         prefer_kernel: bool,
         accept_kernel: bool,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<bool> {
-        let mut fds = [
-            libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 },
-            read_completion_fd(completions[0]), read_completion_fd(completions[1]),
-        ];
+        let mut fds = [read_completion_fd(None); 5];
+        let fds = &mut fds[..=N];
+        fds[0] = libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 };
+        for (fd, completion) in fds[1..].iter_mut().zip(completions) {
+            *fd = read_completion_fd(completion);
+        }
         loop {
             // SAFETY: poll writes only within this array. The channel and the
             // borrowed completion descriptor both outlive the call.

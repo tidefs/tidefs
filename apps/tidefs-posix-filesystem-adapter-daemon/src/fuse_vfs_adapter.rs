@@ -3339,6 +3339,21 @@ struct HostedReadReply {
     deadline: std::time::Instant,
 }
 
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+struct HostedIngress {
+    owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    jobs: [Option<HostedIngressJob>; 2],
+}
+
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+struct HostedIngressJob {
+    transfer: tidefs_local_filesystem::DetachedIngress,
+    handle: EngineFileHandle,
+    abort: AbortHandle,
+    reply: ReplyWrite,
+    started: std::time::Instant,
+}
+
 #[cfg(target_os = "linux")]
 struct HostedFsync {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
@@ -3395,6 +3410,8 @@ pub struct FuseVfsAdapter {
     hosted_fsync: Option<HostedFsync>,
     #[cfg(target_os = "linux")]
     hosted_read: Option<HostedRead>,
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    hosted_ingress: Option<HostedIngress>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
@@ -3557,6 +3574,8 @@ impl FuseVfsAdapter {
             hosted_fsync: None,
             #[cfg(target_os = "linux")]
             hosted_read: None,
+            #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+            hosted_ingress: None,
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::new(256))),
             retain_payload: true,
@@ -4004,6 +4023,77 @@ impl FuseVfsAdapter {
             owner, manifest_lane: None, append_lane: false, pending: None, waiting: Default::default(),
         }).manifest_lane = Some((directory, fence));
         self
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    pub(crate) fn with_hosted_ingress(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner) -> Self {
+        self.hosted_ingress = Some(HostedIngress { owner, jobs: [None, None] });
+        self
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    fn post_hosted_ingress(&mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64,
+        data: &[u8], write_flags: u32, flags: i32, reply: ReplyWrite, started: std::time::Instant,
+    ) -> Option<ReplyWrite> {
+        let Some(lane) = self.hosted_ingress.as_ref() else { return Some(reply); };
+        let Some(abort) = req.abort_handle() else { return Some(reply); };
+        if offset != 0 || data.len() != 128 * 1024 || write_flags & !FUSE_WRITE_LOCKOWNER != 0 || self.writeback_cache_enabled {
+            return Some(reply);
+        }
+        let owner = lane.owner.clone();
+        let result = (|| {
+            self.check_not_read_only()?;
+            if abort.is_aborted() { return Err(Errno::EINTR); }
+            let handle = self.resolve_file_handle(ino, fh, 0)?;
+            let combined = handle.open_flags | flags as u32;
+            if !open_flags_allow_write(handle.open_flags).unwrap_or(false) { return Err(Errno::EBADF); }
+            if combined & (libc::O_APPEND | libc::O_SYNC | libc::O_DSYNC | libc::O_DIRECT) as u32 != 0 {
+                return Ok(None);
+            }
+            let attr = self.engine.lock().unwrap().getattr(InodeId::new(ino), Some(&handle), &Self::ctx_from_req(req))?;
+            if attr.posix.size != 0 { return Ok(None); }
+            let raw = attr.flags.to_raw_flags();
+            enforce_immutable_guard(raw)?;
+            enforce_append_only_write_guard(raw, true)?;
+            let Some(slot) = lane.jobs.iter().position(Option::is_none) else { return Err(Errno::EBUSY); };
+            if lane.jobs.iter().flatten().any(|job| job.handle.inode_id == handle.inode_id) { return Err(Errno::EBUSY); }
+            owner.post_detached_ingress(handle.inode_id, data).map(|job| job.map(|job| (slot, handle, job)))
+        })();
+        match result {
+            Ok(None) => Some(reply),
+            Ok(Some((slot, handle, transfer))) => {
+                self.remember_writeback_inode(ino);
+                self.hosted_ingress.as_mut().unwrap().jobs[slot] = Some(HostedIngressJob { transfer, handle, abort, reply, started });
+                None
+            }
+            Err(errno) => { reply.reply_errno(errno); None }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    fn complete_hosted_ingress(&mut self) {
+        let Some(lane) = self.hosted_ingress.as_mut() else { return; };
+        let owner = lane.owner.clone();
+        for (index, job) in std::mem::take(&mut lane.jobs).into_iter().enumerate() {
+            let Some(HostedIngressJob { transfer, handle, abort, reply, started }) = job else { continue; };
+            let ino = handle.inode_id.get();
+            let current = !abort.is_aborted() && self.resolve_file_handle(ino, handle.fh_id.0, 0).is_ok_and(|live| live == handle);
+            match owner.collect_detached_ingress(transfer, current, self.timestamp_policy) {
+                Ok(Err(transfer)) => self.hosted_ingress.as_mut().unwrap().jobs[index] =
+                    Some(HostedIngressJob { transfer, handle, abort, reply, started }),
+                Ok(Ok(written)) => {
+                    self.invalidate_daemon_caches_after_engine_data_mutation(ino, 0, u64::from(written));
+                    self.mark_relatime_read_atime_pending_after_write(ino);
+                    crate::observability::HIST_WRITE.record(started.elapsed());
+                    reply.written(written);
+                }
+                Err(errno) => {
+                    crate::observability::HIST_WRITE.record(started.elapsed());
+                    crate::observability::FuseErrorCode::from_errno(errno, "write", ino).emit();
+                    reply.reply_errno(errno);
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -9981,6 +10071,16 @@ impl Filesystem for FuseVfsAdapter {
         Some(self.hosted_read.as_ref()?.pending.as_ref()?.read.readiness())
     }
 
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    fn defers_file_write(&self) -> bool { self.hosted_ingress.is_some() }
+
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    fn pending_write_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
+        self.hosted_ingress.as_ref().map_or([None; 2], |lane| {
+            std::array::from_fn(|i| lane.jobs[i].as_ref().map(|job| job.transfer.readiness()))
+        })
+    }
+
     #[cfg(target_os = "linux")]
     fn holds_mutations_for_completion(&self) -> bool {
         self.hosted_fsync.as_ref().is_some_and(|hosted| matches!(hosted.pending, Some((_, HostedFsyncIo::Append(_)))))
@@ -9996,12 +10096,19 @@ impl Filesystem for FuseVfsAdapter {
                 HostedFsyncIo::Append(append) => Some(append.remaining()),
                 HostedFsyncIo::Manifest(_) => None,
             });
-        read.into_iter().chain(write).min()
+        let timeout = read.into_iter().chain(write).min();
+        #[cfg(feature = "root-bound-allocation-trial")]
+        let timeout = timeout.into_iter().chain(self.hosted_ingress.iter().flat_map(|lane| {
+            lane.jobs.iter().flatten().map(|job| job.transfer.remaining())
+        })).min();
+        timeout
     }
 
     #[cfg(target_os = "linux")]
     fn complete_pending(&mut self) {
         self.complete_hosted_read();
+        #[cfg(feature = "root-bound-allocation-trial")]
+        self.complete_hosted_ingress();
         let Some(hosted) = self.hosted_fsync.as_mut() else { return; };
         let Some((request, pending)) = hosted.pending.take() else { return; };
         let owner = hosted.owner.clone();
@@ -10108,6 +10215,14 @@ impl Filesystem for FuseVfsAdapter {
             if let Some(reply) = pending.reply { reply.reply_errno(Errno::EINTR); }
             // An uncollected token keeps the raw generation charged. The
             // delegated claim protects the exact import record across exit.
+        }
+
+        #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+        if let Some(lane) = self.hosted_ingress.take() {
+            for job in lane.jobs.into_iter().flatten() {
+                drop(job.transfer);
+                job.reply.reply_errno(Errno::EINTR);
+            }
         }
 
         #[cfg(target_os = "linux")]
@@ -10627,6 +10742,10 @@ impl Filesystem for FuseVfsAdapter {
             reply.reply_errno(errno);
             return;
         }
+
+        #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+        let Some(reply) = self.post_hosted_ingress(req, ino, fh, offset, data, write_flags, flags, reply, _start)
+        else { return; };
 
         let result = self.dispatch_write_with_request_flags(
             &ctx,

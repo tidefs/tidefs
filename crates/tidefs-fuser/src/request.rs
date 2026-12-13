@@ -760,6 +760,16 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::Write(x) => {
+                #[cfg(target_os = "linux")]
+                let reply = if se.guest.is_none() && se.filesystem.defers_file_write() {
+                    let unique = self.request.unique().into();
+                    self.attach_abort(se.register_abort(unique));
+                    Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
+                } else {
+                    self.reply()
+                };
+                #[cfg(not(target_os = "linux"))]
+                let reply = self.reply();
                 se.filesystem.write(
                     self,
                     self.request.nodeid().into(),
@@ -769,7 +779,7 @@ impl<'a> Request<'a> {
                     x.write_flags(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::Flush(x) => {

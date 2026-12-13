@@ -428,6 +428,13 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn pending_read_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> { None }
 
+    /// Deferred foreground writes have independent terminal notifications.
+    #[cfg(target_os = "linux")]
+    fn pending_write_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] { [None, None] }
+
+    #[cfg(target_os = "linux")]
+    fn defers_file_write(&self) -> bool { false }
+
     /// While a private write owns raw space, retain mutation requests in
     /// order in the local session. Reads and interrupts can pass them.
     #[cfg(target_os = "linux")]
