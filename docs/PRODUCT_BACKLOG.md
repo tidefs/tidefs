@@ -1121,8 +1121,10 @@ also replaced the staging name during retirement without changing selected
 bytes or falling back to the retired raw copy.
 
 **Taken — session 926a, installed operator path for named local packs.**
-The verified carrier drives the Pool through the daemon fixture, not an
-installed configuration or job command. Pack coalescing, backing space
+Add status, directory selection, and one bounded move on the original
+standalone ublk attachment via its existing live Pool endpoint. Require
+attachment identity for mutations; execute only on the serving export.
+The verified carrier currently drives the Pool through the daemon fixture. Pack coalescing, backing space
 reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
 jobs remain open. No change to the foreground sync contract, and no claim
 of OpenZFS throughput or p95 parity.
