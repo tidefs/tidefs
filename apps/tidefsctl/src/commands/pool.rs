@@ -61,7 +61,7 @@ pub enum PoolCommand {
         #[arg(long = "feature-flags", default_value = "")]
         feature_flags: String,
 
-        /// Path to write the sealed pool key envelope (84 bytes, "VEKF" magic).
+        /// New path for the sealed Pool key envelope (84-byte VEKF file).
         /// Required with --feature-flags encryption. Encrypted filesystem mounts are unsupported.
         #[arg(long = "encryption-envelope", value_name = "PATH")]
         encryption_envelope: Option<PathBuf>,
@@ -771,7 +771,7 @@ fn handle_pool_create(
         pool_name: pool_name.clone(),
         pool_guid: automatic_mount.as_ref().map(|mount| mount.uuid),
         redundancy: policy,
-        encryption_key: encryption_key.clone(),
+        encryption_key,
     };
 
     let create = if zero {
@@ -779,7 +779,18 @@ fn handle_pool_create(
     } else {
         PoolCreator::create_pool
     };
-    let outcome = match create(&devices, &config) {
+    let result = if encrypt_pool {
+        PoolCreator::create_pool_with_envelope(
+            &devices,
+            &config,
+            zero,
+            encryption_envelope.as_deref().expect("checked envelope path"),
+            &root_auth_key.expect("checked encryption key before create").as_bytes32(),
+        )
+    } else {
+        create(&devices, &config)
+    };
+    let outcome = match result {
         Ok(outcome) => outcome,
         Err(err) => {
             eprintln!("tidefsctl: pool create failed: {err}");
@@ -788,34 +799,13 @@ fn handle_pool_create(
         }
     };
 
-    // Persist the sealed envelope for an explicitly exported encrypted Pool.
-    if encrypt_pool {
-        if let Some(ref env_path) = encryption_envelope {
-            use tidefs_local_object_store::encrypt::PoolEncryptionKey;
-            let root_auth_key = root_auth_key.expect("checked encryption key before create");
-            let pool_key =
-                PoolEncryptionKey::from_bytes(encryption_key.as_ref().unwrap().as_bytes())
-                    .expect("StoreKey is always valid key length");
-            let envelope = pool_key.seal(&root_auth_key.as_bytes32());
-            if let Err(e) = envelope.write_to_file(env_path) {
-                eprintln!(
-                    "tidefsctl: pool created but failed to write encryption envelope to {}: {e}",
-                    env_path.display()
-                );
-                drop(automatic_mount);
-                process::exit(1);
-            }
-            if !json {
-                println!("  encryption envelope: {}", env_path.display());
-                println!(
-                    "  encryption key fingerprint: {}",
-                    outcome
-                        .encryption_key_fingerprint
-                        .as_deref()
-                        .unwrap_or("none")
-                );
-            }
-        }
+    if encrypt_pool && !json {
+        let env_path = encryption_envelope.as_deref().expect("checked envelope path");
+        println!("  encryption envelope: {}", env_path.display());
+        println!(
+            "  encryption key fingerprint: {}",
+            outcome.encryption_key_fingerprint.as_deref().unwrap_or("none")
+        );
     }
     let owner = match automatic_mount.as_mut() {
         None => None,

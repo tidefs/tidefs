@@ -95,7 +95,71 @@ fn pool_encryption_requires_an_exact_feature_flag() {
     assert!(exported.status.success(), "{exported:?}");
     assert!(String::from_utf8_lossy(&exported.stdout).contains("EXPORTED"), "{exported:?}");
     assert_ne!(digest(&path), before);
-    assert!(envelope.metadata().unwrap().len() > 0);
+    use std::os::unix::fs::PermissionsExt;
+    use tidefs_local_object_store::encrypt::{PoolEncryptionKey, SealedPoolKeyEnvelope};
+    assert_eq!(envelope.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let sealed = SealedPoolKeyEnvelope::read_from_file(&envelope).unwrap();
+    let key = PoolEncryptionKey::unseal(&sealed, &[0x42; 32]).unwrap();
+    let fingerprint = blake3::keyed_hash(key.as_bytes(), b"tidefs-enc-fp").to_hex();
+    assert!(
+        String::from_utf8_lossy(&exported.stdout).contains(&fingerprint[..16]),
+        "{exported:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let _member = member(&path);
+    let before = digest(&path);
+    let existing = dir.path().join("original.envelope");
+    std::fs::write(&existing, b"existing envelope").unwrap();
+    let alias = dir.path().join("member-link");
+    std::fs::hard_link(&path, &alias).unwrap();
+    let missing = dir.path().join("missing-target");
+    let symlink = dir.path().join("symlink");
+    std::os::unix::fs::symlink(&missing, &symlink).unwrap();
+    let missing_parent = dir.path().join("absent-dir").join("envelope");
+    let create = |envelope: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args([
+                "pool", "create", "envelope-custody", "--no-mount", "--file-devices", "--zero",
+            ])
+            .args(["--feature-flags", "encryption", "--encryption-envelope"])
+            .arg(envelope)
+            .arg("--devices");
+        command
+    };
+    for envelope in [&existing, &alias, &symlink, &missing_parent] {
+        let refused = create(envelope).arg(&path).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("publish new encryption envelope"),
+            "{refused:?}"
+        );
+        assert_eq!(digest(&path), before);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing envelope");
+        assert_eq!(std::fs::read_link(&symlink).unwrap(), missing);
+        assert!(!missing.exists());
+        assert!(!missing_parent.exists());
+    }
+
+    let too_small = dir.path().join("too-small.img");
+    File::create(&too_small).unwrap().set_len(4096).unwrap();
+    let new_envelope = dir.path().join("new.envelope");
+    let refused = create(&new_envelope).arg(&too_small).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("is too small"),
+        "{refused:?}"
+    );
+    assert!(!new_envelope.exists());
+    assert_eq!(digest(&path), before);
 }
 
 #[cfg(target_os = "linux")]

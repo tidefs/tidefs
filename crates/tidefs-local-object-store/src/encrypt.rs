@@ -313,27 +313,6 @@ impl SealedPoolKeyEnvelope {
         let raw = std::fs::read(path).ok()?;
         Self::from_bytes(&raw)
     }
-
-    /// Write the envelope to a file at `path`.
-    ///
-    /// The file is created with mode 0o600 (owner read/write only) on
-    /// Unix systems.
-    pub fn write_to_file(&self, path: &std::path::Path) -> Result<(), std::io::Error> {
-        use std::io::Write;
-        let bytes = self.to_bytes();
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(&bytes)?;
-        Ok(())
-    }
 }
 
 // ── Pool key tests ─────────────────────────────────────────────────────────
@@ -425,23 +404,6 @@ mod pool_key_tests {
         let ct = encrypt_object(&store_key, pt);
         let dec = decrypt_object(&store_key, &ct).unwrap();
         assert_eq!(dec, pt);
-    }
-
-    #[test]
-    fn envelope_file_roundtrip() {
-        let pool_key = PoolEncryptionKey::generate();
-        let wk = dummy_wrapping_key();
-        let envelope = pool_key.seal(&wk);
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("test.vekf");
-        envelope.write_to_file(&path).unwrap();
-
-        let loaded = SealedPoolKeyEnvelope::read_from_file(&path).unwrap();
-        assert_eq!(envelope, loaded);
-
-        let unsealed = PoolEncryptionKey::unseal(&loaded, &wk).unwrap();
-        assert_eq!(pool_key.as_bytes(), unsealed.as_bytes());
     }
 
     #[test]

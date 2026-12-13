@@ -64,6 +64,23 @@ Proof. reflexivity. Qed.
 Print Assumptions encrypted_auto_mount_refuses_before_create.
 Print Assumptions encrypted_exported_create_does_not_require_mount_support.
 
+(* An exclusive envelope create is attempted after read-only member
+   admission. Both envelope syncs must pass before any member write. *)
+Definition encrypted_member_writes preflight vacant file_synced dir_synced :=
+  preflight && vacant && file_synced && dir_synced.
+
+Theorem occupied_envelope_refuses_member_writes preflight file_synced dir_synced :
+  encrypted_member_writes preflight false file_synced dir_synced = false.
+Proof. now destruct preflight. Qed.
+
+Theorem member_writes_require_synced_envelope preflight vacant file_synced dir_synced :
+  encrypted_member_writes preflight vacant file_synced dir_synced = true ->
+  preflight = true /\ vacant = true /\ file_synced = true /\ dir_synced = true.
+Proof. destruct preflight, vacant, file_synced, dir_synced; simpl; intuition discriminate. Qed.
+
+Print Assumptions occupied_envelope_refuses_member_writes.
+Print Assumptions member_writes_require_synced_envelope.
+
 (* Live named creation has two authorities: the parent's namespace and the
    new dataset's catalog entry. A verified directory barrier establishes
    each required edge before the catalog may select the new entry. *)

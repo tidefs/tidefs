@@ -11,15 +11,17 @@
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{flock, FlockOperation};
+use rustix::fs::{flock, open, openat, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use tidefs_commit_group::{
     seal_commit_hash, CommitGroupId, CommitGroupWriter, CommittedRootBlock, RootPointer,
 };
 use tidefs_encryption::StoreKey;
+use tidefs_local_object_store::encrypt::PoolEncryptionKey;
 use tidefs_local_object_store::device_layout::{
     decode_device_layout_v1, encode_device_layout_v1, DeviceLayoutPolicy, DeviceLayoutV1,
     MIN_SEGMENT_SIZE_BYTES,
@@ -788,6 +790,36 @@ fn generate_device_guid(
 /// ```
 pub struct PoolCreator;
 
+fn publish_pool_envelope(path: &Path, key: &StoreKey, wrapping_key: &[u8; 32]) -> std::io::Result<()> {
+    let name = match path.as_os_str().as_bytes().rsplit(|&byte| byte == b'/').next() {
+        Some(leaf) if !leaf.is_empty() && leaf != b"." && leaf != b".." => leaf,
+        _ => return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected an envelope file name",
+        )),
+    };
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let directory = File::from(open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let mut file = File::from(openat(
+        &directory,
+        std::ffi::OsStr::from_bytes(name),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let key = PoolEncryptionKey::from_bytes(key.as_bytes()).expect("fixed-length Store key");
+    file.write_all(&key.seal(wrapping_key).to_bytes())?;
+    file.sync_all()?;
+    directory.sync_all()
+}
+
 impl PoolCreator {
     /// Create a new TideFS pool on the given block-device or regular-file paths.
     ///
@@ -806,7 +838,7 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, false, filesystem_uuid)
+        Self::create_pool_inner(devices, config, false, None, filesystem_uuid)
     }
 
     /// Write zeroes to all admitted fresh members before initializing the pool.
@@ -815,13 +847,29 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, true, filesystem_uuid)
+        Self::create_pool_inner(devices, config, true, None, filesystem_uuid)
+    }
+
+    /// Create an exported encrypted Pool, persisting its sealed key at a new
+    /// envelope name before modifying any member. A later member error leaves
+    /// the envelope available for recovery.
+    pub fn create_pool_with_envelope(
+        devices: &[PathBuf],
+        config: &PoolCreateConfig,
+        zero_devices: bool,
+        envelope: &Path,
+        wrapping_key: &[u8; 32],
+    ) -> Result<PoolCreateOutcome, CreateError> {
+        Self::create_pool_inner(
+            devices, config, zero_devices, Some((envelope, wrapping_key)), filesystem_uuid,
+        )
     }
 
     fn create_pool_inner(
         devices: &[PathBuf],
         config: &PoolCreateConfig,
         zero_devices: bool,
+        envelope: Option<(&Path, &[u8; 32])>,
         mut next_device_guid: impl FnMut() -> Result<[u8; 16], std::io::Error>,
     ) -> Result<PoolCreateOutcome, CreateError> {
         // Operator authorization boundary: pool create requires local execution.
@@ -993,6 +1041,19 @@ impl PoolCreator {
             encryption: store_encryption_config(config),
         };
         let bootstrap_admission = preflight_labelled_pool_bootstrap(bootstrap_config)?;
+        if let Some((path, wrapping_key)) = envelope {
+            let key = config.encryption_key.as_ref().ok_or_else(|| CreateError::Io {
+                device_path: None,
+                msg: "cannot publish an envelope without a Pool encryption key".into(),
+            })?;
+            publish_pool_envelope(path, key, wrapping_key).map_err(|error| CreateError::Io {
+                device_path: None,
+                msg: format!(
+                    "publish new encryption envelope {} before writing members: {error}",
+                    path.display()
+                ),
+            })?;
+        }
         if zero_devices {
             for handle in &mut handles {
                 handle.zero_all_bytes()?;
@@ -1301,7 +1362,7 @@ mod tests {
         collision[15] = 2;
         let replacement = [3; 16];
         let mut draws = [first, collision, replacement].into_iter();
-        let created = PoolCreator::create_pool_inner(&devices, &config, false, || {
+        let created = PoolCreator::create_pool_inner(&devices, &config, false, None, || {
             Ok(draws.next().expect("only three GUID draws needed"))
         })
         .unwrap();
@@ -1337,7 +1398,7 @@ mod tests {
         let before: Vec<_> = devices.iter().map(device_hash).collect();
         for zero in [false, true] {
             let mut attempts = 0;
-            let result = PoolCreator::create_pool_inner(&devices, &config, zero, || {
+            let result = PoolCreator::create_pool_inner(&devices, &config, zero, None, || {
                 let mut guid = [1; 16];
                 guid[15] = attempts as u8;
                 attempts += 1;
@@ -2049,7 +2110,7 @@ mod tests {
         collision[15] ^= 1;
         let mut draws = [collision, first.device_guids[0]].into_iter();
         let retried =
-            PoolCreator::create_pool_inner(&[dev0.clone(), dev1.clone()], &config, false, || {
+            PoolCreator::create_pool_inner(&[dev0.clone(), dev1.clone()], &config, false, None, || {
                 Ok(draws.next().expect("only two GUID draws needed"))
             })
             .unwrap();

@@ -16521,11 +16521,16 @@ exported creation and all four encrypted import refusal cases still
 pass, as does the unencrypted FUSE read/write and export control.
 This does not qualify encrypted data I/O.
 
-**Taken — snajpagent ba0690, encrypted Pool envelope publication.**
-Reserve a new envelope name only after member preflight, then write it
-before zeroing or labeling any member. Refuse existing names and preserve
-their contents, including when a name aliases a member. Keep a published
-envelope if a subsequent member write fails.
+**Encrypted Pool creation preserves existing envelope names.** It now
+exclusively creates and syncs the envelope after member preflight and
+before zeroing or labeling members. Linux CLI tests refused an existing
+file, a member hard link, a dangling symlink, and a missing parent
+without changing the member. A successful export produced a mode `0600`
+envelope that unsealed to the reported key fingerprint. A write failure
+left the member unchanged; a later zeroing failure retained the complete
+envelope. A failed envelope write can leave an incomplete file. This
+assumes a stable operator-owned directory and does not qualify power
+loss or resumption of partially written encrypted members.
 
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
