@@ -2064,8 +2064,7 @@ fn handle_list(args: SnapshotListArgs) {
             args.json,
         );
         if let Err(e) = result {
-            eprintln!("tidefsctl snapshot list: {e}");
-            process::exit(1);
+            volume_snapshot_exit("list", e, args.json);
         }
         return;
     }

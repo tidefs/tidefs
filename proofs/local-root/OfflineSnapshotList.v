@@ -51,6 +51,31 @@ Qed.
 
 Print Assumptions complete_inventory_requires_every_read.
 
+(* Canonical listing verifies the selected member and root before reporting
+   inventory. Refusal preserves the requested format without adding rows. *)
+Inductive CanonicalListReport (Rows : Type) :=
+| VerifiedInventory (rows : Rows)
+| JsonRefusal
+| TextRefusal.
+
+Definition canonical_list_report {Rows : Type} (json : bool) (verified : option Rows)
+    : CanonicalListReport Rows :=
+  match verified with
+  | Some rows => VerifiedInventory Rows rows
+  | None => if json then JsonRefusal Rows else TextRefusal Rows
+  end.
+
+Theorem canonical_json_refusal_has_no_inventory {Rows : Type} :
+  canonical_list_report true (@None Rows) = JsonRefusal Rows.
+Proof. reflexivity. Qed.
+
+Theorem canonical_inventory_requires_verification {Rows : Type} json verified (rows : Rows) :
+  canonical_list_report json verified = VerifiedInventory Rows rows -> verified = Some rows.
+Proof. destruct verified, json; cbn; congruence. Qed.
+
+Print Assumptions canonical_json_refusal_has_no_inventory.
+Print Assumptions canonical_inventory_requires_verification.
+
 (* The same claim spans a mounted export, not just snapshot lookup. It
    excludes writers until the reader stops; no persistent hold is needed. *)
 Definition export_claim (mounted admitted : bool) := mounted && admitted.
