@@ -4617,6 +4617,10 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
+**Taken — snajpagent deeb, shortened backing before explicit block attach.**
+Check the actual member capacity alongside disjoint ranges before live owner
+routing or standalone startup. Keep the final importer custody checks.
+
 **Standalone block admission checks the requested Pool name and UUID.**
 On Linux, the baseline importer accepted a same-UUID member relabeled after
 discovery. The carrier now checks the name both during discovery and on the
