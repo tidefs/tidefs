@@ -1107,19 +1107,6 @@ fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), Impo
         .map_err(|error| import_lock_error(&lock_path, "release import lock", error))
 }
 
-fn with_offline_pool_authority(
-    device_paths: &[PathBuf],
-    lock_dir: &Path,
-    operation: impl FnOnce([u8; 16]) -> Result<(), ImportError>,
-) -> Result<(), ImportError> {
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-        .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    let pool_uuid = config.pool_uuid;
-    with_offline_pool_claim(lock_dir, pool_uuid, || operation(pool_uuid))
-}
-
 /// Inspect the exported labels and selected member ranges under local import
 /// exclusion without opening the Store. An incomplete roster can still report
 /// degraded health; it does not gain runtime authority.
@@ -1443,8 +1430,9 @@ struct ExportLabelUpdate {
 
 /// Export (deactivate) a pool: transition it from Active to Exported state.
 ///
-/// Reads the pool labels from the specified device paths, updates the
-/// `pool_state` field to [`PoolState::Exported`] on every device, and
+/// Claims the Pool UUID already selected by the caller, checks the opened
+/// members against that identity, updates the `pool_state` field to
+/// [`PoolState::Exported`] on every device, and
 /// removes the import lock file.  After a successful export the pool is
 /// safe to move or re-import.
 ///
@@ -1454,10 +1442,11 @@ struct ExportLabelUpdate {
 pub fn pool_export(
     device_paths: &[PathBuf],
     lock_dir: &Path,
+    expected_pool: [u8; 16],
     force: bool,
 ) -> Result<(), ImportError> {
-    with_offline_pool_authority(device_paths, lock_dir, |pool_uuid| {
-        export_pool_labels(device_paths, pool_uuid, force)
+    with_offline_pool_claim(lock_dir, expected_pool, || {
+        export_pool_labels(device_paths, expected_pool, force)
     })
 }
 
@@ -5675,7 +5664,7 @@ mod tests {
         let lock_before = fs::read(&lock_path).unwrap();
         for force in [false, true] {
             assert!(matches!(
-                pool_export(devices, &lock_dir, force),
+                pool_export(devices, &lock_dir, pool_guid, force),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool_guid
             ));
             assert!(matches!(
@@ -5922,7 +5911,7 @@ mod tests {
             assert_eq!(fs::read(&other_path).unwrap(), other_before);
             assert_eq!(fs::read(&owned_path).unwrap(), owned_before);
             assert!(matches!(
-                pool_export(std::slice::from_ref(&owned_path), &lock_dir, false),
+                pool_export(std::slice::from_ref(&owned_path), &lock_dir, owned_pool_guid, false),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == owned_pool_guid
             ));
             release_import_lock(&lock_dir, &owned_pool_guid).unwrap();
@@ -6007,7 +5996,8 @@ mod tests {
         write_test_label(&mut File::create(&path).unwrap(), "offline-exclusion");
         let devices = std::slice::from_ref(&path);
         let locks = dir.path().join("locks");
-        let result = with_offline_pool_authority(devices, &locks, |expected| {
+        let expected = [0xAA; 16];
+        let result = with_offline_pool_claim::<()>(&locks, expected, || {
             assert!(matches!(
                 pool_import_owned(devices, &locks, true, None),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == expected
@@ -6037,8 +6027,8 @@ mod tests {
             .unwrap()
             .export()
             .unwrap();
-        pool_export(std::slice::from_ref(&dev_path), &lock_dir, false).unwrap();
-        pool_export(std::slice::from_ref(&dev_path), &lock_dir, true).unwrap();
+        pool_export(std::slice::from_ref(&dev_path), &lock_dir, [0xAA; 16], false).unwrap();
+        pool_export(std::slice::from_ref(&dev_path), &lock_dir, [0xAA; 16], true).unwrap();
 
         let mut handle = DeviceHandle::open_ro(&dev_path, 0).unwrap();
         let buf = handle.read_label_bytes().unwrap();
@@ -6355,7 +6345,7 @@ mod tests {
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         assert!(matches!(
-            pool_export(devices, &lock_dir, true),
+            pool_export(devices, &lock_dir, uuid, true),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         assert!(matches!(
@@ -6406,7 +6396,7 @@ mod tests {
         let dead_pid = i32::MAX as u32;
         assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
         fs::write(&lock_path, format!("{}\n", process_fixture(dead_pid))).unwrap();
-        pool_export(devices, &lock_dir, false).unwrap();
+        pool_export(devices, &lock_dir, pool_uuid, false).unwrap();
         assert!(
             !lock_path.exists(),
             "import lock file should be removed after export"

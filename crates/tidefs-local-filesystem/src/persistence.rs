@@ -2684,7 +2684,7 @@ mod prior_manifest_tests {
             let locks = dir.path().join("rebake-locks");
             let options = StoreOptions::default();
             let claim = locks.join(pool_guid.iter().map(|b| format!("{b:02x}")).collect::<String>());
-            pool_export(&devices, &locks, false).unwrap();
+            pool_export(&devices, &locks, pool_guid, false).unwrap();
             let label_copies = |path: &std::path::Path| {
                 use std::io::{Read, Seek, SeekFrom};
                 let size = tidefs_types_pool_label_core::POOL_LABEL_SIZE;

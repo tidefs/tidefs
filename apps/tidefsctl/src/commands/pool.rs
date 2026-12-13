@@ -1849,7 +1849,7 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
     );
 
     let lock_dir = PathBuf::from("/run/tidefs/import");
-    match tidefs_pool_import::pool_export(&device_paths, &lock_dir, force) {
+    match tidefs_pool_import::pool_export(&device_paths, &lock_dir, config.pool_uuid, force) {
         Ok(()) => {
             println!("pool exported: {pool_name}");
             if force {
@@ -2629,7 +2629,7 @@ mod tests {
             fs.write_file("/checked.bin", 0, bytes).unwrap();
             fs.sync_all().unwrap();
         }
-        tidefs_pool_import::pool_export(devices, &locks, false).unwrap();
+        tidefs_pool_import::pool_export(devices, &locks, guid, false).unwrap();
         let digest = blake3::hash(&std::fs::read(&member).unwrap());
         let claim = locks.join("71".repeat(16));
         let sentinel = b"not the admitted member";
@@ -2682,7 +2682,7 @@ mod tests {
                 .set_len(32 * 1024 * 1024)
                 .expect("size Pool member");
         }
-        PoolCreator::create_pool(
+        let created = PoolCreator::create_pool(
             &devices,
             &PoolCreateConfig {
                 pool_name: "offline-integrity".to_string(),
@@ -2718,7 +2718,8 @@ mod tests {
         }
 
         let lock_dir = dir.path().join("locks");
-        tidefs_pool_import::pool_export(&devices, &lock_dir, false).expect("export fixture Pool");
+        tidefs_pool_import::pool_export(&devices, &lock_dir, created.pool_guid, false)
+            .expect("export fixture Pool");
         let mut read_only = LocalFileSystem::open_with_block_devices_and_recovery_policy(
             &metadata,
             &devices,

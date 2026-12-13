@@ -222,7 +222,7 @@ Print Assumptions overlapping_import_members_cannot_claim_or_activate.
 Require Import Bool.
 
 Inductive label_action :=
-| ExportLabels (force : bool)
+| ExportLabels (exact_uuid force : bool)
 | DestroyLabels (exact_uuid exported complete zero : bool).
 Inductive label_effect := PublishExport | PublishTombstones | ZeroLabelAreas.
 
@@ -230,7 +230,7 @@ Definition label_effects present (owns_pool : bool) action :=
   if owns_pool then
     if separate_members present then
       match action with
-      | ExportLabels _ => cons PublishExport nil
+      | ExportLabels exact_uuid _ => if exact_uuid then cons PublishExport nil else nil
       | DestroyLabels exact_uuid exported complete zero =>
           if andb exact_uuid (andb exported complete) then
             cons PublishTombstones (if zero then cons ZeroLabelAreas nil else nil)
@@ -255,10 +255,23 @@ Example adjacent_members_can_be_destroyed_with_exclusion :
 Proof. reflexivity. Qed.
 
 Example force_export_cannot_bypass_exclusion :
-  label_effects (cons (span 1 0 4) nil) false (ExportLabels true) = nil.
+  label_effects (cons (span 1 0 4) nil) false (ExportLabels true true) = nil.
 Proof. reflexivity. Qed.
 
 Print Assumptions overlapping_members_cannot_mutate_labels.
+
+(* The adapter claims the UUID selected by the command and verifies that
+   the opened roster belongs to it. Force can change no part of admission. *)
+Theorem export_label_effect_requires_exact_pool present owns_pool exact_uuid force :
+  label_effects present owns_pool (ExportLabels exact_uuid force) <> nil ->
+  owns_pool = true /\ separate_members present = true /\ exact_uuid = true.
+Proof.
+  unfold label_effects.
+  destruct owns_pool, (separate_members present), exact_uuid;
+    simpl; intuition congruence.
+Qed.
+
+Print Assumptions export_label_effect_requires_exact_pool.
 
 
 (* The adapter compares the operator's UUID to the assembly under custody,

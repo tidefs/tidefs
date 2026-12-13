@@ -925,9 +925,10 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let auth = RootAuthenticationKey::demo_key();
     let mut initial =
         LocalFileSystem::open_with_block_devices(&area, devices, options.clone(), auth).unwrap();
+    let pool_uuid = initial.pool_runtime().pool().pool_guid();
     initial.close_mounted().unwrap();
     drop(initial);
-    pool_export(devices, &locks, false).unwrap();
+    pool_export(devices, &locks, pool_uuid, false).unwrap();
     let open = |import: &mut PoolImportOwner, policy| {
         let view = if policy == RecoveryPolicy::ReadOnly {
             AdmittedPoolOpen::ReadOnly
@@ -973,7 +974,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         assert_eq!(std::fs::read(&record).unwrap(), claim);
         drop(probe);
         assert!(
-            matches!(pool_export(devices, &locks, false), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
+            matches!(pool_export(devices, &locks, pool_uuid, false), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
         );
         assert!(
             matches!(pool_import_owned_for_filesystem_mount(devices, &locks, true), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
