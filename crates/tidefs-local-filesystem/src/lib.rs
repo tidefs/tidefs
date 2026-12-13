@@ -2755,7 +2755,7 @@ impl SharedPoolOwnerGuard<'_> {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() { break; }
                 let turn = self.owner.idle_reclaim_slice_with_barrier(
-                    IdleReclaimTrigger::Ordinary, 16, 256, 4096, remaining,
+                    16, 256, 4096, remaining, IdleReclaimTrigger::Ordinary,
                     || { open_reads.lock().unwrap().fill(None); },
                 )?;
                 steps += 1;
