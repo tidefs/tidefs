@@ -4495,11 +4495,11 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
                     pool, self.within, right_len, [&left, &right], [None, None], defer_pair_receipt,
                 )?,
-                (Some((_, left)), None) => self.volume.prepare_payload_next_to_absent_leaf(
-                    pool, &left, self.within, first_len, ReadPadding::Suffix(right_len),
+                (Some((_, left)), None) => self.volume.prepare_single_padded_payload(
+                    pool, &left, self.within, first_len, ReadPadding { before: 0, after: right_len },
                 )?,
-                (None, Some((_, right))) => self.volume.prepare_payload_next_to_absent_leaf(
-                    pool, &right, 0, right_len, ReadPadding::Prefix(first_len),
+                (None, Some((_, right))) => self.volume.prepare_single_padded_payload(
+                    pool, &right, 0, right_len, ReadPadding { before: first_len, after: 0 },
                 )?,
                 (None, None) => return Ok(None),
             };
@@ -4508,6 +4508,11 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         let Some((_, spans)) = left else {
             return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
         };
+        if defer_pair_receipt {
+            if let Some(read) = self.volume.prepare_mapped_padding(pool, &spans, self.within, self.len)? {
+                return Ok(Some(LocalExportBlockRead::Detached(read)));
+            }
+        }
         self.volume
             .select_clean_export_spans(pool, &spans, self.within, self.len, true, defer_pair_receipt)
             .map(Some)
@@ -4563,9 +4568,9 @@ struct VolumeReadPlan {
     padding: Option<ReadPadding>,
 }
 
-enum ReadPadding {
-    Prefix(usize),
-    Suffix(usize),
+struct ReadPadding {
+    before: usize,
+    after: usize,
 }
 
 fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u8; 32], u64)> {
@@ -4660,15 +4665,13 @@ impl VolumeReadPlan {
             payload.resize(payload.len() + gap, 0);
             payload.extend_from_slice(bytes);
         }
-        match self.padding {
-            Some(ReadPadding::Prefix(len)) => {
-                let size = payload.len();
-                payload.resize(size + len, 0);
-                payload.copy_within(..size, len);
-                payload[..len].fill(0);
+        if let Some(ReadPadding { before, after }) = self.padding {
+            let size = payload.len();
+            payload.resize(size + before + after, 0);
+            if before != 0 {
+                payload.copy_within(..size, before);
+                payload[..before].fill(0);
             }
-            Some(ReadPadding::Suffix(len)) => payload.resize(payload.len() + len, 0),
-            None => {}
         }
         Ok(Some(payload))
     }
@@ -5449,7 +5452,31 @@ impl PoolVolume {
         }))
     }
 
-    fn prepare_payload_next_to_absent_leaf(
+    fn prepare_mapped_padding(
+        &self,
+        pool: &Pool,
+        spans: &[volume_ranges::Span],
+        within: usize,
+        len: usize,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        use volume_ranges::BLOCK;
+        let end = within + len;
+        let index = spans.partition_point(|span| usize::from(span.end()) * BLOCK <= within);
+        let Some(span) = spans.get(index) else { return Ok(None); };
+        let start = within.max(usize::from(span.start) * BLOCK);
+        let stop = end.min(usize::from(span.end()) * BLOCK);
+        if start >= stop || (start == within && stop == end)
+            || spans.get(index + 1).is_some_and(|next| usize::from(next.start) * BLOCK < end)
+        {
+            return Ok(None);
+        }
+        self.prepare_single_padded_payload(
+            pool, std::slice::from_ref(span), start, stop - start,
+            ReadPadding { before: start - within, after: end - stop },
+        )
+    }
+
+    fn prepare_single_padded_payload(
         &self,
         pool: &Pool,
         spans: &[volume_ranges::Span],
@@ -11557,6 +11584,27 @@ mod tests {
         }
         volume.write_blocks(&pool, blocks, &[4; BLOCK]).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, blocks - 1, 2, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_pads_both_sides_of_one_mapped_span() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 3, &[7; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, 2, 3, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned data read and checked padding");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), [[0; BLOCK], [7; BLOCK], [0; BLOCK]].concat());
+        let map = volume.prepare_volume_map_read(&pool, 2, 3, false)
+            .unwrap().unwrap().read().unwrap();
+        assert!(matches!(map.finish(&pool, false).unwrap(), Some(LocalExportBlockRead::Complete(_))));
     }
 
     #[test]

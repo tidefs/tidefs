@@ -1011,3 +1011,15 @@ Theorem absent_leaf_payload_reply_requires_checked_absence current absent payloa
   current = true /\ absent = true /\ payload_ok = true /\
   reply = (if hole_first then repeat 0 blocks ++ payload else payload ++ repeat 0 blocks).
 Proof. destruct current, absent, payload_ok; simpl; intros H; inversion H; auto. Qed.
+
+(* Exactly one intersecting span is checked. Only the complement of that
+   span in the request may be returned as zero. *)
+Definition mapped_padding_reply current one_span payload_ok before after (payload : list nat) :=
+  if current && one_span && payload_ok then Some (repeat 0 before ++ payload ++ repeat 0 after)
+  else None.
+
+Theorem mapped_padding_reply_requires_a_checked_span current one_span payload_ok before after payload reply :
+  mapped_padding_reply current one_span payload_ok before after payload = Some reply ->
+  current = true /\ one_span = true /\ payload_ok = true /\
+  reply = repeat 0 before ++ payload ++ repeat 0 after.
+Proof. destruct current, one_span, payload_ok; simpl; intros H; inversion H; auto. Qed.
