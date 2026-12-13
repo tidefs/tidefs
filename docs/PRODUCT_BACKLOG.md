@@ -24415,6 +24415,10 @@ checksum refused raw opens and bootstrap retry without changing the image.
 Restoring the legacy header recovered the existing object. Guarded creation,
 inventory writes, and native admission are not enabled.
 
+**Taken — snajpagent, decode the guard sector without opening its log.**
+Distinguish validated guard states from unreadable or damaged bytes on the
+held userspace member. Keep replay, bootstrap and writes disabled.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
