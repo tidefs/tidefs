@@ -20752,6 +20752,10 @@ On a writable mount with [32 distinct offsets](../validation/mounted-ram-admissi
 the owner served all 2,048 warm reads from cached windows, up from zero.
 The eight summary slots still cost 256 bytes per mount.
 
+**Taken — session 1550, preserve a hot payload set across a cold scan.**
+Bound the protection for repeatedly read whole files when a mounted
+cache fills. Check scan misses, a new working set and per-Pool charges.
+
 **Pool status shows how many files share each mount's read history.**
 On the [first pass through 32 files](../validation/mounted-ram-admission/README.md#live-read-history),
 the owner remembered four detailed histories and 28 more files in two
