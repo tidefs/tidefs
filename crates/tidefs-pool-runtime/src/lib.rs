@@ -5579,7 +5579,6 @@ impl PoolVolume {
         let pool = runtime.pool();
         let level = self.root.geometry.map_level();
         if self.export_pin.is_none() || level > PreparedMemberNodeWalk::MAX_PATH_LEVEL
-            || (!standalone && second_chunk.is_some())
             || self.dirty_ranges.contains_key(&chunk)
             || second_chunk.is_some_and(|second| self.dirty_ranges.contains_key(&second))
             || pool.mutation_requires_reopen()
@@ -5592,7 +5591,7 @@ impl PoolVolume {
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {
             pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
-        } else if standalone || level == 0 {
+        } else if standalone || (level == 0 && second_chunk.is_none()) {
             pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         } else {
             None
