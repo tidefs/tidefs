@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -1268,13 +1268,19 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
     )
     .expect("start live owner for device replacement");
 
+    let destination = replacement.file_name().unwrap();
+    assert!(matches!(
+        fs::symlink_metadata(Path::new(destination)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ));
     let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .current_dir(fixture.path())
         .args([
             "device",
             "replace",
             &pool_name,
             devices[0].to_str().expect("UTF-8 old device path"),
-            replacement.to_str().expect("UTF-8 replacement device path"),
+            destination.to_str().expect("UTF-8 replacement filename"),
             "--json",
         ])
         .output()
@@ -1284,6 +1290,11 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
     let result: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("parse replacement result JSON");
     assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["new_device_path"],
+        replacement.to_str().unwrap(),
+        "{result}"
+    );
     assert_eq!(result["topology_committed"], true, "{result}");
     assert_eq!(result["objects_failed"], 0, "{result}");
     assert_eq!(result["old_device_detach_allowed"], true, "{result}");
@@ -1548,13 +1559,19 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
     )
     .expect("start recovery-only live owner");
 
+    let destination = replacement.file_name().unwrap();
+    assert!(matches!(
+        fs::symlink_metadata(Path::new(destination)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ));
     let rebuilt = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .current_dir(fixture.path())
         .args([
             "device",
             "rebuild",
             &pool_name,
             &hex_guid(&missing_guid),
-            replacement.to_str().expect("UTF-8 replacement path"),
+            destination.to_str().expect("UTF-8 replacement filename"),
             "--json",
         ])
         .output()
@@ -1564,6 +1581,11 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
     let result: serde_json::Value =
         serde_json::from_slice(&rebuilt.stdout).expect("parse rebuild result JSON");
     assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["new_device_path"],
+        replacement.to_str().unwrap(),
+        "{result}"
+    );
     assert_eq!(result["recovery_mode"], "device-rebuild-only");
     assert_eq!(result["namespace_read_only"], true);
     assert_eq!(result["missing_device_guid"], hex_guid(&missing_guid));
