@@ -23227,9 +23227,11 @@ and its receipt unchanged. The next writable open allocated at that floor,
 not at the lower next-inode value in the signed root. Cold reopen verified
 the new inode ID and the moved file. No serving behavior changed.
 
-**Taken — snajpagent, verify persistent reclaim across exported rebake.**
-Exercise the signed singleton move beside snapshot-protected reclaim debt,
-then verify ordinary retirement after the snapshot releases it.
+**Exported rebake preserves the selected reclaim queue.**
+On a Linux loop member, the move preserved the queue selected by a normal
+overwrite and the receipt for an old chunk still needed by a snapshot.
+Ordinary reclaim released the chunk only after snapshot deletion. Cold
+reopen verified the completed handoff and the exact moved file.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

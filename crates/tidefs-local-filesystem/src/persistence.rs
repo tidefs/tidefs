@@ -2465,6 +2465,12 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_preserves_selected_reclaim_debt() {
+        signed_serial_rebake_cold_open(RebakeCase::ReclaimDebt);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_refuses_covered_intent_head() {
         signed_serial_rebake_cold_open(RebakeCase::CoveredIntentHead);
     }
@@ -2566,6 +2572,7 @@ mod prior_manifest_tests {
         Select,
         ColdQuote,
         PreparedInodeFloor,
+        ReclaimDebt,
         CoveredIntentHead,
         OrphanIndex,
         ZeroLinkWithoutIndex,
@@ -2710,6 +2717,21 @@ mod prior_manifest_tests {
             assert!(signed_next.get() < floor, "the selected root must not already account for the floor");
             (floor, birth, signed_next)
         });
+        let reclaim = (case == RebakeCase::ReclaimDebt).then(|| {
+            let old = fs.stat("/data").unwrap();
+            let key = keyspace.content_chunk(old.inode_id, old.data_version, 1);
+            let replacement = vec![0x4e; chunk_size];
+            fs.write_file("/data", chunk_size as u64, &replacement).unwrap();
+            fs.sync_all().unwrap();
+            let runtime = fs.pool_runtime();
+            let selected = runtime.filesystem_reclaim_index_reference(id)
+                .expect("ordinary overwrite selected a reclaim index");
+            let debt = crate::reclaim_persistence::load(runtime, keyspace).unwrap().entries();
+            let row = debt.iter().find(|(row_key, _)| &row_key.0 == key.as_bytes())
+                .copied().expect("overwrite queued the snapshot's old chunk");
+            let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key).unwrap();
+            (key, birth, row, selected, debt, replacement)
+        });
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
@@ -2720,9 +2742,14 @@ mod prior_manifest_tests {
         let snapshot = fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap();
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
+        let snapshot_bytes = reclaim.as_ref().map(|(_, _, _, _, _, replacement)| {
+            let original = expected.clone();
+            expected[chunk_size..2 * chunk_size].copy_from_slice(replacement);
+            original
+        });
         assert_eq!(fs.read_file("/data").unwrap(), expected);
         if matches!(case, RebakeCase::ColdQuote | RebakeCase::PreparedInodeFloor | RebakeCase::CoveredIntentHead
-            | RebakeCase::OrphanIndex | RebakeCase::ZeroLinkWithoutIndex) {
+            | RebakeCase::OrphanIndex | RebakeCase::ZeroLinkWithoutIndex | RebakeCase::ReclaimDebt) {
             use std::sync::atomic::AtomicBool;
 
             use crate::intent_log::{intent_log_requires_commit_after, IntentLog, IntentLogEntryKind, IntentLogRootAnchor};
@@ -2970,6 +2997,39 @@ mod prior_manifest_tests {
                 primary.into_inner().close_mounted().unwrap();
                 let fs = open_child_read_only().unwrap();
                 assert_eq!(fs.stat("/after").unwrap().inode_id, InodeId::new(floor));
+                assert_eq!(fs.read_file("/data").unwrap(), expected);
+            } else if let Some((key, birth, row, selected, debt, _)) = reclaim {
+                assert_ne!(successor, old_reference);
+                let runtime = fs.pool_runtime();
+                assert_eq!(runtime.filesystem_reclaim_index_reference(id), Some(selected));
+                assert_eq!(crate::reclaim_persistence::load(runtime, keyspace).unwrap().entries(), debt);
+                assert_eq!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(birth));
+                drop(fs);
+
+                let primary = SharedPoolDatasetOwner::new(open(RecoveryPolicy::default()));
+                let child = primary.attach_filesystem("child", false).unwrap();
+                let assert_retired = |runtime: &PoolRuntime| {
+                    assert!(crate::reclaim_persistence::load(runtime, keyspace).unwrap().get(&row.0).is_none());
+                    assert!(runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none());
+                };
+                {
+                    let mut writable = child.borrow_mut();
+                    writable.stop_background_scheduler();
+                    writable.drain_local_reclaim_queue_into_store().unwrap();
+                    let runtime = writable.pool_runtime();
+                    assert_eq!(crate::reclaim_persistence::load(runtime, keyspace).unwrap().get(&row.0), Some(row.1));
+                    assert_eq!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(birth));
+                    assert_eq!(writable.extract_snapshot_file_from_open_pool("hold", "/data").unwrap(), snapshot_bytes.unwrap());
+
+                    writable.delete_snapshot("hold").unwrap();
+                    writable.drain_local_reclaim_queue_into_store().unwrap();
+                    assert_retired(writable.pool_runtime());
+                    assert_eq!(writable.read_file("/data").unwrap(), expected);
+                }
+                primary.detach_filesystem(child).unwrap();
+                primary.into_inner().close_mounted().unwrap();
+                let fs = open_child_read_only().unwrap();
+                assert_retired(fs.pool_runtime());
                 assert_eq!(fs.read_file("/data").unwrap(), expected);
             }
             return;

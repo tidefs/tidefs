@@ -353,6 +353,23 @@ The loop case and file-backed signed suite ran at
 18 cases; the injected staging-barrier case was not run. Log SHA-256:
 `af435c8be57d883772e72ea0a63aa01c13a55f33bbf398bb9b43d368f21b76ad`.
 
+## Preserve selected reclaim debt across an exported move
+
+On a fresh 64 MiB Linux loop member, a normal overwrite queued an old
+chunk still reachable from a snapshot. The exported signed move selected
+the successor. A read-only reopen verified the exact Pool reclaim index
+reference, all its entries, and the old chunk's original receipt. An
+ordinary writable drain kept that entry and chunk while the snapshot was
+readable. After deleting the snapshot, an ordinary drain completed
+logical retirement. A second cold reopen found neither the entry nor
+the receipted chunk, and read the exact moved file. This does not measure
+physical space return.
+
+The loop case and file-backed signed suite ran at
+`tidefs/tidefs@df48b772d` with the regression test applied. The suite passed
+19 cases; the injected staging-barrier case was not run. Log SHA-256:
+`06321ca8c445e7ae8f45c8e1923d86c902f06dfbd57fc284f6579943677b9819`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

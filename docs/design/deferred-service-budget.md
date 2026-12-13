@@ -317,6 +317,13 @@ allocator state and leave the separate floor record and receipt untouched.
 On writable reopen, ordinary recovery takes the higher of the signed
 counter and that floor. Do not refuse solely because the record exists.
 
+Keep the selected reclaim index and its existing pages when replacing the
+filesystem root. The move neither services those obligations nor uses
+them as retirement authority. Ordinary writable reclaim still checks
+snapshot reachability before deleting an object. This checks continuity
+for a healthy selected queue, not recovery of a damaged queue or
+retirement of objects superseded by rebake itself.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained
