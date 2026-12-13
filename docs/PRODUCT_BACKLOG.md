@@ -510,6 +510,11 @@ evidence that it used combined file preparation.
   member, including with `--zero`. Exercise a generated collision and
   bounded refusal through the Pool creation carrier. Import, add, and
   replacement stay outside this slice.
+  **Taken — snajpagent deeb, local member replacement:** avoid ambiguous
+  replay keys for new replacement identities, including missing-member
+  recovery and the retiring identity. Preserve durable identities on resume
+  and refuse ambiguity before candidate mutation. Creation, import, and add
+  remain outside this slice.
   Extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
   to creation, writable import, add and replacement before mutation. Use
   two different device GUIDs with equal first eight bytes. Try a one-copy
