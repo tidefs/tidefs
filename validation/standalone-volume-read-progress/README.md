@@ -87,6 +87,9 @@ damage check targets a byte outside the requested range.
 Use `--sparse-two-allocations` for the same read with the middle span in
 a separate allocation. The hold targets its receipt, and
 `--check-range-fallback` checks both allocations.
+Use `--cross-leaf-scatter` for a 1 MiB read starting at 512 KiB, with two
+spans in the left leaf and one in the right. The hold targets the right
+allocation's receipt.
 
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.
