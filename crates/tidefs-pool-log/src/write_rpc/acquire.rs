@@ -297,7 +297,11 @@ impl Server {
         }
         let seq = nz(&b, 32)?;
         let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
-        let volume_status = b[40] == wait_status::VOLUME_QUERY;
+        let cache_status = b[40] == wait_status::VOLUME_CACHE_QUERY;
+        if cache_status && self.domain.peer_cache_slots.is_none() {
+            return Err(denied());
+        }
+        let volume_status = b[40] == wait_status::VOLUME_QUERY || cache_status;
         let retire = b[40] == RETIRE;
         if volume_status || retire {
             if len != ROSTER_REQUEST || !self.domain.canonical_volume() || seq != Nz::MIN {
@@ -344,7 +348,7 @@ impl Server {
                     }
                 })
             };
-            let reply = wait_status::encode(hash, snapshot.as_ref());
+            let reply = wait_status::encode(hash, snapshot.as_ref(), cache_status);
             return send(
                 s,
                 &header(

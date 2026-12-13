@@ -44,7 +44,8 @@ async fn only_the_owner_can_inspect_a_wait_and_inspection_never_activates() {
             incarnation: g.scope.incarnation,
             serial: g.serial,
             mode: Access::Read,
-            recall_requested: true
+            recall_requested: true,
+            peer_cache_charged: false,
         }]
     );
     assert!(other.writer_wait(id, &h, t).await.unwrap().is_none());

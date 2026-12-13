@@ -135,6 +135,8 @@ pub struct BlockingGrant {
     pub serial: Nz,
     pub mode: Access,
     pub recall_requested: bool,
+    /// A committed RAM allowance, not a resident-byte measurement.
+    pub peer_cache_charged: bool,
 }
 /// One applied reservation snapshot for diagnostics; an empty list grants no access.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -367,6 +369,7 @@ impl Reservations {
                     serial: r.offer.serial,
                     mode: r.offer.mode,
                     recall_requested: r.closing.is_some(),
+                    peer_cache_charged: r.cached,
                 })
                 .collect(),
         })

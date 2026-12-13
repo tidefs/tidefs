@@ -28,7 +28,7 @@ pub(super) struct Reservation {
 
 const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
 const MAX_SLOTS: u8 = 32;
-const PEER_BYTES: u64 = 128 * 1024;
+use crate::PEER_READ_CACHE_BYTES as PEER_BYTES;
 const PEER_CELLS: libc::off_t = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t;
 pub(super) const RUNTIME_ANCHOR: &str = "/run";
 
