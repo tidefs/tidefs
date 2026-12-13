@@ -4271,6 +4271,21 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
                 assert!(output.stdout.is_empty(), "{output:?}");
                 assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
             }
+            for force in [false, true] {
+                let mut export = inspect("export", Some(&altered));
+                if force {
+                    export.arg("--force");
+                }
+                let output = export.output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "live Pool export accepted {reason}: {output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let error = String::from_utf8_lossy(&output.stderr);
+                assert!(error.contains(reason), "{output:?}");
+                if layout != &valid_layout {
+                    assert!(error.contains(altered.to_str().unwrap()), "{output:?}");
+                }
+            }
+            assert_eq!(json(&mut inspect("status", None))["pid"], owner["pid"]);
             assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
             assert_eq!(fs::read(&claim).unwrap(), held);
         }
@@ -4324,7 +4339,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     assert!(String::from_utf8_lossy(&holds()).contains("holds=0"));
     success(hold_snapshot(&pool.member));
     assert!(String::from_utf8_lossy(&holds()).contains("holds=1"));
-    pool.export();
+    success(inspect("export", Some(&pool.member)).output().unwrap());
+    assert!(!claim.exists());
     assert_eq!(get_workers(Some(&pool.member))["value"], 4);
     let exported_inventory = success(list_snapshots(&pool.member));
     let exported_text = String::from_utf8_lossy(&exported_inventory);
