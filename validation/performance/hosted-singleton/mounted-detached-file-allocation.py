@@ -30,6 +30,27 @@ if len(sys.argv) == 3 and sys.argv[1] in ('--read-actor', '--ready-read-actor'):
         os.close(fd)
     sys.exit(0)
 
+if len(sys.argv) == 3 and sys.argv[1] == '--write-timeout-actor':
+    fd = os.open(sys.argv[2], os.O_RDWR)
+    try:
+        data = hashlib.shake_256(b'b').digest(128 << 10)
+        assert os.write(fd, data) == len(data)
+        print('written', flush=True)
+        for _ in range(2):
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno == errno.EIO, error
+                print('error EIO', flush=True)
+            else:
+                raise AssertionError('unverified body was acknowledged')
+    finally:
+        try:
+            os.close(fd)
+        except OSError as error:
+            assert error.errno == errno.EIO, error
+    sys.exit(0)
+
 if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
     with open(sys.argv[2], 'r+b', buffering=0) as f:
         data = hashlib.shake_256(b'b').digest(128 << 10)
@@ -51,7 +72,7 @@ cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
 cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
-cases.add_argument('--held-write', choices=['success', 'owner-loss'])
+cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
@@ -262,8 +283,8 @@ def hosted_write(first, A, B):
         with member.open('rb') as f:
             return [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720)]
 
-    def line(process, expected):
-        assert select([process.stdout], [], [], 3)[0], expected
+    def line(process, expected, timeout=3):
+        assert select([process.stdout], [], [], timeout)[0], expected
         actual = process.stdout.readline().strip()
         assert actual == expected, actual
 
@@ -281,7 +302,8 @@ def hosted_write(first, A, B):
                          stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
         line(guard, b'open')
         baseline = selectors()
-        actor = sp.Popen([sys.executable, __file__, '--write-actor', point / 'target'],
+        verb = '--write-timeout-actor' if args.held_write == 'timeout' else '--write-actor'
+        actor = sp.Popen([sys.executable, __file__, verb, point / 'target'],
                          stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
         line(actor, b'written')
         until(lambda: held.is_file() and held.stat().st_size != 0, actor, 2)
@@ -294,14 +316,27 @@ def hosted_write(first, A, B):
         # The read may reply while FLUSH/RELEASE still waits for the writer.
         assert not select([actor.stdout], [], [], 0)[0] and selectors() == baseline
         print('host WRITE held at detached slot', offset, 'no selector changed; same-mount read exact', flush=True)
-        if args.held_write == 'owner-loss':
+        if args.held_write != 'success':
+            if args.held_write == 'timeout':
+                line(actor, b'error EIO', timeout=7)
+                line(actor, b'error EIO')
+                assert actor.wait(timeout=5) == 0
+                assert selectors() == baseline and locations(B) == []
+                print('fsync and retry refused before WRITE worker release', flush=True)
             owner.kill()
             assert owner.wait(timeout=5) == -9
             owner = None
-            assert actor.wait(timeout=5) != 0 and b'synced' not in actor.stdout.read()
+            if args.held_write == 'owner-loss':
+                assert actor.wait(timeout=5) != 0 and b'synced' not in actor.stdout.read()
             if mounted():
                 sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
             assert not mounted()
+            takeover = sp.run([cli, 'pool', 'import', name, '--foreground', '--no-mount',
+                               '--read-only', '--devices', member], env=env,
+                              capture_output=True, timeout=5)
+            assert takeover.returncode != 0 and b'delegated member I/O in flight' in takeover.stderr, takeover.stderr
+            assert selectors() == baseline and locations(B) == []
+            print('fresh read-only import refused until the WRITE worker releases custody', flush=True)
             os.write(gate, b'g')
             until(lambda: bool(locations(B)), worker, 3)
             assert selectors() == baseline

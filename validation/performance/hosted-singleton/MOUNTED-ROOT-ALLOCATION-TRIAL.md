@@ -228,3 +228,18 @@ released. Both Pools still reopened with their exact bytes. This check covers
 only the qualified direct READ and fresh buffered WRITE paths above.
 
 Combined READ/WRITE width log SHA-256: `9c28305629f9d7617c15d45819a67ab129e0fd4689247375f2c3821d80c378b5`.
+
+### Timeout and owner loss do not return member custody
+
+Run `--held-write timeout` with the same provider. The file `fsync` and its
+retry both returned `EIO` while the worker still held the slot. Neither
+selector changed. After stopping the owner, a fresh read-only import refused
+with delegated member I/O still in flight. The owner-loss test without the
+timeout also checked this refusal. In both tests, the worker then wrote the
+reserved frame, and the next read-only import recovered the empty target and
+the exact guard file.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Timeout runner | `338b27f0691679d7b6734ed1404d5597489fd62166d09bf88691460f33773d6c` |
+| Timeout and import refusal log | `ac17f9002928e9e2521c7facb53142b8b79cdcef6550b065dbdf13befe48ba7e` |
