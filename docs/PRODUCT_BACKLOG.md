@@ -7518,6 +7518,12 @@ Opens for write, packed inode edits and native performance are outside this
 check. Guest b851 candidate `m3-native-alias-unlink-candidate.Uv7t6U`
 manifest: `49332e1713730b263f5c1f3d17c58b2dd97c5c5d19428f2ab42662a0f5c39b5a`.
 
+**Taken — session b851, signed package for native alias removal.**
+Build `tidefs/tidefs@2076d7804`, install the signed closure into an empty
+network-isolated store, and run the unlink, final-link, hard-link and rename
+cases with the receiver's own binaries. Retain the signed bundle separately
+from the already-tested module and older userspace package.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
