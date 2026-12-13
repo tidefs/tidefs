@@ -10301,12 +10301,28 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
-**Taken — session b851, count native rename hash input by phase.**
-Use an isolated diagnostic native VFS module on the signed sampling base.
-Count actual compression inputs separately for predecessor verification,
-planning, publication and successor verification. Use the same two
-preadmitted live sets, held inode and cold FUSE verification to prioritize
-the shared bounded editor, not to justify a hash-only optimization.
+**Native rename rehashes the live filesystem before and after publication.**
+An isolated counter module built from `tidefs/tidefs@921ccfd9df` counted
+executed BLAKE3 compressions in six mounted runs. All 198 moves passed the
+held-descriptor and cold FUSE checks. Every run started at generation 77,
+completed 99 device flushes and did not rotate. The table shows median
+compression input bytes per steady move, rounded to KiB. These counts
+include repeated bytes and hash-tree nodes, not unique media bytes.
+
+| Phase | 0 extra files, 64 older moves | 32 extra files, no older moves |
+| --- | ---: | ---: |
+| Raw admission or retained frontier recheck | 5.7 | 5.7 |
+| Verify predecessor filesystem | 57.3 | 296.1 |
+| Plan graph and bind it to the raw frontier | 19.7 | 37.2 |
+| Publish and check raw result | 30.1 | 53.6 |
+| Verify selected successor filesystem | 56.8 | 295.6 |
+
+The two filesystem checks account for about 92% of the increase in these
+phase medians. A candidate must bound both; moving the successor check
+inside the publisher would not remove its cost. Keep exact raw readback
+and cold verification. This diagnostic module is not a release artifact.
+Guest b851 `m3-native-rename-hash-phases.TYOGMM`; evidence SHA-256:
+`0de78919d9c4bf779cb754f86eba44ae75f38fb50f146fbb471a778465fb8625`.
 
 **BLAKE3 dominates the sampled native rename caller CPU.**
 The exact installed `921ccfd9df` package ran 33 cross-directory renames

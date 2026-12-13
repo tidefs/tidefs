@@ -511,11 +511,15 @@ live files cost 3.51× as much caller CPU as an equal-generation
 predecessor with 64 extra moves of one unrelated binding. Those older
 moves alone changed the median little. On the same package and those two
 seeds, 58% and 68% of task-scoped kernel CPU samples landed in native
-BLAKE3 code. The instrumented timing is not a gate and the kernel's
-approximate backtraces do not locate the hash cost within each phase.
-Account for hashed bytes separately in predecessor verification, staging
-and publication, and successor verification. Replace work proportional
-to unrelated live bytes rather than optimizing the compressor alone.
+BLAKE3 code. The kernel's approximate backtraces cannot allocate that CPU to phases.
+A separate counter module on the same base attributed about 92% of the
+additional compression input to the predecessor and successor filesystem
+checks. Raw frontier checking stayed flat in this non-rotating row.
+The shared edit therefore needs two checked boundaries: verify the exact
+predecessor paths under the admitted authority, then verify the actually
+selected successor paths and retained bindings from publication readback.
+Passing only one half leaves a full-graph scan on the foreground path.
+Keep cold admission, prepared repair, and raw selector checks intact.
 Repeat the uninstrumented comparison on the shared editor and across
 span rotation. Use larger seeds only when the exact test package admits
 and cold-verifies them.
