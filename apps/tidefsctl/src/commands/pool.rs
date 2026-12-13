@@ -600,8 +600,8 @@ pub fn handle_pool(cmd: PoolCommand) {
                     pool,
                     backing_dir,
                     json,
-                    max_records,
-                    max_bytes.map(|size| crate::output::size_or_exit("--max-bytes", size)),
+                    max_records.is_some(),
+                    max_bytes.is_some(),
                     devices,
                 );
             }
@@ -1499,11 +1499,13 @@ fn handle_pool_integrity_check(
     pool: String,
     backing_dir: Option<PathBuf>,
     json: bool,
-    max_records: Option<u64>,
-    max_bytes: Option<u64>,
+    has_record_limit: bool,
+    has_byte_limit: bool,
     devices: Option<Vec<PathBuf>>,
 ) {
-    if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+    if let Some(error) =
+        tidefs_vfs_engine::integrity_check_limit_error(has_record_limit, has_byte_limit)
+    {
         if json {
             println!("{}", serde_json::json!({"pool": pool, "pass": false, "error": error}));
         } else {

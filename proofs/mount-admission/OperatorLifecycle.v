@@ -267,3 +267,13 @@ Theorem userspace_import_refuses_range_writes :
 Proof. reflexivity. Qed.
 
 Print Assumptions userspace_import_refuses_range_writes.
+
+(* There is no bounded verifier route. Presence of a parsed limit alone
+   refuses, independently of whether it resolves to an integer byte count. *)
+Definition integrity_check_full_scope records bytes := negb (records || bytes).
+
+Theorem integrity_check_admits_only_without_limits records bytes :
+  integrity_check_full_scope records bytes = true <-> records = false /\ bytes = false.
+Proof. destruct records, bytes; cbn; intuition discriminate. Qed.
+
+Print Assumptions integrity_check_admits_only_without_limits.

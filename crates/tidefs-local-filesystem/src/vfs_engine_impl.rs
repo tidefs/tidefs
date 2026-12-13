@@ -3749,7 +3749,9 @@ impl SharedPoolDatasetOwner {
     ) -> LivePoolAdminResponse {
         let max_records = args.get("max_records").and_then(Value::as_u64);
         let max_bytes = args.get("max_bytes").and_then(Value::as_u64);
-        if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+        if let Some(error) =
+            tidefs_vfs_engine::integrity_check_limit_error(max_records.is_some(), max_bytes.is_some())
+        {
             return if wants_json {
                 live_admin_report_json(2, json!({
                     "pool": pool, "pass": false, "state_source": "live-owner", "error": error,

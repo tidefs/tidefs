@@ -2199,8 +2199,11 @@ pub enum LivePoolAdminArg {
 }
 
 /// The authenticated Pool integrity check is full-scope on either carrier.
-pub fn integrity_check_limit_error(records: Option<u64>, bytes: Option<u64>) -> Option<&'static str> {
-    (records.is_some() || bytes.is_some()).then_some(
+pub fn integrity_check_limit_error(
+    has_record_limit: bool,
+    has_byte_limit: bool,
+) -> Option<&'static str> {
+    (has_record_limit || has_byte_limit).then_some(
         "pool integrity-check does not support --max-records or --max-bytes; omit both to run the full check",
     )
 }
