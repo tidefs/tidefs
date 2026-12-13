@@ -438,6 +438,27 @@ qualify physical power loss or a change to write performance.
 | Cut and focused Store test log | `7f72996eb7ea96e9680d19043467dfeb68bf2ac4e5598e869165df3c5383cf60` |
 | Rocq check log | `8db3e81732d515abab798133f40d3c5ea295d93b28c775967858741788c89649` |
 
+### Retry after restoring the isolated root
+
+A second VM cut stopped each rebuild after the exact prior root reached
+the survivor, before the Pool selected a replacement receipt. The original
+normal selectors still named generation 38, birth 433. Recovery had reset
+the prepare witness to those same bytes; the candidate had no nonzero
+choice. Both members held the exact prior root payload. The survivor's
+restored birth 447 was newer than the unselected root birth 443.
+
+Each next boot opened the isolated survivor read-only, verified the FUSE
+file and snapshot, and resumed with the same pending replacement on the
+same candidate. A final boot verified all 64 MiB of the prior ublk volume
+and all 64 MiB of its separate snapshot. Both original sides passed. The
+first cut used the same both-prepares barrier as the preceding test. The
+second used the existing root-sync interposer on the survivor, after the
+candidate write, with no change to storage or acknowledgement code.
+
+Release CLI from `tidefs/tidefs@a40be3fd4` on Linux
+`7.0.0-44-generic` in KVM. CLI SHA-256: `80410bb5853d88d9b650adbf693103480b3a658b61af2900ad07350d7129cab2`.
+Cut and recovery log SHA-256: `d9f3b49ed0bc1b07c678494c2a794016bf8f3367a7fa96347a5133dfeb5b09ec`.
+
 ### One missing member and one erased selector after mixed syncs
 
 **Both intact controls and all four damaged survivors passed.** The
