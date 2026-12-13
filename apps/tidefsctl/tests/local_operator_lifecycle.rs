@@ -6264,6 +6264,50 @@ fn explicit_pool_commands_report_early_refusals_as_json() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_integrity_cannot_pad_a_missing_mirror_member_with_a_blank_device() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "padded-roster");
+    let peer = work.path().join("mirror.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let blank = work.path().join("blank.img");
+    File::create(&blank).unwrap().set_len(256 << 20).unwrap();
+    let created = json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    assert_eq!(created["state"], "EXPORTED");
+    pool.mount_again_on(&[], &[&peer]);
+    fs::create_dir(pool.mount.join("directory")).unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let digest = || [&pool.member, &peer, &blank].map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    });
+    let before = digest();
+    let check = |operation| {
+        let mut cmd = ctl();
+        cmd.args(["pool", operation, &pool.name, "--devices"]).arg(&pool.member);
+        cmd
+    };
+    let status = json(check("status").arg(&blank));
+    assert_eq!(status["health"], "DEGRADED", "{status}");
+    assert_eq!(json(check("integrity-check").arg(&peer))["pass"], true);
+    for extra in [None, Some(&blank)] {
+        let mut cmd = check("integrity-check");
+        if let Some(extra) = extra {
+            cmd.arg(extra);
+        }
+        let output = cmd.arg("--json").output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert_eq!(report["pass"], false, "{report}");
+        assert!(report["error"].as_str().is_some_and(|error| error.contains("requires one complete Pool member")), "{report}");
+        assert!(report.get("verifier").is_none(), "{report}");
+    }
+    assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
