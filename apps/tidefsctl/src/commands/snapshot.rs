@@ -3263,6 +3263,66 @@ fn handle_receive(args: SnapshotReceiveArgs) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn offline_rollback_refuses_a_recreated_snapshot_at_the_admitted_name() {
+        use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+        use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+
+        let work = tempfile::tempdir().unwrap();
+        let members = [work.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let name = "rollback-recreated-name";
+        PoolCreator::create_pool(&members, &PoolCreateConfig {
+            pool_name: name.into(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None, clustered: false,
+        }).unwrap();
+        let options = StoreOptions::default();
+        let policy = PoolRedundancyPolicy::replicated(1);
+        let metadata = work.path().join("metadata");
+        std::fs::create_dir(&metadata).unwrap();
+        let open = || PoolRuntime::open_block_devices(&metadata, &members, name, policy, &options).unwrap();
+        let inspect = || PoolRuntime::open_block_devices_read_only(&metadata, &members, name, policy, &options).unwrap();
+        let mut runtime = open();
+        runtime.create_volume("data", DatasetId::from_bytes([13; 16]), 4 << 20,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let write = |runtime: &mut PoolRuntime, byte| {
+            let mut volume = runtime.open_volume("data").unwrap();
+            volume.write_blocks(runtime, 0, &[byte; 4096]).unwrap();
+            volume.flush(runtime).unwrap();
+        };
+        let target = "data@saved";
+        write(&mut runtime, 0x11);
+        runtime.create_volume_snapshot(target).unwrap();
+        write(&mut runtime, 0x22);
+        drop(runtime);
+        let admitted = match inspect_offline_rollback(inspect().into_pool(), &options, "data", target).unwrap() {
+            OfflineRollbackTarget::Volume(reference) => reference,
+            OfflineRollbackTarget::Filesystem { .. } => panic!("expected a volume snapshot"),
+        };
+
+        // Publish a second selected state on the same roster, as a recovery
+        // could present to the writer. It preserves the name, not the root.
+        let mut runtime = open();
+        runtime.destroy_volume_snapshot(target).unwrap();
+        runtime.create_volume_snapshot(target).unwrap();
+        write(&mut runtime, 0x33);
+        let generation = runtime.generation();
+        let replacement = rollback_snapshot_reference(&runtime, target).unwrap();
+        assert_ne!(replacement, admitted);
+        match restore_admitted_volume_snapshot(runtime.into_pool(), target, admitted) {
+            Err(OfflineSnapshotError::Refused(error)) => assert!(error.contains("changed identity"), "{error}"),
+            _ => panic!("rollback used a different snapshot"),
+        }
+        let reopened = inspect();
+        assert_eq!(reopened.generation(), generation);
+        assert_eq!(reopened.open_volume("data").unwrap().read_blocks(&reopened, 0, 1).unwrap(), [0x33; 4096]);
+        drop(reopened);
+
+        assert!(restore_admitted_volume_snapshot(open().into_pool(), target, replacement).is_ok());
+        let reopened = inspect();
+        assert_eq!(reopened.open_volume("data").unwrap().read_blocks(&reopened, 0, 1).unwrap(), [0x22; 4096]);
+    }
+
     #[cfg(feature = "remote-snapshot")]
     #[test]
     fn snapshot_push_accepts_ack_and_error_replies() {
