@@ -173,6 +173,33 @@ write_shared_slice() {
     echo "PACK-SHARED-REUSE before=$before freed=$freed after=$after"
 }
 
+write_distinct_over_limit() {
+    attach_pack_fixture
+    # Five distinct 64 KiB allocations, each moved through the same leaf.
+    offsets=$(seq 2097152 65536 2359296)
+    for first in $offsets; do
+        head -c 65536 /dev/urandom >"/tmp/distinct.$first"
+        fd-check write "$first" "/tmp/distinct.$first"
+    done
+    for move in 1 2; do
+        packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    done
+    ls /backing/packs/.selected >/backing/old.packs
+    [ "$(wc -l </backing/old.packs)" = 3 ]
+    total=0
+    for pack in $(grep -Fxv "$snapshot_pack" /backing/old.packs); do
+        total=$((total+$(stat -c %s "/backing/packs/.selected/$pack")))
+    done
+    [ "$total" -eq 327680 ]
+    packs coalesce 2 --instance "$inst" | grep -q '"retirement_candidates":[[:space:]]*\[\]'
+    [ "$(ls /backing/packs/.selected)" = "$(cat /backing/old.packs)" ]
+    for first in $offsets; do fd-check read "$first" "/tmp/distinct.$first"; done
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    echo PACK-DISTINCT-LIMIT
+}
+
 expect_coalesce_retirement() {
     reply=$(packs retire "$1" --instance "$inst" 2>&1) || { printf '%s\n' "$reply"; return 1; }
     printf '%s\n' "$reply" | grep -q '"retired":[[:space:]]*true' || { printf '%s\n' "$reply"; return 1; }

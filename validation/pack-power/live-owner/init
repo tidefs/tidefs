@@ -52,6 +52,7 @@ write)
         case "$pack_case" in
             coalesce*) write_coalescing;;
             shared-*) write_shared_slice;;
+            distinct-over-limit) write_distinct_over_limit;;
             unbound) write_unbound;;
             seal-before-name) write_seal_before_name;;
             *) write_retirement;;
@@ -117,6 +118,9 @@ cold)
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
         [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
         echo PACK-UNBOUND-COLD-OK
+    elif [ "$pack_case" = distinct-over-limit ]; then
+        [ "$(ls /backing/packs/.selected)" = "$(cat /backing/old.packs)" ]
+        echo PACK-DISTINCT-COLD-OK
     elif [ "$pack_case" = shared-slice ] || [ "$pack_case" = shared-wide ]; then
         [ ! -e "/backing/packs/.selected/$(cat /backing/victim)" ]
         [ "$(stat -c %s "/backing/packs/.selected/$(cat /backing/shared.pack)")" = 32768 ]

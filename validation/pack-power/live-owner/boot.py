@@ -45,6 +45,8 @@ try:
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('shared-slice', 'shared-wide'):
                 assert 'PACK-SHARED-REUSE before=' in log
+            if pack_case == 'distinct-over-limit':
+                assert 'PACK-DISTINCT-LIMIT' in log
             if pack_case == 'seal-before-name':
                 assert log.count('PACK-SEAL-ETXTBSY') == 1
                 assert 'PACK-SEAL-LIVE-RETRY-OK' in log
@@ -76,6 +78,8 @@ try:
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
     elif pack_case in ('shared-slice', 'shared-wide'):
         assert 'PACK-SHARED-COLD-OK' in log
+    elif pack_case == 'distinct-over-limit':
+        assert 'PACK-DISTINCT-COLD-OK' in log
     elif pack_case == 'seal-before-name':
         assert 'PACK-SEAL-COLD-OK' in log
     elif pack_case == 'unbound':
