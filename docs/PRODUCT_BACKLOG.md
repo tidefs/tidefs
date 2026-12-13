@@ -36635,6 +36635,11 @@ restoring the byte recovered exact data and zeros. The
 keeps fresh map verification as an acceptance condition. No runtime
 or cache policy changed.
 
+**Taken — release the Pool before the receipt read for a staged standalone range (snajpagent).**
+Keep the captured base and staged overlay exact for a single published
+allocation. Verify sibling progress during its held receipt read, guarded
+fallback after receipt damage, and refusal after whole-allocation damage.
+
 **Clean standalone named ublk ranges release the Pool before reading the receipt.**
 For a range within one published allocation, the owner pins the receipt and
 payload positions. The reader verifies both frames and the whole allocation
