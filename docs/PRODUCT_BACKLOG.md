@@ -7627,12 +7627,24 @@ NVMe images, the ublk between-selectors image, both mirror cut pairs and
 compiler and run logs. Evidence manifest SHA-256:
 `50ddb438dd1fffa22e620c8c3a22195a7509b8d17924d35b7d3784fe6db4c9b0`.
 
-**Taken — session b851, host owner loss and block handback on the alias package.**
-Use the exact signed `tidefs/tidefs@2076d7804` install for the host owner-loss
-case and ordinary native block to ublk handback. Include an ext4 flush and
-VM cut, a confirmed successor on a single normal selector, and a failed
-native write that must recover its predecessor. This checks the existing
-operator paths, not a new block or filesystem implementation.
+**Signed install passes host owner loss and native block handback.**
+On a disconnected reinstall of `tidefs/tidefs@2076d7804`, pending FUSE and
+ublk operations reported `ECONNABORTED` and `EIO` respectively after their
+owners died. Both reopened the expected data. The package's Linux 7.3.8
+native block module refused takeover from a live ublk owner, then wrote
+and flushed the same ordinary volume after export. After a QEMU kill,
+built-in ublk verified all 2,048 blocks of the test volume. Separately,
+ext4 replacement and its file and directory syncs survived the native-to-ublk
+handoff after a QEMU kill. The reopened filesystem passed `e2fsck` and
+exact file readback.
+
+For both single-normal-selector cases, native write admission refused
+without changing the member; ublk recovered the exact expected predecessor
+or successor. A failed native witness write fenced the writer and cold
+ublk recovered the predecessor. This covers host owner and VM loss,
+not physical power loss or native performance. Guest b851
+`m3-signed-alias-host.qRz53S` evidence manifest:
+`d83367701b708c8c0f957609d893ef79004a2d4c8561b771895371a6f83a0e23`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
