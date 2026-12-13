@@ -7317,12 +7317,49 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
         assert!(diagnostic.contains("a bookmark does not retain data"), "{diagnostic}");
         assert!(!parent.exists() && !claim.exists());
     }
+    pool.mount = work.path().join("occupied-export-mount");
+    fs::create_dir(&pool.mount).unwrap();
+    let witness = pool.mount.join("host-file");
+    fs::write(&witness, b"leave this host file visible").unwrap();
+    let assert_refused_destination = |pool: &mut Pool<'_>, already_mounted, reason: &str| {
+        let log_path = work.path().join("occupied-export.log");
+        let log = File::create(&log_path).unwrap();
+        pool.child = Some(export(&snapshot, &pool.mount).stderr(Stdio::from(log)).spawn().unwrap());
+        let is_mounted = || Command::new("mountpoint").arg("-q").arg(&pool.mount).status().unwrap().success();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            if let Some(status) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+                break status;
+            }
+            assert!(already_mounted || !is_mounted(), "snapshot export mounted over the host file");
+            assert!(Instant::now() < deadline,
+                "occupied snapshot destination did not refuse: {}", fs::read_to_string(&log_path).unwrap());
+            thread::sleep(Duration::from_millis(25));
+        };
+        let diagnostic = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(status.code(), Some(1), "{diagnostic}");
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert_eq!(is_mounted(), already_mounted);
+        assert!(!claim.exists(), "refused snapshot export leaked the import claim");
+    };
+    assert_refused_destination(&mut pool, false, "mountpoint must be an empty directory");
+    assert_eq!(fs::read(witness).unwrap(), b"leave this host file visible");
+
+    let bind_source = work.path().join("empty-bind-source");
+    fs::create_dir(&bind_source).unwrap();
+    assert!(Command::new("mount").arg("--bind").arg(bind_source).arg(&pool.mount).status().unwrap().success());
+    assert!(fs::read_dir(&pool.mount).unwrap().next().is_none());
+    assert_refused_destination(&mut pool, true, "mount path is already mounted");
+    assert!(Command::new("umount").arg(&pool.mount).status().unwrap().success());
+    assert_eq!(digest(), before);
+
     pool.mount = work.path().join("new-export-mount");
     let file = pool.mount.join("file");
     assert!(!pool.mount.exists());
     let output_path = work.path().join("snapshot-export.log");
     let log = File::create(&output_path).unwrap();
-    pool.child = Some(export(&snapshot, &pool.mount).stdout(Stdio::from(log.try_clone().unwrap()))
+    pool.child = Some(export(&snapshot, Path::new("new-export-mount")).current_dir(work.path())
+        .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log)).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(8);
     while !Command::new("mountpoint").arg("-q").arg(&pool.mount).status().unwrap().success() {
