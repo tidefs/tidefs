@@ -1609,6 +1609,101 @@ fn offline_filesystem_feature_listing_requires_the_exported_roster_claim() {
 }
 
 #[test]
+fn offline_dataset_seal_key_refuses_before_creating_a_host_keystore() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "seal-key");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let members = std::slice::from_ref(&pool.member);
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("root-filesystem"),
+        members,
+        &pool.name,
+        PoolRedundancyPolicy::Replicated { copies: 1 },
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_snapshot("committed").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+    let volume_name = format!("{}/vol", pool.name);
+    success(
+        ctl()
+            .args([
+                "volume",
+                "create",
+                &volume_name,
+                "--size",
+                "1MiB",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap(),
+    );
+
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+        .unwrap();
+    let state = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before = state();
+    let tmp = work.path().join("scratch");
+    fs::create_dir(&tmp).unwrap();
+    let outputs = [
+        ("filesystem", pool.name.as_str()),
+        ("volume", volume_name.as_str()),
+    ]
+    .map(|(kind, name)| {
+        ctl()
+            .env("TMPDIR", &tmp)
+            .args([
+                kind,
+                "seal-key",
+                name,
+                "--passphrase",
+                "disposable-fixture-only",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    });
+    let host_keystore_created = tmp.join("tidefs-offline-pools").exists();
+    let statuses = outputs.each_ref().map(|output| output.status.code());
+    let reported_success = outputs
+        .each_ref()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("encryption key sealed"));
+    assert_eq!(statuses, [Some(1); 2], "offline sealing did not refuse: statuses={statuses:?}, reported_success={reported_success:?}, host_keystore_created={host_keystore_created}, unchanged_member={}", state() == before);
+    for output in outputs {
+        assert!(
+            output.stdout.is_empty(),
+            "offline sealing emitted an acknowledgement"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("offline key sealing is unavailable")
+        );
+    }
+    assert!(!host_keystore_created);
+    assert_eq!(state(), before);
+}
+
+#[test]
 fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
