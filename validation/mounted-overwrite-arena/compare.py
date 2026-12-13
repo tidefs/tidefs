@@ -38,6 +38,12 @@ def event(**row):
     print(json.dumps(row, sort_keys=True), flush=True)
 
 
+def mounted(path):
+    # stat/is_mount is unreliable after the FUSE service dies. Only
+    # inspect our own namespace; the harness's paths contain no spaces.
+    return any(line.split()[4] == str(path) for line in pathlib.Path("/proc/self/mountinfo").read_text().splitlines())
+
+
 def body(client, step):
     return hashlib.shake_256(f"overwrite:{client}:{step}".encode()).digest(GRAIN)
 
@@ -119,7 +125,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
                            "-o", "noatime", "--devices", member)
-        until(lambda: os.path.ismount(target) or owner.poll() is not None, f"{kind} mount")
+        until(lambda: mounted(target) or owner.poll() is not None, f"{kind} mount")
         assert owner.poll() is None
 
     def detach():
@@ -133,7 +139,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
         if owner is not None:
             assert owner.wait(timeout=10) == 0
             owner = None
-        assert not os.path.ismount(target)
+        assert not mounted(target)
 
     def disk_stat():
         return [int(value) for value in disk.read_text().split()]
@@ -225,8 +231,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
             if owner.poll() is None:
                 owner.kill()
             owner.wait(timeout=10)
-        if os.path.ismount(target):
-            command("umount", "-l", target)
+        if mounted(target):
+            command("umount", "-l", "--no-canonicalize", target)
         for worker in workers:
             if worker.poll() is None:
                 worker.kill()
@@ -242,7 +248,7 @@ def main():
     parser.add_argument("--stock", required=True, type=pathlib.Path)
     args = parser.parse_args()
     scratch = args.scratch.resolve(strict=True)
-    if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not os.path.ismount(scratch)
+    if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
         parser.error("requires the named disposable host, a private mount namespace, and its scratch mount")
     disk_id = command("findmnt", "-rn", "-M", scratch, "-o", "MAJ:MIN").decode().strip()
