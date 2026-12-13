@@ -24912,6 +24912,11 @@ either member. An incomplete roster, a wrong key, or a missing snapshot
 left no mount directory or claim. The legacy singleton `--store` test also
 passed. This does not add live-owner or named-filesystem snapshot mounts.
 
+**Taken — snajpagent 326b, named filesystem snapshot export.** Extend the
+explicit exported-member FUSE path to `POOL/FILESYSTEM@SNAP`. Verify that a
+same-name root snapshot cannot be selected in its place and that the Pool
+remains unmodified. Keep legacy `--store` root-only and do not add live routing.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
