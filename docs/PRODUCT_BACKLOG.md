@@ -4491,9 +4491,11 @@ device transform. Explicit list and hold now refuse before contacting the
 owner. Member bytes, modification times, the claim, and the hold count stay
 unchanged. Unencrypted paths and name-only operations still work.
 
-**Taken — session e384, validate selected device layouts in ordinary snapshot preflight.**
-Refuse malformed selected device layouts before routing to a live owner
-or opening an offline inspection. Keep existing import and recovery checks.
+**Ordinary snapshot preflight validates selected device layouts.** Linux
+reproduced `snapshot list` returning live inventory with a bad layout checksum.
+Explicit list and hold now refuse that checksum and a declared device size
+that disagrees with the member. The size mismatch also refuses offline without
+acquiring a claim. Valid inventories and the existing hold count are unchanged.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
