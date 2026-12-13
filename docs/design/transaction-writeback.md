@@ -400,9 +400,12 @@ can use two lanes.
 The [hosted close trial](../../validation/mounted-close-member-write-failure/README.md#park-the-close-while-a-shared-write-worker-crosses-its-barrier)
 let an unrelated read finish on the same mount while the WRITE worker
 held the exact member barrier. An injected barrier failure still reached
-`close` as `EIO`. The append reservation also rejected an unrelated write
-without accepting bytes. The next cut needs bounded successor admission
-that cannot append or select ahead of the reserved prefix.
+`close` as `EIO`. The append reservation rejected an unrelated write.
+The [queued successor trial](../../validation/mounted-close-member-write-failure/README.md#queue-one-disjoint-write-behind-the-parked-close)
+retained one disjoint write without changing the live inode or append
+stream. It ran normal admission only after close success. The next cut
+must prepare successor data on the shared WRITE lane while the close
+waits, with independent bounds and no authority to append or publish.
 
 On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.

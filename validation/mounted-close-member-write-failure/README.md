@@ -124,3 +124,40 @@ archive speedup follows. Keep the candidate off `master`: it still does
 close preparation and post-barrier verification on the owner, and it
 rejects a disjoint write during the hold. Test successor admission and
 handoff without a second publisher before widening the route.
+
+## Queue one disjoint write behind the parked close
+
+The next private build keeps one ordinary 4 KiB positioned `WRITE` and
+its FUSE reply in the mount session while the close waits. The owner
+runs the normal write admission path after the close succeeds and the
+session revalidates the open handle. The queued bytes do not affect the
+inode, its size, or the Pool append stream while the barrier is held.
+A second qualifying request gets `EAGAIN`.
+
+| Input | Value |
+| --- | --- |
+| Candidate | `experiment/ordinary-fuse-host-close` at `e7de0f789692da7c55aee7e91f5614876e1f38c7` |
+| CLI SHA-256 | `6330771bfc424b397a8ca60be2af3693bed387e91b06a8498ffaad1cc9d59211` |
+| WRITE service SHA-256 | `c9162fac81ac5c9ba0376ef0d2f75410c3419bd20ae4284f8177af539cabea5f` |
+| Guest and media | Same Linux guest and disposable file-backed singleton as above |
+| Gate | First `fdatasync` on the exact member in the WRITE service |
+
+Three fresh repetitions of each row kept the queued file at size zero
+and read the exact guard bytes while both calls waited. None admitted
+another request to the occupied slot. After reopen, the harness checked
+all four names and exact bytes twice.
+
+| Boundary | Application result and recovery |
+| --- | --- |
+| Release the barrier | Close and queued write succeeded. After syncing both files and the directory, an owner cut recovered both 4 KiB payloads and the guard. |
+| Member `EIO` | Close and queued write returned `EIO`. The mount fenced later sync. Reopen recovered the guard and empty target and successor files. |
+| Owner cut | Both pending calls failed. Reopen after stopping the worker recovered the guard and empty target and successor files. |
+| Five-second deadline | Both calls returned `EIO` with the worker still held. After releasing the gate, later sync failed and reopen recovered the guard and both empty files. |
+| Interrupt the queued `pwrite` | A non-restarting signal interrupted the call. The close succeeded after the gate opened. After sync and an owner cut, reopen recovered the target and guard; the queued file stayed empty. |
+
+The queue bounds request custody. It does not prepare the new data on a
+shared worker, acknowledge it before the barrier, or increase append
+parallelism. These trials do not qualify general buffered writes,
+large or same-inode writes, process takeover during provider custody,
+clean export, physical power loss, or matched performance. Keep the
+runtime on the experiment branch.
