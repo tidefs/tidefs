@@ -9605,16 +9605,19 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — detach mounted ublk edits at the ten-object split (snajpagent).**
-Hold the second committed leaf of a 256 KiB overwrite in a six-level map.
-Require unrelated FUSE sync at the 64 GiB split and guarded waiting at
-16 TiB. Preserve live revalidation, admission and exact reopen.
+**Mounted ublk edits can verify ten objects outside the Pool lock.**
+On Linux, unrelated FUSE sync finished while the second leaf of a 256 KiB
+overwrite across 64 GiB was held in a six-level map. The nine-object
+baseline waited, and the 16 TiB split still takes the guarded path.
+Both carriers reopened byte-for-byte. Live birth checks and capacity
+admission still run under the owner.
 
-**Mounted ublk edits use the same nine-object cap at every supported map
-depth.** At six levels, the Linux test held the second leaf of a 256 KiB
-write whose paths shared four interior nodes. Unrelated FUSE sync completed
-during the hold; the baseline and ten-object control waited. Reopen verified
-exact bytes and holes. Standalone admission is unchanged.
+**Mounted ublk edits with nine objects can run outside the Pool lock at
+every supported map depth.** At six levels, the Linux test held the second
+leaf of a 256 KiB write whose paths shared four interior nodes. Unrelated
+FUSE sync completed during the hold; the baseline and ten-object control
+waited. Reopen verified exact bytes and holes. Standalone admission was
+unchanged.
 
 **Five-level mounted ublk edits can verify shared paths outside the Pool
 lock.** Count distinct prefixes before pinning and keep the nine-object cap.
