@@ -64,6 +64,10 @@ Use `--full-padded-pair` to hold the second allocation's receipt in the
 same 1 MiB range. Use `--full-padded-triple` without `--require-overlap`
 for the guarded control with three allocations.
 
+Use `--full-cross-padded-pair` to start the 1 MiB read at a 512 KiB offset,
+with one allocation in each leaf. The hold targets the right allocation's
+receipt.
+
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.
 
