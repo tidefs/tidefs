@@ -69,22 +69,63 @@ static int check_link(int da, int db, int held, struct stat initial,
     return 0;
 }
 
+static int check_unlink(int da, int db, int held, struct stat initial,
+                        struct stat parent, int live, int fault, int after)
+{
+    struct stat alias, survivor, changed;
+    int removed = -1;
+    if (!after) {
+        removed = openat(db, "destination", O_RDONLY);
+        expect(removed >= 0 && payload(removed) && fstat(removed, &alias) == 0);
+        expect(alias.st_ino == initial.st_ino && alias.st_nlink == 2);
+    }
+    if (live || fault) {
+        int rc = unlinkat(db, "destination", 0), err = rc ? errno : 0;
+        fprintf(stderr, "M3:unlinkat rc=%d errno=%d\n", rc, err);
+        if (fault) {
+            expect(rc == -1 && (err == EIO || err == EUCLEAN));
+            expect(fsync(db) == -1 && errno == EIO);
+            return 0;
+        }
+        expect(rc == 0 && fsync(db) == 0 && fsync(removed) == 0);
+        expect(fstat(db, &changed) == 0 && parent.st_size == changed.st_size + 1);
+        expect(parent.st_nlink == changed.st_nlink);
+        expect(advanced(changed.st_mtim, parent.st_mtim) && advanced(changed.st_ctim, parent.st_ctim));
+        expect(fstat(removed, &alias) == 0 && alias.st_ino == initial.st_ino && alias.st_nlink == 1);
+        expect(advanced(alias.st_ctim, initial.st_ctim) && payload(removed));
+        after = 1;
+    }
+    expect(fstat(held, &changed) == 0 && payload(held) && changed.st_ino == initial.st_ino);
+    expect(changed.st_nlink == (after ? 1 : 2) && (changed.st_mode & 0777) == 0640);
+    expect(fstatat(da, "source", &survivor, 0) == 0 && survivor.st_ino == changed.st_ino);
+    expect(survivor.st_nlink == changed.st_nlink);
+    if (after)
+        expect(fstatat(db, "destination", &alias, 0) == -1 && errno == ENOENT);
+    fprintf(stderr, "M3:cross-inode=%ju\n", (uintmax_t)changed.st_ino);
+    if (removed >= 0) close(removed);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
     if ((argc != 4 && argc != 5) || chdir(argv[2])) return 2;
     int replace = !strcmp(argv[3], "1"), victim = -1;
-    int link = argc == 5, same = link && !strcmp(argv[4], "same");
+    int link = argc == 5;
+    int unlink = link && (!strcmp(argv[4], "unlinksame") || !strcmp(argv[4], "unlinkcross"));
+    int same = link && (!strcmp(argv[4], "same") || !strcmp(argv[4], "unlinksame"));
     const char *phase = argv[1];
     int live = !strcmp(phase, "crosslive"), fault = !strcmp(phase, "crossfault");
     int after = !strcmp(phase, "crossnew");
     int da = open("a", O_DIRECTORY | O_RDONLY), db = open("b", O_DIRECTORY | O_RDONLY);
     int held = open(after && !link ? "b/destination" : "a/source", O_RDONLY);
     expect(da >= 0 && db >= 0 && held >= 0 && payload(held));
-    expect(fstat(held, &file) == 0 && (file.st_mode & 0777) == 0640 && file.st_nlink == (link && after ? 2 : 1));
+    expect(fstat(held, &file) == 0 && (file.st_mode & 0777) == 0640 && file.st_nlink == (unlink ? (after ? 1 : 2) : (link && after ? 2 : 1)));
     expect(fstat(da, &pa) == 0 && fstat(db, &pb) == 0 && pa.st_ino != pb.st_ino);
     expect(fstatat(da, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0601);
     expect(fstatat(db, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0602);
+    if (unlink)
+        return check_unlink(da, same ? da : db, held, file, same ? pa : pb, live, fault, after);
     if (link)
         return check_link(da, same ? da : db, held, file, pa, same ? pa : pb, live, fault, after);
     if (replace && !after) {

@@ -493,8 +493,12 @@ static int tidefs_ordinary_remove_inode(struct inode *dir, struct dentry *entry,
 				   entry->d_name.name, entry->d_name.len,
 				   ktime_get_real_ns(), directory, &child, &parent);
 	if (!rc) {
-		clear_nlink(victim);
-		victim->i_private = view;
+		if (child.links) {
+			set_nlink(victim, child.links);
+		} else {
+			clear_nlink(victim);
+			victim->i_private = view;
+		}
 		i_size_write(dir, parent.size);
 		if (directory)
 			set_nlink(dir, parent.links);

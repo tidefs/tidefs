@@ -90,6 +90,11 @@ crossseed)
         $bb chmod 604 /child/b/destination
         $bb sync -f /child/b/destination
     fi
+    if $bb grep -qw tidefs_link=unlinksame /proc/cmdline; then
+        $bb ln /child/a/source /child/a/destination
+    elif $bb grep -qw tidefs_link=unlinkcross /proc/cmdline; then
+        $bb ln /child/a/source /child/b/destination
+    fi
     : >/child/a/sentinel
     : >/child/b/sentinel
     $bb chmod 601 /child/a/sentinel

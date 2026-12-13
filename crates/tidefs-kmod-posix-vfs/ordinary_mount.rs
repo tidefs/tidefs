@@ -810,14 +810,10 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             }
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let from = slice::from_raw_parts(from, from_len);
+            let to = slice::from_raw_parts(to, to_len);
             let request = rename::Rename {
-                parent,
-                destination,
-                child,
-                victim,
-                from: Some(slice::from_raw_parts(from, from_len)),
-                to: slice::from_raw_parts(to, to_len),
-                stamp,
+                parent, destination, child, victim, edit: rename::NameEdit::Move { from, to }, stamp,
             };
             let detached = (victim != 0)
                 .then(|| {
@@ -836,7 +832,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     member, target, &live.key, Mutation::Rename(&request),
                     &mut started, &mut live.frontier, resident,
                 )?;
-                if ns.lookup(destination, request.to)? != child || ns.lookup(parent, request.from.ok_or_else(ordinary::dirty)?)? != 0
+                if ns.lookup(destination, to)? != child || ns.lookup(parent, from)? != 0
                 {
                     return Err(ordinary::dirty());
                 }
@@ -888,14 +884,9 @@ unsafe extern "C" fn tidefs_ordinary_link(
             }
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let name = slice::from_raw_parts(name, len);
             let request = rename::Rename {
-                parent,
-                destination: parent,
-                child,
-                victim: 0,
-                from: None,
-                to: slice::from_raw_parts(name, len),
-                stamp,
+                parent, destination: parent, child, victim: 0, edit: rename::NameEdit::Insert(name), stamp,
             };
             let mut started = false;
             let operation = (|| {
@@ -906,7 +897,7 @@ unsafe extern "C" fn tidefs_ordinary_link(
                     &mut started, &mut live.frontier, resident,
                 )?;
                 let attr = ns.attr(child)?;
-                if ns.lookup(parent, request.to)? != child || attr.links() != links {
+                if ns.lookup(parent, name)? != child || attr.links() != links {
                     return Err(ordinary::dirty());
                 }
                 *child_attr = attr;
@@ -945,12 +936,12 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             if live.writer.is_fenced() {
                 return Err(code::EIO);
             }
-            let (pin, total, attr) = live.prepare_detach(
-                live.current.as_ref().unwrap_or(&state.namespace),
-                child,
-                stamp,
-                directory,
-            )?;
+            let resident = live.current.as_ref().unwrap_or(&state.namespace);
+            let old_links = resident.attr(child)?.links();
+            let keep = !directory && old_links > 1;
+            let detached = (!keep)
+                .then(|| live.prepare_detach(resident, child, stamp, directory))
+                .transpose()?;
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let request = unlink::Unlink {
@@ -960,20 +951,35 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                 name: slice::from_raw_parts(name, len),
                 stamp,
             };
+            let alias = rename::Rename {
+                parent, destination: parent, child, victim: 0,
+                edit: rename::NameEdit::Remove(request.name), stamp,
+            };
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
+                let kind = if keep { Mutation::Rename(&alias) } else { Mutation::Unlink(&request) };
                 let (ns, writer) = mutate(
-                    member, target, &live.key, Mutation::Unlink(&request),
-                    &mut started, &mut live.frontier, resident,
+                    member, target, &live.key, kind, &mut started, &mut live.frontier, resident,
                 )?;
-                if ns.lookup(parent, request.name)? != 0 || ns.attr(child).is_ok() {
+                if ns.lookup(parent, request.name)? != 0 {
                     return Err(ordinary::dirty());
                 }
                 *parent_attr = ns.attr(parent)?;
-                *child_attr = attr;
-                live.detached.insert(pin);
-                live.detached_bytes = total;
+                if let Some((pin, total, attr)) = detached {
+                    if ns.attr(child).is_ok() {
+                        return Err(ordinary::dirty());
+                    }
+                    *child_attr = attr;
+                    live.detached.insert(pin);
+                    live.detached_bytes = total;
+                } else {
+                    let attr = ns.attr(child)?;
+                    if attr.links().checked_add(1) != Some(old_links) {
+                        return Err(ordinary::dirty());
+                    }
+                    *child_attr = attr;
+                }
                 live.current = Some(ns);
                 live.writer = writer;
                 Ok(())

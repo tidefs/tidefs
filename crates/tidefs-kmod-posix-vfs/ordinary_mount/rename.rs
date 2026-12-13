@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Durable regular-file moves, last-link replacement, and alias insertion.
+//! Durable regular-file moves, last-link replacement, and live alias edits.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
@@ -31,10 +31,15 @@ pub(super) struct Rename<'a> {
     pub(super) destination: u64,
     pub(super) child: u64,
     pub(super) victim: u64,
-    // A move removes this component. Link insertion leaves every old edge alone.
-    pub(super) from: Option<&'a [u8]>,
-    pub(super) to: &'a [u8],
+    pub(super) edit: NameEdit<'a>,
     pub(super) stamp: i64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NameEdit<'a> {
+    Move { from: &'a [u8], to: &'a [u8] },
+    Insert(&'a [u8]),
+    Remove(&'a [u8]),
 }
 
 pub(super) fn valid(name: &[u8]) -> bool {
@@ -58,14 +63,18 @@ pub(super) fn plan(
     before: Option<u64>,
 ) -> Result<KVVec<NewObject>> {
     let cross = r.parent != r.destination;
-    let alias = r.from.is_none();
-    if r.from.is_some_and(|from| !valid(from) || (!cross && from == r.to))
-        || !valid(r.to) || r.parent == r.child || r.destination == r.child
-        || (alias && (cross || r.victim != 0)) || r.child == 0
+    let (from, to, link_delta) = match r.edit {
+        NameEdit::Move { from, to } => (Some(from), Some(to), 0),
+        NameEdit::Insert(name) => (None, Some(name), 1),
+        NameEdit::Remove(name) => (Some(name), None, -1),
+    };
+    if from.is_some_and(|name| !valid(name)) || to.is_some_and(|name| !valid(name))
+        || (!cross && from == to) || r.parent == r.child || r.destination == r.child
+        || (link_delta != 0 && (cross || r.victim != 0)) || r.child == 0
     {
         return Err(code::EINVAL);
     }
-    if let Some(from) = r.from {
+    if let Some(from) = from {
         if state.namespace.lookup(r.parent, from)? != r.child {
             return Err(code::ENOENT);
         }
@@ -75,8 +84,10 @@ pub(super) fn plan(
     if r.victim == r.child || r.victim == r.parent || r.victim == r.destination {
         return Err(unsupported());
     }
-    if state.namespace.lookup(r.destination, r.to)? != r.victim {
-        return Err(if r.victim == 0 { code::EEXIST } else { dirty() });
+    if let Some(to) = to {
+        if state.namespace.lookup(r.destination, to)? != r.victim {
+            return Err(if r.victim == 0 { code::EEXIST } else { dirty() });
+        }
     }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
@@ -178,21 +189,26 @@ pub(super) fn plan(
                 let owner = u64_at(&old, 12)?;
                 if owner == r.parent || (cross && owner == r.destination) {
                     let prior = directory_edit::page_edges(rows);
-                    let (slot, key, edit) = if owner != r.parent || alias {
-                        let (slot, key) = if alias { (&mut directory, dkey) } else { (&mut new_directory, ndkey) };
+                    let (slot, key, edit) = if owner != r.parent || link_delta > 0 {
+                        let (slot, key) = if link_delta > 0 {
+                            (&mut directory, dkey)
+                        } else {
+                            (&mut new_directory, ndkey)
+                        };
                         (slot, key, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.to, r.child, 2, r.victim, vacant,
+                            tx, generation, to.ok_or_else(dirty)?, r.child, 2, r.victim, vacant,
                         )?)
-                    } else if cross {
+                    } else if cross || link_delta < 0 {
                         (&mut directory, dkey, directory_edit::unlink(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.from.ok_or_else(dirty)?, r.child, vacant,
+                            tx, generation, from.ok_or_else(dirty)?, r.child, vacant,
                         )?)
                     } else {
                         (&mut directory, dkey, directory_edit::rename(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.from.ok_or_else(dirty)?, r.to, r.child, r.victim, vacant,
+                            tx, generation, from.ok_or_else(dirty)?, to.ok_or_else(dirty)?,
+                            r.child, r.victim, vacant,
                         )?)
                     };
                     let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
@@ -223,11 +239,17 @@ pub(super) fn plan(
     let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
     let (source_idx, mut source) = source.ok_or_else(unsupported)?;
     let links = u32_at(&source, 44)?;
-    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || (!alias && links != 1) {
+    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2
+        || (link_delta == 0 && links != 1)
+    {
         return Err(unsupported());
     }
-    if alias {
-        let count = links.checked_add(1).ok_or(code::EMLINK)?;
+    if link_delta != 0 {
+        let count = if link_delta > 0 {
+            links.checked_add(1).ok_or(code::EMLINK)?
+        } else {
+            links.checked_sub(1).filter(|&n| n > 0).ok_or_else(unsupported)?
+        };
         source[44..48].copy_from_slice(&count.to_le_bytes());
     }
     let mut changed = r.stamp
@@ -258,7 +280,8 @@ pub(super) fn plan(
         replace_edge(&mut manifest[at..at + ROW], k, bytes);
         Ok(())
     };
-    update(parent_idx, &mut parent, pkey, Some(if alias { 1 } else if cross || r.victim != 0 { -1 } else { 0 }))?;
+    let entries = if cross || r.victim != 0 { -1 } else { link_delta };
+    update(parent_idx, &mut parent, pkey, Some(entries))?;
     update(source_idx, &mut source, ikey, None)?;
     if let Some((at, target)) = destination.as_mut() {
         update(*at, target, npkey, Some(i64::from(r.victim == 0)))?;
@@ -377,8 +400,7 @@ fn recover_cross(
         destination,
         child,
         victim,
-        from: Some(from.ok_or_else(dirty)?),
-        to: &to,
+        edit: NameEdit::Move { from: from.ok_or_else(dirty)?, to: &to },
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
     let graph = plan(held, reference, old, state, &r, key, Some(first))?;
@@ -449,49 +471,66 @@ pub(super) fn recover(
     }
     let old_links = state.namespace.attr(child)?.links();
     let new_links = u32_at(&source, 44)?;
-    let alias = old_links.checked_add(1) == Some(new_links);
-    if !alias && new_links != old_links {
-        return Err(dirty());
-    }
-    let mut prior = None;
-    if !alias {
-        for i in 0.. {
-            let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else {
-                break;
-            };
-            if child == target && prior.replace(entry).is_some() {
-                return Err(dirty());
-            }
-        }
-        prior.ok_or_else(dirty)?;
-    }
-    let (to, pages) = directory_edit::prepared_entry(
-        &table,
-        directory_edit::page_edges(&rows[at..]),
-        &objects,
-        id,
-        new.transaction,
-        child,
-        alias.then_some(new.generation),
-    )?;
-    let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
-    let victim = state.namespace.lookup(parent, &to)?;
-    if new.inode_count != old.inode_count {
-        if alias || victim == 0
-            || unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim
-        {
+    let inserted = old_links.checked_add(1) == Some(new_links);
+    let removed = new_links > 0 && new_links.checked_add(1) == Some(old_links);
+    let edges = directory_edit::page_edges(&rows[at..]);
+    let to;
+    let (edit, victim, pages) = if removed {
+        if new.inode_count != old.inode_count {
             return Err(dirty());
         }
-    } else if victim != 0 {
-        return Err(dirty());
-    }
+        let mut aliases = KVVec::new();
+        for i in 0.. {
+            let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
+            if target == child {
+                aliases.push((entry, false), GFP_KERNEL)?;
+            }
+        }
+        let (from, pages) = directory_edit::prepared_removal(
+            &table, edges, &objects, id, new.transaction, child, &mut aliases,
+        )?;
+        (NameEdit::Remove(from), 0, pages)
+    } else {
+        if !inserted && new_links != old_links {
+            return Err(dirty());
+        }
+        let mut prior = None;
+        if !inserted {
+            for i in 0.. {
+                let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
+                if child == target && prior.replace(entry).is_some() {
+                    return Err(dirty());
+                }
+            }
+        }
+        let (name, pages) = directory_edit::prepared_entry(
+            &table, edges, &objects, id, new.transaction, child, inserted.then_some(new.generation),
+        )?;
+        to = name;
+        let victim = state.namespace.lookup(parent, &to)?;
+        if new.inode_count != old.inode_count {
+            if inserted || victim == 0
+                || unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim
+            {
+                return Err(dirty());
+            }
+        } else if victim != 0 {
+            return Err(dirty());
+        }
+        let edit = if inserted {
+            NameEdit::Insert(&to)
+        } else {
+            NameEdit::Move { from: prior.ok_or_else(dirty)?, to: &to }
+        };
+        (edit, victim, pages)
+    };
+    let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
     let r = Rename {
         parent,
         destination: parent,
         child,
         victim,
-        from: prior,
-        to: &to,
+        edit,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
     let graph = plan(held, reference, old, state, &r, key, Some(first))?;

@@ -14,10 +14,11 @@ from pathlib import Path
 
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
-if cross_only or link_only:
+unlink_only = sys.argv[-1] == '--alias-unlink-only'
+if cross_only or link_only or unlink_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1035,6 +1036,7 @@ def selected_before_retirement(disk):
 
 
 def native_cross_rename(fill, replace, link=None):
+    unlink = link in ('unlinksame', 'unlinkcross')
     slots = (282624, 286720, 290816)
     tag = f'link-{link}-fill{fill}' if link else f'cross{"-replace" if replace else ""}-fill{fill}'
     seed = work / f'{tag}-seed.raw'
@@ -1081,8 +1083,26 @@ def native_cross_rename(fill, replace, link=None):
             broken = work / f'{tag}-damaged.raw'
             sp.run(['cp', '--sparse=always', arm, broken], check=True)
             with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_WRITE) as image:
-                where = image.rfind(b'destination')
-                assert where > 294912 and image[where - 4:where] == (11).to_bytes(4, 'little')
+                if unlink:
+                    # Locate the candidate inode by authenticated payload
+                    # identity, not by an append-count assumption. Receipts
+                    # and retained directory pages can change its sequence.
+                    cursor, candidates = 294912, []
+                    while image[cursor:cursor + 8] == b'VLOSREC1':
+                        length = u64(image, cursor + 24)
+                        payload = cursor + 96
+                        if (u64(image, cursor + 16) > birth
+                                and u64(image, cursor + 16) <= u64(witness, 8)
+                                and image[payload:payload + 8] == b'VFSINOD1'
+                                and u64(image, payload + 12) == int(identity[0])
+                                and image[payload + 44:payload + 48] == (1).to_bytes(4, 'little')):
+                            candidates.append(payload + 44)
+                        cursor += 224 + length
+                    assert len(candidates) == 1, candidates
+                    where = candidates[0]
+                else:
+                    where = image.rfind(b'destination')
+                    assert where > 294912 and image[where - 4:where] == (11).to_bytes(4, 'little')
                 image[where] ^= 0x80
                 image.flush()
                 os.fsync(f.fileno())
@@ -1100,7 +1120,7 @@ def native_cross_rename(fill, replace, link=None):
 
 
 
-for shape in (() if cross_only or link_only else ('inline', 'indexed', 'sparse')):
+for shape in (() if cross_only or link_only or unlink_only else ('inline', 'indexed', 'sparse')):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
         f.truncate(96 << 20)
@@ -1165,13 +1185,29 @@ for shape in (() if cross_only or link_only else ('inline', 'indexed', 'sparse')
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')
 
-if not link_only:
+if not link_only and not unlink_only:
     for replace in (False, True):
         for fill in (0, 20):
             native_cross_rename(fill, replace)
             print(f'PASS cross-directory {"replacement" if replace else "vacant"} rename fill={fill}')
-if not cross_only:
+if not cross_only and not unlink_only:
     for link in ('same', 'cross'):
         for fill in (0, 20):
             native_cross_rename(fill, False, link)
             print(f'PASS ordinary native hard link {link}-parent fill={fill}')
+
+if not cross_only and not link_only:
+    for link in ('unlinksame', 'unlinkcross'):
+        for fill in (0, 20):
+            native_cross_rename(fill, False, link)
+            print(f'PASS ordinary native alias unlink {link} fill={fill}')
+if unlink_only:
+    # The same public callback still needs its two final-link regressions.
+    disk = work / 'last-link.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    for fill in (0, 20):
+        native_create(disk, 'unlink', fill=fill)
+        print(f'PASS ordinary native final unlink fill={fill}')
+    disk.unlink()

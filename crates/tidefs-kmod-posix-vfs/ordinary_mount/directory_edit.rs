@@ -720,6 +720,67 @@ pub(super) fn prepared_pages(
     }
 }
 
+// Inspect candidate leaf names once. They only identify a request;
+// the caller checks the exact graph after replay against the old state.
+pub(super) fn prepared_removal<'a>(
+    root: &[u8],
+    edges: &[u8],
+    objects: &Objects<'_>,
+    id: [u8; 16],
+    tx: u64,
+    child: u64,
+    aliases: &mut [(&'a [u8], bool)],
+) -> Result<(&'a [u8], usize)> {
+    if aliases.windows(2).any(|p| p[0].0 >= p[1].0) {
+        return Err(dirty());
+    }
+    let mut mark = |mut rows: &[u8]| -> Result<()> {
+        while !rows.is_empty() {
+            let (entry, rest) = name(rows)?;
+            if u64_at(rest, 0)? == child {
+                let index = aliases.binary_search_by(|(old, _)| old.cmp(&entry))
+                    .map_err(|_| dirty())?;
+                if core::mem::replace(&mut aliases[index].1, true) {
+                    return Err(dirty());
+                }
+            }
+            rows = rest.get(20..).ok_or_else(dirty)?;
+        }
+        Ok(())
+    };
+    let body = root.get(36..).ok_or_else(dirty)?;
+    let mut count = 0;
+    match u16_at(root, 10)? {
+        wire::DIRECTORY_INLINE if edges.is_empty() => mark(body)?,
+        wire::DIRECTORY_INDEXED => {
+            if edges.len() < ROW || body != edge_key(&edges[edges.len() - ROW..])? {
+                return Err(dirty());
+            }
+            let owner = u64_at(root, 12)?;
+            for edge in edges.chunks_exact(ROW) {
+                let page = read_edge(objects, edge, wire::DIRECTORY_PAGE_MAX)?;
+                let h = inspect(&page, edge, id, owner, tx)?;
+                if h.birth == tx {
+                    count += 1;
+                    if count > 4 * usize::from(wire::DIRECTORY_MAX_HEIGHT) + 3 {
+                        return Err(unsupported());
+                    }
+                }
+                if h.height == 1 {
+                    mark(&page[HEADER..])?;
+                }
+            }
+        }
+        _ => return Err(dirty()),
+    }
+    let mut absent = aliases.iter().filter(|(_, seen)| !seen);
+    let &(entry, _) = absent.next().ok_or_else(dirty)?;
+    if absent.next().is_some() {
+        return Err(dirty());
+    }
+    Ok((entry, count))
+}
+
 // Recovery may derive the request only from the prepared page set. The caller
 // replays insert() against the old selected root and checks the exact graph.
 pub(super) fn prepared_entry(
