@@ -607,6 +607,46 @@ fn detached_aligned_overwrite_retains_only_a_current_manifest() {
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn mirror_sync_replacement_rechecks_dirty_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let mut expected = vec![0x31; 3 * grain];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+    assert!(fs.prepare_replacement_mirror_manifest(inode).unwrap().is_none());
+
+    let inner = [0x63; 4096];
+    fs.write_file_by_inode(inode, grain as u64, &inner).unwrap();
+    assert!(fs.prepare_replacement_mirror_manifest(inode).unwrap().is_none());
+    let patch = vec![0x52; grain];
+    fs.write_file_by_inode(inode, grain as u64, &patch).unwrap();
+    let manifest = fs.prepare_replacement_mirror_manifest(inode).unwrap().unwrap().read().unwrap().unwrap();
+    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
+    assert!(image.predecessors.is_none());
+    image.replacement_manifest = Some(manifest);
+    assert!(image.encode().unwrap().unwrap().retained_manifest.is_some());
+    assert!(fs.detached_file_image_is_current(inode, &image));
+
+    fs.write_file_by_inode(inode, grain as u64, &inner).unwrap();
+    assert!(!fs.detached_file_image_is_current(inode, &image));
+    fs.sync_inode(inode).unwrap();
+    expected[grain..2 * grain].copy_from_slice(&patch);
+    expected[grain..grain + inner.len()].copy_from_slice(&inner);
+    assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
 fn detached_crossing_with_one_full_side_stays_within_two_chunks() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
