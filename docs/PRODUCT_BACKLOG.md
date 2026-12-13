@@ -41336,18 +41336,14 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, clustered FUSE handoff with a full pipe.**
-Check the handoff timer, interruption and replacement mount with an
-undrained stderr pipe. Scope: `tidefsctl` handoff diagnostics, queue
-proof and `validation/clustered-filesystem`.
-
-**Clustered FUSE handoff with failed stderr.** A failed progress message
-no longer strands a queued writer. At `tidefs/tidefs@26c345f32` a full
-log made the second writer exit with status 101 and blocked a third
-writer after the first had returned its grant. In the [mounted
-checks](../validation/clustered-filesystem/README.md#queued-writer-with-failed-stderr),
-the second writer either mounted and returned its grant or withdrew the
-same ticket on `SIGTERM`. The third writer then read the original bytes.
+**Clustered FUSE handoff with failed stderr.** The writer now skips a
+progress message when a full pipe would block withdrawal. At
+`tidefs/tidefs@256f8aaad`, a two-second handoff was still stuck after
+18 seconds. In the [mounted checks](../validation/clustered-filesystem/README.md#queued-writer-with-failed-stderr),
+the second writer mounted and returned its grant, or withdrew its ticket
+on timeout or `SIGTERM`. The third writer then read the original bytes.
+This covers failed writes and undrained Linux pipes, not every stalled
+output device.
 
 **Clustered FUSE holder loss during return.** In [four cold restart trials](../validation/clustered-filesystem/README.md#stop-the-holder-before-the-return-reply),
 the two original followers recovered the grant state without the old

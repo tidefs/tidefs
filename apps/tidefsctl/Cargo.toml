@@ -26,6 +26,7 @@ virtiofs = ["dep:tidefs-guest-ring", "rustix/event"]
 cluster = [
     "dep:tidefs-guest-ring",
     "rustix/event",
+    "rustix/pipe",
     "dep:serde",
     "dep:bincode",
     "dep:rustls",

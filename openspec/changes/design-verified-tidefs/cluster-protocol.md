@@ -1065,8 +1065,23 @@ On a write error, keep polling the same attempt or finish its existing
 cleanup. Do not retry the message or start another attempt. The mount
 command must also keep its failure status if it cannot print the final
 error. This changes neither the queue nor the mounted I/O path. It adds
-no worker, network call or durable state. A blocked output sink can still
-stall a synchronous write; this addresses returned errors only.
+no worker, network call or durable state.
+
+At `tidefs/tidefs@256f8aaad`, a full pipe with a live reader stalled a
+two-second handoff for more than 18 seconds. None of the three journals
+recorded a withdrawal. The timer and signal handler share the thread
+that writes the progress message. Ignoring returned errors cannot help
+when the write never returns.
+
+For a Linux pipe, stage one line of at most `PIPE_BUF` bytes in a private
+nonblocking pipe. Use one nonblocking `tee` to copy it to stderr. Skip
+the message if the pipe is full or the process cannot spare two temporary
+descriptors. This uses one temporary data page and can consume one buffer
+slot in the destination per line. Do not retry. Polling for space before
+a blocking write races another writer. Changing the inherited descriptor
+flags affects other processes. Dropping every piped message breaks
+callers that read the ticket. Other destinations keep their usual writes;
+this does not cover blocking terminals, sockets or regular files.
 
 Check the queue record without relying on stderr. Require the second
 writer to mount only after grant return, or to withdraw the same attempt

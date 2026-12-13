@@ -107,7 +107,7 @@ Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|n
 
 (* The launcher still owns the same attempt when the progress write
    returns, including when it returns an error. Neither result is a vote
-   or permission to attach. A blocked sink is outside this model. *)
+   or permission to attach. *)
 Inductive progress_result := Printed | OutputError.
 Definition after_ticket (ticket:nat) (result:progress_result) (stopping:bool) :=
   let phase := Pending ticket in
@@ -119,6 +119,19 @@ Theorem ticket_output_preserves_attempt ticket result stopping :
   (stopping = false -> after_ticket ticket result stopping = Pending ticket) /\
   (stopping = true -> after_ticket ticket result stopping = Abandoned).
 Proof. destruct result, stopping; simpl; intuition discriminate. Qed.
+
+(* The launcher gets one nonblocking transfer attempt. Staging failure
+   or no pipe space drops the message, not the queue attempt. Assume the
+   kernel returns from the nonblocking operation; no waiting for a reader. *)
+Definition pipe_progress (staged room : bool) :=
+  if staged && room then Printed else OutputError.
+Theorem full_pipe_cannot_prevent_withdrawal ticket staged events :
+  let phase := after_ticket ticket (pipe_progress staged false) true in
+  phase = Abandoned /\ retired_attempt (fold_left queue_step events phase).
+Proof.
+  cbn. destruct staged; simpl; split; try reflexivity;
+    exact (withdrawn_queue_never_issues_again (Pending ticket) events eq_refl).
+Qed.
 
 (* One sealed holder incarnation. Keep its blockers and its first committed
    retirement index. The retirement itself cannot change either blocker. *)

@@ -73,7 +73,20 @@ writer. The second writer must mount, read the original bytes and return
 its grant. Add `--interrupt-waiter` to stop it instead. It must exit with
 status 1 and all three journals must record withdrawal of its attempt
 before the first writer unmounts. In both runs a third writer must mount
-and read the same file. This tests a write error, not a blocked pipe.
+and read the same file.
+
+To test a blocked write, pass `--waiter-pipe` with one of these values:
+
+- `full`: Leave the read end connected but do not drain the pipe. Check
+  normal handoff. Add `--interrupt-waiter` to check `SIGTERM` instead.
+- `timeout`: Keep the first writer mounted through the second writer’s
+  two-second timeout. Require withdrawal despite the full pipe.
+- `ready`: Leave room in the pipe. Add `--interrupt-waiter` to verify
+  that the reader gets both the ticket and the withdrawal message.
+
+In each case the test checks that the inherited pipe stays in blocking
+mode. The CLI may drop a diagnostic rather than wait for a pipe reader.
+Check the command status and the replacement mount, not stderr alone.
 
 Pass `--mount-refused` to test grant return when Linux rejects FUSE
 setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
