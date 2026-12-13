@@ -3072,8 +3072,8 @@ impl LocalObjectStore {
     }
 
     /// Inspect a guarded raw member with exact Pool and member identities.
-    /// This does not admit a Pool owner. Only a clear guard and settled
-    /// genesis span can be read; the descriptor is opened read-only.
+    /// This does not admit a Pool owner. A clear guard and settled genesis
+    /// or checkpoint are required; the descriptor is opened read-only.
     /// The caller must keep the member stable for this inspection.
     pub fn open_guarded_block_device_read_only(
         device_path: impl AsRef<Path>,
@@ -3227,7 +3227,7 @@ impl LocalObjectStore {
 
         let device_end = guarded_end.unwrap_or_else(|| capacity.saturating_sub(POOL_LABEL_SIZE as u64));
         let (active, sealed, checkpoint) = if guarded_read {
-            (raw_span::Active::read_settled_genesis(&file, &device_path, header.identity, device_end)?, Vec::new(), None)
+            raw_span::Active::recover_settled_checkpoint(&file, &device_path, header.identity, device_end)?
         } else {
             raw_span::Active::recover(&file, &device_path, header.identity, device_end)?
         };
@@ -3258,7 +3258,9 @@ impl LocalObjectStore {
                 RawPositionedIo::Recovery,
             )?;
         if guarded_read {
-            if current_offset.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|end| end > device_end) {
+            if current_offset.checked_add(RECORD_HEADER_LEN_U64)
+                .is_none_or(|end| end > active.end.min(device_end))
+            {
                 return Err(StoreError::InvalidOptions { reason: "guarded inspection has no complete raw stop header" });
             }
             let mut stop = [0; RECORD_HEADER_LEN];
@@ -15913,7 +15915,7 @@ mod block_device_open_tests {
         disk.write_all_at(&[0; raw_span_wire::SELECTOR_LEN], span_at).unwrap();
         disk.sync_all().unwrap();
         let before = image();
-        refuse_without_writes(inspect(), "requires a settled genesis span", before);
+        refuse_without_writes(inspect(), "requires settled raw span selectors", before);
         disk.write_all_at(&genesis, span_at).unwrap();
 
         let saved = raw_receipt_selection::Selection::read_slot(&disk, 1);
@@ -15943,6 +15945,154 @@ mod block_device_open_tests {
             let before = image();
             refuse_without_writes(inspect(), "requires a zero raw stop header", before);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guarded_read_only_checkpoint_respects_log_and_window_bounds() {
+        let dir = tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_CHECKPOINT_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("guarded-checkpoint.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let id = block_test_identity();
+        let options = StoreOptions::test_fast();
+        let inspect = || LocalObjectStore::open_guarded_block_device_read_only(
+            &path, options.clone(), id.pool_guid, id.device_guid,
+        );
+        let key = ObjectKey::from_name(b"checkpointed object");
+        let receipt = crate::pool::canonical_root_receipt_key();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(&path, options.clone(), id).unwrap();
+        writer.put(key, b"inventory").unwrap();
+        writer.put_pool_internal(receipt, b"selected receipt").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let header = guarded_member_header::encode_fixture(id);
+        let guard = guarded_member_header::guard_range(capacity).unwrap();
+        let layout = raw_inventory::Layout::for_member(guard.start);
+        let inventory = |history| raw_inventory::encode(
+            layout, &writer.index.read().unwrap(), history, &writer.retired_raw_births,
+            writer.next_sequence, &writer.raw_mirror_omissions,
+        ).unwrap().unwrap();
+        let payload = inventory(&writer.history);
+        let next_sequence = writer.next_sequence;
+        let mut bad_history = writer.history.clone();
+        // Change only a historical (selector-owned) location. The encoded
+        // inventory is valid and checksummed, but the row crosses the guard.
+        let row = bad_history.get_mut(&receipt).unwrap().last_mut().unwrap();
+        let frame_size = row.payload_len + record_overhead_for_format(RECORD_FORMAT_VERSION);
+        row.record_offset = guard.start + 1 - frame_size;
+        let mut bad_index = writer.index.read().unwrap().clone();
+        bad_index.remove(&receipt);
+        let bad_payload = raw_inventory::encode(
+            layout, &bad_index, &bad_history, &writer.retired_raw_births, next_sequence,
+            &writer.raw_mirror_omissions,
+        ).unwrap().unwrap();
+        drop(writer);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_eq!((&disk).seek(SeekFrom::End(0)).unwrap(), capacity);
+        let clear = rebake_guard::fixture(&header, guard.start, 0, 1, 0, [0; 32]);
+        disk.write_all_at(&header, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        disk.write_all_at(&clear, guard.start).unwrap();
+        let genesis = raw_span_wire::Selector::GENESIS;
+        let selectors = |first: raw_span_wire::Selector, second: raw_span_wire::Selector| {
+            disk.write_all_at(&first.encode(id), raw_span::SELECTOR).unwrap();
+            disk.write_all_at(&second.encode(id), raw_span::SELECTOR + raw_span::ALIGN).unwrap();
+        };
+        let descriptor = 4 << 20;
+        let last = guard.start - raw_span::ALIGN;
+        let install = |at, start, end, inventory: &[u8], write_payload: bool| {
+            let (selector, bytes) = genesis.following_descriptor(id, at, start, end, inventory).unwrap();
+            if at < guard.start {
+                disk.write_all_at(&bytes, at).unwrap();
+                if write_payload {
+                    disk.write_all_at(inventory, at + raw_span::ALIGN).unwrap();
+                }
+            }
+            selectors(selector, selector);
+            disk.sync_all().unwrap();
+            selector
+        };
+        let active_key = ObjectKey::from_name(b"active checkpoint suffix");
+        let suffix = |offset, len| {
+            let data = vec![0x51; len];
+            let record = RecordHeader {
+                format_version: RECORD_FORMAT_VERSION,
+                raw_window_epoch: 2,
+                raw_receipt_parent: None,
+                raw_receipt_prepared: false,
+                kind: RecordKind::Put,
+                sequence: next_sequence,
+                key: active_key,
+                payload_len: len as u64,
+                payload_checksum: checksum64(&data),
+                compression_algorithm: 0,
+            };
+            let mut frame = Vec::new();
+            encode_record_frame(record, &data).append_to(&mut frame);
+            disk.write_all_at(&frame, offset).unwrap();
+            data
+        };
+        let data_len = (raw_span::ALIGN - RECORD_HEADER_LEN_U64
+            - record_overhead_for_format(RECORD_FORMAT_VERSION)) as usize;
+        let active = suffix(last, data_len);
+        let selected = install(descriptor, last, guard.start, &payload, true);
+        let mut block = [0; 64 << 10];
+        let mut image = || {
+            let mut hash = blake3::Hasher::new();
+            for offset in (0..capacity).step_by(block.len()) {
+                disk.read_exact_at(&mut block, offset).unwrap();
+                hash.update(&block);
+            }
+            hash.finalize()
+        };
+        let before = image();
+        let reader = inspect().unwrap();
+        assert_eq!(reader.raw_span.unwrap().epoch(), selected.generation);
+        assert_eq!(reader.current_offset + RECORD_HEADER_LEN_U64, guard.start);
+        assert_eq!(reader.capacity_bytes(), guard.start);
+        assert_eq!(reader.get(key).unwrap().as_deref(), Some(b"inventory".as_slice()));
+        assert_eq!(reader.get(receipt).unwrap().as_deref(), Some(b"selected receipt".as_slice()));
+        assert_eq!(reader.get(active_key).unwrap().as_deref(), Some(active.as_slice()));
+        drop(reader);
+        assert_eq!(image(), before);
+
+        let mut refuse = |reason| {
+            disk.sync_all().unwrap();
+            let before = image();
+            let result = inspect();
+            assert!(matches!(result, Err(StoreError::InvalidOptions { reason: actual })
+                if actual == reason), "expected {reason}: {result:?}");
+            assert_eq!(image(), before);
+        };
+        selectors(genesis, selected);
+        refuse("guarded inspection requires settled raw span selectors");
+        install(guard.start, last, guard.start, &payload, false);
+        refuse("raw span descriptor leaves member geometry");
+        install(last, last - raw_span::ALIGN, last, &payload, false);
+        refuse("selected raw checkpoint metadata leaves member");
+        install(descriptor, last, guard.start + raw_span::ALIGN, &payload, true);
+        refuse("selected raw checkpoint window has invalid bounds");
+        install(descriptor, last - raw_span::ALIGN, last, &bad_payload, true);
+        refuse("invalid raw checkpoint record");
+
+        // Leave one byte too few for the zero stop at the active-window
+        // end, but ample room below the member limit. Do not read past it.
+        suffix(last - raw_span::ALIGN, data_len + 1);
+        install(descriptor, last - raw_span::ALIGN, last, &payload, true);
+        refuse("guarded inspection has no complete raw stop header");
+
+        let start = raw_span::DATA_START;
+        let end = start + raw_span_wire::TARGET;
+        let (serial, _) = raw_span_wire::successor(start, end, guard.start).unwrap();
+        install(serial, start, end, &[], false);
+        refuse("guarded inspection does not follow serial spans");
     }
 
     #[cfg(target_os = "linux")]

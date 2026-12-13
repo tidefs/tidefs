@@ -510,6 +510,21 @@ change applied. The fixture did not provision a guarded Pool or exercise
 guarded checkpoints, native admission, or a guard writer. Log SHA-256:
 `9386414cc10e1d550758bd5db6b94ab9b342529ea793258f6671a4b2e3e94d72`.
 
+## Read a settled guarded checkpoint at the log boundary
+
+On a regular file and a 64 MiB Linux loop device, explicit inspection
+recovered the exact checkpointed object, selected receipt and active suffix.
+A zero stop ending exactly at the guard passed. A stop one byte too large
+for the active window refused even with room left below the guard. Split
+span selectors, a descriptor in the guard, inventory metadata and a row
+crossing the guard, an out-of-range active window, and a serial seal all
+refused. Whole-member hashes matched before and after each open.
+
+Twelve focused invocations passed on `tidefs/tidefs@c08e6c1cd` with this
+change applied. The fixture used the existing checkpoint wire encoders;
+it did not publish a guarded checkpoint or qualify physical guard writes.
+Log SHA-256: `056eb250153d89765f4c781069cdcf97dcab56f5d7f27ade72808ce80fd661cf`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

@@ -582,13 +582,13 @@ label size again. Write-space checks may narrow the admitted end if the
 backing shrinks, but cannot widen it.
 
 The explicit raw Store guarded inspection opens a read-only descriptor and
-requires exact Pool and member identities, a clear guard, both genesis span
-selectors, and settled receipt selectors. It scans only below the guard and
-requires a complete zero stop there. A visible attempt key contradicts a
-clear guard and refuses inspection. The caller must keep the member stable;
-this is not a Pool import or recovery owner. It does not open checkpoint or
-sealed-span descriptors. Ordinary Store, bootstrap and native paths still
-refuse guarded media.
+requires exact Pool and member identities, a clear guard, and matching span
+and receipt selectors. It accepts a genesis span or one selected checkpoint,
+not a serial span chain. It checks the descriptor, inventory and record ranges
+against the guard start and requires a complete zero stop inside the active
+window. A visible attempt key contradicts a clear guard and refuses inspection.
+The caller must keep the member stable; this is not a Pool import or recovery
+owner. Ordinary Store, bootstrap and native paths still refuse guarded media.
 
 Current `PoolCreator::create_pool_inner` publishes discovery labels before
 `bootstrap_labelled_pool`. Do not use that order for guarded creation.

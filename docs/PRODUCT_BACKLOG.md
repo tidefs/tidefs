@@ -24740,15 +24740,17 @@ Direct and leased reads on a Linux loop member accepted a frame ending
 exactly at a reduced test bound and refused a one-byte header or frame
 overrun. This test did not replay guarded media.
 
-**Explicit guarded inspection reads only a settled genesis span.**
+**Explicit guarded inspection reads a settled genesis span.**
 On a Linux loop member, an identity-bound raw Store read recovered the
 exact object and selected receipt without writing. Held guards, unsettled
 selectors, torn stops, and a frame crossing the guard boundary refused.
 Ordinary Pool, native, bootstrap, and writable admission are unchanged.
 
-**Taken — snajpagent, inspect a settled guarded raw checkpoint read-only.**
-Exercise the descriptor, inventory, and active stop against the reduced
-member end. Keep serial spans, split selectors, and write paths fenced.
+**Explicit guarded inspection also reads one settled raw checkpoint.**
+On a Linux loop member, inspection recovered the inventory, selected
+receipt, and active suffix. It accepted a zero stop ending exactly at
+the guard but refused a one-byte stop overrun of the active window.
+It also refused split selectors and serial spans without changing media.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

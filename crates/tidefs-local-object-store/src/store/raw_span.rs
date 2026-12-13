@@ -42,6 +42,13 @@ pub(super) struct Active {
     repair_copy: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+enum OpenSelection {
+    Recover,
+    Expected(Active),
+    SettledCheckpoint,
+}
+
 impl Active {
     pub(super) fn initialize(file: &File, path: &Path, id: BlockStoreIdentity) -> Result<()> {
         for offset in [SELECTOR, SELECTOR + ALIGN] {
@@ -51,23 +58,13 @@ impl Active {
         Ok(())
     }
 
-    pub(super) fn read_settled_genesis(
+    pub(super) fn recover_settled_checkpoint(
         file: &File,
         path: &Path,
         id: BlockStoreIdentity,
-        end: u64,
-    ) -> Result<Self> {
-        let selection = Selector::GENESIS;
-        let expected = selection.encode(id);
-        for offset in [SELECTOR, SELECTOR + ALIGN] {
-            let mut bytes = [0; SELECTOR_LEN];
-            file.read_exact_at(&mut bytes, offset)
-                .map_err(|source| io_error("read guarded genesis span selector", path, source))?;
-            if bytes != expected {
-                return Err(invalid("guarded inspection requires a settled genesis span"));
-            }
-        }
-        Ok(Self { id, selection, start: DATA_START, end, checkpoint_metadata_end: None, repair_copy: None })
+        limit: u64,
+    ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
+        Self::recover_with_selection(file, path, id, limit, OpenSelection::SettledCheckpoint)
     }
 
     pub(super) fn recover(
@@ -76,7 +73,7 @@ impl Active {
         id: BlockStoreIdentity,
         limit: u64,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
-        Self::recover_with_expected_selection(file, path, id, limit, None)
+        Self::recover_with_selection(file, path, id, limit, OpenSelection::Recover)
     }
 
     pub(super) fn verify_checkpoint_predecessor(
@@ -85,20 +82,24 @@ impl Active {
         path: &Path,
         limit: u64,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
-        Self::recover_with_expected_selection(file, path, self.id, limit, Some(self))
+        Self::recover_with_selection(file, path, self.id, limit, OpenSelection::Expected(self))
     }
 
-    fn recover_with_expected_selection(
+    fn recover_with_selection(
         file: &File,
         path: &Path,
         id: BlockStoreIdentity,
         limit: u64,
-        expected: Option<Self>,
+        policy: OpenSelection,
     ) -> Result<(Self, Vec<Range<u64>>, Option<Checkpoint>)> {
-        let read = if expected.is_some() {
-            RawPositionedIo::SingleAttempt
-        } else {
-            RawPositionedIo::Recovery
+        let expected = match policy {
+            OpenSelection::Expected(span) => Some(span),
+            _ => None,
+        };
+        let settled = matches!(policy, OpenSelection::SettledCheckpoint);
+        let read = match policy {
+            OpenSelection::Recover => RawPositionedIo::Recovery,
+            _ => RawPositionedIo::SingleAttempt,
         };
         let mut copies = [None; 2];
         let mut read_error = None;
@@ -120,10 +121,15 @@ impl Active {
         if selection_differs {
             return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
         }
-        if expected.is_some() {
+        if expected.is_some() || settled {
             if let Some(source) = read_error {
                 return Err(io_error("read raw span selector", path, source));
             }
+        }
+        // Check before following either pointer. A guarded inspection may
+        // not adopt a newer selector or authorize repair from one copy.
+        if settled && (copies[0].is_none() || copies[0] != copies[1]) {
+            return Err(invalid("guarded inspection requires settled raw span selectors"));
         }
         let (selection, predecessor) = select_pair(copies).map_err(invalid)?.ok_or_else(|| {
             match read_error {
@@ -143,6 +149,9 @@ impl Active {
                 .map_err(|source| io_error("read raw span descriptor", path, source))?;
             match chain.step(&bytes).map_err(invalid)? {
                 Step::Sealed { start, end, next } => {
+                    if settled {
+                        return Err(invalid("guarded inspection does not follow serial spans"));
+                    }
                     if ranges.is_empty() {
                         active_start = next;
                     }
