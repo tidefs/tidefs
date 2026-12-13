@@ -1270,8 +1270,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     The [same-media trial](../validation/sustained-mirror-zvol/README.md#compact-receipt-ceiling-on-the-same-cold-mirror)
     reduced peak owner RAM by about 95 MiB in both VM sizes. Twelve
     alternating repeats recovered cleanly; the initial 1 GiB candidate
-    timed out after rollback. Keep the change out until the remount
-    boundary is understood and the mounted mirror cut checks pass.
+    timed out after rollback. Both builds passed the six-boot mounted
+    mirror cut, including unchanged read-only media and exact successor
+    recovery. Keep the change out while investigating the remount.
     Compare [compact ceiling checks](design/adaptive-storage.md#check-a-mirror-ceiling-without-two-maps-of-receipts)
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.

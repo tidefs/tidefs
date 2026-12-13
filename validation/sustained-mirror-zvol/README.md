@@ -402,12 +402,25 @@ OpenZFS comparison. `MirrorReceiptErrorOrder.v` checks that the minimum
 error rank preserves the old member and slot ordering; the model does not
 predict allocation cost, mount latency, or kernel reclaim.
 
+**Interrupted mirror reservation.** Both signed builds also completed the
+[six-boot mounted cut](../power-cut/README.md#recover-the-same-interrupted-reservation-through-a-mounted-owner)
+on packaged Linux `7.3.8`. The standalone read-only attachment and the
+mounted read-only export left both member images unchanged. A second cut
+held the lagging member's receipt sync; the next two boots recovered the
+prior bytes and the successor's acknowledged file and volume writes.
+The two carrier logs matched byte for byte. Rocq independently checked
+`ReceiptCeiling.v` before these runs. This fixture does not reproduce the
+1 GiB remount timeout after a large rollback.
+
 | Evidence | SHA-256 |
 | --- | --- |
 | First failed candidate console | `76d038b1da7459cf44078e9ca33b0bc663acf05a66986216abb63f9a8112be37` |
 | Alternating repeat log | `8c1808a1bcec32e6b64beb927509eae5a2af0beeaa393b49f6da2fda222a534e` |
 | Twelve cold consoles | `c05e638384b5196b0477ef6500ad37d12f3b6354a9b07c125f80a4968ee21a91` |
 | Formal check log | `98947528583cd9e6683763c7dc5d2b29c5013773295e5beeba36d772305d59b7` |
+| Mounted cut log, both builds | `36405fc7bee9e83fd605b8ab215553bc11f6983905d55cf736a75ff3da62c3ce` |
+| Parent six-boot console manifest | `a6db3974279fec2381ef028c727e0cd28cfc8a5c81bd24f8915aca40273975d6` |
+| Trial six-boot console manifest | `4f4653ceefa76f44aa400cde585eb70f140f4f7f0330db5a01478166629e1d7f` |
 
 #### Generation density on the exported mirror
 
