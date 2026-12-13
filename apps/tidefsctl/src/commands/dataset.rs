@@ -3190,7 +3190,6 @@ mod dataset_lifecycle_command_tests {
 
 #[cfg(test)]
 mod key_rotation_tests {
-    use super::*;
     use tempfile::TempDir;
     use tidefs_encryption::key_hierarchy::{DatasetDEK, PoolWrappingKey};
     use tidefs_encryption::key_manager::{KeyManager, KeyRotation, KeyStore};
