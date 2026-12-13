@@ -23933,11 +23933,16 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
-**Taken — Pool cache delivery:** test a count-only host RAM policy update.
-Use the existing policy lock exclusively; fail before changing the count
-while any managed carrier owns a reservation. Validate the existing slot
-roster, publish the count atomically and preserve every slot inode. This
-is not live resize, policy creation, or protection against manual edits.
+**Guarded host RAM count changes passed carrier tests but are not released.**
+The experiment (`tidefs/tidefs@5aa541893`) refused a count change while
+an ordinary FUSE owner or a warm managed ublk reader held a reservation.
+After drain, the command changed the count without replacing any slot
+inode. A bypassed attachment stayed uncached; a new peer reader reused
+the slot and served a warm read without RXE payload. The writer still
+needed committed reader and source returns. The command changes only an
+existing, preprovisioned policy; it does not resize live caches. Keep it
+off `master`: the full-feature command registry check reports missing
+admission metadata for the existing `filesystem guest` command.
 
 Configured host RAM admission also refuses the entire `cache-ram`
 directory when it is mounted separately beneath `/run/tidefs`. On Linux
