@@ -1064,6 +1064,23 @@ syncs a new file, its parent and two new volume pages, and exports. The last
 boot verifies all three files and both new pages. This tests VM loss, not
 physical power loss or a concurrent change to the roster.
 
+The unchanged runner passed all six boots using the [offline-installed
+`tidefs/tidefs@04260319` package](../offline-transfer/README.md#offline-verified-04260319)
+on packaged Linux `7.3.8`. Both read-only exports left both member
+images byte-for-byte unchanged. The second cut held the lagging member's
+receipt sync. The next boot recovered the previous files and the volume,
+and the final boot recovered the successor file and volume writes.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Carrier log | `36405fc7bee9e83fd605b8ab215553bc11f6983905d55cf736a75ff3da62c3ce` |
+| Six-boot console manifest | `18a3a0df4772f11385c2ffe825c47f17c00b278de7dde3e1a14ea12c119a36d0` |
+
+Before the run, Rocq 9.0.1 rechecked [`ReceiptCeiling.v`](../../proofs/local-root/ReceiptCeiling.v),
+including the old ceiling for read-only access and receipt coverage for
+mounted recovery. The model assumes a verified roster and authenticated
+markers; the guest checks exercise the actual import, repair, and export.
+
 <a id="standalone-ublk-admin-close"></a>
 
 ### Keep the Pool claim until standalone admin I/O stops
