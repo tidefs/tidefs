@@ -15584,6 +15584,10 @@ handling unchanged. This test did not mount FUSE or measure latency.
 Run log SHA-256:
 `18c2b10d936a35fcacbd2f1736a7e4276a15889ddeec91f7dd54d1a6c99418ae`.
 
+**Taken — snajpagent, check import custody across cancelled reclaim readback.**
+Exercise the real local import lock before and after worker collection.
+Keep the mounted sync route unchanged.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
