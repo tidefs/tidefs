@@ -414,3 +414,30 @@ shutdown timeout or qualify all Product Contract rows.
 | Identical producer and receiver closure manifests | `e01e994fea73b206d47f1f1387aa4b2b7168923a0a195caa51f2ed44ec3abf3a` |
 | Receiver runtime hash list | `d7567aada6e730627c0d55fc0a2782420d2e299ba1b307b3cc1b2851d876fdc5` |
 | Gate log | `4df66e495e2da5be020b6695d1b8f1097d8eb3e15cee40a39f4afcd2e7a96595` |
+
+<a id="offline-verified-c70a3f29"></a>
+
+### Disconnected install of `c70a3f29f`
+
+On December 13, 2026, the disconnected receiver installed
+`tidefs/tidefs@c70a3f29fcf6333c148ff29da2f0004744eccecd` with Linux 7.3.8.
+It verified the signature, matched all 28 closure paths and installed the
+four outputs in one profile. It refused six invalid archives before
+import and two signed invalid inputs before publishing a profile.
+
+All three recovery gates passed on the first run. The mounted FUSE and
+ublk fixtures recovered exact acknowledged bytes after separate guest
+cuts and refused reads and writable import after corruption. The native
+filesystem reopened the selected file and hard link. The mixed native
+block fixture replayed the pending height change through ublk and checked
+all 2,048 blocks. These gates do not cover the shared checkpoint cut,
+clustered carriers, physical power loss or sustained throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive (71,722,687 bytes) | `490bde6543e184172db322a43753e8f9ed4beb5c1562754f467fca5a661894ca` |
+| Identical producer and receiver closure manifests | `289e248abdbd4285687886c6de6853aa153638abd82a65ab99e133a8e2f2f965` |
+| Receiver runtime hash list | `5b76b3570630395b8a31987fdb1008a1f8c061d4e96a5da6ca3f6d4d1d730920` |
+| Mounted FUSE/ublk recovery log | `12a3beb578b97caa1c881d2bb76b6e1802ca779da985b0f93aa9322fe44824e7` |
+| Native filesystem recovery log | `af64a619abdca8261d7a7d0e4517a52a498d59552512ad5506012d78fbcb1707` |
+| Native block recovery log | `a4def225049385fe6d3f19e0c64d77623bf7984d3c687685ca15d65d9083504f` |
