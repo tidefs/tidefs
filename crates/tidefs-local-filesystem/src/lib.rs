@@ -412,7 +412,9 @@ use tidefs_local_object_store::{
 use tidefs_orphan_index::OrphanIndex;
 pub use tidefs_pool_runtime::ExternalMutationDeadline;
 use tidefs_local_object_store::pool::{PlacementReceipt, RawReceiptIdentity};
-use tidefs_pool_runtime::{DatasetRootKind, DatasetRootRef, PoolRuntime, PoolRuntimeError};
+use tidefs_pool_runtime::{
+    DatasetRootKind, DatasetRootRef, LocalFileSyncStart, PoolRuntime, PoolRuntimeError,
+};
 #[cfg(feature = "quorum-write")]
 use tidefs_quorum_write_runtime::{QuorumConfig, QuorumObjectStore};
 #[cfg(feature = "policy-observation")]
@@ -18055,10 +18057,7 @@ impl PoolDatasetOwner {
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        let result = self.store.finish_local_file_sync(prior).map_err(|error| {
-            self.arm_mutation_reopen_fence();
-            FileSystemError::from(error)
-        });
+        let result = self.finish_inode_sync_barrier(prior);
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -18072,6 +18071,13 @@ impl PoolDatasetOwner {
             );
         }
         result
+    }
+
+    fn finish_inode_sync_barrier(&mut self, prior: Option<LocalFileSyncStart>) -> Result<()> {
+        self.store.finish_local_file_sync(prior).map_err(|error| {
+            self.arm_mutation_reopen_fence();
+            FileSystemError::from(error)
+        })
     }
 
     /// Synchronize one inode through the canonical fdatasync root authority.
@@ -18305,6 +18311,78 @@ impl PoolDatasetOwner {
         result
     }
 
+    fn prepare_checkpoint_accounting(&self, replayed_usage: SpaceDelta) -> Result<SpaceAccounting> {
+        let mut successor_accounting = self.filesystem.state.space_accounting.clone();
+        let capacity = self.derive_dataset_capacity_counters();
+        if !replayed_usage.is_zero() {
+            // Verify representability and the physical ceiling for already
+            // acknowledged bytes. Ordinary pending growth must still pass quota
+            // admission with the replayed consumption included.
+            successor_accounting.update_pool_counters(capacity);
+            successor_accounting.record_replayed_delta(replayed_usage).map_err(|_| {
+                FileSystemError::CorruptState {
+                    reason: "Pool live replay logical usage cannot represent the exact edit",
+                }
+            })?;
+        }
+        successor_accounting
+            .commit_pending(capacity)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "space accounting delta application failed",
+            })?;
+        Ok(successor_accounting)
+    }
+
+    // Called after selection, never for a staged candidate. On error the
+    // caller must fence rather than restore the predecessor's live state.
+    fn install_selected_filesystem_root(
+        &mut self,
+        publication: persistence::FilesystemStatePublication,
+        replayed_data_inodes: Vec<InodeId>,
+    ) -> Result<RootCommitRecord> {
+        self.filesystem.staged_checkpoint = None;
+        self.discard_mutation_delta();
+        self.filesystem.pending_snapshot_root_rewrites.clear();
+        check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
+        // Re-verify the stored root commit (#870).
+        check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
+        // Persistence already re-read and authenticated the prepared
+        // superblock, manifest, and every changed metadata entry before
+        // publication. Re-read the canonical typed root after publication
+        // without turning each commit into a scrub of every unchanged
+        // content object.
+        let stored_bytes = self.store.load_dataset_root(
+            DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
+            DatasetRootKind::Filesystem,
+        )?;
+        let stored_root = decode_root_commit(&stored_bytes)?;
+        if stored_root != publication.root {
+            return Err(FileSystemError::CorruptState {
+                reason: "canonical Pool root selected a different filesystem commit",
+            });
+        }
+        check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
+        // The live fold replaces inode records without going through
+        // writeback's cache invalidation. Retire only nodes published here.
+        if !replayed_data_inodes.is_empty() {
+            let mut cache = self.filesystem.inode_cache.borrow_mut();
+            for inode in replayed_data_inodes {
+                cache.invalidate(inode);
+            }
+        }
+        let keyspace = self.object_keyspace();
+        self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
+            self.store.pool(), keyspace, publication.sealed_metadata,
+        );
+        self.mark_metalogue_committed(
+            publication.root.transaction_id,
+            &publication.inode_writes,
+            &publication.directory_write_ids,
+            &publication.extent_map_write_ids,
+        )?;
+        Ok(publication.root)
+    }
+
     fn do_commit_inner(
         &mut self,
         published: &mut bool,
@@ -18428,24 +18506,7 @@ impl PoolDatasetOwner {
                 reason: "mounted commit lost its selected transaction identity",
             })?;
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
-            let mut successor_accounting = self.filesystem.state.space_accounting.clone();
-            let capacity = self.derive_dataset_capacity_counters();
-            if !replayed_usage.is_zero() {
-                // Verify representability and the physical ceiling for already
-                // acknowledged bytes. Ordinary pending growth must still pass quota
-                // admission with the replayed consumption included.
-                successor_accounting.update_pool_counters(capacity);
-                successor_accounting.record_replayed_delta(replayed_usage).map_err(|_| {
-                    FileSystemError::CorruptState {
-                        reason: "Pool live replay logical usage cannot represent the exact edit",
-                    }
-                })?;
-            }
-            successor_accounting
-                .commit_pending(capacity)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "space accounting delta application failed",
-                })?;
+            let successor_accounting = self.prepare_checkpoint_accounting(replayed_usage)?;
             // Prepare from the exact ledger selected with this root. On a
             // failed attempt keep its unconsumed live delta for rollback or
             // recovery; an uncertain selection still fences the owner.
@@ -18481,46 +18542,7 @@ impl PoolDatasetOwner {
             // The Pool selected this root before returning success. Revoke
             // rollback before the extra filesystem readback can fail.
             *published = true;
-            self.filesystem.staged_checkpoint = None;
-            self.discard_mutation_delta();
-            self.filesystem.pending_snapshot_root_rewrites.clear();
-            check_crash_hook(CrashInjectionPoint::CommitGroupAfterAppendData);
-            // Re-verify the stored root commit (#870).
-            check_crash_hook(CrashInjectionPoint::CommitGroupBeforeCommit);
-            // Persistence already re-read and authenticated the prepared
-            // superblock, manifest, and every changed metadata entry before
-            // publication. Re-read the canonical typed root after publication
-            // without turning each commit into a scrub of every unchanged
-            // content object.
-            let stored_bytes = self.store.load_dataset_root(
-                DatasetId::from_bytes(self.filesystem.mounted_dataset_id),
-                DatasetRootKind::Filesystem,
-            )?;
-            let stored_root = decode_root_commit(&stored_bytes)?;
-            if stored_root != publication.root {
-                return Err(FileSystemError::CorruptState {
-                    reason: "canonical Pool root selected a different filesystem commit",
-                });
-            }
-            check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
-            // The live fold replaces inode records without going through
-            // writeback's cache invalidation. Retire only nodes published here.
-            if !replayed_data_inodes.is_empty() {
-                let mut cache = self.filesystem.inode_cache.borrow_mut();
-                for inode in replayed_data_inodes {
-                    cache.invalidate(inode);
-                }
-            }
-            let keyspace = self.object_keyspace();
-            self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
-                self.store.pool(), keyspace, publication.sealed_metadata,
-            );
-            self.mark_metalogue_committed(
-                publication.root.transaction_id,
-                &publication.inode_writes,
-                &publication.directory_write_ids,
-                &publication.extent_map_write_ids,
-            )?;
+            self.install_selected_filesystem_root(publication, replayed_data_inodes)?;
         }
         // The snapshot changes neither accounting nor the derivative tables.
         // Its source was quiescent; the selecting checkpoint covered all

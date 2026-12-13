@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use crate::{reclaim_persistence, LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner};
+use crate::{
+    reclaim_persistence, LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner, SpaceDelta,
+};
 use fuser::{
     FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
     ReplyWrite, Request,
@@ -17,6 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tidefs_local_object_store::StoreOptions;
 use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit, ROOT_DATASET_ID};
+use tidefs_space_accounting::SpaceAccounting;
 
 const SPAN: usize = 256 << 10;
 const DIRECT: u64 = 3;
@@ -31,6 +34,7 @@ struct Pending {
     id: Arc<()>,
     reply: ReplyEmpty,
     checkpoint: CombinedFilesystemCheckpoint,
+    accounting: SpaceAccounting,
     boundary: LocalFileSyncStart,
     worker: thread::JoinHandle<()>,
 }
@@ -76,13 +80,13 @@ fn attr(ino: u64) -> FileAttr {
     }
 }
 
-fn stage(fs: &mut LocalFileSystem, queue: &BPlusTreeReclaimQueue) -> CombinedFilesystemCheckpoint {
+fn stage(
+    fs: &mut LocalFileSystem,
+    queue: &BPlusTreeReclaimQueue,
+) -> (CombinedFilesystemCheckpoint, SpaceAccounting) {
     let root = fs.selected_committed_root_summary().unwrap();
     let mut state = fs.filesystem.state.clone();
-    state
-        .space_accounting
-        .commit_pending(fs.derive_dataset_capacity_counters())
-        .unwrap();
+    state.space_accounting = fs.prepare_checkpoint_accounting(SpaceDelta::ZERO).unwrap();
     let auth = fs.filesystem.root_authentication_key;
     let (prior, _) = load_authenticated_runtime_manifest(&fs.store, ROOT_DATASET_ID, auth).unwrap();
     let tx = next_mounted_commit_transaction_id(state.generation, &root).unwrap();
@@ -98,7 +102,7 @@ fn stage(fs: &mut LocalFileSystem, queue: &BPlusTreeReclaimQueue) -> CombinedFil
     .unwrap();
     let mut candidate = queue.clone();
     candidate.insert(entry(2));
-    CombinedFilesystemCheckpoint {
+    let checkpoint = CombinedFilesystemCheckpoint {
         root_bytes: encode_root_commit(&sealed.signed),
         publication: FilesystemStatePublication {
             root: sealed.signed,
@@ -110,7 +114,8 @@ fn stage(fs: &mut LocalFileSystem, queue: &BPlusTreeReclaimQueue) -> CombinedFil
         unwritten_bytes: state.space_accounting.counters().reserved_bytes,
         entries,
         candidate,
-    }
+    };
+    (checkpoint, state.space_accounting)
 }
 
 fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
@@ -133,6 +138,7 @@ impl ReclaimMount {
         let Pending {
             reply,
             checkpoint,
+            accounting,
             boundary,
             worker,
             ..
@@ -149,22 +155,17 @@ impl ReclaimMount {
                 let result = checkpoint
                     .select(&mut fs.store, &mut self.queue, reclaim)
                     .and_then(|publication| {
-                        if let Err(error) = fs.store.finish_local_file_sync(Some(boundary)) {
-                            fs.arm_mutation_reopen_fence();
-                            return Err(error.into());
-                        }
-                        fs.mark_metalogue_committed(
-                            publication.root.transaction_id,
-                            &publication.inode_writes,
-                            &publication.directory_write_ids,
-                            &publication.extent_map_write_ids,
-                        )?;
+                        fs.filesystem.state.space_accounting = accounting;
+                        let root = fs
+                            .install_selected_filesystem_root(publication, Vec::new())
+                            .inspect_err(|_| fs.arm_mutation_reopen_fence())?;
+                        fs.finish_inode_sync_barrier(Some(boundary))?;
                         assert!(fs.filesystem.dirty_set.is_clean());
-                        Ok(publication)
+                        Ok(root)
                     });
                 match result {
-                    Ok(publication) => {
-                        self.settled.try_send(publication.root).unwrap();
+                    Ok(root) => {
+                        self.settled.try_send(root).unwrap();
                         reply.ok();
                     }
                     Err(error) => {
@@ -272,7 +273,7 @@ impl Filesystem for ReclaimMount {
         );
         let boundary = fs.store.local_file_sync_start();
         fs.sync_extent_allocator_to_state().unwrap();
-        let checkpoint = stage(fs, &self.queue);
+        let (checkpoint, accounting) = stage(fs, &self.queue);
         let mut credit = ReplacementReadCredit {
             reads: 16,
             bytes: 32 << 10,
@@ -296,6 +297,7 @@ impl Filesystem for ReclaimMount {
             id,
             reply,
             checkpoint,
+            accounting,
             boundary,
             worker,
         });

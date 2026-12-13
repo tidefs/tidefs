@@ -16005,9 +16005,13 @@ tracking. Both cold reopen modes read the exact overwrite. The fixture
 does not run the full `do_commit` continuation or the adapter's dirty
 range cleanup.
 
-**Taken — snajpagent, share selected-root handling with the parked trial.**
-Reuse the mounted commit's accounting and selected-root installation in
-the private FUSE fixture. Keep synchronous dispatch and error ordering.
+**The parked FUSE trial shares selected-root handling with mounted commit.**
+The fixture uses the same accounting preparation, selected-root readback
+and installation, and scoped file-sync barrier. The dirty overwrite
+and independent read still pass, along with synchronous rollback, fencing,
+and intent replay tests. Production dispatch and commit ordering are
+unchanged. The fixture still stages its own candidate and does not carry
+the full commit continuation or clean the adapter's dirty ranges.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

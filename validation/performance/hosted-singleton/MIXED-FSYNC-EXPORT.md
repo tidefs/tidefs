@@ -127,8 +127,11 @@ The fixture now accepts a 4 KiB overwrite through the mount. `fsync`
 drains the real filesystem write buffer and stages from the resulting
 live state. During the held page read, the write buffer is drained but
 metadata tracking is still dirty. The owner uses the scoped file-sync
-barrier before clearing metadata dirty tracking. Both cold reopen modes
-recover the exact overwrite and the independent file.
+barrier before replying. The fixture now shares the synchronous path's
+accounting preparation, selected-root readback and installation, and
+barrier helper. Filesystem metadata bookkeeping follows selection and
+precedes the final barrier, as on the synchronous path. Both cold reopen
+modes recover the exact overwrite and the independent file.
 
 This test bypasses the production adapter's dirty-file sync callback and
 does not run the full `do_commit` continuation. It does not cover intent
@@ -150,8 +153,8 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
   -- --ignored --nocapture --test-threads=1
 ```
 
-Dirty overwrite run log SHA-256:
-`373a2e631f18fd184a2cb6afafa9791f69571c60488ed843f5819ed63872c1b6`.
+Shared selected-root handling run log SHA-256:
+`5c341882bb36776021f96fbded1c819bc849d63ceec78205f8c3d538b4f2fe38`.
 
 ## Next design check
 
