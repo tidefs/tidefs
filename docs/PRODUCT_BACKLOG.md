@@ -9337,7 +9337,19 @@ dataset unchanged. This test ends the VM process after an observable
 result. It does not cut physical power or bound in-flight controller I/O.
 Guest b851 `m3-native-serial-abrupt.azo82k`:
 `34b755ea8ffb2810cc0e7ce2c94d965ef14677b0741cb5c1b0d6c4d3395f65ee`.
-Next: qualify no-fit refusal and the integrated package.
+On capacity-limited test clones of the same serial image, both native
+carriers read the selected view at 10 MiB but refused writable activation
+with `ENOSPC`. Full before/after hashes matched, including both labels,
+Pool receipts, and span selectors. At 12 MiB, both carriers independently
+produced a byte-identical retaining inventory and advanced the span
+copies to `3/3` without changing the receipts, next birth, or old prefix.
+The clones changed the reported capacity in both labels and moved the
+rear label to the new end; the entire selected Store prefix was copied
+unchanged. This is a staging-space control, not a supported resize path
+or a claim that 12 MiB is the minimum Pool size. Guest b851 Linux 7.3.8
+candidate run `m3-native-serial-nofit.zXmbeN`:
+`35f50f58e9f32117cc128b6f2660c50c96ed7eae77bc8f107046f34017310588`.
+Next: qualify the integrated package.
 Audit the separate buffered native publication paths against the same
 lost-write control before granting them a durability claim.
 
