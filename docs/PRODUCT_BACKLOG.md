@@ -17150,6 +17150,11 @@ change. The read kept its worker slot and import claim; a second read
 returned `EAGAIN`. After drain, the same sync descriptor succeeded and
 both cold imports verified the overwrite. Production dispatch is unchanged.
 
+**Taken — snajpagent, trial parked sync selection with a live member read pin.**
+On the private mount, run the ordinary combined publisher with the
+disjoint read still held. Compare with the clean refusal control and
+check the read's physical births and fresh imports. No runtime promotion.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
