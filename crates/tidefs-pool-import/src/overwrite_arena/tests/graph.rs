@@ -405,3 +405,70 @@ fn later_grain_can_select_first_while_an_independent_placement_is_held() {
     }
     reopened.export().unwrap();
 }
+
+#[test]
+fn a_held_read_blocks_reuse_until_collection_and_cannot_reply_from_the_old_live_view() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let old = writer.state().live.mappings[&key];
+    let ReadAdmission::Ready(held) = writer.reserve_read(ReadView::Live, key, 3..17).unwrap() else { panic!("initial live read refused") };
+    let ReadAdmission::Ready(snapshot) = writer.reserve_read(ReadView::Retained(1), key, 7..17).unwrap() else { panic!("snapshot read refused") };
+    assert!(matches!(writer.reserve_read(ReadView::Live, key, 0..1).unwrap(), ReadAdmission::Wait));
+    let body = || vec![0x54; GRAIN_BYTES as usize].into_boxed_slice();
+    let write = writer.reserve(key, body()).unwrap().unwrap();
+    let placed = writer.collect(write.run()).unwrap().unwrap();
+    assert!(matches!(writer.reserve_read(ReadView::Live, key, 0..1).unwrap(), ReadAdmission::Wait));
+    writer.select_overwrite(key, placed, 1).unwrap();
+    let terminal = held.run();
+    // Transfer is done but the pending completion still owns the range.
+    assert_eq!(writer.select_retirement().unwrap(), None);
+    assert!(matches!(writer.collect_read(terminal).unwrap(), ReadReply::Retry));
+    assert_eq!(writer.select_retirement().unwrap(), Some(old.grain));
+    let ReadReply::Bytes(snapshot) = writer.collect_read(snapshot.run()).unwrap() else { panic!("immutable snapshot must still reply") };
+    assert_eq!(snapshot.bytes(), &[9; 10]);
+    let ReadAdmission::Ready(retry) = writer.reserve_read(ReadView::Live, key, 3..17).unwrap() else { panic!("new live read refused") };
+    let ReadReply::Bytes(retry) = writer.collect_read(retry.run()).unwrap() else { panic!("current live grain did not reply") };
+    assert_eq!(retry.bytes(), &[0x54; 14]);
+    // Two delivered replies occupy the byte budget, not the physical pins.
+    assert!(matches!(writer.reserve_read(ReadView::Live, key, 0..1).unwrap(), ReadAdmission::Wait));
+    drop(snapshot);
+    let ReadAdmission::Ready(next) = writer.reserve_read(ReadView::Live, key, 0..1).unwrap() else { panic!("released reply did not return byte credit") };
+    assert!(matches!(writer.collect_read(next.cancel()).unwrap(), ReadReply::Cancelled));
+    let write = writer.reserve(key, body()).unwrap().unwrap();
+    let reused = writer.collect(write.run()).unwrap().unwrap();
+    assert_eq!(reused.grain, old.grain);
+    assert_ne!(reused.birth, old.birth);
+    writer.discard(key, reused).unwrap();
+    writer.export().unwrap();
+}
+
+#[test]
+fn cancellation_keeps_custody_and_corruption_cannot_return_a_clipped_slice() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    assert!(writer.reserve_read(ReadView::Live, key, 0..(GRAIN_BYTES as usize + 1)).is_err());
+    let ReadAdmission::Ready(cancelled) = writer.reserve_read(ReadView::Live, key, 0..1).unwrap() else { panic!("read refused") };
+    let terminal = cancelled.cancel();
+    let record = File::open(locks.join(hex_uuid(&ID.pool))).unwrap();
+    let probe = || rustix::fs::flock(&record, rustix::fs::FlockOperation::NonBlockingLockExclusive);
+    assert_eq!(probe(), Err(rustix::io::Errno::WOULDBLOCK));
+    assert!(matches!(writer.collect_read(terminal).unwrap(), ReadReply::Cancelled));
+    let ReadAdmission::Ready(damaged) = writer.reserve_read(ReadView::Live, key, 0..1).unwrap() else { panic!("read refused") };
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    let grain = writer.state().live.mappings[&key].grain;
+    file.write_all_at(&[0x09], geometry.data_offset(grain).unwrap() + GRAIN_BYTES - 1).unwrap();
+    assert!(matches!(writer.collect_read(damaged.run()), Err(error) if error.to_string().contains("arena grain digest differs")));
+    writer.export().unwrap();
+}
