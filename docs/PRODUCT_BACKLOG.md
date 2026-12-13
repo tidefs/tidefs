@@ -8547,13 +8547,32 @@ or qualify the separate equal-durability OpenZFS comparison. Guest b851
 `m3-signed-native-generic001.RE12cv` evidence manifest:
 `d144ec11fd8d38c44ffe3286fa30ff6060e9af2ccca4ed348cf914ef11ff15af`.
 
-**Taken — session b851, native `generic/001` on the signed pending-alias package.**
-Repeat the unchanged untraced three-pair row on the exact signed
-`tidefs/tidefs@149c5fa8f` closure. Take guest block-counter snapshots outside
-the timed section and measure the final `syncfs` separately. Use these
-measurements to distinguish foreground work from work left to drain;
-do not use accumulated device service times as caller wait times. Do not
-change acknowledgement semantics or implement another manifest layout.
+**The signed `149c5fa8f` package still misses the native `generic/001` limit.**
+All six runs of unchanged `./check generic/001` passed on Linux 7.3.8.
+The installed package, ext4 and native TideFS used the same `relatime`,
+fresh 2 GiB members, two virtual CPUs, 768 MiB RAM and `cache=none` as the
+prior untraced run. The order was ext4, TideFS, TideFS, ext4, ext4, TideFS.
+The harness had unmounted the exact test filesystem in every arm before
+returning, so the measured interval includes its teardown; there was no
+separate post-test `syncfs` to time. No remount was added to the workload.
+
+| Filesystem | Run 1 | Run 2 | Run 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| ext4 | 2.762 s | 2.928 s | 2.600 s | 2.762 s |
+| native TideFS | 93.876 s | 93.077 s | 93.052 s | 93.077 s |
+
+TideFS took 33.70× the ext4 median, outside the 1.25× ceiling of
+3.452 s. The guest member's block-counter deltas had medians of 31,121
+writes, 380.0 MiB written and 13,338 flush completions on TideFS, against
+164 writes, 12.1 MiB and 15 flush completions on ext4. The TideFS flush
+service counter increased by a median of 1,000 ms; it is not a measurement
+of caller wait, CPU time, or physical media latency. The row compares
+application behavior under each filesystem's shipped semantics, not an
+equal-durability OpenZFS workload. The counts show why the next design
+must measure both metadata verification and publication work; they do not
+justify removing required barriers. Guest b851
+`m3-signed-pending-alias-generic001.csdIpg` evidence manifest:
+`8869018a082ffbf9560139571c5f4f98085a4282382a35c0a93dfd09aa3bd526`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
