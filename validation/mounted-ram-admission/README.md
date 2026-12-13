@@ -369,10 +369,14 @@ inode and payload charges, and clean export released the host slot.
 | Strict root remount, same binary | `4c2acb25716d364d22666230b5550f1ea1d2c2a8854b083886e4592a0ea2fb7d` |
 | [Joined root close and sync fault](../power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier), same binary on Linux `7.0.0-44-generic` | `972db2fee252e17ad07443ab8eff78127f822b88ace9b74ae0bc2e2253a9cd69` |
 
-The separate `--siblings` fixture failed the same full-residency equality
-assertion after child remount with both binaries, after checking payload
-counts and charges. That assertion remains unresolved. The root-close
-test does not measure latency or qualify cache performance.
+The separate `--siblings` fixture now checks the new child entry before
+and after a cache hit. The first read restores the payload and table
+charges with no second chance. A second read reaches the daemon cache
+and restores the previous eviction priority without another fill. The
+root’s exact charge stays fixed across detach and remount. Both the
+original `tidefs/tidefs@d360209bb` binary and the current build at
+`tidefs/tidefs@48474a4c1` passed with the corrected fixture on Linux
+`6.8.0-147-generic`. These checks do not qualify cache performance.
 
 ## Verify release of drained whole-file cache tables
 

@@ -20595,9 +20595,12 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
-**Taken — Pool cache delivery:** isolate the child remount residency
-assertion. Check exact warm and cold cache state and the unchanged sibling
-charge without changing runtime policy or overlapping dataset status work.
+**Verified — a remounted FUSE child refills cold.** The first exact read
+restored the child’s 64 KiB cache entry and its table charge, but not its
+previous eviction priority. A second read reached the daemon cache and
+restored that priority without another fill or eviction. The root’s
+charge stayed unchanged. The corrected `--siblings` fixture passed on
+both Linux builds; no runtime change was needed.
 
 **Shipped — return root FUSE cache credit after the carrier joins.**
 On Linux, the old owner kept about 35 KiB of inode state and 64 KiB of
