@@ -80,3 +80,31 @@ does not isolate a cause or measure physical power-loss behavior.
   `2.4.1-1ubuntu5.1`, and mke2fs `1.47.0`; same guest for both carriers.
 - Complete measured log SHA-256:
   `32bf9441af80d05eaddb988423cf20603cc5df53dd9980049dbf4cadf115687b`.
+
+## Same-host check of the `047` gap
+
+All nine runs passed the unchanged `generic/047` and clean teardown. We
+rebuilt both TideFS revisions with Rust 1.88.0 and compared them with the
+same kernel, pinned xfstests and two-loop-member geometry as the retest.
+The diagnostic runner alternated the TideFS order and sampled both whole
+loop devices before the row and after final drain.
+
+| Arm | Elapsed including drain (s), rounds 1 / 2 / 3 | Completed flushes per member, rounds 1 / 2 / 3 |
+| --- | ---: | ---: |
+| Zvol | 29.026 / 26.535 / 26.452 | 2,154 / 2,153 / 2,154 |
+| TideFS `4ee2b9758` | 37.901 / 61.078 / 28.865 | 4,429 / 4,432 / 4,430 |
+| TideFS `159e8bde3` | 46.573 / 43.287 / 28.421 | 4,435 / 4,432 / 4,412 |
+
+Within each round the TideFS builds differed by at most 18 flushes, 26
+writes and 384 written sectors per member (all below 0.5%). The slower
+TideFS build changed between rounds. In round 3 both TideFS cases had
+less than 0.3% guest CPU steal and ran within 1.10× the zvol time. The
+counters do not explain where the time went, and these are loop-device
+requests rather than physical flushes. This single-row diagnostic does
+not replace the two-row timed gate or the sustained OpenZFS comparison.
+
+- Rebuilt `4ee2b9758` CLI SHA-256:
+  `9376104255d0cb726234d25ac41d8deef9af44a87456096ccb3acbc73b69aa08`.
+  The `159e8bde3` CLI was the same binary as in the integrated retest above.
+- Complete diagnostic log SHA-256:
+  `3878a8dc170dcb89723cf7a1a11599fe74b358b434b58412f338680b5ed5fb31`.

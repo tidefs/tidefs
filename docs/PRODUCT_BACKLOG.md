@@ -3515,11 +3515,13 @@ aggregate took 1.323× and 1.299× the zvol medians, above the 1.25× limit.
 of the two later `generic/047` pairs also exceeded the limit. The earlier
 pass does not qualify this revision or explain which change caused the gap.
 
-**Taken — session 926a, explain the timed `generic/047` miss.** Compare
-`4ee2b9758` and `159e8bde3` with the same unchanged ext4 row, kernel and
-paired backing-member counters. Distinguish extra writes or barriers
-from longer waits on unchanged I/O. No shared-owner, mixed-carrier or
-xfstests changes.
+**No measured increase in member I/O on `generic/047`.** The
+[same-host comparison](../validation/mirrored-block-xfstests/README.md#same-host-check-of-the-047-gap)
+passed all nine cases. Backing writes, written sectors and flush counts
+differed by less than 0.5% between `tidefs/tidefs@4ee2b9758` and
+`tidefs/tidefs@159e8bde3` within each pair. The least-contended pair ran
+at 1.091× and 1.074× the zvol time, respectively. Timing varied across
+pairs; this did not qualify the two-row gate or establish a regression.
 
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
