@@ -4267,9 +4267,12 @@ refuses without rows; restoring the root restores the same report. Healthy
 live and exported property queries still work. This checks an ordinary read
 of the referenced root, not every copy or its file data.
 
-**Taken — snajpagent, validate the captured volume root for every snapshot property.**
-Use the same committed volume root check for identity and generation that
-already guards geometry queries, through live and exported `snapshot get`.
+**Live volume snapshot properties all verify the captured volume root.**
+After damage confined to that root, Linux FUSE previously returned success
+for identity and generation while geometry queries refused. All tested
+selectors now refuse without returning values. Exported queries still refuse
+at Pool open. Healthy queries report the captured 4 MiB after the live volume
+grows to 8 MiB. This checks the captured root, not its payloads or every copy.
 
 **Exported Pools can scrub one retained filesystem snapshot without mounting.**
 On Linux, `snapshot scrub --devices` reported the same authenticated
