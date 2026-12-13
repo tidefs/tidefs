@@ -36809,11 +36809,12 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read one interior map node outside the standalone ublk Pool lock (snajpagent).**
-Use the existing pinned walk for a clean range within one leaf in a
-two-level map. Recheck all observed births, including those needed to
-prove a hole. Verify sibling progress during the held interior read,
-damage refusal, exact reopen, and the unchanged deeper-map path.
+**Clean standalone ublk reads can verify one interior map node outside the Pool lock.**
+On Linux, sibling reads completed during the held interior read for both
+populated and sparse requests in a two-level map. The baseline and the
+deeper-map control waited. Damaged maps were refused and both volumes
+reopened byte-for-byte. The owner rechecks all observed record identities
+before using data or absence; mounted and clustered paths are unchanged.
 
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then

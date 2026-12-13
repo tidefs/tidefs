@@ -54,6 +54,12 @@ writes during the hold or mounted and clustered carriers.
 
 ## Hold the volume map
 
+Use `--interior-read 1 --hold-volume-map --primary-blocks 8` to hold the
+bottom map of a two-level volume map. On the candidate, add
+`--require-overlap`. Use `--interior-read 1 --hold-volume-map --absent-leaf
+--require-overlap` for a hole that the bottom map proves. With
+`--interior-read 2`, the deeper map still holds the Pool lock.
+
 Use `--hold-volume-map --primary-blocks 8` to hold the map for a populated
 32 KiB request. Use `--hold-volume-map --absent-leaf` for a 4 KiB read of
 a hole in the next leaf. The fixture follows the seeded allocation's key
