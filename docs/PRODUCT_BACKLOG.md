@@ -29318,6 +29318,19 @@ or the I/O. Candidate `f5b42aa46449c333bdb59d7308837cf7a0679eb30803254986cf4111e
 source, proof and Linux evidence bundle
 `331598f45949fd56b5ca029a6a6f872d469a3e862054b2d835eb51cc8ec7117e`.
 
+**Taken — session three, mapped volume turnover under shared-owner refill.**
+The same 256 MiB Strict fixture with FUSE and named ublk live under one
+owner completed 24 block flushes, but its second FUSE copy had 60 rather
+than 61 full files. One file stopped at 4,063,232 of 4,194,304 bytes;
+the admission quote at that write was 24,576 bytes short of the unchanged
+recovery floor before it staged anything. Final cold verification was not
+reached in that arm. Keep the reserve and test whether selecting a small
+volume update can also release its receipt-backed predecessor objects,
+without touching a retained graph or a read pin, and rerun both writers.
+This does not change stock serial retirement or the native wire.
+Failure fixture and logs:
+`3fe154aee3f7c5a0a55047d42a51f55d1cf7fbd49a5a03fa5573e0d91f84866d`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
