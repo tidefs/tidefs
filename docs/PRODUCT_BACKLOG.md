@@ -22737,6 +22737,14 @@ they do not qualify physical failure domains or power cuts.
 | Gate input list | `2665a3224dae88949d478fd7d5989204a92cc3600d6597edb39290db2e3a487d` |
 | Raw media and console manifest | `e48d566939eb9d040c4382117a466bff336d2313e5ec6e0e413fbe739e51d593` |
 
+### M5: clustered FUSE voter cuts on the signed host package
+
+**Taken — session b851, signed clustered FUSE overwrite under voter VM loss.**
+Use the unchanged `tidefs/tidefs@67e854024` install to run the raw-member
+warm-stream reply cut and minority recovery with separate Linux voter
+kernels. Check the original descriptor, committed edit count, and fresh
+host handback. This is a fixed-size overwrite, not the size diagnostic.
+
 ### M5: clustered FUSE on the installed mirror-rebuild candidate
 
 The installed package from `4c37c22ac8168f8228eafe6b91cc181d6275d349` passed
