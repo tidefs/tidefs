@@ -38539,6 +38539,12 @@ actual disk changes. This run does not cover physical power loss, the
 SHA-256: `ba360e23efc7509aef962ccc92a8963e80c3a3d6b4adec3b43b75e48d15c2c89`.
 Rocq log SHA-256: `4971b469aac1abe92fe1e3cc5168efa6574a5215848073a95830c19aa617a291`.
 
+**Taken — session four, disconnected clustered FUSE capacity edges.**
+Use the installed `a2b1f21e` CLI to verify the 107-frame refusal with the
+small voter offline, then the 18- and 19-frame reclaimable cases. Check
+retained synced bytes through voter return, leader loss and cold mount.
+No runtime changes or lost committed edit reply at exact fit.
+
 **Taken — session 6952, recover a lost committed reply at exact fit.**
 Combine interrupted raw voter replay with a lost edit reply on the
 original FUSE mount. Check a surviving pair, the exact journal entries,
