@@ -2865,10 +2865,12 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
-**Taken — snajpagent deeb, live strategy persistence errors.** Keep the
-last confirmed flags visible until persistence succeeds. Fence further
-mutations after uncertain feature writes and require reopen. Preserve the
-existing on-media format; atomic recovery across feature classes is separate.
+**Live strategy keeps confirmed flags after a persistence error.** On Linux,
+an injected member write failure previously left the attempted flag visible
+through the live owner. The owner now keeps the last confirmed flag set,
+fences further mutations, and tells the operator to reopen. The mounted
+success path and media format are unchanged. Atomic crash recovery across
+the separate on-media feature classes remains open.
 
 **A rejected live filesystem strategy no longer changes mounted flags.**
 Previously a valid enable became visible even when a later disable failed.
