@@ -15086,6 +15086,92 @@ mod tests {
     }
 
     #[test]
+    fn parked_checkpoint_retains_one_slot_until_settlement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let key = ObjectKey::from_name(b"parked closure probe");
+        let transaction = [(key, vec![0x31; 8192])];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"checkpoint", unwritten_bytes: 0,
+        };
+        let cost = owner.canonical_root_append_cost() + 8192;
+        let frontier = owner.pool.raw_member_next_records();
+        let generation = owner.generation();
+        let before = owner.pending_payload.total();
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+            .unwrap().expect("funded singleton with a selected root");
+        let with_hold = owner.pending_payload.total();
+        assert!(with_hold > before + cost);
+        let mut outside = owner.payload_claim();
+        assert!(matches!(outside.replace(&owner, 1, 1), Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+        assert!(owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost).unwrap().is_none());
+        assert!(matches!(owner.try_publish_combined_filesystem_checkpoint(&update, None, &transaction),
+            Err(PoolRuntimeError::InvalidFilesystem(_))));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        drop(parked);
+        assert!(slot.take(cost).is_none());
+        assert_eq!(owner.pending_payload.total(), before);
+        outside.replace(&owner, 1, 1).unwrap();
+        drop(outside);
+
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+            .unwrap().expect("previous clean cancel released its hold");
+        let successor = slot.take(cost).expect("take the existing claim without reopening the Pool");
+        assert_eq!(successor.reserved_bytes(), cost);
+        assert_eq!(owner.pending_payload.total(), with_hold);
+        assert!(owner.publish_parked_filesystem_checkpoint(parked).unwrap());
+        assert_eq!(owner.pending_payload.total(), successor.reserved_bytes());
+        assert_eq!(owner.generation(), generation + 1);
+        drop(successor);
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");
+        assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(transaction[0].1.as_slice()));
+    }
+
+    #[cfg(feature = "root-sync-fault")]
+    #[test]
+    fn parked_checkpoint_keeps_the_debit_when_owner_installation_is_uncertain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"checkpoint", unwritten_bytes: 0,
+        };
+        let transaction = [(ObjectKey::from_name(b"parked success before owner install"), vec![0x34; 8192])];
+        let cost = owner.canonical_root_append_cost() + 8192;
+        let generation = owner.generation();
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+            .unwrap().expect("funded closure");
+        let held = owner.pending_payload.total();
+        // This injects loss after the Store's verified selection but before
+        // PoolRuntime installs it. Recovery must select the successor here.
+        owner.fail_next_root_sync_for_test(std::io::Error::other("lost owner completion"));
+        assert!(matches!(owner.publish_parked_filesystem_checkpoint(parked),
+            Err(PoolRuntimeError::PublicationOutcomeUncertain(_))));
+        assert_eq!(owner.pending_payload.total(), held);
+        assert_eq!(owner.generation(), generation);
+        assert!(owner.publication_requires_reopen());
+        assert!(slot.take(cost).is_none());
+        assert_eq!(owner.pending_payload.total(), held - cost);
+        assert!(matches!(owner.payload_claim().replace(&owner, 1, 1),
+            Err(PoolRuntimeError::PublicationRequiresReopen)));
+        let owner = reopen(owner);
+        assert_eq!(owner.generation(), generation + 1);
+        assert_eq!(owner.pending_payload.total(), 0);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");
+    }
+
+    #[test]
     fn combined_checkpoint_and_successor_must_fit_the_same_frontier() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
