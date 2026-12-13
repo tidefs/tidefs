@@ -2599,11 +2599,14 @@ admitted read-only member handles through `dataset list` and `pool
 integrity-check` on mirrors. Check handle and label authority under the
 existing import claim. Snapshot listing and writable import are separate work.
 
-**Taken — snajpagent deeb, nonwriting offline snapshot listing.** Make
-`snapshot list --devices` read an exported Pool without activating or rewriting
-it. Keep import exclusion, live-owner routing, and the current snapshot scope;
-verify volume-only and filesystem-backed Pools. Dataset listing and snapshot
-mutations are outside this slice.
+**Offline snapshot listing no longer activates exported members.** The old
+`snapshot list --devices` changed a fresh member even with no snapshots. The
+Linux CLI regression now lists the volume snapshot on an exported singleton
+and both snapshot kinds on a mixed mirror. Both leave member hashes and
+labels unchanged. Wrong filesystem keys and held import claims produce no
+partial inventory. The `with_exported_read_only_pool` helper retains exact
+read-only members under the claim; other inspection commands can reuse it
+without a second roster opener. Snapshot mutations are unchanged.
 
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
