@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.
+From Stdlib Require Import Arith Lia.
 
 (* One exact append reservation and its completion slot. Ticket validation,
    terminal provider release, and recovery's proof of allocator eligibility
@@ -230,3 +231,31 @@ Print Assumptions even_cleared_inventory_waits_for_durable_guard_clear.
 Print Assumptions no_guarded_stage_without_durable_arm.
 Print Assumptions only_preparing_cuts_can_use_pre_stage_clear.
 Print Assumptions guard_clear_requires_cleared_inventory_and_exact_terminal_evidence.
+
+(* Arithmetic only: the production parser still has to check all carrier
+   offsets and sizes before constructing this geometry. *)
+Definition guarded_end capacity label_bytes guard_bytes :=
+  capacity - label_bytes - guard_bytes.
+
+Theorem guarded_geometry_keeps_the_log_guard_and_label_disjoint
+    capacity label_bytes guard_bytes minimum_data_end :
+  0 < label_bytes -> 0 < guard_bytes ->
+  minimum_data_end + guard_bytes + label_bytes <= capacity ->
+  minimum_data_end <= guarded_end capacity label_bytes guard_bytes /\
+  guarded_end capacity label_bytes guard_bytes + guard_bytes =
+    capacity - label_bytes /\
+  capacity - label_bytes < capacity.
+Proof. unfold guarded_end; lia. Qed.
+
+Definition fits_guarded_log first data_end start len :=
+  first <= start /\ start + len <= data_end.
+
+Theorem guarded_log_accepts_an_exact_fit_but_not_one_more_byte
+    first data_end start len :
+  first <= start -> start + len = data_end ->
+  fits_guarded_log first data_end start len /\
+  ~ fits_guarded_log first data_end start (S len).
+Proof. unfold fits_guarded_log; lia. Qed.
+
+Print Assumptions guarded_geometry_keeps_the_log_guard_and_label_disjoint.
+Print Assumptions guarded_log_accepts_an_exact_fit_but_not_one_more_byte.

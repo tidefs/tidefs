@@ -24216,10 +24216,11 @@ requires a separate control sector and incompatible format feature.
 Validate old-reader refusal and both current admission paths before
 enabling inventory writes. No media or native behavior changed.
 
-**Taken — snajpagent, locate and bound the rebake guard sector.**
-Choose a raw-member range that preserves the existing selector and span
-origins, and identify the compatibility and provisioning gates. Leave
-offline export and native admission implementation with their owners.
+**Reserve the rebake guard immediately before the trailing label.**
+The [layout design](design/deferred-service-budget.md#put-the-guard-before-the-trailing-discovery-label)
+keeps selector and span origins fixed and reduces the guarded log end by
+4 KiB. Guarded creation must persist the format and guard before labels.
+Implementation and legacy-binary refusal tests are still open.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

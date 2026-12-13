@@ -520,10 +520,8 @@ An unreadable, missing, zero, or invalid sector never means `Clear`. Use
 one sector for the first implementation. A tear may require offline repair,
 but there is no alternate stale `Clear` copy to select. Do not share a
 physical write unit with a discovery label, receipt selector, span selector,
-or destruction witness. The current layout does not grant this section a
-sector; define and check that geometry before implementing the wire. Extend
-the shared raw member geometry rather than borrowing apparently unused bytes
-between the existing selectors.
+or destruction witness. Extend the shared raw member geometry rather than
+borrowing apparently unused bytes between the existing selectors.
 
 Make the guard mandatory under a permanent incompatible format feature.
 Start on newly provisioned, opt-in singleton members; do not activate it in
@@ -535,6 +533,64 @@ fall back to an old append layout. Verify both refusals with old binaries.
 Trace low-level import, checkpoint, and administrative paths that can
 overwrite or invalidate protected bytes. Do not enable the feature before
 both the native and userspace writers have passed these checks.
+
+##### Put the guard before the trailing discovery label
+
+Keep the Store header, selector offsets, first append offset, and trailing
+label offset unchanged. For the guarded format, reserve `[L - 4096, L)`,
+where `L` is the held member's capacity minus `POOL_LABEL_SIZE`. The append
+and checkpoint region ends at `L - 4096`; the legacy format still ends at
+`L`. Do not choose the layout from the guard contents. Choose it from the
+validated raw format header at the existing `FORMAT_OFFSET` and require
+matching label features on labeled paths. Decode capacities with checked
+arithmetic. Refuse a member unless its usable capacity and actual backing
+offset permit a separate 4 KiB write unit, and the reduced log still fits
+the existing minimum segment and stop. Start with carriers whose logical
+and physical block sizes and alignment are known to fit that unit; do not
+round a misaligned label down or infer physical isolation from a path.
+Alignment does not make the guard write atomic; an invalid readback must
+still fence writers.
+
+Derive one immutable geometry on the retained descriptor. Pass its data end
+to Store replay, span recovery and rollover, checkpoint inventory verification,
+record and stop-header writes, raw readback and compaction, and capacity
+accounting. Native `Member::clean_identity` and its append and checkpoint
+callers must use that same end. Keep the whole-member size for label lookup,
+retained ranges, and topology identity. Reject any descriptor, record,
+or readback range that crosses the new end. Test a valid last stop ending
+at the bound and a one-byte overrun, including during checkpoint reuse.
+Using the tail rather than shifting `DATA_START` preserves the genesis
+span and predecessor rules. It reserves one fixed block per member, not
+per span, and needs no search or per-write format probe.
+
+Current `PoolCreator::create_pool_inner` publishes discovery labels before
+`bootstrap_labelled_pool`. Do not use that order for guarded creation.
+Under the retained blank-member claim, establish a durable distinct raw
+format identity before creating a guard, and verify `Clear`, Store genesis,
+and the initial fixed-region roots before making either discovery label
+usable. Retry checks must distinguish a guarded but unlabeled provisioning
+cut from blank media; they must not rewrite a damaged guard as `Clear`.
+No inventory or stage writes are allowed until both label copies and the
+guarded geometry are verified. Preserve the legacy bootstrap order on
+unguarded members. In-place conversion and general repair of unlabeled
+guarded media are outside this first slice.
+
+The legacy Store checks the raw header before replay or bootstrap mutation,
+including `LocalObjectStore::open_block_device_writable_unbound`. The native
+admission path checks label compatibility and the raw header. Those are
+source observations, not old-binary evidence. Raw-header rejection is also
+needed in legacy creation: its preflight runs before `--zero`. Conversely,
+offline label-only administration can bypass Store open. Verify ordinary
+and forced export, destroy and zeroing resume against the protected format;
+do not infer their behavior from a refused data open. Support for reading
+the format must not implicitly authorize these administrative mutations.
+
+Start validation with disposable guarded images built by the fixture,
+without an inventory writer: decode and check ranges, then test refusal by
+an unchanged legacy binary. Use labeled, raw-only, and contradictory copies,
+and compare entire images after refusal. Keep a legacy-formatted success
+control. Run new userspace and native opens against the last valid append
+and a crossed bound before permitting guarded provisioning outside QA.
 
 Under the retained exclusive claim, a rebake precomputes the expected
 inventory digest and verifies its credit. Persist and read back `Preparing`
