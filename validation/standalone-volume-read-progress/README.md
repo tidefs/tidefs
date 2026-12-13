@@ -480,6 +480,13 @@ require follower packing before the first member sync is released. Use
 `--early-follower wait` on the baseline. Both later FLUSHes must still
 finish while the follower remains paused.
 
+With `packed-pair-owner` instrumentation, use `--flush-pair success
+--pair-mirror --packed-pair-owner keep` to check that both packs finish
+before member-sync release and the pair keeps the Pool lock through
+selection. Use `--packed-pair-owner relock` on the baseline. Repeat with
+`--flush-pair fault` to check that both requests are fenced and reopen the
+exact predecessor.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
