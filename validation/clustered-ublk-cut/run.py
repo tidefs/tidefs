@@ -1440,6 +1440,9 @@ def same_dataset_peer_ram(lab, source):
     if lab.opts.peer_ram_replace_limit:
         command('REPLACE-RAM-LIMIT')
         await_reader('CUT-DATASET-RAM-LIMIT-REPLACED')
+    if lab.opts.peer_ram_change_count:
+        command('CHECK-RAM-COUNT-BUSY')
+        await_reader('CUT-RAM-COUNT-BUSY')
     command('START-CONTENDER')
     await_reader('CUT-DATASET-RAM-BYPASSED')
     if lab.opts.peer_ram_timing:
@@ -1482,6 +1485,9 @@ def same_dataset_peer_ram(lab, source):
     if lab.opts.peer_ram_timing:
         print(f'RAM-OWNER-RETURN elapsed_ms={(time.monotonic() - started)*1000:.3f}', flush=True)
     probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
+    if lab.opts.peer_ram_change_count:
+        command('CHANGE-RAM-COUNT-DRAINED')
+        await_reader('CUT-RAM-COUNT-DRAINED')
     stop_source(source)
     if lab.opts.peer_ram_all_voters:
         command('RETURN-CONTENDER')
@@ -2835,6 +2841,8 @@ def main():
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
     parser.add_argument('--peer-ram-timing', action='store_true',
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
+    parser.add_argument('--peer-ram-change-count', action='store_true',
+                        help='refuse a count change while the peer cache holds its node reservation')
     parser.add_argument('--peer-ram-replace-limit', action='store_true',
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
@@ -2846,6 +2854,9 @@ def main():
         parser.error('ublk must be a matching module file or builtin')
     if opts.rxe_driver == 'builtin' and not opts.rxe_root:
         parser.error('--rxe-driver builtin requires --rxe-root')
+    require(not opts.peer_ram_change_count or (opts.same_dataset_peer_ram and not (
+            opts.peer_ram_timing or opts.peer_ram_replace_limit or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
+            '--peer-ram-change-count requires --same-dataset-peer-ram without other variants')
     require(not opts.peer_ram_replace_limit or (opts.same_dataset_peer_ram and not (
             opts.peer_ram_timing or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
             '--peer-ram-replace-limit requires --same-dataset-peer-ram without other variants')
@@ -2884,7 +2895,7 @@ def main():
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in (
                            'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_replace_limit',
-                           'peer_ram_process_loss', 'peer_ram_all_voters')}
+                           'peer_ram_process_loss', 'peer_ram_all_voters', 'peer_ram_change_count')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')

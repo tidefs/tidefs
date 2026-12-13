@@ -40,9 +40,18 @@ writable by group or others. Do not use symlinks or hard links. Managed
 readers open `limit` read-only and need read-write access to the slot files
 for Linux range locks. They do not write to those files. All participants
 must see the same policy and slot inodes. Stop all participating mounts and
-attachments before enabling, disabling or editing the policy. Never
-replace a slot inode while an owner is running. Recreate the policy before
-mounting after a reboot if `/run` is volatile.
+attachments before creating or removing the policy, adding slot files, or
+editing it by hand. Recreate the policy before mounting after a reboot if
+`/run` is volatile.
+
+To change only the count, run `tidefsctl pool cache-ram-slots COUNT` as
+root on Linux. Provision the requested slot files before starting any
+participants. The command refuses while a carrier holds a reservation,
+and it does not replace slot files. It atomically publishes the count,
+keeping the limit file's group and permissions. If the file has extended
+attributes, including an access ACL, it refuses rather than dropping them.
+`0` disables retention for new attachments without removing the policy.
+Already bypassed mounts and readers do not change their budgets in place.
 
 Managed readers take the dataset lock on `slot-0`, outside its payload
 cell range. Replacing just the `limit` inode with the same count no longer
@@ -91,6 +100,11 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+
+Append `--change-slot-count` to check a refused update with an active
+FUSE reservation, an update after drain, and fresh mounts at zero and at
+one slot. The [managed ublk test](../clustered-ublk-cut/README.md#change-the-host-ram-slot-count-after-drain)
+checks the same lock in the peer reader.
 
 Append `--rebuild-ram shared` to check a degraded mirror beside an ordinary
 Pool with one host slot. The degraded mount must return exact bytes and
