@@ -61,6 +61,13 @@ No FLUSH replied early. Reopen verified the FUSE file, changed blocks,
 untouched data and holes in every case. The candidate CLI SHA-256 was
 `efc361956044e4d9770b7d5f7b3e943513ef043c58ebc55cea75169e7389d1a9`.
 
+Run `flush-map-six-level-branch-serial` and
+`flush-map-five-level-two-branches-serial` on the four-descendant baseline.
+Use the corresponding `-overlap` modes on the five-descendant build. The
+`flush-map-six-level-two-branches-serial` control needs six descendants
+and still waits. Verify that FLUSH does not reply early and check exact
+FUSE and ublk bytes after reopen.
+
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
 case holds one exact member read for a clean direct ublk request under a

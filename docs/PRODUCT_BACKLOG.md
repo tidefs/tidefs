@@ -9611,16 +9611,19 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — detach five-descendant FLUSH reads on mounted singleton ublk (snajpagent).**
-Hold a six-level single-path map read and a five-level two-path map read.
-Require unrelated FUSE sync; a six-descendant walk must still wait. Keep
-mirror tracing, live revalidation and the selecting barrier unchanged.
+**Mounted singleton ublk FLUSH can verify five descendants without the Pool lock.**
+On Linux, unrelated FUSE sync finished while the bottom map read was held
+on a six-level single-path FLUSH and a five-level two-path FLUSH. The
+baseline waited in both cases. A six-descendant walk still waited on the
+candidate. Neither FLUSH replied early, and both carriers reopened
+byte-for-byte. Live revalidation, mirror behavior and the selecting
+barrier are unchanged.
 
 **Mounted ublk FLUSH uses the shared five-object verifier on deeper maps.**
 On Linux, unrelated FUSE sync finished while the bottom-node read was held
 for three- and four-level two-path flushes and a five-level single-path
-flush. The baseline and five-level two-path control waited. No FLUSH
-replied early, and every case reopened with exact data and holes.
+flush. The baseline and five-level two-path control on that build waited.
+No FLUSH replied early, and every case reopened with exact data and holes.
 See the [physical read holds](../validation/mounted-volume-preparation/README.md#hold-deeper-predecessor-map-reads).
 
 **Mounted ublk FLUSH verifies up to two branches of a two-level map outside
