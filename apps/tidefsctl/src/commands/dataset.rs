@@ -934,6 +934,8 @@ fn scan_device_pool_config(
     }
     tidefs_pool_import::verify_selected_device_layouts(&selected)
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
+    tidefs_pool_import::verify_selected_commit_groups(&selected)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     config
 }
 
