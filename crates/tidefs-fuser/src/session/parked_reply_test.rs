@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::UNIX_EPOCH;
 
@@ -15,7 +15,8 @@ struct MountedReplyFixture {
     pending: Option<ReplyEmpty>,
     parked: SyncSender<u64>,
     completed: Receiver<Result<(), i32>>,
-    wake: UnixDatagram,
+    wake: UnixStream,
+    destroyed: SyncSender<()>,
 }
 
 impl MountedReplyFixture {
@@ -52,7 +53,7 @@ impl Filesystem for MountedReplyFixture {
     }
 
     fn collect_completions(&mut self) -> io::Result<()> {
-        self.wake.recv(&mut [0])?;
+        self.wake.read_exact(&mut [0])?;
         let result = self.completed.try_recv().map_err(|error| match error {
             TryRecvError::Empty => io::Error::other("wake before result"),
             TryRecvError::Disconnected => io::Error::other("completion sender disconnected"),
@@ -63,6 +64,13 @@ impl Filesystem for MountedReplyFixture {
             Err(errno) => reply.error(errno),
         }
         Ok(())
+    }
+
+    fn destroy(&mut self) -> Result<(), i32> {
+        if let Some(reply) = self.pending.take() {
+            reply.error(libc::EIO);
+        }
+        self.destroyed.try_send(()).map_err(|_| libc::EIO)
     }
 
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
@@ -117,7 +125,8 @@ impl Filesystem for MountedReplyFixture {
 #[ignore = "requires a private Linux mount namespace with /dev/fuse"]
 fn mounted_owner_collects_a_lone_parked_sync() {
     let mount = tempfile::tempdir().unwrap();
-    let (wake, worker_wake) = UnixDatagram::pair().unwrap();
+    let (wake, mut worker_wake) = UnixStream::pair().unwrap();
+    let (destroyed, teardown) = mpsc::sync_channel(1);
     let (parked, pending) = mpsc::sync_channel(1);
     let (worker_result, completed) = mpsc::sync_channel(1);
     let fixture = MountedReplyFixture {
@@ -125,7 +134,9 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         pending: None,
         parked,
         completed,
+        destroyed,
     };
+    fixture.wake.set_nonblocking(true).unwrap();
     let owner = crate::spawn_mount2(fixture, mount.path(), &[]).expect("mount fixture");
     assert!(owner.wait_until_initialized(TIMEOUT).unwrap());
 
@@ -150,7 +161,7 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         result.recv_timeout(Duration::from_millis(100)),
         Err(mpsc::RecvTimeoutError::Timeout)
     ));
-    worker_wake.send(&[1]).unwrap();
+    io::Write::write_all(&mut worker_wake, &[1]).unwrap();
     result
         .recv_timeout(TIMEOUT)
         .expect("lone fsync completed without another request")
@@ -167,7 +178,7 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     assert_eq!(bytes, BYTES);
     assert!(matches!(result.try_recv(), Err(TryRecvError::Empty)));
     worker_result.send(Err(libc::EIO)).unwrap();
-    worker_wake.send(&[1]).unwrap();
+    io::Write::write_all(&mut worker_wake, &[1]).unwrap();
     assert_eq!(
         result
             .recv_timeout(TIMEOUT)
@@ -177,8 +188,18 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         Some(libc::EIO)
     );
     waiter.join().unwrap();
-    drop((read, sync));
     eprintln!("independent_read exact=true parked_sync_error=EIO unique={second}");
 
-    owner.join().unwrap();
+    let (waiter, result, unique) = start_sync();
+    drop(worker_wake);
+    teardown.recv_timeout(TIMEOUT).expect("closed source triggered teardown");
+    assert_eq!(result.recv_timeout(TIMEOUT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+    waiter.join().unwrap();
+    // The receive loop has exited. Do not block on a new close request
+    // before BackgroundSession::join drops the mount.
+    let error = owner.join().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    drop((read, sync));
+    assert!(matches!(teardown.try_recv(), Err(TryRecvError::Disconnected)));
+    eprintln!("closed_completion_source unique={unique} filesystem_destroyed_once=true");
 }
