@@ -27,7 +27,7 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, PreparedMemberMapPair,
+    MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair,
     RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
@@ -4262,7 +4262,7 @@ pub struct CapturedLocalVolumeEdit<'volume, 'data> {
     leaves: Vec<(VolumeLeafRange, Option<Vec<u8>>)>,
 }
 
-/// A bounded edit either keeps the guarded path or takes one shared node pin.
+/// A bounded edit either keeps the guarded path or pins the current raw window on each required member.
 pub enum LocalVolumeLeafAdmission<'volume, 'data> {
     Guarded(PlannedLocalVolumeEdit<'volume, 'data>),
     Pinned(PinnedLocalVolumeLeaves<'volume, 'data>),
@@ -4271,22 +4271,32 @@ pub enum LocalVolumeLeafAdmission<'volume, 'data> {
 pub struct PinnedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
     ranges: [Option<VolumeLeafRange>; 2],
-    read: PreparedMemberNodeWalk,
+    read: LocalVolumeLeafRead,
+}
+
+enum LocalVolumeLeafRead {
+    Singleton(PreparedMemberNodeWalk),
+    Mirror(PreparedMirrorMapPair),
 }
 
 pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
-    verified: Option<VerifiedVolumeEditPath<'data>>,
+    verified: Option<VerifiedVolumeEdit<'data>>,
 }
 
-struct VerifiedVolumeEditPath<'data> {
-    root: ObservedMemberNode,
-    branches: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
-    leaves: [Option<VerifiedVolumeLeaf<'data>>; 2],
+enum VerifiedVolumeEdit<'data> {
+    Singleton(VerifiedVolumeEditPath<'data, ObservedMemberNode>),
+    Mirror(Box<VerifiedVolumeEditPath<'data, ObservedMirrorMapNode>>),
 }
 
-struct VerifiedVolumeLeaf<'data> {
-    birth: Option<ObservedMemberNode>,
+struct VerifiedVolumeEditPath<'data, N> {
+    root: N,
+    branches: [Option<N>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
+    leaves: [Option<VerifiedVolumeLeaf<'data, N>>; 2],
+}
+
+struct VerifiedVolumeLeaf<'data, N> {
+    birth: Option<N>,
     entry: (u64, VolumeLeafChanges<'data>, Option<volume_ranges::DirtyLeaf>),
 }
 
@@ -4299,57 +4309,87 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
     /// declined observation. Leaf decoding uses only the owned result.
     pub fn read_with_release(self, released: impl FnOnce()) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
         let Self { write, ranges, read } = self;
-        let verified = (|| {
-            let select = |bytes: &[u8], level, slots: [bool; 2], _| {
-                let node = volume_map_wire::Node::decode(bytes).ok()?;
-                if node.level != level { return None; }
-                let mut references = [None, None];
-                for (digit, reference) in node.children() {
-                    for ((range, active), slot) in ranges.iter().zip(slots).zip(&mut references) {
-                        if active && range.as_ref().is_some_and(|range| volume_map_digit(range.index, level) == digit) {
-                            *slot = Some((ObjectKey::from_bytes32(reference.key), reference.digest));
-                        }
+        let select = |bytes: &[u8], level, slots: [bool; 2], _| {
+            let node = volume_map_wire::Node::decode(bytes).ok()?;
+            if node.level != level { return None; }
+            let mut references = [None, None];
+            for (digit, reference) in node.children() {
+                for ((range, active), slot) in ranges.iter().zip(slots).zip(&mut references) {
+                    if active && range.as_ref().is_some_and(|range| volume_map_digit(range.index, level) == digit) {
+                        *slot = Some((ObjectKey::from_bytes32(reference.key), reference.digest));
                     }
                 }
-                Some(references)
-            };
-            let path = read.read_two_paths(write.volume.root.geometry.map_level(), select);
-            released();
-            let (root, branches, children) = path?;
-            let mut leaves = [None, None];
-            for ((range, child), slot) in ranges.into_iter().zip(children).zip(&mut leaves) {
-                let Some(range) = range else { continue; };
-                let (birth, bytes) = child.unzip();
-                let leaf = decode_fresh_volume_leaf(bytes).ok()?;
-                let changes = plan_volume_leaf_changes(
-                    &leaf, range.start, range.count, range.consumed, &write.operation,
-                );
-                *slot = Some(VerifiedVolumeLeaf { birth, entry: (range.index, changes, Some(leaf)) });
             }
-            Some(VerifiedVolumeEditPath { root, branches, leaves })
-        })();
+            Some(references)
+        };
+        let level = write.volume.root.geometry.map_level();
+        let verified = match read {
+            LocalVolumeLeafRead::Singleton(walk) => {
+                let path = walk.read_two_paths(level, select);
+                released();
+                path.and_then(|path| decode_volume_edit_path(path, ranges, &write.operation))
+                    .map(VerifiedVolumeEdit::Singleton)
+            }
+            LocalVolumeLeafRead::Mirror(walks) => {
+                let [path, _] = walks.read(|_, walk| walk.read_two_paths(level, select));
+                released();
+                path.and_then(|path| decode_volume_edit_path(path, ranges, &write.operation))
+                    .map(|path| VerifiedVolumeEdit::Mirror(Box::new(path)))
+            }
+        };
         VerifiedLocalVolumeLeaves { write, verified }
     }
 }
 
+fn decode_volume_edit_path<'data, N>(
+    (root, branches, children): ObservedTwoPaths<N>, ranges: [Option<VolumeLeafRange>; 2],
+    operation: &VolumeEdit<'data>,
+) -> Option<VerifiedVolumeEditPath<'data, N>> {
+    let mut leaves = [None, None];
+    for ((range, child), slot) in ranges.into_iter().zip(children).zip(&mut leaves) {
+        let Some(range) = range else { continue; };
+        let (birth, bytes) = child.unzip();
+        let leaf = decode_fresh_volume_leaf(bytes).ok()?;
+        let changes = plan_volume_leaf_changes(&leaf, range.start, range.count, range.consumed, operation);
+        *slot = Some(VerifiedVolumeLeaf { birth, entry: (range.index, changes, Some(leaf)) });
+    }
+    Some(VerifiedVolumeEditPath { root, branches, leaves })
+}
+
+impl<'data, N> VerifiedVolumeEditPath<'data, N> {
+    fn live_leaves(self, current: impl Fn(&N) -> bool) -> Option<[Option<VerifiedVolumeLeaf<'data, N>>; 2]> {
+        (current(&self.root) && self.branches.iter().flatten().all(&current)
+            && self.leaves.iter().flatten().all(|leaf| leaf.birth.as_ref().is_none_or(&current)))
+            .then_some(self.leaves)
+    }
+
+    fn install(self, write: &mut PlannedLocalVolumeEdit<'_, 'data>, current: impl Fn(&N) -> bool) {
+        if let Some(leaves) = self.live_leaves(current) {
+            let planned = write.planned.get_or_insert_with(Vec::new);
+            planned.extend(leaves.into_iter().flatten().map(|leaf| leaf.entry));
+            planned.sort_unstable_by_key(|entry| entry.0);
+        }
+    }
+}
+
 impl<'volume, 'data> VerifiedLocalVolumeLeaves<'volume, 'data> {
-    /// The pin covered I/O only. If any birth changed, recapture all fresh leaves.
+    /// The pins covered I/O only. If any birth changed, recapture all fresh leaves.
     pub fn finish(self, runtime: &PoolRuntime) -> Result<PlannedLocalVolumeEdit<'volume, 'data>> {
         let Self { mut write, verified } = self;
         write.volume.check_flush_predecessor(runtime, false)?;
-        if let Some(VerifiedVolumeEditPath { root, branches, leaves }) = verified {
-            let pool = runtime.pool();
-            if root.is_current(pool) && branches.iter().flatten().all(|birth| birth.is_current(pool))
-                && leaves.iter().flatten().all(|leaf| {
-                    leaf.birth.as_ref().is_none_or(|birth| birth.is_current(pool))
-                })
-            {
-                let planned = write.planned.get_or_insert_with(Vec::new);
-                planned.extend(leaves.into_iter().flatten().map(|leaf| leaf.entry));
-                planned.sort_unstable_by_key(|entry| entry.0);
-            }
+        let pool = runtime.pool();
+        match verified {
+            Some(VerifiedVolumeEdit::Singleton(path)) => path.install(&mut write, |node| node.is_current(pool)),
+            Some(VerifiedVolumeEdit::Mirror(path)) => path.install(&mut write, |node| node.is_current(pool)),
+            None => {}
         }
         Ok(write)
+    }
+
+    #[cfg(test)]
+    fn singleton_path(&self) -> &VerifiedVolumeEditPath<'data, ObservedMemberNode> {
+        let Some(VerifiedVolumeEdit::Singleton(path)) = &self.verified else { panic!("expected a verified singleton path"); };
+        path
     }
 }
 
@@ -4446,10 +4486,15 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         self.fresh_leaf_ranges().next().is_some()
     }
 
-    pub fn pin_fresh_leaves(
-        self,
-        runtime: &PoolRuntime,
-    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
+    pub fn pin_fresh_leaves(self, runtime: &PoolRuntime) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
+        self.pin_fresh_leaf_path(runtime, false)
+    }
+
+    pub fn pin_mounted_fresh_leaves(self, runtime: &PoolRuntime) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
+        self.pin_fresh_leaf_path(runtime, true)
+    }
+
+    fn pin_fresh_leaf_path(self, runtime: &PoolRuntime, mounted: bool) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
             if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
@@ -4460,7 +4505,12 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let second = fresh.next();
             self.volume.check_flush_predecessor(runtime, false)?;
             let map = self.volume.root.map_root.expect("fresh leaf has committed map");
-            let pin = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)?;
+            let pool = runtime.pool();
+            let pin = if mounted && runtime.can_protect_coupled_raw_root() && !runtime.can_protect_ordinary_root() {
+                pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(LocalVolumeLeafRead::Mirror)
+            } else {
+                pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(LocalVolumeLeafRead::Singleton)
+            };
             Ok(pin.map(|read| ([Some(first), second], read)))
         })()?;
         Ok(match plan {
@@ -9349,7 +9399,7 @@ mod tests {
             .pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected two pinned leaves"); };
         let read = pinned.read();
-        let leaves = &read.verified.as_ref().unwrap().leaves;
+        let leaves = &read.singleton_path().leaves;
         assert!(leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
         let root = *pool.dataset_root(id).unwrap();
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, leaf, b"other bytes").unwrap();
@@ -9387,7 +9437,7 @@ mod tests {
                 .plan_local_write(block, write).pin_fresh_leaves(&pool).unwrap()
             else { panic!("expected a pinned map path"); };
             let read = pinned.read();
-            let path = read.verified.as_ref().unwrap();
+            let path = read.singleton_path();
             assert_eq!(path.branches[0].is_some(), branch_present);
             assert_eq!(path.leaves[0].as_ref().unwrap().birth.is_some(), leaf_present);
             assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
@@ -9397,7 +9447,7 @@ mod tests {
             .plan_local_write(start + u64::from(BLOCKS), write).pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected a pinned hole"); };
         let read = pinned.read();
-        let path = read.verified.as_ref().unwrap();
+        let path = read.singleton_path();
         assert!(path.branches[0].is_some() && path.leaves[0].as_ref().unwrap().birth.is_none());
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, branch, b"other bytes").unwrap();
         let frontier = pool.pool().raw_member_next_records();
@@ -9446,14 +9496,14 @@ mod tests {
                 .plan_local_write(start + 1, write).pin_fresh_leaves(&pool).unwrap()
             else { panic!("expected one pinned path at maximum depth"); };
             let read = pinned.read();
-            assert_eq!(read.verified.as_ref().unwrap().branches.iter().flatten().count(), usize::from(level));
+            assert_eq!(read.singleton_path().branches.iter().flatten().count(), usize::from(level));
             assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
         }
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
             .plan_local_write(start, write).pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected two pinned branches"); };
         let read = pinned.read();
-        let path = read.verified.as_ref().unwrap();
+        let path = read.singleton_path();
         assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split_level));
         assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, second.object_key, b"other bytes").unwrap();
@@ -9490,7 +9540,7 @@ mod tests {
             let LocalVolumeLeafAdmission::Pinned(pinned) = pair.pin_fresh_leaves(&pool).unwrap()
             else { panic!("expected a pinned local path at split {split}"); };
             let read = pinned.read();
-            let path = read.verified.as_ref().unwrap();
+            let path = read.singleton_path();
             assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split));
             assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
             assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());

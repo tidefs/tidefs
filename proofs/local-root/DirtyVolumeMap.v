@@ -980,6 +980,26 @@ Proof.
   apply andb_true_iff in E as [M P]. apply Nat.leb_le in P. repeat split; try assumption; lia.
 Qed.
 
+(* A bounded edit consumes the two-path observation as a whole. A stale
+   peer on either path leaves all fresh leaves for guarded recapture. *)
+Definition mirror_edit_reuse {Plan : Type} current nodes (plan : Plan) :=
+  if current && mirror_walk_current nodes then Some plan else None.
+
+Theorem mirror_edit_stale_peer_discards_plan {Plan : Type}
+    current nodes (plan : Plan) left :
+  In (left, false) nodes -> mirror_edit_reuse current nodes plan = None.
+Proof.
+  intro bad. unfold mirror_edit_reuse.
+  destruct (current && mirror_walk_current nodes) eqn:E; [|reflexivity].
+  apply andb_true_iff in E as [_ live].
+  destruct (mirror_map_reuse_checks_every_descendant nodes left false live bad) as [_ H].
+  discriminate.
+Qed.
+
+Theorem mirror_mounted_edit_read_bound depth :
+  depth <= 5 -> 2 * (1 + 2 * depth + 2) <= 26.
+Proof. lia. Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=

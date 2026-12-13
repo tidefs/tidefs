@@ -2430,17 +2430,28 @@ impl MirrorMapWalk<'_> {
     pub fn read_map_descendants(
         self, level: u8, budget: usize, select: impl FnMut(&[u8], u8, u64, MapReference) -> Option<MapEdges>,
     ) -> Option<(ObservedMirrorMapNode, [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
-        let MirrorMapRoot { copies, digest } = self.root;
-        let root = copies[0].payload.key;
-        walk_map_descendants(level, budget, (root, digest), |(key, digest)| {
-            let births = if key == root {
-                copies
-            } else {
-                let [a, b] = &self.pair.readers;
-                [a.edge_birth(copies[0], key)?, b.edge_birth(copies[1], key)?]
-            };
-            self.read_node(births, digest)
-        }, select)
+        walk_map_descendants(level, budget, self.reference(), |reference| self.read_reference(reference), select)
+    }
+
+    pub fn read_two_paths(self, level: u8, select: impl FnMut(&[u8], u8, [bool; 2], MapReference) -> Option<[Option<MapReference>; 2]>)
+        -> Option<ObservedTwoPaths<ObservedMirrorMapNode>>
+    {
+        read_two_node_paths(level, self.reference(), |reference| self.read_reference(reference), select)
+    }
+
+    fn reference(&self) -> MapReference {
+        (self.root.copies[0].payload.key, self.root.digest)
+    }
+
+    fn read_reference(&self, (key, digest): MapReference) -> Option<(ObservedMirrorMapNode, Vec<u8>)> {
+        let copies = self.root.copies;
+        let births = if key == copies[0].payload.key {
+            copies
+        } else {
+            let [a, b] = &self.pair.readers;
+            [a.edge_birth(copies[0], key)?, b.edge_birth(copies[1], key)?]
+        };
+        self.read_node(births, digest)
     }
 
     fn read_node(&self, [left, right]: [RawReceiptIdentity; 2], digest: [u8; 32])
@@ -2522,7 +2533,7 @@ impl PreparedMemberNodeWalk {
         select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
     ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
-        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
+        Some((root, self.read_selected_children(select_children(&bytes)?)?))
     }
 
     pub fn map_walk(&self) -> MemberMapWalk<'_> {
@@ -2532,14 +2543,10 @@ impl PreparedMemberNodeWalk {
     fn read_selected_children<const N: usize>(
         &self,
         selected: [Option<(ObjectKey, [u8; 32])>; N],
-        interior: &[Option<ObservedMemberNode>],
     ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; N]> {
         let mut children = std::array::from_fn(|_| None);
         for (result, reference) in children.iter_mut().zip(selected) {
             if let Some((key, digest)) = reference {
-                if interior.iter().flatten().any(|node| node.birth.payload.key == key) {
-                    return None;
-                }
                 *result = Some(self.reader.read_edge(self.root.birth, key, digest)?);
             }
         }
@@ -2548,39 +2555,16 @@ impl PreparedMemberNodeWalk {
 
     /// Verify two paths from the same root under one pin.
     pub fn read_two_paths(
-        self,
-        level: u8,
-        mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        if level > Self::MAX_PATH_LEVEL { return None; }
-        let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
-        let mut selected = select(&bytes, level, [true; 2], (self.root.birth.payload.key, self.root.digest))?;
-        drop(bytes);
-        let mut interior: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR] = std::array::from_fn(|_| None);
-        let mut count = 0;
-        for level in (0..level).rev() {
-            let shared = selected[0].is_some() && selected[0] == selected[1];
-            let mut next = [None, None];
-            for (index, reference) in selected.into_iter().enumerate() {
-                let Some((key, digest)) = reference else { continue; };
-                if count == interior.len() { return None; }
-                if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
-                    return None;
-                }
-                let (node, bytes) = self.reader.read_edge(self.root.birth, key, digest)?;
-                interior[count] = Some(node);
-                count += 1;
-                let children = select(&bytes, level, [index == 0, shared || index == 1], (key, digest))?;
-                if shared {
-                    next = children;
-                    break;
-                }
-                next[index] = children[index];
+        self, level: u8, select: impl FnMut(&[u8], u8, [bool; 2], MapReference) -> Option<[Option<MapReference>; 2]>,
+    ) -> Option<ObservedTwoPaths<ObservedMemberNode>> {
+        let birth = self.root.birth;
+        read_two_node_paths(level, (birth.payload.key, self.root.digest), |(key, digest)| {
+            if key == birth.payload.key {
+                self.reader.read_node(birth, digest).ok()?
+            } else {
+                self.reader.read_edge(birth, key, digest)
             }
-            selected = next;
-        }
-        let leaves = self.read_selected_children(selected, &interior[..count])?;
-        Some((root, interior, leaves))
+        }, select)
     }
 }
 
@@ -2595,6 +2579,49 @@ impl PreparedMemberMapPair {
 }
 
 type MapReference = (ObjectKey, [u8; 32]);
+
+pub type ObservedTwoPaths<T> = (T, [Option<T>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR], [Option<(T, Vec<u8>)>; 2]);
+
+fn read_two_node_paths<T>(
+    level: u8, root_ref: MapReference, mut read: impl FnMut(MapReference) -> Option<(T, Vec<u8>)>,
+    mut select: impl FnMut(&[u8], u8, [bool; 2], MapReference) -> Option<[Option<MapReference>; 2]>,
+) -> Option<ObservedTwoPaths<T>> {
+    if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL { return None; }
+    let (root, bytes) = read(root_ref)?;
+    let mut selected = select(&bytes, level, [true; 2], root_ref)?;
+    drop(bytes);
+    let mut interior = std::array::from_fn(|_| None);
+    let mut seen = [None; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR];
+    let mut count = 0;
+    for level in (0..level).rev() {
+        let shared = selected[0].is_some() && selected[0] == selected[1];
+        let mut next = [None, None];
+        for (index, reference) in selected.into_iter().enumerate() {
+            let Some(reference @ (key, _)) = reference else { continue; };
+            if count == seen.len() || key == root_ref.0 || seen[..count].contains(&Some(key)) { return None; }
+            let (node, bytes) = read(reference)?;
+            seen[count] = Some(key);
+            interior[count] = Some(node);
+            count += 1;
+            let children = select(&bytes, level, [index == 0, shared || index == 1], reference)?;
+            if shared {
+                next = children;
+                break;
+            }
+            next[index] = children[index];
+        }
+        selected = next;
+    }
+    let mut leaves = [None, None];
+    for (slot, reference) in leaves.iter_mut().zip(selected) {
+        if let Some(reference @ (key, _)) = reference {
+            if key == root_ref.0 || seen[..count].contains(&Some(key)) { return None; }
+            *slot = Some(read(reference)?);
+        }
+    }
+    Some((root, interior, leaves))
+}
+
 type MapEdges = [Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
 
 impl MemberMapWalk<'_> {
