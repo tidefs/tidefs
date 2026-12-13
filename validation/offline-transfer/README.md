@@ -931,3 +931,48 @@ tight-mirror workload, clustered carriers or sustained performance.
 | Signed transfer manifest | `3aecbaf0dba049b8f19be5731068c6e5508eb26054249923590d650fa01f77c1` |
 | Receiver runtime manifest | `2fc7be1a1fbd0619eb8c53e3d258f96ba8aedabe8b5c5e02f4275d5c54942f15` |
 | Offline install and local gates | `64f90bac7c15a3fdb58f03ca0bc6a738605a7c553af91d4a0519ac0a52056319` |
+
+### Combined administration and recovery on signed 04950727f
+
+The default package from `tidefs/tidefs@04950727fabfcc2a8b1b44a8cf475caa1fbed838` verified 28 closure
+paths on an empty offline receiver and refused all eight invalid bundle
+controls. With packaged Linux `7.3.8`, M2, native filesystem and native
+block passed. Fresh guests recovered the selected file and hard link,
+refused corrupt file and volume data, and verified the native volume
+after the first-flush cut and block-map growth.
+
+The same installed CLI exercised two more paths on Linux `6.8.0-147`:
+
+- **Clustered FUSE:** After the relay dropped the reply to a committed
+  overwrite and the leader stopped, the first `fsync` on the retained
+  descriptor succeeded in 1.765 s with two surviving voters. With one
+  voter, the first call returned `EIO` in 2.508 s. After restoring a
+  majority, the same descriptor confirmed both edits without changing
+  the journals or republishing the root. Both arms checked exact cold
+  reads and committed grant return. These are individual process cuts.
+- **Offline administration:** `dataset list`, `filesystem list`,
+  `volume list`, and `volume get` refused missing, blank, and wrong-Pool
+  members. Each JSON refusal had no identity, rows, or property value;
+  the text diagnostics still worked. `pool export` refused an unused
+  input with and without `--force`. Both inputs had unchanged SHA-256
+  digests and no claim remained. The exact member passed both listing
+  and forced offline export.
+
+Rocq checked profile publication, the quorum requirement and bounded sync
+recheck, and offline claim and discovery rules on the tested source.
+The model does not prove a Linux mount, physical media flush, or the CLI
+report bytes. The disposable signer, untested clustered block path, and
+untimed runs do not qualify release signing or performance.
+
+Installed CLI SHA-256: `8c813ff4a2c700be3252c8bf0489c4957ef08d83c3970b3c9a981c21c49e4763`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `7e8f9dd1ecd98f0b3a68c9fab7eaed169aedb2e05474adb03329d68056706398` |
+| Receiver runtime manifest | `b8f99e2a3906f85289abd50804a8c3f2dae9e11b0cce6cb94ec2d4b0709ddf0f` |
+| Offline install and local recovery | `0a050609e862fd40aec3e3e9de4b9a175b2782b839f832fc6d5ad2d7dbc92d5a` |
+| Signed-transfer Rocq check | `8ebab3bda5cc48bf5e81527ed49d963ceed12b4a3e60077a78b9de66720f4812` |
+| Clustered FUSE election and minority | `412697eaaac6afac076d2d30b88fcacaceda4c230f51fc51584e92e3bb0490ff` |
+| Clustered FUSE Rocq check | `9e215d4a9e6d350aec987b8f486321c5fa6d837fcd60ab9a11b01ddeb218b98f` |
+| Discovery and offline export | `a45b1719a3aea51a889890e11c9f0b01385a98b614d535945a6585cc578ac0cd` |
+| Offline administration Rocq check | `f0d9cec63cb915e02927f47398690dba6cdd6fa7b9ffbb644bc79d43775712ef` |
