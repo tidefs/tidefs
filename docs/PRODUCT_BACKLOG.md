@@ -3759,10 +3759,12 @@ extra blank image. `set`, `get`, and `list-props` now refuse that input.
 The live claim and blank image stay unchanged, and the original value is
 still present after export. An exact roster and name-only access still work.
 
-**Taken — snajpagent 065d, Pool get refusal JSON.**
-Keep `pool get --json` machine-readable for discovery, Pool identity and
-read-only admission refusals. Preserve the existing property success
-format, text errors and live-owner routing.
+**Offline Pool property refusals preserve JSON.** On Linux, `pool get
+--json` returned a single refusal object on stdout for missing or unlabeled
+members, a mismatched Pool name, and missing or wrong authentication keys.
+These commands exited with status 1 and left the selected member unchanged.
+Text errors, the successful property report, and live-owner routing are
+unchanged.
 
 **Dataset commands refuse unused paths before contacting the owner.**
 On Linux, `volume create --devices` previously created a volume even with an
