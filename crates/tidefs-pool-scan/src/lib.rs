@@ -980,16 +980,16 @@ impl PoolLabelReader {
             verified: Vec::with_capacity(2),
             first_invalid_label: None,
         };
-        // A short file cannot hold even a base label. Once a label read is
-        // in bounds, failure to read it is not evidence that it is absent.
-        if size < POOL_LABEL_V1_EXT_WIRE_SIZE as u64 {
+        // Without a complete magic word, a short image has no recognizable
+        // label. If the signature survives, preserve evidence of truncation.
+        if size < POOL_LABEL_MAGIC.len() as u64 {
             return Ok(labels);
         }
 
         let label_area = tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64;
         let backup = size.checked_sub(label_area).filter(|&offset| offset != 0);
         for offset in std::iter::once(0).chain(backup) {
-            match Self::try_read_at(file, device_path, offset) {
+            match Self::try_read_at(file, device_path, offset, size - offset) {
                 Ok(Some(copy)) => {
                     // The decoded length is in bounds. Do not let the label's
                     // display accessor turn malformed bytes into an identity.
@@ -1005,6 +1005,7 @@ impl PoolLabelReader {
                 Ok(None) => (),
                 Err(ScanError::Label(
                     error @ (LabelError::ChecksumMismatch
+                    | LabelError::BufferTooSmall
                     | LabelError::NameTooLong
                     | LabelError::BadPoolState(_)
                     | LabelError::BadDeviceClass(_)
@@ -1024,6 +1025,7 @@ impl PoolLabelReader {
         file: &mut std::fs::File,
         device_path: &Path,
         offset: u64,
+        available: u64,
     ) -> Result<Option<ScannedLabelCopy>, ScanError> {
         let label_io = |operation, error| ScanError::Io {
             path: device_path.to_path_buf(),
@@ -1037,13 +1039,17 @@ impl PoolLabelReader {
         // additional sidecar bytes so decode_label receives a
         // complete buffer.
         let mut prefix = [0u8; POOL_LABEL_V1_EXT_WIRE_SIZE];
-        file.read_exact(&mut prefix)
+        let prefix_len = available.min(prefix.len() as u64) as usize;
+        file.read_exact(&mut prefix[..prefix_len])
             .map_err(|e| label_io("read label prefix", e))?;
 
         // Quick magic check before full decode.
         let magic: [u8; 4] = prefix[0..4].try_into().unwrap();
         if magic != POOL_LABEL_MAGIC {
             return Ok(None);
+        }
+        if prefix_len < 8 {
+            return Err(ScanError::Label(LabelError::BufferTooSmall));
         }
         // An unknown format can carry newer authority. Do not ignore it or
         // interpret its feature fields using the V1 layout.
@@ -1054,6 +1060,9 @@ impl PoolLabelReader {
                 offset,
                 version,
             });
+        }
+        if prefix_len < prefix.len() {
+            return Err(ScanError::Label(LabelError::BufferTooSmall));
         }
 
         let features_compat = u64::from_le_bytes(prefix[371..379].try_into().unwrap());

@@ -3293,10 +3293,12 @@ UTF-8 name. With no valid copy, text and JSON report the member and invalid
 copy offset without supplying a Pool name or UUID. Scan leaves the image
 unchanged. This does not change the on-disk label format.
 
-**Taken — snajpagent ba0690, truncated TideFS label headers during Pool scan.**
-Distinguish a surviving TideFS signature on a short image from unlabeled
-media. Report the copy offset without granting it Pool identity. Keep
-unsupported-version refusal and ordinary redundant label reads intact.
+**Ordinary Pool scan distinguishes a truncated header from blank media.**
+Linux reproduced `no label` on a short image containing the complete TideFS
+signature. Scan now reports the member and invalid copy offset in text and
+JSON without supplying a Pool identity. Blank media still reports no label,
+and a readable unsupported version still refuses discovery. The image is
+unchanged. This does not make truncated media importable.
 
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy

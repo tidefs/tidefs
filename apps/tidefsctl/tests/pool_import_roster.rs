@@ -178,6 +178,62 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
+fn pool_scan_reports_a_truncated_label_instead_of_blank_media() {
+    use tidefs_types_pool_label_core::{POOL_LABEL_MAGIC, POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_VERSION};
+
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    let scan = |json| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "scan"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.arg("--devices").arg(&path).output().unwrap()
+    };
+    let entry = || {
+        let output = scan(true);
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["devices"][0].clone()
+    };
+    for bytes in [&[][..], &POOL_LABEL_MAGIC[..3], &[0; 32]] {
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(entry()["label_status"], "no label");
+    }
+
+    let mut raw = [0; POOL_LABEL_V1_EXT_WIRE_SIZE - 1];
+    raw[..4].copy_from_slice(&POOL_LABEL_MAGIC);
+    raw[4..8].copy_from_slice(&POOL_LABEL_V1_VERSION.to_le_bytes());
+    let diagnostic = "invalid TideFS label at offset 0: buffer too small for label";
+    for len in [4, 7, 8, raw.len()] {
+        fs::write(&path, &raw[..len]).unwrap();
+        let report = entry();
+        assert_eq!(report["label_status"], diagnostic, "{report}");
+        assert_eq!(report["label_valid"], false, "{report}");
+        assert!(report["pool_guid"].is_null() && report["pool_name"].is_null(), "{report}");
+        assert_eq!(report["device_path"], path.to_str().unwrap(), "{report}");
+    }
+    let text = scan(false);
+    assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains(path.to_str().unwrap()) && text.contains(diagnostic), "{text}");
+    assert_eq!(fs::read(&path).unwrap(), raw);
+
+    let later = POOL_LABEL_V1_VERSION + 1;
+    raw[4..8].copy_from_slice(&later.to_le_bytes());
+    fs::write(&path, &raw[..8]).unwrap();
+    let output = scan(true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("devices").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&format!("unsupported label version {later}")), "{report}");
+    assert!(error.contains(path.to_str().unwrap()) && error.contains("offset 0"), "{report}");
+}
+
+#[test]
 fn pool_scan_reports_invalid_utf8_names_without_masking_a_valid_copy() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("member");

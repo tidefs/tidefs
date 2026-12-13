@@ -311,6 +311,13 @@ Section LabelReport.
     label_report (Some fallback) true true = VerifiedLabel fallback.
   Proof. split; reflexivity. Qed.
 
+  (* A short image cannot supply a selected copy, but a full magic
+     signature is evidence of a rejected copy rather than absence. *)
+  Theorem short_image_reports_truncation_only_with_full_magic magic_present :
+    label_report None false magic_present =
+    (if magic_present then InvalidLabel else NoLabel).
+  Proof. reflexivity. Qed.
+
   Theorem excluded_member_reports_neither_blank_nor_selected_identity rejected_copy :
     label_report None true rejected_copy = ExcludedFromTopology /\
     views (fun c : copy => c) (fun c => c) None = (None, None).
