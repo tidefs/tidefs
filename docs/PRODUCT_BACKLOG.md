@@ -2620,11 +2620,12 @@ explicit devices. Verify exact hold output and refusal under an existing
 claim with no live endpoint. Do not change snapshot hold mutations, snapshot
 inventory, or other offline inspection commands.
 
-**Taken — snajpagent deeb, offline Pool property reads.** Run `pool get`
-and `pool list-props` with explicit members under the exported read-only
-roster claim. Verify successful reads and held-claim refusal without member
-writes. Keep the existing authenticated filesystem requirement and live
-routing. Pool mutations and dataset/volume property reads are separate.
+**Offline Pool property reads respect the import claim.** The previous
+`pool get --devices` could return a value while another process held the
+claim. Both `pool get` and `pool list-props` now use the retained read-only
+roster. A Linux CLI check verified the configured value before and after the
+claim, refusal without partial output while it was held, and unchanged member
+bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
