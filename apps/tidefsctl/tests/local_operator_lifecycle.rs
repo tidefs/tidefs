@@ -4461,6 +4461,12 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     label.device_class = tidefs_types_pool_label_core::DeviceClass::Ssd;
     write_second_label(label);
     refuse("device_class");
+    let mut label = decode_label(&second).unwrap();
+    assert_eq!(original.pool_state, tidefs_types_pool_label_core::PoolState::Exported);
+    assert_eq!(label.pool_state, original.pool_state);
+    label.pool_state = tidefs_types_pool_label_core::PoolState::Active;
+    write_second_label(label);
+    refuse("pool_state");
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
