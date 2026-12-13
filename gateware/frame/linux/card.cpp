@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <cerrno>
+#include <fcntl.h>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -26,6 +28,18 @@ struct Mac {
     array<uint32_t, 8> key{};
     vector<uint8_t> lost, saved;
     bool writing = false, retried = false;
+    deque<vector<uint8_t>> sent;
+    unsigned withheld = 0;
+    uint64_t sync_id = 0;
+    bool sync_returned = false;
+    vector<uint8_t> delayed_sync;
+
+    void connect(int frames, int control) {
+        ethernet = frames;
+        manager = control;
+        int flags = fcntl(frames, F_GETFL);
+        require(flags >= 0 && !fcntl(frames, F_SETFL, flags | O_NONBLOCK), "nonblocking MAC");
+    }
 
     void grant(bool files, uint64_t &generation, uint64_t &sectors, array<uint32_t, 5> &serial,
                bool initial) {
@@ -54,25 +68,34 @@ struct Mac {
         require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
         require(write(manager, "D", 1) == 1, "lost handback");
     }
-    void transfer(bool files) {
-        require(write(ethernet, request.data(), request.size()) == ssize_t(request.size()),
-                "short MAC transmission");
-        // The cycle model waits for the owner at the frame boundary. It
-        // measures neither physical line rate nor host scheduling latency.
+    void receive(bool files) {
+        // Both test links preserve frame order up to the loss point.
+        // A missing reply must never hold a clock or the other port.
         vector<uint8_t> reply(673);
-        for (unsigned skipped = 0;; ++skipped) {
-            auto n = read(ethernet, reply.data(), reply.size());
-            require(n > 0, "lost MAC descriptor");
-            if (n >= 14 && reply[12] == 0x88 && reply[13] == 0xb5) {
-                require(n == 160 || n == 672, "bad storage response length");
-                reply.resize(n);
-                break;
+        auto n = read(ethernet, reply.data(), reply.size());
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        require(n > 0, "lost MAC descriptor");
+        if (n < 14 || reply[12] != 0x88 || reply[13] != 0xb5) return;
+        require(n == 160 || n == 672, "bad storage response length");
+        reply.resize(n);
+        require(!sent.empty(), "unexpected storage response");
+        auto request = move(sent.front());
+        sent.pop_front();
+        require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
+        uint64_t sector;
+        memcpy(&sector, request.data()+48, sizeof sector);
+        if (!files && request[62] == 1 && sector == 32) {
+            // Linux issued an asynchronous single-sector write at 16 KiB.
+            // Neither the original reply nor the cached retry reaches RX.
+            require(retried && withheld < 2 && (reply[63] & 2), "unexpected block loss");
+            if (!withheld) {
+                lost = move(request); saved = move(reply);
+            } else {
+                require(lost == request && saved == reply, "changed ambiguous write");
+                lost.clear(); saved.clear();
             }
-            // A Linux bridge can emit unrelated multicast frames. Don't
-            // consume a pending storage response on another EtherType.
-            require(skipped < 16, "too many unrelated MAC frames");
-            if (n >= 14) cerr << "Ignored non-storage frame length " << n
-                              << " type " << ((reply[12] << 8) | reply[13]) << endl;
+            ++withheld;
+            return;
         }
         bool priority = files && request[20] == 'H';
         if (!priority && !retried && request[62] == 1) {
@@ -98,8 +121,17 @@ struct Mac {
     size_t cursor = 0;
     unsigned packets = 0;
 
-    bool drained() const { return request.empty() && replies.empty() && !cursor; }
-    void transmit(bool files, bool online, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
+    bool drained() const {
+        return request.empty() && sent.empty() && replies.empty() && delayed_sync.empty() && !cursor;
+    }
+    void send_frame(vector<uint8_t> &frame) {
+        require(sent.size() < 4, "too many unanswered frames");
+        require(write(ethernet, frame.data(), frame.size()) == ssize_t(frame.size()),
+                "short MAC transmission");
+        sent.push_back(move(frame));
+        frame.clear();
+    }
+    void transmit(bool online, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
         require(valid || request.empty(), "gap in TX frame");
         if (!valid || !ready) return;
         require(keep == 255 && request.size() < 672, "bad TX lanes");
@@ -108,9 +140,17 @@ struct Mac {
         require(request.size() == 160 || request.size() == 672, "short frame");
         // A disconnected MAC can still drain its client interface. Do not
         // send a test frame to a peer after the link has gone down.
-        if (online) transfer(files);
-        else require(request.size() == 672, "lost a partial write on link failure");
-        request.clear();
+        if (!online) {
+            require(request.size() == 672, "lost a partial write on link failure");
+            request.clear();
+        } else if (request.size() == 672 && request[20] == 'F' && !request[60] && !request[61] &&
+                   request[132] == 20 && !sync_returned) {
+            // Schedule the first FSYNC on the test wire, not by sleeping
+            // in Linux. Neither the MAC nor either clock stops here.
+            require(delayed_sync.empty() && !sync_id, "sync delayed past its reply budget");
+            memcpy(&sync_id, request.data()+40, sizeof sync_id);
+            delayed_sync.swap(request);
+        } else send_frame(request);
         ++packets;
     }
     void drive(CData &valid, QData &data, CData &last) {
@@ -121,6 +161,13 @@ struct Mac {
         cursor += 8;
         last = cursor == reply.size();
         if (last) {
+            // File reply fetch, not the upload acknowledgment. The guest
+            // checks the actual fsync result before collecting block EIO.
+            if (sync_id && reply[20] == 'F' && reply[62] == 0 &&
+                !memcmp(reply.data()+40, &sync_id, sizeof sync_id)) {
+                sync_returned = true;
+                sync_id = 0;
+            }
             cursor = 0;
             replies.pop_front();
         }
@@ -172,7 +219,8 @@ struct Ddr {
 
 struct Board {
     Card c;
-    bool resetting_file = false;
+    bool resetting_file = false, saw_fence = false;
+    unsigned file_at_fence = 0, block_at_fence = 0;
     Endpoint block{false}, fs{true};
     Mac net, file;
     static constexpr unsigned region = 511, base = region << 15;
@@ -233,7 +281,7 @@ struct Board {
                 !(files ? c.file_fenced : c.net_fenced), "failed grant");
         (files ? c.file_online : c.net_online) = 1;
     }
-    void power_on(uint32_t timeout = 16384) {
+    void power_on(uint32_t timeout = 32768) {
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
         for (int level : {0, 1, 0}) {
@@ -313,10 +361,10 @@ struct Board {
             if (edge == fr) file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
             c.eval();
             if (edge == nt)
-                net.transmit(false, c.net_online, c.net_tx_valid, c.net_tx_ready,
+                net.transmit(c.net_online, c.net_tx_valid, c.net_tx_ready,
                              c.net_tx_data, c.net_tx_keep, c.net_tx_last);
             if (edge == ft)
-                file.transmit(true, c.file_online, c.file_tx_valid, c.file_tx_ready,
+                file.transmit(c.file_online, c.file_tx_valid, c.file_tx_ready,
                               c.file_tx_data, c.file_tx_keep, c.file_tx_last);
             require(!(edge == nr && c.net_rx_drop) && !(edge == fr && c.file_rx_drop),
                     "lost a storage reply in the MAC bridge");
@@ -347,12 +395,26 @@ struct Board {
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
         c.clk = 1; c.eval();
-        require(!(c.net_online && c.net_fenced) && !(c.file_online && c.file_fenced && !resetting_file),
-                "storage session fenced");
+        require(!(c.file_online && c.file_fenced && !resetting_file), "filesystem fenced");
+        if (c.net_online && c.net_fenced) {
+            require(session[0] == 1 && net.withheld == 2, "unexpected volume fence");
+            if (!saw_fence) {
+                require(file.sync_returned, "no file sync during volume timeout");
+                file_at_fence = file.packets;
+                block_at_fence = net.packets;
+                saw_fence = true;
+            }
+            require(net.packets == block_at_fence, "block transmission after fence");
+        }
     }
     // Diskless test policy: obtain a fresh grant on the first driver
     // removal after I/O. There is no guest BAR for these controls.
     void replace(bool files) {
+        if (!files) {
+            require(saw_fence && c.net_fenced && file.packets > file_at_fence,
+                    "no file traffic while block fenced");
+            cerr << "PASSED file I/O while block fenced after two lost acknowledgments" << endl;
+        }
         (files ? c.file_online : c.net_online) = 0;
         uint32_t unused;
         // A status write acknowledges the access, not necessarily the drain.
@@ -402,8 +464,13 @@ struct Board {
     void run(int a, int b) {
         for (;;) {
             pollfd fds[] = {{a, POLLIN, 0}, {b, POLLIN, 0},
-                            {block.resample, POLLIN, 0}, {fs.resample, POLLIN, 0}};
-            require(poll(fds, 4, 0) >= 0, "proxy poll");
+                            {block.resample, POLLIN, 0}, {fs.resample, POLLIN, 0},
+                            {net.ethernet, POLLIN, 0}, {file.ethernet, POLLIN, 0}};
+            require(poll(fds, 6, 0) >= 0, "proxy poll");
+            if (fds[4].revents) net.receive(false);
+            if (net.withheld == 2) require(file.sync_returned, "no file sync before second loss");
+            if (fds[5].revents) file.receive(true);
+            if (net.withheld && !file.delayed_sync.empty()) file.send_frame(file.delayed_sync);
             if (fds[2].revents) block.rearm();
             if (fds[3].revents) fs.rearm();
             if (fds[0].revents && !block.handle(a, *this)) break;
@@ -448,8 +515,8 @@ int main(int argc, char **argv) try {
     }
     require(argc == 7, "expected two PCI proxies, two MACs and two management streams");
     Board board;
-    board.net.ethernet = stoi(argv[3]); board.file.ethernet = stoi(argv[4]);
-    board.net.manager = stoi(argv[5]); board.file.manager = stoi(argv[6]);
+    board.net.connect(stoi(argv[3]), stoi(argv[5]));
+    board.file.connect(stoi(argv[4]), stoi(argv[6]));
     board.attach();
     board.power_on();
     board.run(stoi(argv[1]), stoi(argv[2]));

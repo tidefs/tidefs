@@ -533,6 +533,23 @@ independent recovery or change in the guest data. Compare against the
 ordinary named owner, not a byte array in a network echo server. The
 cycle model cannot establish physical link speed or OpenZFS parity.
 
+### Exercise a silent link under Linux
+
+A frame sent on one link cannot suspend the card's clocks. Poll both MACs
+with the PCI endpoints. Let the card, not the Linux test supervisor, time
+out a missing reply. Keep the manager out of the data path. As in
+[link_step](../../../proofs/guest-queue/Link.sv), expire one reply credit,
+retry the same operation once and fence the attachment on a second expiry.
+[dispatch_once](../../../proofs/guest-queue/CardPeer.v) applies only to the
+same live session. Losing both answers can hide a committed write.
+
+Submit an asynchronous direct write in the guest. Lose both answers to
+that write. Require a filesystem barrier to complete before the block
+error, then new filesystem work while block is fenced. Require block I/O
+errors until the driver drains and the manager grants a replacement. Check
+that the lost write reached the named owner once and survived reopen. No
+clock ratio or latency claim follows from polling a simulated MAC.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of

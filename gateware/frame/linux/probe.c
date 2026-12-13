@@ -10,8 +10,30 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <linux/fs.h>
+#include <linux/aio_abi.h>
+#include <sys/syscall.h>
 
 #define CHECK(expr) do { if (!(expr)) { perror(#expr); exit(1); } } while (0)
+
+// The owner publishes this write, but neither answer reaches the card.
+// A real file barrier must finish before the block request times out.
+static void silent_volume(int disk, int file, void *page) {
+    aio_context_t ctx = 0;
+    CHECK(syscall(SYS_io_setup, 1, &ctx) == 0);
+    memset(page, 0xa6, 512);
+    struct iocb write = {.aio_lio_opcode = IOCB_CMD_PWRITE, .aio_fildes = disk,
+                         .aio_buf = (unsigned long)page, .aio_nbytes = 512, .aio_offset = 16384};
+    struct iocb *request = &write;
+    CHECK(syscall(SYS_io_submit, ctx, 1, &request) == 1);
+    CHECK(fsync(file) == 0);
+    struct io_event event;
+    CHECK(syscall(SYS_io_getevents, ctx, 0, 1, &event, NULL) == 0);
+    CHECK(syscall(SYS_io_getevents, ctx, 1, 1, &event, NULL) == 1);
+    CHECK(event.res == -EIO && event.obj == (unsigned long)request);
+    CHECK(syscall(SYS_io_destroy, ctx) == 0);
+    CHECK(pread(disk, page, 512, 16384) == -1 && errno == EIO);
+    puts("Linux: file sync completed with block write pending; write and fenced read failed");
+}
 
 int main(int argc, char **argv) {
     static unsigned char page[4096] __attribute__((aligned(4096)));
@@ -41,7 +63,11 @@ int main(int argc, char **argv) {
     CHECK(memcmp(page, result, sizeof page) == 0);
     CHECK(pread(disk, result, 512, bytes - 512) == 512 && !memcmp(page, result, 512));
     CHECK(pread(disk, result, 512, bytes) == 0);
-    CHECK(close(disk) == 0);
+    if (readback) {
+        memset(page, 0xa6, 512);
+        CHECK(pread(disk, result, 512, 16384) == 512 && !memcmp(page, result, 512));
+        puts("Linux: unacknowledged write survived volume replacement");
+    }
     if (!readback) puts("Linux: named volume write, flush, crossing and final sectors");
 
     const char *path = "/mnt/work/ready";
@@ -57,7 +83,7 @@ int main(int argc, char **argv) {
         int fd = open(tmp, O_CREAT | O_EXCL | O_RDWR, 0640);
         CHECK(fd >= 0);
         CHECK(write(fd, payload, sizeof payload) == sizeof payload);
-        CHECK(fsync(fd) == 0);
+        silent_volume(disk, fd, page);
         CHECK(rename(tmp, path) == 0);
         CHECK(close(fd) == 0);
         CHECK(link(path, tmp) == 0);
@@ -76,6 +102,7 @@ int main(int argc, char **argv) {
     CHECK(fd >= 0 && read(fd, actual, sizeof actual) == sizeof actual);
     CHECK(memcmp(payload, actual, sizeof payload) == 0);
     CHECK(close(fd) == 0);
+    CHECK(close(disk) == 0);
     if (readback) puts("Linux: both named datasets survived independent driver and owner replacement");
     else puts("Linux: mkdir, create, 8193-byte write, rename, hard link, unlink, file and directory sync");
     return 0;

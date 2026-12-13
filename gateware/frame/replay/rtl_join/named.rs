@@ -219,7 +219,8 @@ pub(crate) fn run(file: bool) -> Result<()> {
             calls
                 .windows(3)
                 .any(|ops| ops == [(1, 8, 4096), (2, 0, 0), (0, 8, 4096)])
-                && calls.iter().filter(|(op, _, _)| *op == 1).count() == 3
+                && calls.iter().filter(|(op, _, _)| *op == 1).count() == 4
+                && calls.contains(&(1, 32, 512))
                 && calls.contains(&(1, 7, 1024))
                 && calls.contains(&(1, CAPACITY / 512 - 1, 512)),
             "{calls:?}"
@@ -230,6 +231,7 @@ pub(crate) fn run(file: bool) -> Result<()> {
             *b = (i * 37 + 13) as u8;
         }
         expected[3584..4608].fill(0x5c);
+        expected[16384..16896].fill(0xa6);
         expected[CAPACITY as usize - 512..].fill(0x5c);
         let all = runtime
             .open_volume_export(name)?

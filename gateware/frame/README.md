@@ -278,7 +278,7 @@ with QEMU 8.2.2, Verilator 5.020 and Ubuntu's `6.8.0-155-generic` kernel.
 The proxy uses QEMU's internal message layout. The test refuses other
 QEMU minor versions.
 
-Pass a readable kernel image with FUSE, virtio PCI and block support built
+Pass a readable kernel image with native AIO, FUSE, virtio PCI and block support built
 in and its matching compressed `virtiofs` module. For example:
 
 ```sh
@@ -334,6 +334,16 @@ Look for `PASSED identical terminal write retries on both MACs`.
   hard link and deletes a second inode to exercise the priority queue.
   The test requires successful file, directory and filesystem sync replies.
 
+The guest also submits an asynchronous direct write to sector 32. The
+[board model](linux/card.cpp) discards both acknowledgments. After the
+first loss it forwards a pending file `FSYNC`. The full reply must cross
+file RX before the second loss. Linux must finish `fsync` while the block
+write still has no completion. Expect **two I/O errors on sector 32**:
+the write times out and a later read fails without another transmission.
+The guest continues renaming and linking files while block is fenced.
+The owner must count just one write to sector 32. Linux reads those bytes
+back after replacement. An I/O error doesn't mean the write rolled back.
+
 The guest unbinds and rebinds the filesystem driver, remounts the export,
 then does the same driver cycle for block while the mount stays live.
 The [board model](linux/card.cpp) replaces each storage session after its
@@ -346,8 +356,10 @@ from both owners and the guest, and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
-guests or PCIe link timing. The card clock pauses while the owners process
-frames. Don't use this boot as a throughput or board result.
+guests or PCIe link timing. The model polls both MACs without stopping
+clocks for storage replies. It assumes ordered test links up to the loss
+point. Management can still pause the model for a new grant. Don't use
+this boot as a throughput or board result.
 
 ### Serve a named dataset on a private link
 

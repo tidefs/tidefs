@@ -48951,11 +48951,22 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: keep the other guest device live on link failure.**
-Remove the blocking peer wait from `gateware/frame/linux/card.cpp`.
-Drive Linux I/O on one function while the other link withholds replies.
-Check the failing function's fence, independent progress and safe owner
-replacement. Don't restart the guest or replay an uncertain write.
+**Taken — FPGA gateware maintainer: reject filesystem rollback on card reattachment.**
+`gateware/frame/peer` returns the generation from before the mount even
+when the guest published a later root. Use the actual named guest owner's
+close generation as the floor for the next grant. Check an older copy
+of the same Pool and dataset, then recover the current copy through the
+Linux boot. Keep the existing `tidefsctl filesystem guest` caller working.
+
+The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+now polls both MACs while the clock runs. On isolated TAP bridges the
+file `fsync` reply crossed RX between two lost block acknowledgments.
+Linux completed the barrier before the block write failed. The next read
+failed locally and file operations continued while block was fenced.
+After driver and owner replacement Linux read back the write. The volume
+owner executed it once. The [link checks](../proofs/guest-queue/README.md#storage-link)
+cover expiry and fencing, not Linux scheduling. This exercises a silent
+return path with live owners, not a peer crash or physical disconnection.
 
 The [shared card peer](../gateware/frame/README.md#serve-a-named-dataset-on-a-private-link)
 now serves explicitly admitted named datasets without a simulator API.
@@ -48964,8 +48975,8 @@ link lost a terminal write acknowledgment. The card retried the same
 frame, got the saved answer, and neither owner repeated a write. Both
 Pools reopened after independent session replacement. Both owners refused
 management EOF instead of exporting cleanly. The [retry model](../proofs/guest-queue/CardPeer.v)
-assumes authenticated request identity. The simulated clocks still pause
-for peer calls. The test allocates temporary Pools and fresh keys. Durable
+assumes authenticated request identity. The test allocates temporary
+Pools and fresh keys. Durable
 provisioning, product control integration and physical links remain open.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
