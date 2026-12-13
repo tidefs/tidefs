@@ -2838,11 +2838,14 @@ read-only roster under the exact Pool claim. Verify refusal under a competing
 claim and preserve the feature rows without media writes. Leave strategy
 mutations, property commands, and live routing separate.
 
-**Taken — session e384, offline snapshot rollback admission.** Resolve the
-exact volume or filesystem snapshot on the retained read-only roster before
-writable recovery. Keep the import claim and member handles through rollback
-and export. Check refusal without member writes for invalid targets; live
-rollback, bookmark changes and other offline snapshot commands are separate.
+**Offline snapshot rollback validates before writing.** With explicit devices,
+the command resolves the exact rollback target using the admitted member handles
+and holds the same import claim through writable recovery and export. The old
+CLI wrote members even when it refused missing targets. The Linux tests now
+observe no member writes for missing volume and filesystem snapshots, a wrong
+filesystem key, or a competing import claim. Valid requests restored the exact
+file or volume bytes and exported cleanly. Selector failure still withholds
+export when the outcome requires reopen. Live rollback is unchanged.
 
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
