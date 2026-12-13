@@ -8618,6 +8618,14 @@ production expressions). Guest b851 `m3-bounded-move-proof.IyagOU` log
 SHA-256 `819b6bd814fb96d6e8c87e6bd68e12a6d88d6380af74a24f64caea5f633c94d8`.
 No product code, media format or performance result changed.
 
+**Taken — session b851, check exact name and vacancy observations for the native move.**
+Check the format-independent native consumer of two name paths under the
+same selected authority. Compare each path with the cold directory, prove
+that missing or changed path evidence is not a negative lookup, and bound
+page observations by the two path heights. Do not select or implement the
+userspace manifest layout or change publication.
+
+
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
