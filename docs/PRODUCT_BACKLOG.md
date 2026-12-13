@@ -21378,6 +21378,11 @@ regression verifies the exact timestamp after sync, export, and read-only
 reopen. An observed read still advances atime without changing ctime. A read
 served entirely from the kernel page cache was not isolated by this test.
 
+**Taken — snajpagent, Linux strictatime on kernel-cached FUSE reads.**
+Observe the atime and FUSE requests for a warmed read after an explicit
+setter on a writeback mount. Compare an unread close and a daemon-observed
+read; keep explicit timestamps intact on unread close.
+
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
 for explicit timestamp updates. A lookup `EIO` also reaches the caller;
