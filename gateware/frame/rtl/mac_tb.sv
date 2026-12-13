@@ -20,7 +20,9 @@ module mac_test;
   tidefs_mac_bridge dut(.*);
 
   function automatic [63:0] word(input integer id, input integer i);
-    word={id^32'hcafebabe, ~i};
+    // Toggle each lane independently. In particular bits 44, 53 and 62
+    // must not mirror bits 8, 17 and 26 in a 72-bit block RAM.
+    word={id^32'hcafebabe, ~i} ^ (64'b1 << (i%64));
   endfunction
   integer sent=0, taken=0, received=0, drops=0, pos=0, index=0;
   integer tx_id, tx_words, rx_ids[0:15], rx_sizes[0:15];
@@ -91,7 +93,8 @@ module mac_test;
     rx_ids[0]=1; rx_sizes[0]=84; rx_ids[1]=2; rx_sizes[1]=20;
     rx_ids[2]=9; rx_sizes[2]=20; rx_ids[3]=10; rx_sizes[3]=84;
     rx_ids[4]=11; rx_sizes[4]=20;
-    repeat(5) @(negedge clk); cold_reset=0; tx_reset=0; rx_reset=0;
+    // Hold each domain in reset beyond the 100 ns UNISIM startup.
+    repeat(15) @(negedge clk); cold_reset=0; tx_reset=0; rx_reset=0;
     // Stop the system side. Fill both slots. The third frame must be
     // dropped even though the first slot returns before its last word.
     run_sys=0;

@@ -947,6 +947,9 @@ module card_test;
   endtask
   integer saved;
   initial begin
+    // Keep clocks stopped and all resets asserted through the 100 ns
+    // UNISIM global reset. Then exercise the same cold start as RTL.
+    #110;
     if(!$fgets(line,32'h80000000) || $sscanf(line,"attach %h %h %h",sectors,net_minimum_generation,vol_serial)!=3)
       $fatal(1,"no attachment");
     management_faults;

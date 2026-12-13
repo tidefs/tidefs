@@ -130,6 +130,9 @@ work=$(mktemp -d)
 python3 -B gateware/frame/rtl/build.py virtio_card "$work/card.v"
 ```
 
+Before targeting a 7-series part, [check the memory mapping](#check-the-7-series-card-mapping).
+Unpatched Yosys 0.33 corrupts data in this design despite passing synthesis checks.
+
 The endpoint must provide modern virtio capabilities in its configuration
 space, including PCI configuration access to the BAR. Use these byte offsets
 in a separate 4 KiB BAR on each function:
@@ -339,6 +342,37 @@ Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
 a write whose two replies never reached the card and a write that stopped
 after the first of two sectors. The former survived. The latter changed
 no bytes. This tests a file-backed member, not physical power loss.
+
+### Check the 7-series card mapping
+
+Use a Yosys build with the `RAMB36E1` parity fix from
+`YosysHQ/yosys@aba5b279c` (included in v0.65). The test used Yosys
+0.33 with that one change to `techlibs/xilinx/brams_xc6v_map.v`,
+Icarus 12.0 and `Xilinx/XilinxUnisimLibrary@1c8e05fd1`. The Yosys
+simulation library alone doesn't model the block RAM contents.
+
+Set `UNISIM` to the root of your XilinxUnisimLibrary checkout, outside
+the TideFS tree. From the repository root, run:
+
+```sh
+gateware/frame/rtl/check-queue.sh --xc7 "$UNISIM"
+```
+
+The [MAC test](rtl/mac_tb.sv) walks a bit through all 64 lanes with
+independent clocks. It must give the same result on LiteX RTL and the
+mapped bridge. In 72-bit simple dual-port mode, every ninth bit uses a
+parity pin. With the broken mapper, bits 44, 53 and 62 read back as
+copies of bits 8, 17 and 26. The test stops at receive word 8. This
+fault also corrupts the first flush frame on the block link.
+
+The [card check](rtl/check_xc7.py) reads the mapped `virtio_card` netlist.
+It checks the external MAC data and last pins, the inputs of all three
+DDR return banks and both file overflow pages, and the 28 two-stage
+control synchronizers. If the mapper selects a different RAM layout,
+inspect it before changing the check. The file-backed replay in this
+command still runs on generated RTL. Neither the wiring check nor the
+bridge simulation establishes timing, safe physical clock crossings or
+board operation.
 
 ### Provision the card from LiteX
 

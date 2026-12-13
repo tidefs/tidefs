@@ -56,6 +56,36 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Replay the mapped 7-series card
+
+At `tidefs/tidefs@cf5db2a03` the file-backed card tests run before
+technology mapping. Mapping changes the implementation of the payload
+banks, queue tables and cross-clock frame buffers. A wrong RAM mode,
+write enable or byte order can silently change guest data. The Yosys
+0.33 Xilinx cell library declares `RAMB36E1` without implementing its
+memory. A clean synthesis check cannot test the resulting data path.
+
+Check the actual wires before running the long replay. The 72-bit
+mapping carries every ninth payload bit on a parity pin. If the upper
+four pins repeat the lower four, the two halves of a MAC word no longer
+carry independent data. Drive a walking bit through both directions of
+the bridge. In the full map check each external MAC word, the data
+inputs for all three DDR return banks and both file overflow pages,
+and the synchronizers between the six clocks. Reject unexpected RAM
+layouts until the check covers them. Don't patch the emitted netlist.
+
+Use the same LiteX top, endpoint testbench and file-backed peers on the
+mapped core. Supply external simulation models, including functional
+7-series block memories. Don't replace banks with ideal arrays or ignore
+collision diagnostics. Respect global startup and keep unknown values
+visible. Compare the observed I/O, stalled transfers, fault refusals,
+recovery and reopened roots with the same checks as before mapping.
+
+This slower replay is for changes that affect the implemented card. It
+checks function, not path delays, metastability, place and route or the
+external endpoint, PHYs and memory controller. Keep independent-clock
+and Linux boots on the generated RTL as separate checks.
+
 ### Provision the card from a local LiteX bus
 
 The configuration inputs at `tidefs/tidefs@d3c1c3114` require a board to

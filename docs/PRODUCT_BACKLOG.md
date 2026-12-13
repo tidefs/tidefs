@@ -46654,13 +46654,15 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With the Wishbone slave, Yosys 0.33 mapped the card core to 99 RAMB36E1
-blocks, 25,398 flip-flops and an estimated 43,792 logic cells for `xc7`.
-The slave added 1,352 flip-flops and 577 estimated logic cells.
-All 28 synchronizer pairs retained two stages in the mapped core.
-This excludes the external controller, MACs and PCIe endpoint. The replay
-ran on generated RTL, not the mapped card. Timing closure and board
-qualification remain open.
+The [7-series mapping check](../gateware/frame/README.md#check-the-7-series-card-mapping)
+rejects an incorrect `RAMB36E1` mapping in stock Yosys 0.33. The old map
+repeated parity inputs in the four MAC buffers and the eight file overflow
+blocks. The storage peer rejected the first flush frame. With the upstream
+mapper fix, the independent-clock MAC replay passed. The card mapped to
+99 RAMB36E1 blocks, 25,398 flip-flops and an estimated 43,702 logic cells.
+All 28 control synchronizers retained two stages. This excludes the DDR
+controller, MACs and PCIe endpoint. The full mapped replay, timing closure
+and board qualification remain open.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR

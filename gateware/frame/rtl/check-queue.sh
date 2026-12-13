@@ -2,6 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Compare the LiteX queue's guest mapping with the Rust split-ring owner.
 set -eu
+if [ "$#" = 2 ] && [ "$1" = --xc7 ]; then
+    src=$(cd "$2/verilog/src" && pwd -P) &&
+        test -r "$src/glbl.v" && test -r "$src/unisims/RAMB36E1.v" || {
+        echo "expected the Xilinx UNISIM Verilog library in $2/verilog/src" >&2
+        exit 2
+    }
+elif [ "$#" != 0 ]; then
+    echo "usage: $0 [--xc7 XilinxUnisimLibrary]" >&2
+    exit 2
+fi
 here=$(cd "$(dirname "$0")" && pwd -P)
 cd "$here/../../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-split-ring.XXXXXX")
@@ -21,6 +31,23 @@ vvp "$work/mac" >"$work/mac-log" || { cat "$work/mac-log" >&2; exit 1; }
 cat "$work/mac-log"
 grep -qx 'PASSED MAC clock crossings, stalls, overload, malformed frames and reset' "$work/mac-log"
 python3 -B "$here/build.py" virtio_card "$work/card.v"
+if [ "$#" = 2 ]; then
+    map_xc7() {
+        (cd "$work" && yosys -p "read_verilog $1.v;
+            synth_xilinx -top tidefs_$2 -family xc7 -flatten -noiopad -noclkbuf;
+            check -assert; scc -expect 0; write_json $1.json;
+            write_verilog -noattr -noexpr $1-xc7.v")
+    }
+    # Fail on a broken parity mapping before synthesizing the full card.
+    # Yosys 0.33 cells_sim.v has only an empty RAMB36E1 declaration.
+    map_xc7 mac mac_bridge
+    iverilog -g2012 -Ttyp -s glbl -s mac_test -y "$src/unisims" -o "$work/mac-xc7" \
+        "$src/glbl.v" "$work/mac-xc7.v" "$here/mac_tb.sv"
+    vvp "$work/mac-xc7" >"$work/mac-xc7-log" || { cat "$work/mac-xc7-log" >&2; exit 1; }
+    diff -u "$work/mac-log" "$work/mac-xc7-log"
+    map_xc7 card virtio_card
+    python3 -B "$here/check_xc7.py" "$work/card.json"
+fi
 iverilog -g2012 -Wall -o "$work/bar" -s card_test "$work/card.v" "$here/card_tb.sv"
 python3 -B "$here/build.py" join_slot "$work/join.v"
 iverilog -g2012 -Wall -o "$work/join" -s verify_io_test "$work/join.v" "$here/verify_io_tb.sv"
