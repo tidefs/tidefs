@@ -225,13 +225,16 @@ const WINDOW_HINTS: usize = 4;
 const MAX_CHANCES: u8 = 2;
 
 const FIRST_READ_SLOTS: usize = 256;
-const MAX_MOUNT_SLOTS: usize = 512;
+const MAX_MOUNT_SLOTS: usize = 1024;
+// A cold walk up to the ceiling displaces 768 files. Keep those bits
+// even when consecutive inode numbers start partway through a group.
+const FILE_RETURN_GROUPS: usize = MAX_MOUNT_SLOTS / 64;
 
 // Keep only cold victim identities, never data. Exact tags make a
 // collision forget demand rather than grant a slot to another inode.
 #[derive(Debug, Default)]
 struct FileReturns {
-    groups: [(u64, u64); 8],
+    groups: [(u64, u64); FILE_RETURN_GROUPS],
     // Shorter runs also occur while switching between sets that fit.
     displaced: usize,
 }
@@ -239,7 +242,7 @@ struct FileReturns {
 impl FileReturns {
     fn remember(&mut self, ino: u64) {
         let group = ino / 64;
-        let slot = &mut self.groups[group as usize % 8];
+        let slot = &mut self.groups[group as usize % FILE_RETURN_GROUPS];
         if slot.0 != group {
             *slot = (group, 0);
         }
@@ -249,7 +252,7 @@ impl FileReturns {
 
     fn take(&mut self, ino: u64) -> bool {
         let group = ino / 64;
-        let (tag, bits) = &mut self.groups[group as usize % 8];
+        let (tag, bits) = &mut self.groups[group as usize % FILE_RETURN_GROUPS];
         let bit = 1 << (ino % 64);
         if *tag != group || *bits & bit == 0 {
             return false;
@@ -1161,7 +1164,7 @@ impl ReadCache {
 
     pub(crate) fn sample(&self) -> ReadCacheSample {
         // Sample entry metadata only at status time, not on the read path.
-        // The mounted table holds at most 512 entries. Never touch payloads.
+        // The mounted table holds at most MAX_MOUNT_SLOTS entries. Never touch payloads.
         let mut residency = ReadCacheResidency {
             table_bytes: self.table_bytes() as u64,
             ..ReadCacheResidency::default()
@@ -3953,13 +3956,39 @@ mod tests {
     }
 
     #[test]
+    fn a_long_rotation_grows_only_on_return_and_stops_at_the_ceiling() {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::mounted();
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        // Both end groups are partial. One scan has no evidence of reuse.
+        for ino in 63..1087 {
+            cache.insert(ino, b"old", 7);
+        }
+        assert_eq!((cache.data.len(), cache.stats.slot_expansions), (256, 0));
+        assert_eq!(cache.stats.evictions, 768);
+        for ino in 63..831 {
+            cache.insert(ino, b"new", 8);
+        }
+        assert_eq!((cache.data.len(), cache.stats.slot_expansions), (1024, 768));
+        assert_eq!(cache.stats.evictions, 768);
+        assert_eq!(governor.total_used(), (cache.current_bytes + cache.table_bytes()) as u64);
+        // A fresh victim can return immediately but cannot buy slot 1,025.
+        cache.insert(1087, b"new", 8);
+        cache.insert(831, b"new", 8);
+        assert_eq!((cache.data.len(), cache.stats.slot_expansions), (1024, 768));
+        assert_eq!((cache.stats.evictions, cache.stats.slot_fallbacks), (770, 0));
+        cache.clear();
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
     fn return_evidence_is_exact_and_lost_on_invalidation_or_reset() {
         let mut history = FileReturns::default();
         history.remember(0);
-        history.remember(512);
+        history.remember(1024);
         assert!(!history.take(0));
-        assert!(history.take(512));
-        assert!(!history.take(512));
+        assert!(history.take(1024));
+        assert!(!history.take(1024));
         let (mut cache, _) = displaced_files();
         cache.invalidate(1);
         cache.insert(1, b"new", 9);

@@ -532,8 +532,8 @@ files share the payload budget.
 A managed mount starts with room for up to 256 entries. A one-time
 scan cannot raise that limit. After 256 cold whole-file replacements
 without spending eviction chances, the owner can add a slot for each
-returning file, up to 512 entries. It needs a
-cold entry at the front of the queue and spare Pool and dataset credit
+returning file, up to 1,024 entries. It needs a cold entry at the
+front of the queue and spare Pool and dataset credit
 for the copy and tables. If the owner can't pay, it tries normal
 replacement. An invalidation above 256 also removes the extra slot.
 

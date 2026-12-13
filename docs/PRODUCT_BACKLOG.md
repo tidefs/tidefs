@@ -22776,7 +22776,7 @@ the owner served all 256 files in the new set on first reuse, up from
 **Pool status shows when a returning file gets an extra slot.**
 The [mounted checks](../validation/mounted-ram-admission/README.md#check-slot-decisions)
 reported 256 expansions with room to grow. At the byte limit the owner
-fell back to replacement 1,530 times and refused no fills.
+fell back to replacement 1,536 times and refused no fills.
 
 **Warm reads check the newest overlapping write first.**
 After 1,024 overwrites, [owner probe time](../validation/mounted-ram-admission/README.md#reread-after-overwrites)
@@ -22787,14 +22787,10 @@ In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an
 the second reader hit the cache after unlink. Closing it released all
 65,724 bytes, including the tables. The old owner kept the full charge.
 
-**Taken — session 1550, retain longer rotations of returning files.**
-Check 1,024 small files on a writable mount. Keep single scans at the
-initial slot count and fund each extra slot from spare Pool credit.
-
-**A managed mount can retain up to 512 returning files.**
-In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),
+**A managed mount can retain up to 1,024 returning files.**
+In the [1,024-file rotation](../validation/mounted-ram-admission/README.md#reread-1024-small-files),
 the first pass kept 256 files. The second pass used spare Pool credit
-for the other 256. The next two passes hit all 512 files, up from zero.
+for the other 768. The next two passes hit all 1,024 files, up from zero.
 
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),

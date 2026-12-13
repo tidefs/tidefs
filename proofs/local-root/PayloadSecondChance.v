@@ -232,10 +232,26 @@ Print Assumptions turn_same_entries.
 Print Assumptions turn_same_charge_and_chances.
 Print Assumptions turn_keeps_fills_last.
 
+(* In a rotation of 1024 consecutive inodes, 256 remain resident.
+   Distinct groups among the 768 cold victims need distinct slots even
+   when the first victim is not at a group boundary. *)
+Theorem no_alias_in_cold_run x y : x <= y -> y < x + 768 ->
+  (x / 64) mod 16 = (y / 64) mod 16 -> x / 64 = y / 64.
+Proof.
+  pose proof (Nat.div_mod x 64 ltac:(lia)).
+  pose proof (Nat.div_mod y 64 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound x 64 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound y 64 ltac:(lia)).
+  pose proof (Nat.div_mod (x / 64) 16 ltac:(lia)).
+  pose proof (Nat.div_mod (y / 64) 16 ltac:(lia)).
+  lia.
+Qed.
+Print Assumptions no_alias_in_cold_run.
+
 (* An optional slot consumes a return bit, never sibling credit.
    Failure leaves the existing queue for ordinary replacement. *)
 Definition returning_slot (seen cold : bool) (n before after local spare : nat) :=
-  if seen && cold && (256 <=? n) && (n <? 512) && (after <=? local)
+  if seen && cold && (256 <=? n) && (n <? 1024) && (after <=? local)
           && (after - before <=? spare)
   then Some (S n, after, false) else None.
 Theorem returning_slot_needs_evidence cold n before after local spare :
@@ -243,7 +259,7 @@ Theorem returning_slot_needs_evidence cold n before after local spare :
 Proof. reflexivity. Qed.
 Theorem returning_slot_bounded seen cold n before after local spare count paid bit :
   returning_slot seen cold n before after local spare = Some (count, paid, bit) ->
-  seen = true /\ cold = true /\ count = S n /\ 256 < count <= 512 /\
+  seen = true /\ cold = true /\ count = S n /\ 256 < count <= 1024 /\
   paid = after /\ paid <= local /\ paid <= before + spare /\ bit = false.
 Proof.
   unfold returning_slot. destruct (_ && _) eqn:E; [|discriminate].

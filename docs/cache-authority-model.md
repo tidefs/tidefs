@@ -538,7 +538,7 @@ internal holes. Check flushed data at the mapped physical offset.
 ### Count extra slots separately from replacement
 
 A whole-file return qualifies for expansion after a full cold run, with
-a cold queue head, a nonresident inode and 256 to 511 resident entries
+a cold queue head, a nonresident inode and 256 to 1,023 resident entries
 on a managed mount. Count one `slot_expansions` event after installing
 a funded extra copy. If the owner can't prepare the tables or pay for
 the slot, count one `slot_fallbacks` event before trying normal
@@ -556,7 +556,7 @@ files even when the Pool has enough credit for another copy and its
 tables. A repeated walk of 512 files can miss on each pass.
 
 Keep the 256 slots for first reads. Record cold whole-file victims of
-single-slot replacements in eight fixed groups of 64 inode numbers.
+single-slot replacements in 16 fixed groups of 64 inode numbers.
 Each group has an exact tag and a membership bitmap. A collision loses
 evidence. Invalidation clears the bit even for a nonresident inode.
 Clear the history on a reset or when the clock spends chances. The bits
@@ -569,7 +569,15 @@ clock turn that spends chances. Only then use a return to expand. An
 interleaved switch otherwise added 29 slots without a steady-state hit
 benefit. The counter saturates at 256 and resets with the history.
 
-Let one returning file buy one extra slot, up to 512 resident entries.
+At `tidefs/tidefs@422578c4c`, a rotation of 1,024 small files could
+lose evidence of the first returns before they reached the queue. The
+first pass displaces 768 files. For consecutive inode numbers, these span
+at most 13 groups, including the two partial groups at the ends. Using
+16 groups instead of eight adds 128 bytes of fixed history per cache.
+`PayloadSecondChance.no_alias_in_cold_run` covers this span. More widely
+spaced groups can still collide.
+
+Let one returning file buy one extra slot, up to 1,024 resident entries.
 Consume its bit on use. Require a cold queue head, local byte room and
 Pool credit for both tables and the copy. Never ask a sibling to pay for
 an extra slot. If expansion fails, retain ordinary replacement at the

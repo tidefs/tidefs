@@ -1665,14 +1665,41 @@ dataset row. It first appears when the owner charges space.
 | Mode | Bytes per file | Resident files after four passes | `slot_expansions` | `slot_fallbacks` | `refused_fills` |
 |---|---:|---:|---:|---:|---:|
 | `slot-stats` | 8,192 | 512 | 256 | 0 | 0 |
-| `slot-fallback` | 65,408 | 256 | 0 | 1,530 | 0 |
+| `slot-fallback-before` | 65,408 | 256 | 0 | 1,530 | 0 |
+| `slot-fallback` | 65,408 | 256 | 0 | 1,536 | 0 |
 
 The larger files and tables used 16,767,504 bytes of the 16 MiB dataset
-limit. Each return pass made 510 attempts to expand and replaced 512
-files. Inodes 2 through 513 span nine groups of 64. The first and last
-groups share one of the eight history slots. Evicting the first group
-removed the evidence for the last two files before they returned. Those
-two files went straight to normal replacement.
+limit. Inodes 2 through 513 span nine groups of 64. With eight history
+slots at `tidefs/tidefs@422578c4c`, the first group displaced evidence
+for the last two files. With 16 slots the owner recognized all 512
+returns on each pass. Neither build could fund another file. Both
+replaced 512 files per return pass.
+
+### Reread 1,024 small files
+
+On the third and fourth passes the owner served all 1,024 files from
+cache, up from zero. The first pass retained 256 files on both builds.
+On the second pass the new build added 768 files, hit the other 256
+and evicted none. The charge rose from 2,120,208 to 8,480,784 bytes,
+including 92,176 bytes of tables at full occupancy. The dataset limit
+stayed at 16 MiB. The longer history adds 128 bytes of fixed storage
+per cache, separate from the charge for file data and tables.
+
+Set the soft file descriptor limit above 1,024 (`ulimit -Sn 4096` in
+these runs). Use `--replacement long-rotation-before` with the release
+CLI at `tidefs/tidefs@422578c4c` and `--replacement long-rotation` with
+the new build. Reverse the order on run 2. Follow the [512-file
+procedure](#reread-512-small-files) with 1,024 files of 8 KiB each.
+The timing includes advice to drop clean pages, reads and byte checks.
+Both early passes took longer with the new build in both runs. The last
+two passes more than made up the difference in this workload.
+
+| Build | Run | First pass ms | Return ms | Third pass ms | Fourth pass ms | Total ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 1 | 213.446 | 213.870 | 434.507 | 247.153 | 1108.976 |
+| After | 1 | 231.369 | 218.007 | 156.822 | 114.772 | 720.969 |
+| Before | 2 | 256.459 | 217.230 | 224.277 | 211.040 | 909.007 |
+| After | 2 | 298.177 | 266.467 | 113.977 | 112.358 | 790.979 |
 
 ### Reread 512 small files
 

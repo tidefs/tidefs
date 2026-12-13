@@ -610,8 +610,9 @@ def read_after_writes(cli, scratch):
 
 def returning_files(pool, paths, contents, bound, mode):
     size = len(contents(0))
-    expand = mode in ('returning', 'slot-stats')
-    check_slots = mode in ('slot-stats', 'slot-fallback')
+    expand = mode in ('returning', 'slot-stats', 'long-rotation')
+    check_slots = mode.startswith('slot-') or mode.startswith('long-rotation')
+    additional = len(paths) - bound
 
     def check_activity(expansions, fallbacks):
         cache = pool.status()['mounted_read_cache']
@@ -629,13 +630,13 @@ def returning_files(pool, paths, contents, bound, mode):
     with ExitStack() as stack:
         handles = [stack.enter_context(path.open('rb', buffering=0)) for path in paths]
         expected = [contents(i) for i in range(len(paths))]
-        if mode == 'slot-fallback':
-            # Returning the first half evicts the second. The first and
-            # last partial groups share a history slot, so the final few
-            # returns have no evidence when we reach them.
+        attempts = 0
+        if mode in ('slot-fallback', 'slot-fallback-before'):
             inos = [os.fstat(handle.fileno()).st_ino for handle in handles]
             assert inos == list(range(inos[0], inos[0] + len(paths))), (inos[0], inos[-1])
-            attempts = len(paths) - inos[0] % 64
+            # With eight groups, evicting the first group replaces the
+            # last partial group's evidence. With 16 groups all 512 fit.
+            attempts = len(paths) - (inos[0] % 64 if mode == 'slot-fallback-before' else 0)
             print('Inode range and attempts per return:', inos[0], inos[-1], attempts, flush=True)
         for turn in range(4):
             before = pool.activity()
@@ -648,10 +649,10 @@ def returning_files(pool, paths, contents, bound, mode):
             after = pool.activity()
             delta = {key: value - before[key] for key, value in after.items() if value != before[key]}
             active = expand and turn != 0
-            count = 2 * bound if active else bound
+            count = len(paths) if active else bound
             hits = (bound if turn == 1 else count) if active else 0
             misses = len(paths) - hits
-            evictions = 0 if active else bound if turn == 0 else len(paths)
+            evictions = 0 if active else additional if turn == 0 else len(paths)
             want = dict(hits=hits, hit_bytes=hits * size, misses=misses, fills=misses,
                         evictions=evictions, evicted_bytes=evictions * size, refused_fills=0,
                         scan_bypasses=0, sibling_evictions=0)
@@ -665,9 +666,9 @@ def returning_files(pool, paths, contents, bound, mode):
             assert cache['retained_bytes'] == count * size + residency['table_bytes'], cache
             assert cache['retained_bytes'] <= cache['dataset_limit_bytes'], cache
             if check_slots:
-                if not expand:
+                if attempts:
                     assert cache['retained_bytes'] + size > cache['dataset_limit_bytes'], cache
-                check_activity(bound if active else 0, 0 if expand else turn * attempts)
+                check_activity(additional if active else 0, turn * attempts)
             print('Files, table bytes, total:', count, residency['table_bytes'],
                   cache['retained_bytes'], flush=True)
     pool.export()
@@ -777,8 +778,10 @@ def replacement(cli, scratch, expected):
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
     byte_scan = expected in ('byte-scan', 'byte-scan-before')
-    returns = expected in ('returning', 'returning-before', 'slot-stats', 'slot-fallback')
-    if expected == 'slot-fallback':
+    long_rotation = expected in ('long-rotation', 'long-rotation-before')
+    returns = long_rotation or expected in ('returning', 'returning-before', 'slot-stats',
+                                            'slot-fallback', 'slot-fallback-before')
+    if expected in ('slot-fallback', 'slot-fallback-before'):
         # Room for the current 256 files and tables, but not a 257th copy.
         regular = PAYLOAD_LIMIT // 2 // bound - 128
     cold_scan = returns or byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
@@ -795,7 +798,7 @@ def replacement(cli, scratch, expected):
             f.truncate(256 << 20)
         pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
         pool.mount('seed')
-        count = bound * 2 if cold_scan else bound + 1
+        count = bound * 4 if long_rotation else bound * 2 if cold_scan else bound + 1
         paths = [pool.mnt / f'entry-{i}' for i in range(count)]
         def contents(i):
             if cold_scan:
@@ -2555,7 +2558,8 @@ if __name__ == '__main__':
                                                 'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
                                                 'mixed-scan-interleaved-old-turn',
                                                 'returning', 'returning-before',
-                                                'slot-stats', 'slot-fallback', 'read-fences',
+                                                'slot-stats', 'slot-fallback', 'slot-fallback-before',
+                                                'long-rotation', 'long-rotation-before', 'read-fences',
                                                 'last-close', 'last-close-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
