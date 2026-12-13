@@ -3253,6 +3253,12 @@ member path, and damaged metadata as one JSON error without inventory rows.
 Text errors, successful filesystem and volume inventory, and member bytes
 are unchanged. Ordinary snapshot listing is unchanged.
 
+**Taken — snajpagent 1c37, canonical Pool repair refusal JSON.**
+Make `pool repair --canonical-member … --json` report descriptor-repair
+refusals without pretending any copy was repaired. Verify wrong-root refusal
+and an exact repair retry on disposable media. Leave success output, repair
+selection, live repair, and canonical Pool status unchanged.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
