@@ -4555,7 +4555,11 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     )?,
                     ([span], []) => self.volume.prepare_padded_span(pool, range, span, 0)?,
                     ([], [span]) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
-                    _ => return Ok(None),
+                    _ => self.volume.prepare_scattered_spans(
+                        pool, range,
+                        left.iter().map(|span| (span, 0))
+                            .chain(right.iter().map(|span| (span, VOLUME_CHUNK_SIZE))),
+                    )?,
                 };
                 return Ok(read.map(LocalExportBlockRead::Detached));
             }
@@ -5690,10 +5694,10 @@ impl PoolVolume {
         &self,
         pool: &Pool,
         range: std::ops::Range<usize>,
-        mut spans: impl ExactSizeIterator<Item = (&'s volume_ranges::Span, usize)>,
+        mut spans: impl Iterator<Item = (&'s volume_ranges::Span, usize)> + Clone,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
-        let count = spans.len();
+        let count = spans.clone().take(PAYLOAD_BLOCKS + 1).count();
         if count > PAYLOAD_BLOCKS { return Ok(None); }
         let Some(first) = spans.next() else { return Ok(None); };
         let Some(binding) = volume_span_read_binding(first.0) else { return Ok(None); };
@@ -12108,6 +12112,15 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count / 2, count - 2, true)
             .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned pair after filling the hole");
+        };
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, count / 2, count - 2).unwrap());
+
+        volume.write_blocks(&pool, count + 5, &[12; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, count / 2, count - 2, true)
+            .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
     }
 
@@ -12154,6 +12167,40 @@ mod tests {
                 .unwrap().unwrap().read().unwrap();
             assert!(map.finish(&pool, true).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn prepared_volume_read_full_cross_leaf_scatter_keeps_both_limits() {
+        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let count = u64::from(BLOCKS);
+        let start = count / 2;
+        for n in 0..PAYLOAD_BLOCKS - 1 {
+            volume.write_blocks(&pool, start + 2 * n as u64, &[3; BLOCK]).unwrap();
+        }
+        volume.write_blocks(&pool, count + 1, &[4; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, count, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned scatter read across two leaves");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+
+        // The extra sparse span also introduces a third allocation.
+        volume.write_blocks(&pool, count + 3, &[5; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, count, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
+        // Drop one leading span: now the count fits but the third key still doesn't.
+        let map = volume.prepare_volume_map_read(&pool, start + 1, count - 1, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
     }
 
     #[test]

@@ -1173,3 +1173,12 @@ Proof.
   destruct left as [l|], right as [r|]; cbn [two_allocation_scatter]; try discriminate.
   intros H. inversion H. now exists l, r.
 Qed.
+
+(* Map verification establishes which spans overlap each half. Translate
+   the right leaf's local destinations, without changing its source slices. *)
+Theorem cross_leaf_scatter_keeps_destinations
+    (request boundary right_start right_len stop : nat) :
+  request <= boundary -> boundary + right_start + right_len <= stop ->
+  boundary + right_start - request = boundary - request + right_start /\
+  (boundary - request + right_start) + right_len <= stop - request.
+Proof. lia. Qed.
