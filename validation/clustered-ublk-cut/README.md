@@ -1383,6 +1383,37 @@ connection closed. Session nine owns the source authority and route check.
 | Trial 2 log | `9dd0fc5ee8cea3d946f25e71c7fd508d21c597593996599a40e10d3f60c168b6` |
 | Trial 2 switch trace | `3a1fd72a6756b283563af8116f75ae7921d5da66e3c9fcfbdc5d85267c447cd1` |
 
+### Cold reads failed after rejoin and full restart on a00ba7722
+
+On signed `tidefs/tidefs@a00ba7722`, the held-recall control passed:
+the reader verified its first cold read before recall release (0.149 s
+from hold to release), the switch counted RXE packets in both directions
+(32/2), and both grants returned.
+
+Both split-rejoin runs refused in minority, then got the exact warm data
+on the original descriptor. Both failed the first cold read at block
+2050 with `EIO`. The source's Raft route was open and the relay dropped
+no source Raft packet during either cold-read window. Both readers
+reported a reset. Neither run recovered exact cold bytes or returned the
+grant through that descriptor.
+
+The full-restart arm verified 1,024 blocks before the voters stopped.
+After all three restarted and a fresh reader attached, a cold read
+returned `EIO`. The source reported TLS EOF before it sent the frame.
+This was a separate run without the deliberate split-rejoin cut. A
+closed connection does not identify which authority or transport check
+stopped it. Keep the two recovery cases open under the session-nine
+source-route investigation and do not retry away the first failure.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| `block-held.log` | `b8e4247744366033672030a702c3c9f6673c455e193f3b1f8700b7c29f0d14d3` |
+| `block-warm-1.log` | `3e6d3a46120e64b93bebca76ee46c3d448ed76000f8529ac62c9c84c99279fcc` |
+| `block-warm-1.tsv` | `6dc51bd2241bec97e8ce38fabce47ad929c98bc382f1c1ff3cff82949f7fd73e` |
+| `block-warm-2.log` | `7f60b327171b4e4b684d2e6e495df8345c5608bde3e25ed64ed781a391165d23` |
+| `block-warm-2.tsv` | `9b2c441ca23d265d7e11b3de17dc1126901c53fc992b603e2a8e6e509185a9d7` |
+| `block-full-restart.log` | `2ec52939fbd116adc36e4695b4e82751fe83ce629ba63a042ac2f88eff632c51` |
+
 ### Signed promoted service renewal and full restart
 
 On December 13, 2026 UTC, the independently signed receiver for
