@@ -33,3 +33,39 @@ Qed.
 Theorem acknowledged_publication_has_exact_entries : recover true true = Some next.
 Proof. reflexivity. Qed.
 End Publish.
+
+(* Fixed selected queue and receipt identities. In this model, a page may
+   fail independently after the last check; only a fresh observation can
+   tell the two media states apart. A read may observe several pages. *)
+Section Freshness.
+  Variable decide : list bool -> bool.
+
+  Definition observe (pages : list nat) (exact : nat -> bool) :=
+    map exact pages.
+
+  Lemma unread_damage_same_observations pages damaged :
+    ~ In damaged pages ->
+    observe pages (fun _ => true) =
+    observe pages (fun p => negb (Nat.eqb p damaged)).
+  Proof.
+    induction pages as [|p rest IH]; simpl; [reflexivity|].
+    intro Missing. f_equal.
+    - destruct (Nat.eqb p damaged) eqn:E; [|reflexivity].
+      apply PeanoNat.Nat.eqb_eq in E. subst. exfalso. apply Missing. now left.
+    - apply IH. intro Present. apply Missing. now right.
+  Qed.
+
+  Theorem fresh_damage_refusal_requires_observing_each_selected_page selected observed :
+    decide (observe observed (fun _ => true)) = true ->
+    (forall p, In p selected ->
+      decide (observe observed (fun q => negb (Nat.eqb q p))) = false) ->
+    incl selected observed.
+  Proof.
+    intros Healthy Refuses p Selected.
+    destruct (in_dec PeanoNat.Nat.eq_dec p observed) as [Present|Missing]; [exact Present|].
+    rewrite (unread_damage_same_observations observed p Missing) in Healthy.
+    rewrite (Refuses p Selected) in Healthy. discriminate.
+  Qed.
+End Freshness.
+
+Print Assumptions fresh_damage_refusal_requires_observing_each_selected_page.

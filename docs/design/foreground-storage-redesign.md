@@ -462,14 +462,57 @@ from an exact selected state. It assumes authenticated, non-reused
 references, exact media verification, and the Pool's selection result.
 It does not check the tree codec, device persistence or fold progress.
 
-This changes *when inherited corruption is detected*: a new debt
-addition would not reread untouched base pages. A matching digest or
-slot does not establish that the older bytes are still readable. Keep
-the shipped check until the new format has an explicit recovery contract
-and tests for this difference. If the required contract remains fresh
-readback of all inherited debt before each acknowledgement, bound and
-move the strict read work outside the owner instead; do not hide the
-change in a cache hit.
+#### Preserve file-sync damage refusal
+
+Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
+changing only an older selected page after mount made the shipped `fsync`
+return `EIO`. The page-carry trial acknowledged the overwrite, then both
+ordinary reopen modes refused the Pool. Moving detection to scrub, drain,
+or the next open is not an equivalent acknowledgment. The freeze/fold
+design above specifies how to keep debt ordered and bounded; it does not
+authorize dropping this check from the mounted path.
+
+With the same selected references and receipt identities, one unread
+page can differ between a healthy state and a damaged state. The owner
+cannot distinguish them from the other pages or from its cached digest.
+[MountedReclaimQueuePartition.v](../../proofs/local-root/MountedReclaimQueuePartition.v)
+checks that, under these assumptions, accepting healthy media and
+refusing damage to any selected page requires observing every selected
+page. This bounds page coverage, not syscall count: one bounded read
+can cover several exact frames. The model assumes a fixed observation
+set on the healthy path and damage present during that check. It does
+not promise detection of damage that occurs after readback.
+
+For an equivalent mounted trial, bound **selected base and delta bytes
+and pages**, not just the delta replay count. Reserve a funded retirement
+turn before admitting a write that can grow that set. Block further growth
+at the hard limit; folding rows into the base does not lower the total.
+If the current root is already over budget, do not treat it as empty or
+weaken its recovery. The bounded trial must decline that root until an
+ordinary verified drain makes it eligible. A snapshot or a pin can keep
+the bound full, so expose pressure rather than reclaim referenceable space.
+
+First trial one sync: check its captured pages and receipts on an
+existing host lane without holding the mounted owner. Before selection,
+match the predecessor, member and receipt lifetimes, and admitted
+operation again under the owner. Discard stale work. Preserve first-error
+order, both selector barriers, and strict cold open. Share the check only
+if already ready operations can use **one** selecting publication and its
+exact predecessor. Close the group before the first read; never carry its
+result to a different publication or wait to make the group larger.
+
+**Is this good enough?** It provides a way to bound work under pressure,
+not an OpenZFS or Ceph advantage. A serial client still pays for every
+selected page on each sync, and earlier joined and parallel reads did
+not reliably improve elapsed time. On cheap hardware the first trial
+must pay for strict reads, the foreground append and a valid retirement
+turn on the same small member; if these cannot coexist, reduce the debt
+limit rather than adding workers or requiring another device. At scale,
+use independently owned placement queues where available. Grouping
+inside one owner cannot by itself establish independent checkpoint or
+recovery progress across a supercomputer. Reject a trial that needs a
+growing base scan, fills its cap on a stable overwrite, or loses to the
+matched reference after including refused work and drain time.
 
 #### Fund replay and fold separately
 

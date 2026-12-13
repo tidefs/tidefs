@@ -15306,6 +15306,8 @@ suite. No mounted benefit was established. Keep the shipped decoder.
 Failure comparison log SHA-256:
 `47698cadeff53cf23bf4421204396402f3ecc25ecb0888e39526176467d2945b`.
 
+<a id="reclaim-page-damage-trial"></a>
+
 **Not landed — carry untouched reclaim pages through mounted overwrites.**
 On a disposable 512 MiB Linux FUSE singleton, three alternating pairs
 of 512 synced 1 MiB overwrites compared `d09c5b266` to a trial that
@@ -15474,9 +15476,13 @@ added reclaim entries. Enlarging an unchanged guard file from zero to
 move toward a bounded retirement delta rather than a larger read pool.
 See the [stack counts and acceptance boundary](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#attribute-the-small-reads).
 
-**Taken — snajpagent, reconcile bounded debt with the file-sync damage check.**
-Set the limit on eliminating fresh reads under the current contract and
-define what a replacement recovery design must prove. No writer change.
+**Bound reclaim work without moving the damage check past `fsync`.**
+The [design](design/foreground-storage-redesign.md#preserve-file-sync-damage-refusal)
+and `MountedReclaimQueuePartition.v` separate page coverage from request
+count. Under the existing damage contract, keeping a digest does not replace
+a fresh observation of the page. Bound the total selected base and delta,
+then test the same reads off the owner for a single publication. No writer
+change or measured speedup.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

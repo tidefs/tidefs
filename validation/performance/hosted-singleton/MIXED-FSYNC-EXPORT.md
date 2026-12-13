@@ -87,16 +87,15 @@ that work or bound its growth.
 
 ## Next design check
 
-Do not delete the page read in isolation. Current queue replacement
-refuses missing or damaged predecessor pages, including pages that the
-replacement would drop. Retain the old index when adding bounded new
-retirement debt rather than treating an in-memory queue as authority for
-replacing it. Bind the debt to the same selected root and exact old
-births. The drain must still validate a base page before replacing it or
-making any address reusable. If a carried page is damaged, the drain
-must stop; it must not repair or consume it implicitly. Decide explicitly
-whether the resulting delay in damage reporting is acceptable before
-changing the foreground path. Keep cold open and integrity checks strict.
+Current queue replacement refuses missing or damaged predecessor pages,
+including pages the replacement would drop. An [earlier mounted fault
+test](../../../docs/PRODUCT_BACKLOG.md#reclaim-page-damage-trial) found
+that skipping untouched pages moved a failure from `fsync` to import.
+Keep the [foreground damage check](../../../docs/design/foreground-storage-redesign.md#preserve-file-sync-damage-refusal).
+Bound the selected base and the new debt together, and test checking
+those same pages off the owner for one selecting publication. The drain
+must still verify current reachability and exact births before returning
+any address to allocation.
 
 At a hard bound on retained debt, finish a funded drain or refuse new
 work before consuming protected space. An unbounded delta chain merely
