@@ -27879,6 +27879,88 @@ mod tests {
     }
 
     #[test]
+    fn compact_mirror_receipt_ceiling_preserves_general_result_and_refusal() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let options = StoreOptions::default();
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let mut objects = [b"low".as_slice(), b"high".as_slice()].map(ObjectKey::from_name);
+        objects.sort_unstable_by_key(|key| placement_receipt_object_key(*key));
+        let [low, high] = objects.map(placement_receipt_object_key);
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, objects[0], b"first").unwrap();
+        let (_, later) = pool.put_with_receipt(IoClass::Data, objects[1], b"second").unwrap();
+        let compare = |pool: &Pool| {
+            let devices = &pool.devices;
+            let compact = compact_mirror_receipt_max([
+                devices[0].single_raw_receipt_store().unwrap(),
+                devices[1].single_raw_receipt_store().unwrap(),
+            ]);
+            let general = discover_placement_receipt_inventory(devices).map(|result| result.max_generation);
+            assert_eq!(format!("{compact:?}"), format!("{:?}", general.map(Some)));
+            compact
+        };
+        assert_eq!(compare(&pool).unwrap(), Some(later.generation));
+        // Missing and unequal slots are not the same as an exact duplicate.
+        pool.devices[1].delete_pool_internal(high).unwrap();
+        assert_eq!(compare(&pool).unwrap(), Some(later.generation));
+        let mut changed = prior.clone();
+        changed.generation = later.generation + 1;
+        pool.devices[1].put_pool_internal(low, &changed.encode().unwrap()).unwrap();
+        assert_eq!(compare(&pool).unwrap(), Some(changed.generation));
+        // A decoded older wire has no replay seal to rebind when changing
+        // epoch. The ceiling reader already accepts that wire on either arm.
+        let with_epoch = |receipt: &PlacementReceipt, epoch: u64| {
+            let mut wire = receipt.encode().unwrap();
+            wire[..8].copy_from_slice(PLACEMENT_RECEIPT_MAGIC_V2);
+            wire[40..48].copy_from_slice(&epoch.to_le_bytes());
+            wire.truncate(106 + 55 * receipt.targets.len());
+            assert_eq!(PlacementReceipt::decode(&wire).unwrap().epoch, epoch);
+            wire
+        };
+        changed.generation = prior.generation;
+        pool.devices[1].put_pool_internal(low, &with_epoch(&changed, prior.epoch + 1)).unwrap();
+        assert_invalid_options_reason_contains(compare(&pool), "reuse one pool generation");
+        // A later original-generation conflict must not hide an earlier epoch error.
+        changed.generation = later.generation + 1;
+        pool.devices[0].put_pool_internal(low, &with_epoch(&prior, prior.epoch + 1)).unwrap();
+        pool.devices[1].put_pool_internal(low, &changed.encode().unwrap()).unwrap();
+        let mut colliding = later.clone();
+        colliding.generation = prior.generation;
+        pool.devices[1].put_pool_internal(high, &colliding.encode().unwrap()).unwrap();
+        assert_invalid_options_reason_contains(compare(&pool), "epoch and generation order conflict");
+
+        // Frame damage at a later key wins over semantics on the same
+        // member; damage on a later member cannot hide an earlier error.
+        pool.sync_all().unwrap();
+        let location = pool.devices[1].store().location_of(high).unwrap();
+        let disk = fs::OpenOptions::new().read(true).write(true).open(&config.devices[1].path).unwrap();
+        let mut prior_byte = [0];
+        disk.read_exact_at(&mut prior_byte, location.payload_offset).unwrap();
+        disk.write_all_at(&[prior_byte[0] ^ 1], location.payload_offset).unwrap();
+        assert!(matches!(compare(&pool), Err(StoreError::ChecksumMismatch { .. })));
+        pool.devices[0].put_pool_internal(low, b"invalid receipt").unwrap();
+        assert_invalid_options_reason_contains(compare(&pool), "corrupt or unverifiable");
+        disk.write_all_at(&prior_byte, location.payload_offset).unwrap();
+        pool.sync_all().unwrap();
+        drop(pool);
+        let before: Vec<_> = config.devices.iter().map(|member| fs::read(&member.path).unwrap()).collect();
+        for open in [Pool::open_for_mount_access_probe, Pool::open_read_only_existing, Pool::open] {
+            assert_invalid_options_reason_contains(
+                open(config.clone(), properties.clone(), &options), "corrupt or unverifiable",
+            );
+            for (member, prior) in config.devices.iter().zip(&before) {
+                assert_eq!(&fs::read(&member.path).unwrap(), prior);
+            }
+        }
+    }
+
+    #[test]
     fn single_raw_receipt_ceiling_refuses_conflicts_on_every_open() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
