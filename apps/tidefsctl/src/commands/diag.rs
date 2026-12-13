@@ -163,7 +163,7 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         EvidenceSection::limited(
             EvidenceSource::OfflineDeviceScan,
             summaries,
-            "one or more pool entries are label-only because imported or unavailable state cannot be reopened behind a live owner",
+            "one or more Pools lack an agreeing exported label state or a located committed root; see each entry's fact_set",
         )
     } else {
         EvidenceSection::available(EvidenceSource::OfflineDeviceScan, summaries)
@@ -174,100 +174,74 @@ fn pool_summary_from_label_group(
     pool_guid: [u8; 16],
     entries: &[tidefs_pool_scan::DeviceScanEntry],
 ) -> (PoolSummary, EvidenceAvailability) {
-    let pool_name = entries
-        .iter()
-        .find_map(|entry| entry.pool_name.clone())
-        .unwrap_or_else(|| "unknown".to_string());
-    let pool_state = entries.iter().find_map(|entry| entry.pool_state);
-    let state = pool_state
-        .map(|state| state.to_string())
-        .unwrap_or_else(|| "UNKNOWN".to_string());
-    let label_device_count = entries
-        .iter()
-        .filter_map(|entry| entry.device_count)
-        .max()
-        .map(|count| count as usize)
-        .unwrap_or(entries.len());
-
-    match pool_state {
-        Some(PoolState::Exported) => exported_pool_summary(pool_guid, entries, pool_name, state),
-        Some(PoolState::Active) => (
-            PoolSummary {
-                source: EvidenceSource::OfflineDeviceScan,
-                fact_set: "imported-active-label-only".to_string(),
-                live_owner_required: true,
-                name: pool_name,
-                guid: hex_encode(&pool_guid),
-                state,
-                device_count: label_device_count,
-                committed_root_count: 0,
-                latest_txg: None,
-            },
-            EvidenceAvailability::Limited,
-        ),
-        _ => (
-            PoolSummary {
-                source: EvidenceSource::OfflineDeviceScan,
-                fact_set: "non-exported-label-only".to_string(),
-                live_owner_required: false,
-                name: pool_name,
-                guid: hex_encode(&pool_guid),
-                state,
-                device_count: label_device_count,
-                committed_root_count: 0,
-                latest_txg: None,
-            },
-            EvidenceAvailability::Limited,
-        ),
-    }
-}
-
-fn exported_pool_summary(
-    pool_guid: [u8; 16],
-    entries: &[tidefs_pool_scan::DeviceScanEntry],
-    fallback_name: String,
-    fallback_state: String,
-) -> (PoolSummary, EvidenceAvailability) {
     use tidefs_pool_scan::{PoolScanConfig, PoolScanner};
 
-    let device_paths = entries
-        .iter()
-        .map(|entry| entry.device_path.clone())
-        .collect::<Vec<_>>();
-    let config = PoolScanConfig::new(device_paths);
-    let result = match PoolScanner::scan(&config) {
-        Ok(result) => result,
-        Err(_) => {
-            return (
-                PoolSummary {
-                    source: EvidenceSource::OfflineDeviceScan,
-                    fact_set: "exported-label-only-scan-unavailable".to_string(),
-                    live_owner_required: false,
-                    name: fallback_name,
-                    guid: hex_encode(&pool_guid),
-                    state: fallback_state,
-                    device_count: entries.len(),
-                    committed_root_count: 0,
-                    latest_txg: None,
-                },
-                EvidenceAvailability::Limited,
-            );
-        }
+    let name = entries.first().and_then(|entry| entry.pool_name.as_deref());
+    let state = entries.first().and_then(|entry| entry.pool_state);
+    let states_agree = entries.iter().all(|entry| entry.pool_state == state);
+    let mut summary = PoolSummary {
+        source: EvidenceSource::OfflineDeviceScan,
+        fact_set: String::new(),
+        live_owner_required: entries
+            .iter()
+            .any(|entry| entry.pool_state == Some(PoolState::Active)),
+        name: name
+            .filter(|name| {
+                entries
+                    .iter()
+                    .all(|entry| entry.pool_name.as_deref() == Some(*name))
+            })
+            .unwrap_or("unknown")
+            .to_string(),
+        guid: hex_encode(&pool_guid),
+        state: state
+            .filter(|_| states_agree)
+            .map_or_else(|| "UNKNOWN".to_string(), |state| state.to_string()),
+        device_count: entries
+            .iter()
+            .filter_map(|entry| entry.device_count)
+            .max()
+            .map_or(entries.len(), |count| count as usize),
+        committed_root_count: 0,
+        latest_txg: None,
     };
 
-    let has_root = result.has_committed_root();
-    let summary = PoolSummary {
-        source: EvidenceSource::OfflineDeviceScan,
-        fact_set: "exported-offline-device-scan".to_string(),
-        live_owner_required: false,
-        name: result.pool_name.clone(),
-        guid: hex_encode(&result.pool_guid),
-        state: result.pool_state.to_string(),
-        device_count: result.devices.len(),
-        committed_root_count: if has_root { 1 } else { 0 },
-        latest_txg: result.committed_txg(),
+    let fact_set = match state {
+        _ if !states_agree => "conflicting-label-state",
+        Some(PoolState::Active) => "imported-active-label-only",
+        Some(PoolState::Exported) => {
+            let config = PoolScanConfig::new(
+                entries
+                    .iter()
+                    .map(|entry| entry.device_path.clone())
+                    .collect(),
+            );
+            match PoolScanner::scan(&config) {
+                Ok(result)
+                    if result.pool_guid != pool_guid
+                        || result.pool_state != PoolState::Exported =>
+                {
+                    summary.state = "UNKNOWN".to_string();
+                    summary.live_owner_required = result.pool_state == PoolState::Active;
+                    "label-state-changed-during-scan"
+                }
+                Ok(result) => match result.committed_txg() {
+                    Some(txg) => {
+                        summary.fact_set = "exported-offline-device-scan".to_string();
+                        summary.device_count = result.devices.len();
+                        summary.committed_root_count = 1;
+                        summary.latest_txg = Some(txg);
+                        return (summary, EvidenceAvailability::Available);
+                    }
+                    None => "exported-label-only-no-committed-root",
+                },
+                Err(_) => "exported-label-only-scan-unavailable",
+            }
+        }
+        _ => "non-exported-label-only",
     };
-    (summary, EvidenceAvailability::Available)
+    summary.fact_set = fact_set.to_string();
+    (summary, EvidenceAvailability::Limited)
 }
 
 /// Build a validation summary that does not imply measured evidence.

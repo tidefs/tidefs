@@ -189,6 +189,12 @@ bundle may report label-only evidence and `live_owner_required`, but committed
 roots, datasets, and claim-adjacent validation rows remain unavailable unless a
 reachable live-owner or validation artifact source is actually consulted.
 
+If the supplied members disagree on Pool state, `diag` reports limited
+evidence and does not scan for a committed root. Agreeing exported labels
+without a root located by the offline scanner are also limited. A missing root
+in the bundle does not establish that the Pool cannot be imported. The bundle
+does not hold Pool ownership or verify that the supplied members are complete.
+
 `mount` remains explicitly standalone/local: it constructs only standalone
 daemon mount authority and cannot assert cluster admission. `pool mount
 --cluster` is separate from remote operator authorization; it is admitted
