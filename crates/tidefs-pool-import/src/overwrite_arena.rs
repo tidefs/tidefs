@@ -11,7 +11,7 @@ use std::{fs::File, io::{Seek, SeekFrom}, os::unix::fs::FileExt, path::Path};
 use tidefs_canonical_frame::overwrite_arena::{Geometry, Identity};
 use tidefs_pool_scan::{scan_open_labels_with_offsets, PoolAssembler, PoolConfig};
 use tidefs_types_pool_label_core::{
-    features::{OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_V1}, DeviceClass, PoolRedundancyPolicy,
+    features::{DEVICE_HEALTH_STATE, OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_V1, POOL_REDUNDANCY_POLICY}, DeviceClass, PoolRedundancyPolicy,
     PoolState, POOL_LABEL_SIZE,
 };
 
@@ -107,7 +107,8 @@ fn identify(
     if label.pool_guid != expected.pool || label.device_guid != expected.member || config.pool_uuid != expected.pool
         || label.device_count != 1 || label.device_index != 0 || !config.is_complete()
         || label.features_incompat != (POOL_LABEL_V1 | OVERWRITE_ARENA_INCOMPAT)
-        || label.features_ro_compat != 0 || label.features_compat != 0
+        || label.features_ro_compat != 0
+        || label.features_compat != (DEVICE_HEALTH_STATE | POOL_REDUNDANCY_POLICY)
         || label.pool_state != PoolState::Exported || config.state != PoolState::Exported
         || label.commit_group != 0 || label.label_commit_group != 0 || label.topology_generation != 0
         || label.system_area_pointer != 0 || label.system_area_size != 0
