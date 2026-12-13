@@ -125,6 +125,21 @@ Proof.
 Qed.
 End NameLookup.
 
+(* Lengths count bytes. Lookup uses zero for the unused second length.
+   None means ENAMETOOLONG, not a verified absence or a failed quorum.
+   An admitted operation retains its own result, including failures. *)
+Definition component_check {A : Type} (src dst : nat) (result : A) :=
+  if (src <=? 255) && (dst <=? 255) then Some result else None.
+
+Theorem component_limit_exact {A : Type} src dst (result : A) :
+  (component_check src dst result = None <-> 255 < src \/ 255 < dst) /\
+  (component_check src dst result = Some result <-> src <= 255 /\ dst <= 255).
+Proof.
+  unfold component_check.
+  destruct (Nat.leb_spec0 src 255), (Nat.leb_spec0 dst 255);
+    simpl; intuition (try discriminate; lia).
+Qed.
+
 (* The adapter captures the previously verified ordered rows at open. The
    existing DirectoryPage theorems apply only after fresh admission. *)
 Definition directory_rows {A} s majority (captured : list A) :=

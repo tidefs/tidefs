@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tidefs_canonical_frame::namespace_wire::{valid_name, MAX_NAME_BYTES};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tidefs_pool_log::write_rpc::{
     FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
@@ -63,6 +64,9 @@ impl Adapter<'_, '_> {
             .map_err(|_| libc::EIO)
     }
     fn lookup_file(&mut self, name: &OsStr) -> Result<Option<NamedFile>, i32> {
+        if name.len() > MAX_NAME_BYTES {
+            return Err(libc::ENAMETOOLONG);
+        }
         match self.confirmed(Observe::Lookup(name.as_bytes()))? {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
@@ -396,7 +400,9 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(e);
         }
         let (from, to) = (from.as_bytes(), to.as_bytes());
-        use tidefs_canonical_frame::namespace_wire::valid_name;
+        if from.len() > MAX_NAME_BYTES || to.len() > MAX_NAME_BYTES {
+            return reply.error(libc::ENAMETOOLONG);
+        }
         if valid_name(from).is_err() || valid_name(to).is_err() {
             return reply.error(libc::EINVAL);
         }

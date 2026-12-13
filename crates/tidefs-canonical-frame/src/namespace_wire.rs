@@ -5,6 +5,9 @@ use super::leaf_wire::{decode_ref, u64_at, Edge, LeafError, Tree};
 use super::wire::{DatasetId, FrameKey, Kind, ObjectId};
 use core::num::NonZeroU64;
 
+/// Maximum component length in a format-1 names row, in bytes.
+pub const MAX_NAME_BYTES: usize = 255;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NamespaceError {
     InvalidName,
@@ -118,7 +121,7 @@ pub fn encode_name(name: &[u8], inode: NonZeroU64) -> Result<[u8; 272], Namespac
 
 pub fn valid_name(name: &[u8]) -> Result<(), NamespaceError> {
     if name.is_empty()
-        || name.len() > 255
+        || name.len() > MAX_NAME_BYTES
         || name == b"."
         || name == b".."
         || name.contains(&0)
@@ -183,7 +186,7 @@ pub fn name_row(row: &[u8], revision: u64) -> Result<(&[u8], NonZeroU64), Namesp
         .try_into()
         .map_err(|_| NamespaceError::InvalidNamespace)?;
     let n = u16::from_le_bytes(row[..2].try_into().unwrap()) as usize;
-    if n > 255 || row[2..8].iter().chain(&row[8 + n..264]).any(|&b| b != 0) {
+    if n > MAX_NAME_BYTES || row[2..8].iter().chain(&row[8 + n..264]).any(|&b| b != 0) {
         return Err(NamespaceError::InvalidNamespace);
     }
     let name = &row[8..8 + n];

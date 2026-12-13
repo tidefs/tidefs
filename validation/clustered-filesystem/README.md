@@ -166,6 +166,11 @@ at the read. Use explicit file or directory `fsync` on such mounts.
 
 <a id="reuse-a-name-with-both-files-open"></a>
 **Reuse a name with both files open.** Run `--mounted --rename-preflight`.
+The fixture checks the component length in bytes, including a two-byte
+character. A missing 255-byte name must return `ENOENT` with a majority
+and `EIO` with one voter. A 256-byte name must return `ENAMETOOLONG`
+on lookup and as either operand of a rename.
+
 The fixture checks that renaming `source` to its hard link `alias` does
 nothing and that replacing a different open file, `occupied`, fails.
 It then moves `source` to `destination` and `occupied` to `source`.

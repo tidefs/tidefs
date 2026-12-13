@@ -1735,6 +1735,16 @@ def main():
             directory.callback(os.close, guard)
             independent = os.fstat(guard).st_ino
             before = {i: (boundary(i), fingerprint(seeded[i][1][0])) for i in SLOTS}
+            # A component limit counts bytes, not Unicode characters.
+            limit = b'x' * 253 + b'\xc3\xa9'
+            missing = mount / os.fsdecode(limit)
+            too_long = mount / os.fsdecode(limit + b'y')
+            fail_with(errno.ENOENT, missing.stat, '255-byte lookup missed a verified absence')
+            fail_with(errno.ENAMETOOLONG, too_long.stat, 'wrong error for a 256-byte lookup')
+            fail_with(errno.ENAMETOOLONG, lambda: os.rename(too_long, mount / 'destination'),
+                      'wrong error for a 256-byte rename source')
+            fail_with(errno.ENAMETOOLONG, lambda: os.rename(mount / 'source', too_long),
+                      'wrong error for a 256-byte rename target')
             os.rename(mount / 'source', mount / 'alias')
             fail_with(errno.EOPNOTSUPP, lambda: os.rename(mount / 'source', mount / 'occupied'),
                       'rename replaced a distinct openable inode')
@@ -2144,6 +2154,8 @@ def main():
             if streams is not None:
                 fail_with(errno.EIO, lambda: os.stat(mount / dest), 'minority confirmed an existing name')
                 fail_with(errno.EIO, lambda: os.stat(mount / 'never-created'), 'minority confirmed an absent name')
+            if args.rename_preflight:
+                fail_with(errno.EIO, missing.stat, 'minority confirmed a 255-byte absence')
             if args.reply_cut == 'syncfs':
                 fail_with(errno.EIO, lambda: syncfs(opened.fileno()), 'minority acknowledged syncfs')
             if writable:

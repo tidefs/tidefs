@@ -189,6 +189,15 @@ namespace needs a different verification unit, not a longer-lived cache.
 
 ### Look up a name during filesystem verification
 
+The canonical namespace limits each name to 255 bytes. At
+`tidefs/tidefs@dd07b4910` a 256-byte lookup failed in the request encoder
+and the mount reported `EIO` on a healthy quorum. Check the component
+length at the FUSE boundary before submitting a lookup or a rename.
+Return `ENAMETOOLONG` for either overlong operand. This checks only
+the byte count. It cannot establish that a name exists or is missing.
+At 255 bytes a lookup still needs the same verified view as a shorter
+name. The wire format and on-disk limit do not change.
+
 At `tidefs/tidefs@c7ca67e09`, a mounted `stat` with 13 other files
 cost 121 member reads for an existing name and 92 for a missing one.
 These counts cover all requests Linux made for each call. The voter
