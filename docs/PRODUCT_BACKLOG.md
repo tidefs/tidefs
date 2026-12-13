@@ -23305,11 +23305,13 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
-**Taken — snajpagent 326b, local FUSE snapshot export custody.** Keep the
-existing `snapshot export --store` mount on the claimed exported member for
-the lifetime of the read-only mount. Verify that a competing import refuses,
-the exported snapshot returns exact bytes, and mount and unmount do not write
-the member. Snapshot listing, properties, and live-owner routing are separate.
+**Local FUSE snapshot exports keep the Pool claim until unmount.** The old
+`snapshot export --store` let a second process take the Pool claim while the
+snapshot was still mounted. Linux verified that the fixed mount rejects a
+competing claim, serves the saved bytes read-only, and releases the claim
+without any member writes. A fresh import returned the newer live bytes.
+The export no longer creates a persistent snapshot hold. Live-owner routing
+and other snapshot commands are unchanged.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
