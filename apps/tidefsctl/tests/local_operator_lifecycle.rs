@@ -4520,7 +4520,9 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(expected), "{report}");
             let live_error = match expected {
-                "feature_flags" | "device_class" => Some(expected),
+                "feature_flags" | "device_class" | "pool_state" | "pool_lifecycle_v1" => {
+                    Some(expected)
+                }
                 _ if expected == commit_group_error => Some(stale_group_report.as_str()),
                 _ => None,
             };
