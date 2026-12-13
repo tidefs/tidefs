@@ -14168,6 +14168,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial installing a captured frozen debt fold.**
+Install a successor base with the current active suffix. Keep inherited
+pages and reject attempts that no longer match the captured frozen batch.
+
 **The Pool froze reclaim debt without rewriting the batch.**
 The [private freeze trial](design/foreground-storage-redesign.md#trial-frozen-debt-and-a-fresh-active-batch)
 kept the same batch receipt and record history. Cold recovery kept
