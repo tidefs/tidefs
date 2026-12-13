@@ -133,7 +133,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     let receiver = net(1, peers.clone(), services.clone(), vec![]);
     let voter = Voter::open_canonical(
         &dir.path().join("voter"), d.clone(), 2, receiver.clone(),
-        |read_only| volume::open_member(dir.path(), &member, read_only), "vol".to_owned(), true,
+        |read_only| volume::open_member(dir.path(), &member, read_only), "vol".to_owned(), true, None,
     ).await.unwrap();
     let [_, listener, _] = listeners;
     let serving = voter.clone();
@@ -856,6 +856,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                     |read_only| volume::open_member(tmp.path(), &members[i], read_only),
                     "vol".to_owned(),
                     !cold,
+                    None,
                 )
                 .await
                 .unwrap();

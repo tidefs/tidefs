@@ -563,12 +563,14 @@ third, and returned its grant. No runtime change was needed. The test
 recorded each guest's clock after the targeted expiry and before any
 other certificate expired.
 
-**Taken — session nine, promoted block voter restart:** check whether a
-promoted voter can restart and lead without the holder-service identity
-in its committed replacement. Require an explicit startup refusal for
-missing or mismatched service operands, and exact Linux ublk recovery
-with the committed identity. Do not change credential renewal, membership
-or grants.
+**Promoted block voters require the committed holder-service identity.**
+The installed `--block-replace --check-promoted-service` check reproduced a
+promoted voter opening its Raft listener without a holder service. The
+fixed voter refused both missing service arguments and a different service
+address during restart. With the committed service restored on the same
+journal, slot 4 led the successor quorum, resumed the exact hold, and served
+verified Linux ublk reads, a synced write, and grant return. The check does
+not rotate credentials or change membership or grant rules.
 
 ### Shared storage implementation
 

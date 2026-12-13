@@ -1155,6 +1155,15 @@ def block_learner(lab, votes, elected, expiry_window):
             print('PASS: after replacement service expiry, the exact receipt and hold survived and the successor majority served exact I/O', flush=True)
             return
         lab.isolated_voters.update({2, 3})
+        if lab.opts.check_promoted_service:
+            lab.take_down(6, cut=True)
+            for mode in ('learner-no-service', 'learner-wrong-service'):
+                lab.spawn(6, mode)
+                lab.wait('promoted voter refuses invalid service', lambda: 6 not in lab.vm, 30, holders=(4, 6))
+                require(lab.has(6, f'CUT-PROMOTED-SERVICE-REFUSED {mode}'), 'missing exact promoted service refusal')
+            lab.spawn(6, 'learner-final', log_label='learner-final-exact-service')
+            lab.wait('promoted voter restarts with its recorded service',
+                     lambda: lab.has(6, 'holder service on'), 90, holders=(4,))
         # Heal the surviving pair in both directions. Whichever leads
         # must replicate to the other, including the promoted voter.
         lab.wait('the only successor majority elects a leader',
@@ -1176,7 +1185,7 @@ def block_learner(lab, votes, elected, expiry_window):
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
         served_by = {dest for dest, _ in lab.successor_write_calls}
         require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
-        require(len(lab.boot_ids) == (22 if lab.opts.rebuild_promoted_member else 19),
+        require(len(lab.boot_ids) == 19 + 3 * int(lab.opts.rebuild_promoted_member or lab.opts.check_promoted_service),
                 'missing independent replacement kernel restart')
         if lab.opts.rebuild_promoted_member:
             print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
@@ -2778,6 +2787,8 @@ def main():
                         help='replace one held voter, then exercise old and successor majorities')
     parser.add_argument('--replacement-expiry', action='store_true',
                         help='replay the exact completed replacement after its service certificate expires')
+    parser.add_argument('--check-promoted-service', action='store_true',
+                        help='require the promoted voter to reopen with exactly its committed holder service')
     parser.add_argument('--replacement-reader', action='store_true',
                         help='with --block-replace, check an RXE reader after promotion')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
@@ -2865,6 +2876,9 @@ def main():
             '--replacement-expiry requires --block-replace without another replacement scenario')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
+    require(not opts.check_promoted_service or (opts.block_replace and not (
+            opts.replacement_expiry or opts.rebuild_promoted_member or opts.replacement_reader)),
+            '--check-promoted-service requires --block-replace without another replacement scenario')
     if opts.reader_acquire_cut:
         other = [name for name, value in vars(opts).items()
                  if type(value) is bool and value and name != 'reader_acquire_cut']
@@ -3022,7 +3036,8 @@ def main():
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
-        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry'} if selected == 'block_replace' else {selected}
+        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
+                   'check_promoted_service'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and

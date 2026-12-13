@@ -1180,7 +1180,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                                 owner.activate_admitted_labels().map_err(|e| io::Error::other(format!("activate learner Pool labels: {e}")))?;
                             }
                             open_pool(metadata_dir, &devices, pool_id, &owner, read_only)
-                        }, deploy.volume, create).await?;
+                        }, deploy.volume, create, holders.as_ref().map(|(_, server)| server)).await?;
                         let journal = v.volume_journal_id().ok_or_else(|| bad("missing learner journal ID"))?;
                         eprintln!("cluster learner 4: journal ID {}", blake3::Hash::from_bytes(journal));
                         serve_voter(4, net, listener, holders, v, None).await
@@ -1337,7 +1337,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                 };
                 let volume_name = volume.clone();
                 let v = Voter::open_canonical(
-                    state_dir, domain, args.slot, net.clone(), open_member, volume, args.create,
+                    state_dir, domain, args.slot, net.clone(), open_member, volume, args.create, None,
                 ).await?;
                 eprintln!(
                     "cluster voter {}: verified canonical volume {}",

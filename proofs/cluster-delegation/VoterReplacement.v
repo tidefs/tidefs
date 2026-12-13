@@ -139,6 +139,34 @@ Definition candidate_can_nominate p := match p with Replaced => true | _ => fals
 Theorem candidate_cannot_nominate_in_joint : candidate_can_nominate Joint = false.
 Proof. reflexivity. Qed.
 
+(* Startup and live promotion use the same local check. The installed
+   listener identifies its validated address, name and certificate pin. *)
+Definition local_service_checked (intent local : option nat) :=
+  match intent, local with
+  | None, _ => true
+  | Some expected, Some configured => expected =? configured
+  | Some _, None => false
+  end.
+
+Definition local_candidate_can_nominate p intent local :=
+  local_service_checked intent local && candidate_can_nominate p.
+
+Theorem saved_intent_needs_exact_local_service p expected local :
+  local_candidate_can_nominate p (Some expected) local = true ->
+  p = Replaced /\ local = Some expected.
+Proof.
+  unfold local_candidate_can_nominate.
+  rewrite andb_true_iff. intros [S P].
+  destruct p; try discriminate P.
+  destruct local as [configured|]; simpl in S; try discriminate.
+  apply Nat.eqb_eq in S. subst. auto.
+Qed.
+
+Theorem pure_learner_without_service_cannot_nominate :
+  local_service_checked None None = true /\
+  local_candidate_can_nominate Original None None = false.
+Proof. split; reflexivity. Qed.
+
 Theorem old_two_including_retired_cannot_confirm active :
   ~ can_serve (Selection Replaced active) One (fun s => s = One \/ s = Three).
 Proof.

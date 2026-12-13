@@ -142,7 +142,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                         Voter::open_canonical(
                             &journal, domain, slot, network,
                             |read_only| crate::volume::open_member(&pool_dir, &member, read_only),
-                            "vol".to_owned(), create,
+                            "vol".to_owned(), create, None,
                         )
                         .await
                     })

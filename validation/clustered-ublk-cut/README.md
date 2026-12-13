@@ -447,6 +447,12 @@ fresh status and resume. It then restores connectivity in both directions
 between the promoted voter and one surviving original voter. That pair must
 resume the exact hold and serve verified writes through ublk.
 
+Add `--check-promoted-service --member-mib 192` to restart the promoted
+voter first without its holder-service arguments, then with a different
+service address. Neither attempt may start a listener. Restart the same
+journal with the committed service; the successor majority must resume
+the hold and serve exact Linux ublk I/O.
+
 Add `--replacement-reader` and `--rxe-root` to test the read path after
 that write. With only the promoted voter and one original voter online,
 a separate Linux ublk guest reads exact bytes, first over RXE and then

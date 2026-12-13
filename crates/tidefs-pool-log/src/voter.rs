@@ -66,6 +66,7 @@ pub struct Voter {
     filesystem_bootstrap: Option<transport::VoterNet>,
     filesystem_origin: Option<FilesystemSeat>,
     block_replacement: Arc<Mutex<()>>,
+    replacement_service: Option<crate::BlockLearner>,
 }
 impl Voter {
     pub async fn create(
@@ -110,6 +111,7 @@ impl Voter {
     }
     /// Open a named canonical member. The caller holds Pool custody across
     /// both opens; `open_member(true)` must only inspect the member.
+    #[allow(clippy::too_many_arguments)]
     pub async fn open_canonical(
         dir: &Path,
         domain: Domain,
@@ -118,6 +120,7 @@ impl Voter {
         open_member: impl FnMut(bool) -> io::Result<tidefs_pool_runtime::PoolRuntime>,
         path: String,
         create: bool,
+        replacement_server: Option<&crate::write_rpc::Server>,
     ) -> io::Result<Self> {
         if !domain.canonical_volume() || !(1..=block_learner::LEARNER).contains(&node) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -132,6 +135,10 @@ impl Voter {
             canonical::Canonical::open(open_member, path, &domain, dir, node, roster, mode)?;
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
+        let replacement_service = replacement_server.and_then(|server| server.replacement_identity());
+        if node == block_learner::LEARNER {
+            applied.check_candidate_service(replacement_service)?;
+        }
         let membership = applied.clone();
         let voting = applied.clone();
         network.observe_learners(
@@ -141,6 +148,7 @@ impl Voter {
         let genesis_seal = network.genesis_seal();
         let mut v = Self::start(domain, node, network, store, applied, create).await?;
         v.genesis_seal = genesis_seal;
+        v.replacement_service = replacement_service.cloned();
         Ok(v)
     }
     /// Rebuild the member from its verified seed or resume replay after a cut.
@@ -255,6 +263,7 @@ impl Voter {
             filesystem_bootstrap: None,
             filesystem_origin: None,
             block_replacement: Arc::new(Mutex::new(())),
+            replacement_service: None,
         })
     }
     pub(crate) fn initial_filesystem_seat(&self) -> io::Result<FilesystemSeat> {
@@ -791,10 +800,13 @@ impl Voter {
         }
         self.core.append_entries(msg).await.map_err(io::Error::other)
     }
-    pub fn enable_replacement_election(&self) {
-        if self.node == block_learner::LEARNER && self.applied.candidate_can_lead() {
+    pub fn enable_replacement_election(&self) -> io::Result<()> {
+        if self.node == block_learner::LEARNER
+            && self.applied.check_candidate_service(self.replacement_service.as_ref())?
+        {
             self.core.runtime_config().elect(true);
         }
+        Ok(())
     }
 
     pub async fn stop(&self) -> io::Result<()> {

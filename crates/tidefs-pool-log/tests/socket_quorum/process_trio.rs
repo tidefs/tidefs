@@ -377,6 +377,7 @@ async fn serve_fixture(
         |read_only| crate::volume::open_member(Path::new("."), Path::new("member"), read_only),
         "vol".to_owned(),
         epoch == 1,
+        None,
     )
     .await
     .unwrap();

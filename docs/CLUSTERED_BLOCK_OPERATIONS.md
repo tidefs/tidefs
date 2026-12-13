@@ -98,6 +98,12 @@ the configuration is joint. Resume only after fresh successor quorum
 status confirms the expected intent and hold. This procedure does not
 recover a lost quorum or authorize reclaiming a holder's device.
 
+After the replacement intent commits, restart the candidate with the same
+holder-service address, name, certificate, and key. Without that identity,
+the candidate refuses to start rather than voting without a reachable
+holder service. Keep the service credentials with the candidate's restart
+configuration. An offline member-only rebuild does not start either listener.
+
 A retry after candidate credential expiry is not a new identity check. The
 operator and responding voter must still authenticate. Only the exact intent
 already recorded in the voter's journal may bypass a new candidate probe;

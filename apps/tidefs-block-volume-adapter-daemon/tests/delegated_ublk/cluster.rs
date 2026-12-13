@@ -147,6 +147,7 @@ impl Group {
                 |read_only| open_member(dir, &member, read_only),
                 "vol".to_owned(),
                 true,
+                None,
             )
             .await
             .unwrap();

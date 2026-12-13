@@ -242,6 +242,7 @@ async fn canonical_read_check_recovers_after_two_complete_failures() {
             |read_only| volume::open_member(dir, &member, read_only),
             "vol".to_owned(),
             true,
+            None,
         )
         .await
         .unwrap();

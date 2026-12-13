@@ -222,7 +222,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt|probe-expired-replacement-service)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -280,15 +280,38 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     learner-*|probe-expired-replacement-service)
         leaf=l1
         [ "$mode" != learner-wrong ] || leaf=l2
-        if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ]; then
-            set -- "$@" --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
+        if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ] && [ "$mode" != learner-no-service ]; then
+            service_address=192.0.2.6:19202
+            [ "$mode" != learner-wrong-service ] || service_address=192.0.2.6:19212
+            set -- "$@" --service-address "$service_address" --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
         fi
-        serve() { tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+        serve() { exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
             --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
+        if [ "$mode" = learner-no-service ] || [ "$mode" = learner-wrong-service ]; then
+            (serve "$@") >/service-reopen.log 2>&1 &
+            pid=$!
+            attempts=0
+            while kill -0 "$pid" && ! grep -Fq 'listening on' /service-reopen.log; do
+                attempts=$((attempts+1))
+                [ "$attempts" -lt 100 ] || break
+                sleep 0.1
+            done
+            if kill -0 "$pid"; then kill -KILL "$pid" || :; fi
+            rc=0
+            wait "$pid" || rc=$?
+            cat /service-reopen.log
+            [ "$rc" = 1 ] && grep -Fq 'committed holder-service identity' /service-reopen.log ||
+                fail 'no startup refusal for the promoted voter with an invalid service'
+            ! grep -Eq 'listening on|holder service on|journal ID' /service-reopen.log ||
+                fail 'promoted voter started with an invalid service'
+            echo "CUT-PROMOTED-SERVICE-REFUSED $mode"
+            poweroff -f
+            exit 0
+        fi
         if [ "$mode" = probe-expired-replacement-service ]; then
             rc=0
-            serve "$@" >/expiry.log 2>&1 || rc=$?
+            (serve "$@") >/expiry.log 2>&1 || rc=$?
             cat /expiry.log
             [ "$rc" = 1 ] && grep -iq 'certificate expired' /expiry.log || fail 'missing local replacement expiry refusal'
             ! grep -Eq 'listening on|holder service on|journal ID' /expiry.log || fail 'expired replacement went live'
@@ -296,7 +319,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             poweroff -f
             exit 0
         fi
-        serve "$@" || fail learner-serve
+        (serve "$@") || fail learner-serve
         fail 'learner stopped unexpectedly'
         ;;
     esac
