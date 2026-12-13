@@ -19420,6 +19420,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, preserve a useful window when its partner changes.**
+Reuse an existing pair's charge and storage for a new equal-size range
+while retaining the most recently served half. Verify exact offsets,
+accounting, generation changes and invalidation on a live mount.
+
 **Two interior ranges can share one mounted cache entry.** Alternating
 between pages 23 and 37 produced 256 misses on `tidefs/tidefs@703118a2e`
 and 256 hits in the [mounted check](../validation/mounted-ram-admission/README.md)
