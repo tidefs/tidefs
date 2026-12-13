@@ -2978,6 +2978,10 @@ held the import claim. The fixed command returns an error with no health
 result, releases the claim, and leaves the original member unchanged.
 Regular-file and file-backed loop device controls passed.
 
+**Taken — snajpagent bb61, nonblocking import label-agreement reopen.**
+Refuse a non-member substituted between label selection and the read-only
+agreement probe, before mount startup or a Pool claim.
+
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
 Pool. The command exits nonzero without reporting a ready owner or changing
