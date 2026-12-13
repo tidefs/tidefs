@@ -24228,6 +24228,11 @@ keeps selector and span origins fixed and reduces the guarded log end by
 4 KiB. Guarded creation must persist the format and guard before labels.
 Implementation and legacy-binary refusal tests are still open.
 
+**Taken — snajpagent, exercise legacy write refusal for guarded raw media.**
+Use disposable Linux media to isolate each format check, including the
+label-free Store open, and verify complete image equality after refusal.
+No production format acceptance or native and export changes.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
