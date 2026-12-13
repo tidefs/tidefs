@@ -30045,6 +30045,11 @@ idle FUSE mount, not mixed refill or physical power loss. Profile the
 shared-owner named flush path before choosing an optimization.
 Evidence: `e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.
 
+**Taken — session six:** split the installed shared-owner singleton
+overwrite into caller write and sync time. Check member I/O and reopen
+on the free-space control to guide the common publisher design. No
+standalone, low-space or runtime changes.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
