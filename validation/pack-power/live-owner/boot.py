@@ -33,7 +33,8 @@ try:
                     'shared-wide-before': 'before-first-selector', 'shared-wide-after': 'first-selector-synced',
                     'subset-before': 'before-first-selector', 'subset-after': 'first-selector-synced',
                     'output-subset-before': 'before-first-selector',
-                    'output-subset-after': 'first-selector-synced'}.get(pack_case)
+                    'output-subset-after': 'first-selector-synced',
+                    'sparse-before': 'before-first-selector', 'sparse-after': 'first-selector-synced'}.get(pack_case)
         if selector and 'M2:named-pack-' in log and f'M2:named-pack-{selector} ' not in log:
             raise RuntimeError(f'unexpected selector boundary: {log[-1500:]}')
         if selector and re.search(rf'(?m)^M2:named-pack-{selector} offset=\d+ generation=\d+$', log):
@@ -49,6 +50,8 @@ try:
             if pack_case == 'pack-range-budget':
                 assert 'PACK-RANGE-KEYS-READY blocks=1088 packs=17' in log
                 assert 'PACK-RANGE-KEYS-PRESERVED' in log
+            if pack_case == 'sparse-move':
+                assert re.search(r'PACK-SPARSE-MOVE bytes=8192 before=\d+ after=\d+', log)
             if pack_case in ('shared-slice', 'shared-wide'):
                 assert 'PACK-SHARED-REUSE before=' in log
             if pack_case == 'retirement-over-budget':
@@ -123,6 +126,8 @@ try:
         assert 'PACK-SEAL-COLD-OK' in log
     elif pack_case == 'unbound':
         assert 'PACK-UNBOUND-COLD-OK' in log
+    elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
+        assert f'PACK-SPARSE-COLD {pack_case}' in log
     elif pack_case != 'placement':
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)

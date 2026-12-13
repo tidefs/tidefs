@@ -31,7 +31,7 @@ attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
-        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after)
+        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
     esac
@@ -54,6 +54,7 @@ write)
             shared-*) write_shared_slice;;
             subset*|output-subset*) write_coalesce_subset;;
             distinct-over-limit) write_distinct_over_limit;;
+            sparse-*) write_sparse_move;;
             unbound) write_unbound;;
             seal-before-name) write_seal_before_name;;
             *) write_retirement;;
@@ -127,6 +128,8 @@ cold)
         [ "$(stat -c %s "/backing/packs/.selected/$(cat /backing/shared.pack)")" = 32768 ]
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
         echo PACK-SHARED-COLD-OK
+    elif [ "${pack_case#sparse-}" != "$pack_case" ]; then
+        verify_sparse_move
     elif [ "$pack_case" = retirement-over-budget ]; then
         test_named_pack_preserved "$(cat /backing/victim)" "$(cat /backing/snapshot.pack)"
         echo PACK-RETIRE-OVER-BUDGET-COLD

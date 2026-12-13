@@ -174,6 +174,72 @@ write_retirement() {
     printf '%s\n' "$inst" >/backing/old.instance
 }
 
+write_sparse_move() {
+    attach_pack_fixture
+    head -c 65536 /dev/urandom >/tmp/source
+    fd-check write 2097152 /tmp/source
+    # Keep two nonadjacent pages from the same raw allocation.
+    fd-check discard 2097152 53248
+    fd-check discard 2154496 4096
+    dd if=/tmp/source bs=4096 skip=13 count=1 of=/backing/retained
+    dd if=/tmp/source bs=4096 skip=15 count=1 >>/backing/retained
+    (dd if=/dev/zero bs=4096 count=13
+     dd if=/backing/retained bs=4096 count=1
+     dd if=/dev/zero bs=4096 count=1
+     dd if=/backing/retained bs=4096 skip=1 count=1) >/backing/sparse
+    fd-check read 2097152 /backing/sparse
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    fill_backing
+    case "$pack_case" in
+        sparse-before|sparse-after)
+            sync
+            # This marker selects the ordinary partition in the shared cut hook.
+            touch /named-pack-selector /coalesce-selector /cut-selector
+            if [ "$pack_case" = sparse-before ]; then touch /cut-before-selection; fi
+            touch /arm
+            packs move 2 --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
+    if ! packs move 2 --instance "$inst" >/tmp/moved; then
+        cat /tmp/moved
+        exit 65
+    fi
+    grep -q '"moved":[[:space:]]*true' /tmp/moved
+    key=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
+    [ "${#key}" = 64 ]
+    cmp /backing/retained "/backing/packs/.selected/$key"
+    fd-check read 2097152 /backing/sparse
+    packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*false'
+    head -c 4096 /dev/urandom >/tmp/following
+    fd-check write 3145728 /tmp/following
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((before-2)) ]
+    rm /backing/fill
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    echo "PACK-SPARSE-MOVE bytes=8192 before=$before after=$after"
+}
+
+verify_sparse_move() {
+    snapshot_pack=$(cat /backing/snapshot.pack)
+    test -f "/backing/packs/.selected/$snapshot_pack"
+    key=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
+    [ "${#key}" = 64 ]
+    cmp /backing/retained "/backing/packs/.selected/$key"
+    exec 3<>/dev/ublkb0
+    fd-check read 2097152 /backing/sparse
+    exec 3>&-
+    if [ "$pack_case" = sparse-before ]; then
+        packs retire "$key" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+    else
+        if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 66; fi
+        grep -q 'retained by a selected root or open reader' /tmp/refused
+    fi
+    echo "PACK-SPARSE-COLD $pack_case"
+}
+
 write_unbound() {
     attach_pack_fixture
     head -c 65536 /dev/urandom >/tmp/orphan-data

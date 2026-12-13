@@ -2,10 +2,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,12 +18,26 @@ int main(int argc, char **argv)
     char *end;
     if (argc != 4 || (strcmp(argv[1], "write") && strcmp(argv[1], "read") &&
                       strcmp(argv[1], "scatter") && strcmp(argv[1], "verify-scatter") &&
-                      strcmp(argv[1], "scatter-pack") && strcmp(argv[1], "verify-scatter-pack")))
+                      strcmp(argv[1], "scatter-pack") && strcmp(argv[1], "verify-scatter-pack") &&
+                      strcmp(argv[1], "discard")))
         return 2;
     errno = 0;
     unsigned long long offset = strtoull(argv[2], &end, 10);
     if (errno || *end || offset > INT64_MAX || fstat(fd, &disk) || !S_ISBLK(disk.st_mode))
         return 2;
+    if (!strcmp(argv[1], "discard")) {
+        errno = 0;
+        unsigned long long bytes = strtoull(argv[3], &end, 10);
+        if (errno || *end || !bytes || bytes > (uint64_t)INT64_MAX - offset ||
+            (offset | bytes) % 4096)
+            return 2;
+        uint64_t range[] = { offset, bytes };
+        if (ioctl(fd, BLKDISCARD, range) || fdatasync(fd)) {
+            perror("attached discard or sync");
+            return 4;
+        }
+        return 0;
+    }
     int input = open(argv[3], O_RDONLY | O_CLOEXEC);
     if (input < 0 || fstat(input, &source) || source.st_size <= 0 || source.st_size > 65536)
         return 3;
