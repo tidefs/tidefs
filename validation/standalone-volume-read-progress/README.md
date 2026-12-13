@@ -68,6 +68,9 @@ Use `--full-cross-padded-pair` to start the 1 MiB read at a 512 KiB offset,
 with one allocation in each leaf. The hold targets the right allocation's
 receipt. Use `--full-cross-absent-leaf left` or `--full-cross-absent-leaf right`
 for the same read with one leaf missing. The hold targets the sole allocation.
+Use `--full-cross-mapped-hole left` or `--full-cross-mapped-hole right`
+when the leaf on the chosen side is present but its only data lies just
+outside the request. Reopen checks that block as well as the read range.
 Use `--full-cross-pair-beside-hole left` or `--full-cross-pair-beside-hole right`
 when both allocations are on one side. The right variant maps a block just
 before the request so the hole is in a present leaf. Both hold the second
