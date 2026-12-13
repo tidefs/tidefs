@@ -274,17 +274,26 @@ pub(super) mod tests {
 
         fn verify(&self, source: &ReplacementReadSource, cancelled: impl Fn() -> bool) -> Result<bool> {
             let mut budget = self.budget;
+            let mut previous = None;
             for (digest, quote) in &self.pages {
                 // Once admitted, the page read and receipt reread drain as a
                 // unit. Check for cancellation before issuing the next pair.
                 if cancelled() {
                     return Ok(false);
                 }
-                let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
+                let Some((bytes, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
                     return Ok(false);
                 };
                 if receipt.payload_digest != *digest {
                     return Err(corrupt("selected mounted reclaim page differs from its index"));
+                }
+                for bytes in bytes.chunks_exact(ENTRY_BYTES) {
+                    let row = ReclaimQueueEntry::decode(bytes.try_into().expect("exact row width"))
+                        .map_err(|_| corrupt("selected mounted reclaim entry is invalid"))?;
+                    if previous.is_some_and(|key| key >= row.object_key) {
+                        return Err(corrupt("selected mounted reclaim rows are not ordered"));
+                    }
+                    previous = Some(row.object_key);
                 }
             }
             Ok(true)
@@ -320,8 +329,12 @@ pub(super) mod tests {
     }
 
     impl CheckedReclaimReadWave {
+        pub(crate) fn is_current(&self, runtime: &PoolRuntime) -> bool {
+            self.0.is_current(runtime)
+        }
+
         pub(crate) fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
-            if !self.0.is_current(runtime) {
+            if !self.is_current(runtime) {
                 return CheckedQueue::Stale;
             }
             CheckedQueue::Current(self.encode_checked(queue))

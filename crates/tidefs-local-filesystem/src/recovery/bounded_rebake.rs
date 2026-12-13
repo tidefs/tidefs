@@ -4,11 +4,13 @@ use super::*;
 use crate::content::{
     decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout,
 };
+use crate::reclaim_persistence::tests::{prepare_bounded_pages, CheckedReclaimReadWave};
+use crate::reclaim_persistence::INLINE_BYTES;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use tidefs_local_object_store::worker_budget::WorkerPermit;
-use tidefs_local_object_store::pool::{RawReceiptIdentity, ReplacementReadSource};
+use tidefs_local_object_store::pool::{RawDependencyReadQuote, RawReceiptIdentity, ReplacementReadSource};
 use tidefs_pool_runtime::{
     DatasetRootRef, FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
     StagedFilesystemReplacement,
@@ -78,6 +80,7 @@ pub(crate) struct PreparedChunkMove {
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     predecessor: PredecessorRows,
     checked_predecessor: bool,
+    cold_queue: Option<CheckedColdQueue>,
     layout: ContentManifestObject,
     old_key: ObjectKey,
     old_receipt: PlacementReceipt,
@@ -258,7 +261,7 @@ impl ExactChunkSource {
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
         Ok(PreparedChunkMove {
-            credit, captured, source, evidence, predecessor, checked_predecessor, layout, old_key, old_receipt: receipt, encoded,
+            credit, captured, source, evidence, predecessor, checked_predecessor, cold_queue: None, layout, old_key, old_receipt: receipt, encoded,
             inode: next, chunk_index,
         })
     }
@@ -297,8 +300,9 @@ impl PreparedChunkMove {
     /// replay head requires ordinary recovery, even if its entries might
     /// already be covered. Then price the exact successor encodings.
     pub(crate) fn reserve_cold_receipts(
-        &self,
+        &mut self,
         runtime: &mut PoolRuntime,
+        queue_credit: &mut ReplacementReadCredit,
         marker_credit: &mut ReplacementCommitCredit,
     ) -> Result<bool> {
         if !runtime.pool().is_offline_rebake() {
@@ -317,22 +321,30 @@ impl PreparedChunkMove {
         if prior.superblock.space_counters.reserved_bytes != runtime.filesystem_reserved_bytes(self.source.dataset_id) {
             return Err(refuse("rebake predecessor reservation disagrees with the Pool ledger"));
         }
+        let keys = FilesystemObjectKeyspace::new(self.source.dataset_id);
+        let Some(queue) = CheckedColdQueue::read(runtime, keys, queue_credit)? else {
+            return Ok(false);
+        };
         let generation = prior.successor_generation()?;
         let tx = prior.first_transaction()?;
         let (root, metadata) = prior.encode_successor(&self.inode, tx, generation, self.source.dataset_id)?;
         let mut lengths: Vec<_> = metadata.iter().map(|(_, bytes)| bytes.len()).collect();
         lengths.push(encode_root_commit(&root).len());
-        runtime.reserve_cold_filesystem_replacement(
+        if !runtime.reserve_cold_filesystem_replacement(
             &self.captured,
             [self.encoded.len(), encode_content_manifest_sparse(&self.layout).len()],
             &lengths,
             marker_credit,
-        ).map_err(Into::into)
+        )? {
+            return Ok(false);
+        }
+        self.cold_queue = Some(queue);
+        Ok(true)
     }
 
     pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
         let Self { mut credit, captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
-            inode, chunk_index, checked_predecessor } = self;
+            inode, chunk_index, checked_predecessor, cold_queue } = self;
         if runtime.filesystem_replacement_source(&captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
         }
@@ -344,6 +356,10 @@ impl PreparedChunkMove {
                 return Err(refuse("exported rebake requires a checked predecessor graph"));
             }
             check_exported_recovery_keys(runtime.pool(), source.dataset_id)?;
+            let keys = FilesystemObjectKeyspace::new(source.dataset_id);
+            if !cold_queue.is_some_and(|queue| queue.is_current(runtime, keys)) {
+                return Err(refuse("exported rebake requires a current checked reclaim queue"));
+            }
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
         let new_key = keyspace.content_chunk(inode.inode_id, inode.data_version, chunk_index);
@@ -743,6 +759,55 @@ impl<T> Drop for PreparationLane<T> {
 
 fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
+}
+
+enum CheckedColdQueue {
+    Paged(CheckedReclaimReadWave),
+    Inline(RawDependencyReadQuote),
+    Absent,
+}
+
+impl CheckedColdQueue {
+    fn read(
+        runtime: &PoolRuntime,
+        keys: FilesystemObjectKeyspace,
+        credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<Self>> {
+        let pool = runtime.pool();
+        if runtime.filesystem_reclaim_index_reference(keys.dataset_id()).is_some() {
+            let max_body = tidefs_pool_runtime::filesystem_reclaim_index::MAX_PAGE_ENTRIES
+                * crate::ReclaimQueueEntry::ENCODED_SIZE;
+            let Some(wave) = prepare_bounded_pages(runtime, keys, credit, 256, max_body as u64)? else {
+                return Ok(None);
+            };
+            let Some(source) = pool.replacement_read_source()? else { return Ok(None); };
+            return Ok(wave.read(&source)?.map(Self::Paged));
+        }
+        let key = keys.scope(crate::filesystem_reclaim_queue_object_key());
+        if pool.absent_data_has_no_raw_retirement(key) {
+            return Ok(Some(Self::Absent));
+        }
+        let Some(quote) = pool.quote_raw_dependency_read(key, INLINE_BYTES as u64) else {
+            return Ok(None);
+        };
+        let Some((bytes, _)) = pool.read_quoted_raw_dependency(&quote, credit)? else { return Ok(None); };
+        let invalid = || refuse("invalid exported rebake inline reclaim queue");
+        let queue = crate::BPlusTreeReclaimQueue::decode(&bytes).map_err(|_| invalid())?;
+        queue.validate().map_err(|_| invalid())?;
+        Ok(Some(Self::Inline(quote)))
+    }
+
+    fn is_current(&self, runtime: &PoolRuntime, keys: FilesystemObjectKeyspace) -> bool {
+        let has_index = runtime.filesystem_reclaim_index_reference(keys.dataset_id()).is_some();
+        let pool = runtime.pool();
+        match self {
+            Self::Paged(wave) => has_index && wave.is_current(runtime),
+            Self::Inline(quote) => !has_index && pool.raw_dependency_quote_is_current(quote),
+            Self::Absent => !has_index && pool.absent_data_has_no_raw_retirement(
+                keys.scope(crate::filesystem_reclaim_queue_object_key()),
+            ),
+        }
+    }
 }
 
 fn check_exported_recovery_keys(pool: &Pool, dataset: DatasetId) -> Result<()> {

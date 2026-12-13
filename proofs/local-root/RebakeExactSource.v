@@ -176,3 +176,20 @@ Proof.
 Qed.
 
 Print Assumptions exported_rebake_refuses_either_orphan_source.
+
+(* Selected reclaim pages are an independent recovery input. Fund their
+   complete check before any page body is issued. Issue the marker only
+   if that check succeeds; it may still refuse for its own credit. *)
+Definition exported_queue_may_reserve budget index_cost page_cost verified marker_funded :=
+  admit_checked_predecessor budget index_cost page_cost verified && marker_funded.
+
+Theorem exported_marker_requires_checked_reclaim budget index_cost page_cost verified funded :
+  exported_queue_may_reserve budget index_cost page_cost verified funded = true ->
+  verified = true /\ index_cost + page_cost <= budget /\ funded = true.
+Proof.
+  unfold exported_queue_may_reserve. rewrite andb_true_iff.
+  intros [Check Funded].
+  apply admitted_predecessor_spends_one_grant in Check. intuition.
+Qed.
+
+Print Assumptions exported_marker_requires_checked_reclaim.

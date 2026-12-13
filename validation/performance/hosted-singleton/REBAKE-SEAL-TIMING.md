@@ -385,6 +385,21 @@ The loop case and file-backed signed suite ran at
 19 cases; the injected staging-barrier case was not run. Log SHA-256:
 `00c1655b56209fb554447260a0116339077c0620102d882bfe87bdba41fd4df8`.
 
+## Check inherited reclaim pages before the marker
+
+On a fresh 64 MiB Linux loop member, one-byte-short reclaim read credit
+paid only for reading the selected index and refused before page reads.
+Flipping one byte in the last inherited page exhausted the exact quoted
+read credit and refused without a Pool write, marker debit, or frontier
+advance. After restoring the byte, the exact grant selected the move.
+Cold reopen verified the unchanged queue and snapshot and the exact file.
+
+The loop case and file-backed tests ran at `tidefs/tidefs@f8c294194`
+with the change applied. The signed suite passed 19 cases (one injected
+staging-barrier case was not run); all nine focused reclaim tests passed.
+Log SHA-256:
+`436eb5ae2239fd5c0eeffd9448cd8ea551e0626c5b48daf9011054dd347c4c10`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

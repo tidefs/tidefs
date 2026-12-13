@@ -2921,7 +2921,7 @@ mod prior_manifest_tests {
                     assert!(!runtime.pool().has_reserved_replacement_generation());
                     return old_reference;
                 }
-                let prepared = prepared.unwrap();
+                let mut prepared = prepared.unwrap();
                 if case == RebakeCase::ColdQuote {
                     let before = runtime.pool().stats();
                     let nominated = prepared.displaced_objects().unwrap();
@@ -2934,6 +2934,7 @@ mod prior_manifest_tests {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
                 };
+                let queue_credit = || ReplacementReadCredit { reads: 1024, bytes: 16 << 20 };
                 let frontier = runtime.pool().raw_member_next_records();
                 if matches!(case, RebakeCase::CoveredIntentHead | RebakeCase::OrphanIndex) {
                     let reason = if case == RebakeCase::CoveredIntentHead {
@@ -2944,7 +2945,7 @@ mod prior_manifest_tests {
                     let before = runtime.pool().stats();
                     let credit = marker;
                     eprintln!("exported rebake intent refusal: begin");
-                    let outcome = prepared.reserve_cold_receipts(&mut runtime, &mut marker);
+                    let outcome = prepared.reserve_cold_receipts(&mut runtime, &mut queue_credit(), &mut marker);
                     eprintln!("exported rebake intent refusal: end");
                     assert!(matches!(outcome, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
                     let after = runtime.pool().stats();
@@ -2956,12 +2957,63 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                     return old_reference;
                 }
-                assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
+                assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut queue_credit(), &mut ReplacementCommitCredit {
                     data_barriers: 0, ..marker
                 }).unwrap());
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert!(!runtime.pool().has_reserved_replacement_generation());
-                assert!(prepared.reserve_cold_receipts(&mut runtime, &mut marker).unwrap());
+                let mut funded_queue = queue_credit();
+                if let Some((_, _, _, selected, _, _)) = &reclaim {
+                    use tidefs_pool_runtime::filesystem_reclaim_index::{page_key, rows};
+                    let index = runtime.filesystem_reclaim_index(id).unwrap().unwrap();
+                    let pool = runtime.pool();
+                    let index_cost = pool.quote_raw_dependency_read(selected.0, index.len() as u64).unwrap().credit();
+                    funded_queue = index_cost;
+                    let mut last_page = None;
+                    for (count, digest) in rows(&index).unwrap() {
+                        let key = page_key(id, digest);
+                        let len = (count * crate::ReclaimQueueEntry::ENCODED_SIZE) as u64;
+                        let cost = pool.quote_raw_dependency_read(key, len).unwrap().credit();
+                        funded_queue.reads += cost.reads;
+                        funded_queue.bytes += cost.bytes;
+                        last_page = Some(key);
+                    }
+                    let location = pool.raw_primary_store().location_of(last_page.unwrap()).unwrap();
+                    let writes = pool.stats().total_write_ops;
+                    let initial_marker = marker;
+                    let mut short = ReplacementReadCredit { bytes: funded_queue.bytes - 1, ..funded_queue };
+                    assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut short, &mut marker).unwrap());
+                    assert_eq!(short, ReplacementReadCredit {
+                        reads: funded_queue.reads - index_cost.reads,
+                        bytes: funded_queue.bytes - 1 - index_cost.bytes,
+                    });
+                    assert_eq!(marker, initial_marker);
+                    assert!(!runtime.pool().has_reserved_replacement_generation());
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert_eq!(runtime.pool().stats().total_write_ops, writes);
+
+                    let member = std::fs::OpenOptions::new().read(true).write(true)
+                        .open(if file_backed { &held } else { &devices[0] }).unwrap();
+                    let mut byte = [0];
+                    member.read_exact_at(&mut byte, location.payload_offset).unwrap();
+                    member.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
+                    member.sync_data().unwrap();
+                    let mut damaged_credit = funded_queue;
+                    let refusal = prepared.reserve_cold_receipts(&mut runtime, &mut damaged_credit, &mut marker);
+                    member.write_all_at(&byte, location.payload_offset).unwrap();
+                    member.sync_data().unwrap();
+                    assert!(!matches!(refusal, Ok(true)), "damaged inherited page admitted the move");
+                    assert_eq!(damaged_credit, ReplacementReadCredit::default());
+                    assert_eq!(marker, initial_marker);
+                    assert_eq!(runtime.pool().stats().total_write_ops, writes);
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert!(!runtime.pool().has_reserved_replacement_generation());
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                }
+                assert!(prepared.reserve_cold_receipts(&mut runtime, &mut funded_queue, &mut marker).unwrap());
+                if reclaim.is_some() {
+                    assert_eq!(funded_queue, ReplacementReadCredit::default());
+                }
                 assert_eq!((marker.writes, marker.data_barriers), (0, 0));
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
 

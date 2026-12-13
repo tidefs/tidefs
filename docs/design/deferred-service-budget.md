@@ -374,6 +374,14 @@ within an explicit grant before the marker, and refuse if that coverage
 does not fit. Do not count this separate validation as bounded path work
 or move it behind acknowledgment.
 
+The exported fixture now checks the existing flat queue with a separate
+read grant. It reads the selected index, quotes every page, and refuses a
+short grant before reading any page body. It verifies exact receipts and
+ordered rows, then rechecks the captured queue's record identities before
+the first seal. Without a selected index, it checks the inline record or
+requires absence of both raw slots and any pending retirement. This does
+not implement the packed queue or select new retirement entries.
+
 Bind the candidate update to the exact captured Pool root, prior queue
 reference, and checked path receipts. A changed capture refuses without
 restaging from a different predecessor. Before the marker, price the
