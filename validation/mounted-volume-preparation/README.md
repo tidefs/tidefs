@@ -128,6 +128,11 @@ copy damaged the same descriptor must still read from its healthy peer.
 With both damaged the affected reads must refuse. Restore both bytes
 before the exact readback, export and reopen checks.
 
+Add `--read-map-level 5` for the deepest one-leaf walk. Compare the
+mirror leaf hold on the baseline and candidate. The candidate must
+also overlap with a short peer read of the bottom map. Without
+`--mirror`, the deep leaf control still waits.
+
 ### FUSE connection abort
 
 Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in
