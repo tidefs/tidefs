@@ -321,6 +321,23 @@ The loop cases and the file-backed signed suite ran at
 its injected staging-barrier error case was not run. Log SHA-256:
 `bf7f9807d852ac71b2af6a4c86777ce30b1adbea280734dc42bfdef7ccfe107c`.
 
+## Refuse either source of orphan recovery
+
+On fresh 64 MiB Linux loop members, the exported signed fixture refused
+two cases. One had a derivative orphan-index record for a linked inode;
+the receipt-reservation check issued no member calls in the marked
+`strace` interval and spent no marker credit. The other had a committed
+zero-link inode with the derivative index retired; validating the signed
+predecessor refused without writing. Both retained the append frontier
+and selected root. Cold read-only reopen preserved the exact side record
+or zero-link row, respectively, and the sparse file and snapshot root.
+
+Both loop cases and the file-backed suite passed at
+`tidefs/tidefs@fd3d42314` with the change applied. The suite passed 17
+cases; the injected staging-barrier case was not run. The orphan-index
+refusal interval SHA-256 was
+`09852427bf17e2521c2d1cc0153471eee6aad455461d6c5834843982c022029c`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

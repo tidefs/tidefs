@@ -2465,6 +2465,18 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_refuses_orphan_index() {
+        signed_serial_rebake_cold_open(RebakeCase::OrphanIndex);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_cold_refuses_zero_link_inode_without_index() {
+        signed_serial_rebake_cold_open(RebakeCase::ZeroLinkWithoutIndex);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_open_refuses_late_inherited_damage() {
         signed_serial_rebake_cold_open(RebakeCase::LateDamage);
     }
@@ -2548,6 +2560,8 @@ mod prior_manifest_tests {
         Select,
         ColdQuote,
         CoveredIntentHead,
+        OrphanIndex,
+        ZeroLinkWithoutIndex,
         LateDamage,
         ForegroundFsync,
         Cancel,
@@ -2670,6 +2684,12 @@ mod prior_manifest_tests {
         fs.write_file("/data", chunk_size as u64, &payload).unwrap();
         fs.sync_all().unwrap();
         fs.create_snapshot("hold").unwrap();
+        let zero_link = (case == RebakeCase::ZeroLinkWithoutIndex).then(|| {
+            let record = fs.create_unlinked_regular_file(crate::ROOT_INODE_ID, 0o600, 0, 0, BTreeMap::new()).unwrap();
+            assert_eq!(record.nlink, 0);
+            fs.sync_all().unwrap();
+            record.inode_id
+        });
         let keyspace = FilesystemObjectKeyspace::new(id);
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
@@ -2682,7 +2702,8 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
-        if matches!(case, RebakeCase::ColdQuote | RebakeCase::CoveredIntentHead) {
+        if matches!(case, RebakeCase::ColdQuote | RebakeCase::CoveredIntentHead
+            | RebakeCase::OrphanIndex | RebakeCase::ZeroLinkWithoutIndex) {
             use std::sync::atomic::AtomicBool;
 
             use crate::intent_log::{intent_log_requires_commit_after, IntentLog, IntentLogEntryKind, IntentLogRootAnchor};
@@ -2709,6 +2730,26 @@ mod prior_manifest_tests {
                     assert!(log.append(store, IntentLogEntryKind::PressureFallback, anchor.clone(), 0).unwrap());
                     log.flush_and_sync(store).unwrap();
                     assert!(!intent_log_requires_commit_after(&log, &anchor));
+                }).unwrap();
+                seeded.release.unwrap();
+            }
+            let side_record = (case == RebakeCase::OrphanIndex).then(|| {
+                let mut index = tidefs_orphan_index::OrphanIndex::new();
+                assert!(index.insert(inode.get()));
+                index.encode_log()
+            });
+            if side_record.is_some() || zero_link.is_some() {
+                let seeded = with_exported_singleton_rebake(&devices[0], &locks, pool_guid, dir.path(), &options, |pool| {
+                    let mut runtime = PoolRuntime::open(pool).unwrap();
+                    let store = runtime.pool_mut().raw_primary_store_mut();
+                    let key = keyspace.orphan_index();
+                    if let Some(record) = &side_record {
+                        store.append_raw_objects(&[(key, record.as_slice())]).unwrap();
+                    } else {
+                        // Model the durable gap between the signed root and
+                        // its derivative index, without changing the root.
+                        store.retire_raw_objects([key]).unwrap();
+                    }
                 }).unwrap();
                 seeded.release.unwrap();
             }
@@ -2767,11 +2808,12 @@ mod prior_manifest_tests {
                 for (nomination, grant, reason) in [
                     (inode, short, "source read unavailable within rebake grant"),
                     (inode, short_graph, "rebake read grant cannot cover signed rows"),
-                    (InodeId::new(inode.get() + 1), credit(), "rebake source inode is not in the signed predecessor"),
+                    (InodeId::new(u64::MAX), credit(), "rebake source inode is not in the signed predecessor"),
                 ] {
                     let result = ExactChunkSource::capture(&runtime, &captured, grant).unwrap()
                         .prepare(auth, SourceInode::Nomination(nomination), 1, &cancelled);
-                    assert!(matches!(result, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
+                    let error = result.err().expect("unfit cold source must not stage");
+                    assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
                     assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
@@ -2796,21 +2838,36 @@ mod prior_manifest_tests {
                     assert!(!runtime.pool().has_reserved_replacement_generation());
                 }
                 let prepared = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
-                    .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled).unwrap();
+                    .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled);
+                if zero_link.is_some() {
+                    assert!(runtime.pool().raw_primary_store().location_of(keyspace.orphan_index()).is_none());
+                    assert!(matches!(prepared, Err(FileSystemError::CorruptState {
+                        reason: "exported rebake requires no zero-link inodes",
+                    })));
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert_eq!(runtime.pool().stats().total_write_ops, writes);
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert!(!runtime.pool().has_reserved_replacement_generation());
+                    return old_reference;
+                }
+                let prepared = prepared.unwrap();
                 let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
                 };
                 let frontier = runtime.pool().raw_member_next_records();
-                if case == RebakeCase::CoveredIntentHead {
+                if matches!(case, RebakeCase::CoveredIntentHead | RebakeCase::OrphanIndex) {
+                    let reason = if case == RebakeCase::CoveredIntentHead {
+                        "exported rebake requires an absent intent log head"
+                    } else {
+                        "exported rebake requires an absent orphan index"
+                    };
                     let before = runtime.pool().stats();
                     let credit = marker;
                     eprintln!("exported rebake intent refusal: begin");
                     let outcome = prepared.reserve_cold_receipts(&mut runtime, &mut marker);
                     eprintln!("exported rebake intent refusal: end");
-                    assert!(matches!(outcome, Err(FileSystemError::CorruptState {
-                        reason: "exported rebake requires an absent intent log head",
-                    })));
+                    assert!(matches!(outcome, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
                     let after = runtime.pool().stats();
                     assert_eq!(after.total_read_ops, before.total_read_ops);
                     assert_eq!(after.total_write_ops, before.total_write_ops);
@@ -2818,8 +2875,6 @@ mod prior_manifest_tests {
                     assert_eq!(marker, credit);
                     assert!(!runtime.pool().has_reserved_replacement_generation());
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-                    let log = IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
-                    assert_eq!(log.len(), 1);
                     return old_reference;
                 }
                 assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
@@ -2859,6 +2914,15 @@ mod prior_manifest_tests {
                 assert_eq!(successor, old_reference);
                 let log = IntentLog::load_for_dataset(fs.pool_runtime().pool().raw_primary_store(), id).unwrap();
                 assert_eq!(log.len(), 1);
+            }
+            if let Some(record) = side_record {
+                assert_eq!(successor, old_reference);
+                assert_eq!(fs.pool_runtime().pool().raw_primary_store().get(keyspace.orphan_index()).unwrap(), Some(record));
+            }
+            if let Some(orphan) = zero_link {
+                assert_eq!(successor, old_reference);
+                assert_eq!(fs.filesystem.state.inodes[&orphan].nlink, 0);
+                assert!(fs.pool_runtime().pool().raw_primary_store().location_of(keyspace.orphan_index()).is_none());
             }
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);

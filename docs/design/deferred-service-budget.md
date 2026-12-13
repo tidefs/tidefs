@@ -303,6 +303,14 @@ rows, but pays for each read. A short grant or inherited damage stops the
 move without reserving receipts. This bounds signed graph reads, not total
 import time or inspection of recovery state outside the graph.
 
+Refuse orphan recovery on either authority. The signed predecessor must
+contain no zero-link inode: ordinary mount recovery can find one even if
+the derivative orphan index was never published. Check the source
+dataset's orphan index in the retained raw member index before receipt
+reservation and before staging. Refuse any present record without reading
+or retiring it. The fixture does not run orphan cleanup. This does not
+establish that other recovery paths are idle.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained

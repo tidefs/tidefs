@@ -245,7 +245,12 @@ impl ExactChunkSource {
         if checked_predecessor {
             // Reuse the authenticated envelope and the same remaining grant.
             // Include the inherited observations in the seal's birth check.
-            validate_signed_graph(&root, &superblock, &superblock_bytes, &signed, keyspace, grant, read)?;
+            let state = validate_signed_graph(&root, &superblock, &superblock_bytes, &signed, keyspace, grant, read)?;
+            // Mount recovery finds these in the selected graph even when
+            // the separate orphan index has no record.
+            if state.inodes.values().any(|inode| inode.nlink == 0) {
+                return Err(refuse("exported rebake requires no zero-link inodes"));
+            }
         }
         let predecessor = PredecessorRows { root, superblock, auth, entries: signed.entries, file_span, snapshots };
         let mut next = inode;
@@ -280,12 +285,7 @@ impl PreparedChunkMove {
         {
             return Ok(false);
         }
-        // The settled raw index is the same authority used to find the
-        // replay head. Do not fetch its body, walk entries, or retire keys.
-        let head = FilesystemObjectKeyspace::new(self.source.dataset_id).intent_log_head();
-        if runtime.pool().raw_primary_store().location_of(head).is_some() {
-            return Err(refuse("exported rebake requires an absent intent log head"));
-        }
+        check_exported_recovery_keys(runtime.pool(), self.source.dataset_id)?;
         if !self.checked_predecessor {
             return Err(refuse("exported rebake requires a checked predecessor graph"));
         }
@@ -315,8 +315,11 @@ impl PreparedChunkMove {
         if !exact_births_current(runtime.pool(), &evidence) {
             return Err(refuse("rebake source records changed before seal"));
         }
-        if runtime.pool().is_offline_rebake() && !checked_predecessor {
-            return Err(refuse("exported rebake requires a checked predecessor graph"));
+        if runtime.pool().is_offline_rebake() {
+            if !checked_predecessor {
+                return Err(refuse("exported rebake requires a checked predecessor graph"));
+            }
+            check_exported_recovery_keys(runtime.pool(), source.dataset_id)?;
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
         let new_key = keyspace.content_chunk(inode.inode_id, inode.data_version, chunk_index);
@@ -716,6 +719,20 @@ impl<T> Drop for PreparationLane<T> {
 
 fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
+}
+
+fn check_exported_recovery_keys(pool: &Pool, dataset: DatasetId) -> Result<()> {
+    // On the retained singleton the settled index also finds the objects
+    // ordinary recovery would load. Do not fetch or retire either object.
+    let keys = FilesystemObjectKeyspace::new(dataset);
+    let raw = pool.raw_primary_store();
+    if raw.location_of(keys.intent_log_head()).is_some() {
+        return Err(refuse("exported rebake requires an absent intent log head"));
+    }
+    if raw.location_of(keys.orphan_index()).is_some() {
+        return Err(refuse("exported rebake requires an absent orphan index"));
+    }
+    Ok(())
 }
 
 fn validate_signed_graph(

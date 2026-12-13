@@ -159,3 +159,20 @@ Proof.
 Qed.
 
 Print Assumptions admitted_predecessor_spends_one_grant.
+
+(* The derivative index may be absent at an ordinary root-publication
+   cut. The selected graph and side index must be checked independently. *)
+Definition admits_without_orphan_recovery index_present (links : list nat) :=
+  negb index_present && forallb (fun n => negb (n =? 0)) links.
+
+Theorem exported_rebake_refuses_either_orphan_source index_present links :
+  admits_without_orphan_recovery index_present links = true ->
+  index_present = false /\ ~ In 0 links.
+Proof.
+  unfold admits_without_orphan_recovery. rewrite andb_true_iff, negb_true_iff.
+  intros [Index Rows]. split; [exact Index |].
+  intro Zero. rewrite forallb_forall in Rows. specialize (Rows 0 Zero).
+  discriminate.
+Qed.
+
+Print Assumptions exported_rebake_refuses_either_orphan_source.
