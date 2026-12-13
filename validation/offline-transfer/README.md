@@ -481,6 +481,18 @@ cause or qualify shutdown reliability.
 | Outcomes | `17c62c75fa81e37d6842da8ef08043e1f2b780cfd7495b68c5ae7101c162c196` |
 | Verify and corruption console manifest | `ee39d66b7a622d239841ec250a9452267a1aa07357da4eb97b4621d577b7d0f2` |
 
+
+**Observe the teardown boundary.** The corruption fixture now reports
+when the read-only process returns, whether the block device is still
+present in sysfs, and when the next writable attach starts and returns.
+It does not retry or extend the deadline. One verify-to-corrupt replay
+on each of `dad3def9` and `6c4eb1c3` changed only the corruption guest's
+initializer. Both read-only processes exited with status 0 and no
+block device in sysfs. Both writable attaches exited with status 1 and
+`DigestMismatch`, leaving the damaged image unchanged. The timeout did
+not recur. Console manifest SHA-256:
+`91545e2170f8eb75940c7db760e354c1e417348ad6fe28d2590eb86bf34abf40`.
+
 <a id="offline-verified-5466ee2c"></a>
 
 The disconnected install of `tidefs/tidefs@5466ee2cb64c68a8c7df6599e58dcb0e0061ad57` on December 13, 2026

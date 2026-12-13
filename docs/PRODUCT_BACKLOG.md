@@ -2707,8 +2707,10 @@ returned. It did not report the process status or device-removal check,
 or confirm that writable attach refused the unchanged damaged member.
 Four alternating pairs of the full two-boot sequence completed on
 `dad3def9` and `6c4eb1c3`, including exact readback, both `EIO` results,
-writable-attach refusal, and shutdown. The original timeout remains
-unexplained. Keep this separate from clustered handback.
+writable-attach refusal, and shutdown. The [instrumented fixture](../validation/offline-transfer/README.md#corruption-shutdown-repeat)
+now reports process return, device removal, and the next attach separately.
+Neither instrumented replay reproduced the timeout; its cause is still
+unknown. Keep this separate from clustered handback.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
