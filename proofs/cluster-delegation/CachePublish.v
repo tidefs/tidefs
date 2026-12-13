@@ -62,3 +62,12 @@ Theorem recalled_source_preserves_setup_and_pending_sink source sg src_events fr
 Proof. intros P H. split.
  - unfold submit_prepared. rewrite recalled_fill_cannot_publish by lia. reflexivity.
  - now apply discard_without_evidence_keeps_pin. Qed.
+
+(* A private result has no pending residency change. It may skip the cache
+   guard, but it takes the same holder gate as a result that installs a fill. *)
+Definition publish_private h grant selected staged destination checked :=
+  if publishable h grant selected staged then checked else destination.
+
+Theorem no_fill_recall_preserves_destination h grant selected staged events destination checked :
+  publish_private (run events (recall h grant)) grant selected staged destination checked = destination.
+Proof. unfold publish_private. now rewrite recalled_fill_cannot_publish by lia. Qed.

@@ -301,7 +301,9 @@ impl VolumeCache {
             }
         }
         drop(snapshot);
-        staged.fills = Some(Fills::Witnessed { pool, refs, missing });
+        if missing.iter().any(|&retain| retain) {
+            staged.fills = Some(Fills::Witnessed { pool, refs, missing });
+        }
         Ok(staged)
     }
 }
@@ -348,6 +350,12 @@ impl PreparedRead<'_> {
         mut self,
         deliver: impl FnOnce(&mut Vec<u8>) -> T,
     ) -> Result<T, CacheReadError> {
+        // A private block reply neither borrows resident bytes nor installs a
+        // fill. Only the exact read pin can authorize its delivery.
+        if self.fills.is_none() {
+            return Ok(self.pin.as_ref().expect("pin until drop")
+                .publish_read(|| deliver(&mut self.bytes))?);
+        }
         let mut state = self
             .cache
             .state
