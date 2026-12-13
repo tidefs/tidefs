@@ -6875,6 +6875,25 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
+**Taken — session b851, M3 native named filesystem raw rollover.**
+Fix the first unchanged `generic/001` failure after replacement rename:
+iteration five refuses `openat(O_CREAT|O_EXCL)` with `ENOSPC`, then regular
+unlink also refuses. The retained 2 GiB member had 4,541,417 bytes of
+append credit, but 65,524 of 65,536 bounded admission records: 60,796 carried
+inventory rows plus 4,728 suffix records. The carrier currently retains
+all rows at each rollover. TideFS failed at 256.03 s; matched ext4 passed
+at 19.01 s. The unchanged script SHA-256 begins `f9b1f17e`; the retained
+geometry and repeated failure are covered by
+`311251d31b596aac9186be8f2957e1b6c790b287325ec908f7a3417137ebc787`.
+
+Scope is native named filesystem publication and its integration with the
+existing raw span rollover. Keep selected/predecessor dependencies, live
+handle bytes and held Pool custody intact. Do not raise the admission cap,
+change the raw format, or take ownership of FUSE accounting, the block
+volume projector, or the shared Pool retirement policy. Re-run the
+unchanged row and exercise repeated rollover and cut recovery with real
+mounted churn; correctness does not qualify performance.
+
 **M3 native VFS replaces a last-link regular file in the same directory.**
 One durable publication changes the destination binding, deletes the old
 source name, and retires the displaced inode's selected content edges.
@@ -6890,7 +6909,9 @@ inline and indexed replacement, vacant rename and unlink. They covered
 read-only predecessor visibility, selector repair, refusal of damaged staged
 media, and cold native and FUSE readback. Evidence:
 `3a729fc7e7335805935e0476bf142e2169e611ac2bf0b75d0d6076b5f5eca1c0`.
-The unchanged `generic/001` rerun is pending; this is not gate acceptance.
+The unchanged `generic/001` rerun passed the original replacement failure
+and completed four iterations; record exhaustion above is the first remaining
+failure. This is not gate acceptance.
 
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in
