@@ -43258,6 +43258,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE component length.** Check
+lookup and rename at the 255-byte limit in `canonical_cluster_mount`.
+Distinguish a longer name from a quorum failure and verify that a
+refusal leaves the journals and member contents unchanged.
+
 **Clustered FUSE sync after a lost reply and leader loss.** Explicit
 sync now shares one election window between recovering the exact edit
 and checking the final barrier. In the [mounted test](../validation/clustered-filesystem/README.md#sync-a-pending-overwrite-during-election),
