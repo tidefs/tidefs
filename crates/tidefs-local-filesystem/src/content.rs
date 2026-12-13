@@ -1844,6 +1844,62 @@ pub(crate) struct MemberReadPlan {
     len: usize,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) struct HostedReadJob {
+    object: tidefs_local_object_store::pool::HostedObjectRead,
+    keyspace: FilesystemObjectKeyspace,
+    file: FileContentIdentity,
+    offset: u64,
+    manifest: Option<ContentManifestObject>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedReadJob {
+    pub(crate) fn post(reader: tidefs_local_object_store::pool::DetachedMemberRead,
+        keyspace: FilesystemObjectKeyspace, file: FileContentIdentity, offset: u64,
+        directory: &std::path::Path, fence: &std::fs::File) -> Result<Option<Self>> {
+        let len = MemberReadPlan::MIN_DETACHED_BYTES as u64;
+        if offset % len != 0 || file.size.saturating_sub(offset) < len {
+            return Ok(None);
+        }
+        let key = keyspace.scope(content_object_key_for_version(file.inode, file.data_version));
+        Ok(reader.post_hosted_object(key, None, directory, fence)?.map(|object| Self {
+            object, keyspace, file, offset, manifest: None,
+        }))
+    }
+
+    pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.object.readiness()
+    }
+
+    pub(crate) fn poll(&mut self, live: bool, directory: &std::path::Path, fence: &std::fs::File) -> Result<Option<Vec<u8>>> {
+        let Some((reader, bytes)) = self.object.poll()? else { return Ok(None); };
+        if !live { return Ok(Some(Vec::new())); }
+        let len = MemberReadPlan::MIN_DETACHED_BYTES;
+        if let Some(manifest) = self.manifest.take() {
+            return read_content_range_with(&ContentLayout::Chunked(manifest), self.offset, len, |inode, chunk| {
+                try_validate_chunk_bytes_with_get(inode, chunk, &bytes, |_| Ok(None))?
+                    .map(|(chunk, _)| chunk)
+                    .ok_or(FileSystemError::CorruptState { reason: "host read leaf differs from its manifest" })
+            }).map(Some);
+        }
+        let unsupported = || FileSystemError::Unsupported {
+            operation: "host read", reason: "no single full leaf in authenticated manifest",
+        };
+        let manifest = decode_detached_manifest_window(self.file, &bytes, self.offset, len)?
+            .ok_or_else(unsupported)?;
+        if manifest.chunk_size as usize != len { return Err(unsupported()); }
+        let [chunk] = manifest.chunks.as_slice() else { return Err(unsupported()); };
+        if chunk.is_hole() { return Ok(Some(vec![0; len])); }
+        let key = content_chunk_object_key_for_version(self.file.inode, chunk.data_version, chunk.chunk_index);
+        let exact = (chunk.placement_receipt_generation, plain_content_frame_len(chunk));
+        self.object = reader.post_hosted_object(self.keyspace.scope(key), Some(exact), directory, fence)?
+            .ok_or(FileSystemError::CorruptState { reason: "host read cannot select the exact leaf" })?;
+        self.manifest = Some(manifest);
+        Ok(None)
+    }
+}
+
 impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
 

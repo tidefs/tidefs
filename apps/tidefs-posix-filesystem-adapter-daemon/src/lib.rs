@@ -1936,7 +1936,7 @@ fn prepare_mount(
             ).map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
-                if let Some(owner) = import_owner {
+                if let Some(owner) = import_owner.as_deref_mut() {
                     owner.activate_admitted_labels()
                         .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
                 }
@@ -2154,6 +2154,14 @@ fn prepare_mount(
     adapter = adapter
         .with_timestamp_policy(adapter_timestamp_policy)
         .with_suppress_dir_atime(config.runtime.mount_options.suppress_dir_atime);
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_FILE_READ")
+        .filter(|_| managed_root && !snapshot_export && !config.mount_authority.is_cluster_authorized())
+    {
+        let owner = import_owner.as_deref().ok_or("host file read needs an exact import record")?;
+        let fence = owner.retain_member_io().map_err(|error| format!("retain host read import record: {error}"))?;
+        adapter = adapter.with_hosted_file_read(shared_pool_owner.clone(), directory.into(), fence);
+    }
     Ok(PreparedMount {
         adapter,
         effective_mode,

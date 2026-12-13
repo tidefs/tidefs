@@ -53,6 +53,7 @@ impl Channel {
         &self,
         sources: CompletionSources<'_>,
         prefer_kernel: bool,
+        deadline: Option<std::time::Instant>,
     ) -> io::Result<SessionEvent> {
         let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let mut fds = [
@@ -61,9 +62,14 @@ impl Channel {
             fd(sources.write.map_or(-1, |write| write.as_raw_fd())),
         ];
         loop {
-            // SAFETY: all non-negative descriptors are borrowed through the
-            // call, and poll only writes within this stack array.
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            let timeout = deadline.map_or(-1, |deadline| {
+                deadline.saturating_duration_since(std::time::Instant::now())
+                    .as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+            });
+            // SAFETY: the three borrowed descriptors outlive this call, and
+            // poll writes only within the stack array.
+            let events = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if events < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -73,6 +79,9 @@ impl Channel {
             // Let the existing receive path handle kernel disconnects.
             if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 return Ok(SessionEvent::Kernel);
+            }
+            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                return Ok(SessionEvent::Completion(CompletionReady { read: false, write: false }));
             }
             let ready = CompletionReady {
                 read: fds[1].revents != 0,
@@ -144,13 +153,13 @@ mod tests {
 
         // The write worker's disconnect is terminal readiness, not absence.
         assert!(matches!(
-            channel.wait_for_event(sources(), false).unwrap(),
+            channel.wait_for_event(sources(), false, None).unwrap(),
             SessionEvent::Completion(CompletionReady { read: true, write: true })
         ));
-        assert!(matches!(channel.wait_for_event(sources(), true).unwrap(), SessionEvent::Kernel));
+        assert!(matches!(channel.wait_for_event(sources(), true, None).unwrap(), SessionEvent::Kernel));
 
         drop(kernel);
         // Kernel teardown takes precedence even with ready completions.
-        assert!(matches!(channel.wait_for_event(sources(), false).unwrap(), SessionEvent::Kernel));
+        assert!(matches!(channel.wait_for_event(sources(), false, None).unwrap(), SessionEvent::Kernel));
     }
 }

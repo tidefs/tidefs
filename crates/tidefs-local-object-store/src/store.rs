@@ -976,6 +976,13 @@ impl RawReadLease {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn forfeit_until_reopen(&mut self) {
+        // Missing terminal evidence does not authorize physical reuse.
+        debug_assert!(self.held);
+        self.held = false;
+    }
+
     pub(crate) fn resume(&mut self) -> bool {
         debug_assert!(!self.held);
         self.held = self.generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
@@ -990,6 +997,71 @@ impl RawReadLease {
 
     pub(crate) fn frame_read_bound(&self, location: ObjectLocation) -> (u64, u64) {
         LocalObjectStore::indexed_frame_read_bound(location, self.data_end)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_frames(
+        &self, directory: &Path, fence: &File, kind: crate::host_file_read::FrameReadKind,
+        pair: [&LeasedRawRecord; 2],
+    ) -> Result<crate::host_file_read::PendingReadFrames> {
+        use std::os::fd::AsRawFd;
+        assert!(self.held);
+        let invalid = || StoreError::InvalidOptions { reason: "host read exceeds the leased frame range" };
+        let [first, second] = pair.map(|record| {
+            let loc = record.location;
+            let len = LocalObjectStore::checked_record_total_len_u64(loc.payload_len);
+            let end = loc.record_offset.checked_add(len).ok_or_else(invalid)?;
+            if end > self.data_end { return Err(invalid()); }
+            Ok((loc.record_offset, len as usize))
+        });
+        // Reopen the already pinned description read-only, not its pathname.
+        let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
+            .map_err(|error| io_error("open leased member read-only", &self.path, error))?;
+        crate::host_file_read::post(directory, &member, fence, kind, [first?, second?])
+            .map_err(|error| io_error("post leased read frames", directory, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_frame_len(&self, record: &LeasedRawRecord) -> usize {
+        LocalObjectStore::checked_record_total_len_u64(record.location.payload_len) as usize
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_host_frame<'a>(&self, record: &LeasedRawRecord, frame: &'a [u8]) -> Result<&'a [u8]> {
+        assert!(self.held);
+        let location = record.location;
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: location.segment_id, offset: location.record_offset,
+            reason: "host frame differs from the leased production record",
+        };
+        LocalObjectStore::validate_indexed_payload_offset(location)?;
+        if frame.len() != self.host_frame_len(record) || frame.len() < RECORD_HEADER_LEN {
+            return Err(invalid());
+        }
+        let (header, bytes) = frame.split_at(RECORD_HEADER_LEN);
+        let header_bytes = header.try_into().map_err(|_| invalid())?;
+        let header = decode_header(header_bytes, location.segment_id, location.record_offset)?;
+        validate_location_header(location, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
+            return Err(invalid());
+        }
+        let range = checked_record_range(header, location.segment_id, location.record_offset)?;
+        if range.end_offset > self.data_end { return Err(invalid()); }
+        let (payload, mut trailer) = bytes.split_at(location.payload_len as usize);
+        verify_stored_record_tail(&mut trailer, &self.path, location.segment_id,
+            header, header_bytes, range, payload, Some(location))?;
+        if !trailer.is_empty() { return Err(invalid()); }
+        if let Some(expected) = &record.checksum {
+            let domain = DomainTag::ReadVerify.derive_key();
+            if !expected.verify(payload, &domain) {
+                return Err(StoreError::ObjectChecksumMismatch {
+                    key: location.key,
+                    expected: *expected,
+                    actual: ObjectDigest::compute(payload, &domain),
+                });
+            }
+        }
+        Ok(payload)
     }
 
     pub(crate) fn read_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {

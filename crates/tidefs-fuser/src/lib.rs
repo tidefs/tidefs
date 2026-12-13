@@ -447,6 +447,18 @@ pub trait Filesystem {
         Err(io::Error::other("filesystem did not handle completion readiness"))
     }
 
+    /// Whether a read may retain its reply after dispatch and receive interrupts.
+    #[cfg(target_os = "linux")]
+    fn defers_file_read(&self) -> bool {
+        false
+    }
+
+    /// Earliest owner deadline for pending work, if any.
+    #[cfg(target_os = "linux")]
+    fn completion_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object

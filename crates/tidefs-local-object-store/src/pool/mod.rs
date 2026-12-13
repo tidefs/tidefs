@@ -2304,7 +2304,91 @@ impl DetachedMemberSource {
     }
 }
 
+/// Exact indexed object and its receipt, borrowed by one host READ request.
+#[cfg(target_os = "linux")]
+#[must_use = "retain raw custody until the host read is terminal"]
+pub struct HostedObjectRead {
+    reader: Option<DetachedMemberRead>,
+    frames: crate::host_file_read::PendingReadFrames,
+    key: ObjectKey,
+    copy: crate::store::LeasedRawRecord,
+    payload: crate::store::LeasedRawRecord,
+    required_generation: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedObjectRead {
+    /// Notify the owner of completion or connection loss.
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.frames.readiness()
+    }
+
+    /// Check the exact stored frame identities and strict receipt. The host
+    /// worker cannot choose a different key or authorize a fallback read.
+    pub fn poll(&mut self) -> Result<Option<(DetachedMemberRead, Vec<u8>)>> {
+        let Some(frames) = self.frames.poll().map_err(|error| {
+            crate::store::io_error("collect hosted file read", "host read lane", error)
+        })? else { return Ok(None); };
+        let stale = || StoreError::InvalidOptions { reason: "invalid hosted object read evidence" };
+        let reader = self.reader.as_ref().ok_or_else(stale)?;
+        let receipt_len = reader.lease.host_frame_len(&self.copy);
+        let (raw, bytes) = frames.split_at_checked(receipt_len).ok_or_else(stale)?;
+        let raw = reader.source.accounting.observe(reader.lease.verify_host_frame(&self.copy, raw))?;
+        let receipt = decode_strict_receipt(raw, self.key)?;
+        let [target] = receipt.targets.as_slice() else { return Err(stale()); };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != reader.source.placement_epoch
+            || target.device_guid != reader.source.device_guid
+            || self.required_generation.is_some_and(|generation| generation != receipt.generation)
+        {
+            return Err(stale());
+        }
+        let bytes = reader.source.accounting.observe(reader.lease.verify_host_frame(&self.payload, bytes))?;
+        verify_detached_payload(bytes, &receipt)?;
+        Ok(Some((self.reader.take().ok_or_else(stale)?, bytes.to_vec())))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HostedObjectRead {
+    fn drop(&mut self) {
+        if !self.frames.has_terminal_status() {
+            if let Some(reader) = self.reader.as_mut() {
+                // The worker still holds the exact import record across loss
+                // of this owner, and the current owner cannot reuse its range.
+                reader.lease.forfeit_until_reopen();
+            }
+        }
+    }
+}
+
 impl DetachedMemberRead {
+    /// Submit an indexed object and receipt under the current raw pin. This
+    /// does only index lookups and descriptor transfer on the caller thread.
+    #[cfg(target_os = "linux")]
+    pub fn post_hosted_object(
+        self, key: ObjectKey, requirement: Option<(u64, u64)>, directory: &Path, fence: &fs::File,
+    ) -> Result<Option<HostedObjectRead>> {
+        use crate::host_file_read::FrameReadKind;
+        let Some(copy) = self.source.raw.record(placement_receipt_object_key(key)) else { return Ok(None); };
+        let Some(payload) = self.source.raw.record(key) else { return Ok(None); };
+        if copy.stored_len() > 4096 || !payload.precedes(&copy) {
+            return Ok(None);
+        }
+        let kind = if let Some((_, len)) = requirement {
+            if payload.stored_len() != len || len > 128 * 1024 + 128 { return Ok(None); }
+            FrameReadKind::File
+        } else {
+            if payload.stored_len() > 8192 { return Ok(None); }
+            FrameReadKind::Manifest
+        };
+        let frames = self.lease.host_frames(directory, fence, kind, [&copy, &payload])?;
+        Ok(Some(HostedObjectRead {
+            reader: Some(self), frames, key, copy, payload,
+            required_generation: requirement.map(|(generation, _)| generation),
+        }))
+    }
+
     fn select(&self, key: ObjectKey) -> Result<Option<PreparedMemberRead>> {
         let receipt_key = placement_receipt_object_key(key);
         let Some(copy) = self.source.raw.record(receipt_key) else {

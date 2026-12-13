@@ -327,7 +327,7 @@ impl<FS: Filesystem> Session<FS> {
             if self.dispatch.destroy_result.is_none() {
                 let sources = self.dispatch.filesystem.completion_sources();
                 if sources.read.is_some() || sources.write.is_some() {
-                    match self.ch.wait_for_event(sources, prefer_kernel)? {
+                    match self.ch.wait_for_event(sources, prefer_kernel, self.dispatch.filesystem.completion_deadline())? {
                         SessionEvent::Kernel => prefer_kernel = false,
                         SessionEvent::Completion(ready) => {
                             prefer_kernel = true;

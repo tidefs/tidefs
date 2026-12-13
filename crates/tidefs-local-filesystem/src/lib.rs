@@ -2619,6 +2619,22 @@ struct OpenReadView {
     read: Arc<OpenFileRead>,
 }
 
+/// A mounted read bound to an exact open view through host completion.
+#[cfg(target_os = "linux")]
+pub struct PendingHostedFileRead {
+    view: Arc<OpenFileRead>,
+    binding: (u64, u64),
+    job: content::HostedReadJob,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingHostedFileRead {
+    /// A readiness notification must be collected without blocking.
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.job.readiness()
+    }
+}
+
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
@@ -3098,6 +3114,42 @@ impl SharedPoolDatasetOwner {
                 }
             }
         }
+    }
+
+    /// Submit the manifest phase without reading from media on the dispatcher.
+    #[cfg(target_os = "linux")]
+    pub fn post_hosted_file_read(&self, inode: InodeId, handle: u64, generation: u64,
+        offset: u64, directory: &std::path::Path, fence: &std::fs::File,
+    ) -> std::result::Result<Option<PendingHostedFileRead>, tidefs_types_vfs_core::Errno> {
+        if !self.supports_open_read() { return Ok(None); }
+        let binding = (handle, generation);
+        let (view, reader) = {
+            let views = self.open_file_reads.lock().unwrap();
+            let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
+                view.dataset == self.dataset && view.read.file.inode == inode && view.bindings.contains(&Some(binding))
+            }) else { return Ok(None); };
+            let Some(reader) = view.read.source.pin() else { return Err(tidefs_types_vfs_core::Errno::EAGAIN); };
+            (Arc::clone(&view.read), reader)
+        };
+        let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
+        Ok(content::HostedReadJob::post(reader, keyspace, view.file, offset, directory, fence)
+            .map_err(|_| tidefs_types_vfs_core::Errno::EIO)?
+            .map(|job| PendingHostedFileRead { view, binding, job }))
+    }
+
+    /// Check the exact live view before replying or issuing the next phase.
+    #[cfg(target_os = "linux")]
+    pub fn collect_hosted_file_read(&self, read: &mut PendingHostedFileRead, interrupted: bool,
+        directory: &std::path::Path, fence: &std::fs::File,
+    ) -> std::result::Result<Option<Vec<u8>>, tidefs_types_vfs_core::Errno> {
+        use tidefs_types_vfs_core::Errno;
+        let views = self.open_file_reads.lock().unwrap();
+        let current = views[self.open_read_slots()].iter().flatten().any(|entry| entry.dataset == self.dataset
+            && Arc::ptr_eq(&entry.read, &read.view) && entry.bindings.contains(&Some(read.binding)));
+        let result = read.job.poll(current && !interrupted, directory, fence).map_err(|_| Errno::EIO)?;
+        if result.is_some() && interrupted { return Err(Errno::EINTR); }
+        if result.is_some() && !current { return Err(Errno::EAGAIN); }
+        Ok(result)
     }
 
     fn read_open_range(

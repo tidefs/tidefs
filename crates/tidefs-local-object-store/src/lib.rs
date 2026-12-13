@@ -911,6 +911,9 @@ pub use device_layout::{
 pub use encrypt::{decrypt_object, encrypt_object, EncryptionConfig, StoreEncryptionKey};
 pub use error::*;
 
+/// Experimental Linux host file-read service.
+#[cfg(target_os = "linux")]
+pub mod host_file_read;
 pub mod store;
 pub mod worker_budget;
 pub mod xattr;
