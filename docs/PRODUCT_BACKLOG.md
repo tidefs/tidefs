@@ -22786,6 +22786,10 @@ member, a grant that paid for the nominated chunk but not the full graph
 refused without writes, as did a damaged inherited chunk. The funded
 control selected and reopened. No operator or mounted route changed.
 
+**Taken — snajpagent, refuse orphan recovery state in the exported rebake fixture.**
+Check the source dataset's orphan index and signed zero-link inodes before
+the first write. Verify that an orphan side record survives a clean refusal.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
