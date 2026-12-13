@@ -2764,10 +2764,14 @@ roster. A Linux CLI check verified the configured value before and after the
 claim, refusal without partial output while it was held, and unchanged member
 bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
-**Taken — snajpagent 065d, offline filesystem property reads.** Keep
-`filesystem get` and `filesystem list-props` under the exact exported
-read-only roster and import claim. Verify live routing and refusal with no
-owner endpoint; leave volume properties and all setters outside this slice.
+**Offline filesystem property reads respect the import claim.** With explicit
+devices, `filesystem get` and `filesystem list-props` collect rows while the
+exact exported read-only roster and local import claim are held. The Linux
+test created a named filesystem through FUSE, checked live owner routing and
+authenticated offline reads, then held the claim with no live endpoint. The old
+`get` returned a value; both commands now refuse without returning rows. Reads
+worked again after release and member bytes were unchanged. Volume properties
+and setters are unchanged.
 
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
