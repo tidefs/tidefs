@@ -1289,3 +1289,106 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_pool_set_export_label_failure_releases_the_claim_after_commit() {
+    use tidefs_dataset_properties::{PropertyKey, PropertyValue};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-pool-set-export",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    for path in ["data", "sibling"] {
+        json(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &format!("{pool}/{path}"),
+                    "--devices",
+                ])
+                .args(&members),
+        );
+    }
+    let open = || {
+        PoolRuntime::open_block_devices_read_only(
+            work.path(),
+            &members,
+            &pool,
+            PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        )
+        .unwrap()
+    };
+    let worker_key = PropertyKey::new("perf.write-workers");
+    let (generation, roots) = {
+        let runtime = open();
+        assert_eq!(runtime.pool_properties().get_local(&worker_key), None);
+        let roots = ["data", "sibling"].map(|path| {
+            let id = runtime.dataset_catalog().lookup(path).unwrap();
+            (id, *runtime.dataset_root(id).unwrap())
+        });
+        (runtime.generation(), roots)
+    };
+    let fault = compile_selector_fault(work.path());
+    let failure = ctl()
+        .args(["pool", "set", &pool, "perf.write-workers=3", "--devices"])
+        .args(&members)
+        .env("LD_PRELOAD", &fault)
+        .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        error.contains("injected mirrored export label EIO"),
+        "{error}"
+    );
+    assert!(
+        error.contains("property committed but Pool export failed"),
+        "{error}"
+    );
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
+    assert!(
+        matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "failed Pool set left an import claim after exit: {probe:?}"
+    );
+
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let devices = scan["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2, "{scan}");
+    assert!(
+        devices
+            .iter()
+            .all(|member| member["pool_state"] == "ACTIVE"),
+        "{scan}"
+    );
+    let reopened = open();
+    assert!(reopened.generation() > generation);
+    assert_eq!(
+        reopened.pool_properties().get_local(&worker_key),
+        Some(&PropertyValue::U64(3))
+    );
+    assert!(!reopened.dataset_catalog().contains("root"));
+    for (path, (id, root)) in ["data", "sibling"].into_iter().zip(roots) {
+        assert_eq!(reopened.dataset_catalog().lookup(path).unwrap(), id);
+        assert_eq!(reopened.dataset_root(id), Some(&root));
+    }
+}
