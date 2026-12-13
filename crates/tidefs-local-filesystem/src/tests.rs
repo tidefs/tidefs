@@ -17048,6 +17048,56 @@ fn free_extent_range_on_nonexistent_inode_returns_zero() {
 }
 
 #[test]
+fn feature_flag_cold_recovery_never_mixes_staged_classes() {
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName};
+
+    let root = temp_root("feature-flag-cold-recovery");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open filesystem");
+    let make = |compat, ro| {
+        let mut flags = FeatureFlags::new();
+        flags.enable_feature(FeatureName::from_str(compat).unwrap(), FeatureClass::Compat).unwrap();
+        flags.enable_feature(FeatureName::from_str(ro).unwrap(), FeatureClass::RoCompat).unwrap();
+        flags
+    };
+    let old = make("org.tidefs:posix_acl", "org.tidefs:checksum_blake3");
+    let new = make("org.tidefs:xattr_support", "org.tidefs:commit_group_state_machine");
+    let roots = |fs: &LocalFileSystem| {
+        decode_feature_flags_root_record(&fs.store.pool().primary_store()
+            .get(fs.object_keyspace().feature_flags_roots()).unwrap().unwrap()).unwrap()
+    };
+    fs.replace_live_feature_flags(old.clone()).unwrap();
+    let old_roots = roots(&fs);
+    let keyspace = fs.object_keyspace();
+    let staged = LocalFileSystem::stage_feature_flags(
+        fs.store.pool_mut(), *keyspace.dataset_id().as_bytes(), keyspace.feature_flags_roots(), &new,
+    ).unwrap();
+    assert_ne!(staged.compat_root, old_roots.compat_root);
+    assert_ne!(staged.ro_compat_root, old_roots.ro_compat_root);
+    assert_eq!(roots(&fs), old_roots, "pointer has not been selected");
+    assert_eq!(FeatureFlags::load(fs.store.pool(), &staged).unwrap().all_features(), new.all_features());
+    // Lose the owner after the tree barrier, before selecting the pointer.
+    fs.arm_mutation_reopen_fence();
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("recover predecessor");
+    assert_eq!(fs.feature_flags().all_features(), old.all_features());
+    assert_eq!(roots(&fs), old_roots);
+
+    fs.replace_live_feature_flags(new.clone()).unwrap();
+    assert_eq!(roots(&fs), staged);
+    fs.create_file("/ordinary", 0o644).unwrap();
+    fs.write_file("/ordinary", 0, b"unrelated").unwrap();
+    fs.sync_all().unwrap();
+    assert_eq!(roots(&fs), staged, "an ordinary sync must not republish feature trees");
+    drop(fs);
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("recover successor");
+    assert_eq!(fs.feature_flags().all_features(), new.all_features());
+    fs.replace_live_feature_flags(old.clone()).unwrap();
+    assert_eq!(roots(&fs), old_roots, "two slots per class are sufficient for repeated edits");
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn feature_flag_mount_gate_unknown_incompat_refuses_open() {
     use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureFlagValueV1, FeatureName};
 
