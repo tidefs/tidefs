@@ -1473,7 +1473,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
     offsets_control = window == 'offsets-control'
-    window_rotation = offsets_control or window in ('rotate-before', 'rotate')
+    offsets = window in ('offsets-control', 'offsets')
+    window_rotation = offsets or window in ('rotate-before', 'rotate')
     if window_rotation:
         rotation = 'control' if offsets_control or window == 'rotate-before' else 'rotate'
     history = window_rotation or rotation == 'history' or window in ('history', 'alternate-before')
@@ -1555,7 +1556,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             assert row['dataset_id'] == waiting_id and line.startswith(f'uncharged history {waiting_id}: '), row
             assert 'retained_bytes' not in row, row
         check(row['mount_history'], line, 4)
-        if offsets_control or window == 'rotate':
+        if offsets or window == 'rotate':
             key = 'refusal_history_losses'
             [total] = [line for line in lines if line.startswith('activity since import:')]
             if charged:
@@ -1667,7 +1668,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     offset = 0
                     if window_rotation:
                         os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
-                        offset = request + (i * 4096 if offsets_control else 0)
+                        offset = request + (i * 4096 if offsets else 0)
                         data = data[offset:offset+request]
                     probes.append((f, offset, data))
 
@@ -1684,7 +1685,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
                 assert retained(charges) == before
                 if window_rotation:
-                    groups = len({ino // 32 for ino in inos})
+                    block = 11 if offsets else 32
+                    groups = len({ino // block for ino in inos})
                     check_history(0, 4 if control else copies, 4 if control else groups,
                                   charged=False, lost=copies - 4 if offsets_control else 0)
                 elif history:
@@ -1883,7 +1885,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
         pool.mount('reopen', '--read-only')
         assert mounted(waiting)
         pool.activity(**pressure_counts())
-        if offsets_control or window == 'rotate':
+        if offsets or window == 'rotate':
             pool.activity(refusal_history_losses=0)
         if history:
             cache = pool.status()['mounted_read_cache']
@@ -3044,7 +3046,7 @@ if __name__ == '__main__':
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control',
                                                    'alternate-before', 'history', 'rotate-before', 'rotate',
-                                                   'offsets-control'),
+                                                   'offsets-control', 'offsets'),
                       help='check repeated partial reads at the mounted Pool payload limit')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')

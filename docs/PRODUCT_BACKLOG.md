@@ -25298,24 +25298,24 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, keep distinct starting pages for read retries.**
-Fit nearby files with different offsets into the mounted refusal
-history. Compare eight windows against the 196 measured losses at the
-Pool limit. Keep exact retry checks and the 128-byte history.
+**Nearby files can keep separate starting pages in one refusal group.**
+[Eight windows on pages 23 through 30](../validation/mounted-ram-admission/README.md#detect-refusal-history-losses)
+fit in two groups. History losses fell from 196 to zero, and warm hits
+rose from zero to 128 in 128 reads. The owner checks each file's page,
+length and generation before seeking a grant. Different starting pages
+above 255 can still displace each other before a retry.
 
 **Pool status counts requests displaced from full refusal groups.**
-[Eight windows at different offsets](../validation/mounted-ram-admission/README.md#detect-refusal-history-losses)
-produced 200 deferrals and 196 history losses. The Pool and requesting
-dataset agreed before and after the first grant. Matching offsets lost
-no requests. Different offsets can still displace each other before
-any file repeats.
+The Pool and requesting dataset agreed before and after the first
+grant. At `tidefs/tidefs@03254180f`, eight different offsets produced
+200 deferrals and 196 history losses. Matching offsets lost no requests.
 
 **Matching windows on nearby files share a refusal group.**
 [Eight rotating windows](../validation/mounted-ram-admission/README.md#rotate-windows-at-the-pool-limit)
 went from zero to 128 hits in 128 warm reads. The owner kept eight
 refusals in one group and reclaimed eight cold sibling entries on the
-retry pass. Different starting pages or lengths still need separate
-groups. The four groups use 128 bytes on the 64-bit owner.
+retry pass. Different lengths still need separate groups. The four
+groups use 128 bytes on the 64-bit owner.
 
 **A sibling grant consumes only the funded file's refusal.**
 [Two alternating windows](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)

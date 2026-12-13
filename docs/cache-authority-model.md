@@ -1248,6 +1248,23 @@ Check the exact bytes, per-file grants and donor losses, then unmount a
 donor and reimport. Test page, length, generation and block mismatches
 and removal of one member without disturbing the rest.
 
+At `tidefs/tidefs@03254180f`, eight windows on pages 23 through 30
+lost 196 of 200 requests at the Pool limit. One common page per bitmap
+forced eight groups into four slots. For equal lengths and generations,
+let a singleton bitmap convert to the same eleven-inode page layout as
+the miss summaries. Use one byte per inode for a first page from 1 to
+255. Zero marks an empty cell. Keep a header, a larger page or an
+already shared bitmap in its original form. The eleven cells and the
+32-bit length fit alongside the range tag in the existing slot.
+
+Decode the cell to the original page before comparing the full refusal.
+Removing a file clears only its cell. Count nonzero cells for both
+occupancy and losses. Check that the eight requests can now repeat
+without losses, that matching pages retain the 32-inode bitmap and
+that changing the page, generation or length cannot fund a different
+request. The history still has four groups. With four unrelated ranges
+or distant files a fifth group can still displace the oldest one.
+
 At `tidefs/tidefs@c2c48a34b`, five different lengths could displace all
 four groups on each pass. Give a singleton bitmap a second layout for
 mixed lengths. Store one byte per inode in an aligned block of 15, with

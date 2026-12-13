@@ -656,10 +656,14 @@ Each mount keeps four groups of refusals. Whole files from the same
 cache generation can share a group. One group can track up to 32
 neighboring inode numbers at a common length, or up to 15 at different
 lengths. The second layout requires exact multiples of 512 bytes from
-512 to 130,560 bytes. Windows from the same generation can share a
-separate group when they have the same starting page and length and
-fall in the same aligned block of 32 inode numbers. A window at offset
-zero cannot qualify a whole file for a grant.
+512 to 130,560 bytes.
+
+Windows share a separate group when their length and cache generation
+match. At the same starting page, one group can track an aligned block
+of 32 inode numbers. At different starting pages, one group can track
+11 neighboring inode numbers if each start falls on pages 1 through
+255. The owner keeps headers and larger starting pages in the first
+layout. A window at offset zero cannot qualify a whole file for a grant.
 
 Each file must repeat its own refused read. A new range replaces that
 file's old hint, and invalidation removes it. When a sibling funds a

@@ -117,9 +117,23 @@ struct WindowSummary {
     files: SummaryFiles,
 }
 
-// The enum has eleven payload bytes within a 32-byte summary. A zero
-// cell means absent, so headers never use the per-file offset layout.
+// Both a miss summary and a refusal group have eleven bytes for page
+// starts. Zero means absent, so headers always keep the bitmap layout.
 const OFFSET_CELLS: usize = 11;
+
+// Convert only a singleton. Never split a shared 32-inode bitmap.
+fn offset_pair(first: u64, bits: u32, saved: u32, ino: u64, page: u32) -> Option<(u64, [u8; OFFSET_CELLS])> {
+    if !bits.is_power_of_two() || !(1..=255).contains(&saved) || !(1..=255).contains(&page) {
+        return None;
+    }
+    let index = ino % OFFSET_CELLS as u64;
+    let base = ino - index;
+    let old = (first + u64::from(bits.trailing_zeros())).checked_sub(base)?;
+    let mut pages = [0; OFFSET_CELLS];
+    *pages.get_mut(usize::try_from(old).ok()?)? = saved as u8;
+    pages[index as usize] = page as u8;
+    Some((base, pages))
+}
 
 #[derive(Clone, Copy, Debug)]
 enum SummaryFiles {
@@ -151,28 +165,21 @@ impl WindowSummary {
                 return true;
             }
         }
-        if miss.header != HeaderMiss::None || !(1..=255).contains(&miss.body) {
+        if miss.header != HeaderMiss::None {
             return false;
         }
-        let index = miss.ino % OFFSET_CELLS as u64;
-        let first = miss.ino - index;
         match &mut self.files {
-            SummaryFiles::Offsets(pages) if self.first == first => {
-                pages[index as usize] = miss.body as u8;
-            }
-            // Convert only a singleton. Keep the 32-file bitmap intact
-            // when two or more files already share an offset.
-            SummaryFiles::Nearby { body, members, header: HeaderMiss::None }
-                if pack && members.is_power_of_two() && (1..=255).contains(body) =>
-            {
-                let saved = self.first + u64::from(members.trailing_zeros());
-                let Some(old) = saved.checked_sub(first) else { return false };
-                if old >= OFFSET_CELLS as u64 {
+            SummaryFiles::Offsets(pages) => {
+                let index = miss.ino % OFFSET_CELLS as u64;
+                if self.first != miss.ino - index || !(1..=255).contains(&miss.body) {
                     return false;
                 }
-                let mut pages = [0; OFFSET_CELLS];
-                pages[old as usize] = *body as u8;
                 pages[index as usize] = miss.body as u8;
+            }
+            SummaryFiles::Nearby { body, members, header: HeaderMiss::None } if pack => {
+                let Some((first, pages)) = offset_pair(self.first, *members, *body, miss.ino, miss.body) else {
+                    return false;
+                };
                 self.first = first;
                 self.files = SummaryFiles::Offsets(pages);
             }
@@ -591,6 +598,7 @@ enum RefusedRange {
     Files { bits: u32, bytes: usize },
     Sizes([u8; SIZE_CELLS]),
     Windows { bits: u32, page: u32, bytes: u32 },
+    Offsets { pages: [u8; OFFSET_CELLS], bytes: u32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -605,6 +613,7 @@ impl RefusalGroup {
         match &self.range {
             RefusedRange::Windows { bits, .. } | RefusedRange::Files { bits, .. } => u64::from(bits.count_ones()),
             RefusedRange::Sizes(sizes) => sizes.iter().filter(|&&size| size != 0).count() as u64,
+            RefusedRange::Offsets { pages, .. } => pages.iter().filter(|&&page| page != 0).count() as u64,
         }
     }
 
@@ -620,17 +629,40 @@ impl RefusalGroup {
         Some(Self { first: ino - ino % 32, generation, range })
     }
 
+    fn include_window(&mut self, ino: u64, page: u32, len: usize) -> bool {
+        match &mut self.range {
+            RefusedRange::Windows { bits, page: start, bytes } if *bytes as usize == len => {
+                if *start == page {
+                    if self.first != ino - ino % 32 {
+                        return false;
+                    }
+                    *bits |= 1 << (ino % 32);
+                    return true;
+                }
+                let Some((first, pages)) = offset_pair(self.first, *bits, *start, ino, page) else {
+                    return false;
+                };
+                self.first = first;
+                self.range = RefusedRange::Offsets { pages, bytes: *bytes };
+            }
+            RefusedRange::Offsets { pages, bytes } if *bytes as usize == len => {
+                let index = ino % OFFSET_CELLS as u64;
+                if self.first != ino - index || !(1..=255).contains(&page) {
+                    return false;
+                }
+                pages[index as usize] = page as u8;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn include(&mut self, key: RefusedFill) -> bool {
         if self.generation != key.generation {
             return false;
         }
         if let Some(page) = key.window {
-            let RefusedRange::Windows { bits, page: start, bytes } = &mut self.range else { return false };
-            if *start != page || *bytes as usize != key.bytes || self.first != key.ino - key.ino % 32 {
-                return false;
-            }
-            *bits |= 1 << (key.ino % 32);
-            return true;
+            return self.include_window(key.ino, page, key.bytes);
         }
         if let RefusedRange::Files { bits, bytes } = &mut self.range {
             if *bytes == key.bytes {
@@ -670,6 +702,9 @@ impl RefusalGroup {
         let (window, bytes) = match self.range {
             RefusedRange::Windows { bits, page, bytes } if index < 32 && bits & (1 << index) != 0 => {
                 (Some(page), bytes as usize)
+            }
+            RefusedRange::Offsets { pages, bytes } if index < OFFSET_CELLS as u64 && pages[index as usize] != 0 => {
+                (Some(u32::from(pages[index as usize])), bytes as usize)
             }
             RefusedRange::Files { bits, bytes } if index < 32 && bits & (1 << index) != 0 => (None, bytes),
             RefusedRange::Sizes(sizes) if index < SIZE_CELLS as u64 && sizes[index as usize] != 0 => {
@@ -730,6 +765,10 @@ impl RefusalHistory {
             RefusedRange::Windows { bits, .. } | RefusedRange::Files { bits, .. } => {
                 *bits &= !(1 << offset);
                 *bits == 0
+            }
+            RefusedRange::Offsets { pages, .. } => {
+                pages[offset as usize] = 0;
+                *pages == [0; OFFSET_CELLS]
             }
             RefusedRange::Sizes(sizes) => {
                 sizes[offset as usize] = 0;
@@ -1436,7 +1475,7 @@ impl ReadCache {
         };
         for group in self.denied.0.iter().flatten() {
             history.refusal_groups += 1;
-            if matches!(group.range, RefusedRange::Windows { .. }) {
+            if matches!(group.range, RefusedRange::Windows { .. } | RefusedRange::Offsets { .. }) {
                 history.refused_windows += group.members();
             } else {
                 history.refused_files += group.members();
@@ -2352,7 +2391,8 @@ mod tests {
         let mut history = RefusalHistory::default();
         let mut losses = 0;
         let file = |ino, bytes| RefusedFill { ino, generation: 1, bytes, window: None };
-        let window = |ino, page| RefusedFill { window: Some(page), ..file(ino, 4096) };
+        // Use pages beyond the compact range so each new page needs a slot.
+        let window = |ino, page: u32| RefusedFill { window: Some(256 + page), ..file(ino, 4096) };
         for key in [file(1, 512), file(2, 1024), file(3, 1536), file(32, 4096), file(33, 4096),
                     window(64, 0), window(65, 0), window(66, 0), window(67, 1)] {
             assert!(!history.record(key, &mut losses));
@@ -2416,6 +2456,60 @@ mod tests {
         assert!(!history.repeat(file(96)));
         assert!(!history.repeat(file(64)));
         assert!(history.repeat(file(32)));
+    }
+
+    #[test]
+    fn refused_offsets_preserve_each_page_through_grants_and_invalidation() {
+        let mut cache = ReadCache::new(1);
+        let key = |ino| RefusedFill { ino, generation: 7, window: Some(255 - ino as u32), bytes: 94208 };
+        for ino in 0..11 {
+            assert!(!cache.denied.repeat(key(ino)));
+        }
+        let full = cache.sample().history;
+        assert_eq!((full.refused_windows, full.refusal_groups), (11, 1));
+        for ino in 0..11 {
+            assert!(cache.denied.repeat(key(ino)));
+        }
+        cache.invalidate(0);
+        cache.denied.after_fill(10, FillFunding::Sibling);
+        assert_eq!(cache.sample().history, ReadCacheHistory { refused_windows: 9, ..full });
+        assert!(!cache.denied.repeat(key(10)));
+        assert!(!cache.denied.repeat(key(0)));
+        for changed in [
+            RefusedFill { window: key(2).window, ..key(1) },
+            RefusedFill { window: Some(0), ..key(1) },
+            RefusedFill { window: Some(256), ..key(1) },
+            RefusedFill { window: None, ..key(1) },
+            RefusedFill { bytes: 94207, ..key(1) },
+            RefusedFill { generation: 8, ..key(1) },
+        ] {
+            assert!(!cache.denied.repeat(changed));
+            assert!(cache.denied.repeat(changed));
+            assert!(cache.denied.repeat(key(2)));
+            assert!(!cache.denied.repeat(key(1)));
+            assert_eq!(cache.sample().history, full);
+        }
+        for ino in 0..11 {
+            cache.invalidate(ino);
+        }
+        assert_eq!(cache.sample().history.refusal_groups, 0);
+    }
+
+    #[test]
+    fn refused_offsets_respect_block_edges_and_count_displaced_cells() {
+        let key = |ino, page| RefusedFill { ino, generation: 1, window: Some(page), bytes: 4096 };
+        let mut history = RefusalHistory::default();
+        let mut lost = 0;
+        for request in [key(10, 1), key(0, 255), key(11, 2), key(12, 0), key(13, 256)] {
+            assert!(!history.record(request, &mut lost));
+        }
+        assert_eq!(lost, 0);
+        assert!(!history.record(key(14, u32::MAX), &mut lost));
+        assert_eq!(lost, 2);
+        assert!(history.repeat(key(11, 2)));
+        assert!(history.repeat(key(12, 0)));
+        assert!(history.repeat(key(13, 256)));
+        assert!(!history.repeat(key(10, 1)));
     }
 
     #[test]

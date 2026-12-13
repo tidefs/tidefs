@@ -103,6 +103,43 @@ Proof.
     rewrite Nat.setbit_neq, Nat.clearbit_neq by congruence. now split.
 Qed.
 
+(* Equal generation and length are group fields. The per-inode cells
+   hold exact positive first pages. Zero clears one inode. *)
+Definition page_update (cells : nat -> nat) i start j :=
+  if (i / 11 =? j / 11) && (i mod 11 =? j mod 11) then start else cells j.
+Theorem page_update_exact cells i start j :
+  page_update cells i start j = if i =? j then start else cells j.
+Proof.
+  unfold page_update. destruct (Nat.eqb_spec i j) as [-> | Different].
+  - now rewrite !Nat.eqb_refl.
+  - destruct (_ && _) eqn:E; [|reflexivity].
+    apply andb_true_iff in E as [Block Slot]. apply Nat.eqb_eq in Block.
+    apply Nat.eqb_eq in Slot. pose proof (Nat.div_mod i 11 ltac:(lia)).
+    pose proof (Nat.div_mod j 11 ltac:(lia)). lia.
+Qed.
+Definition page_lookup v bytes (cells : nat -> nat) k :=
+  let p := cells k in
+  if (0 <? p) && (p <=? 255) then Some (Refusal (Window k v p bytes) true) else None.
+Theorem page_pair_exact v bytes i j a b k :
+  i <> j -> 0 < a <= 255 -> 0 < b <= 255 ->
+  let pair := page_update (page_update (fun _ => 0) i a) j b in
+  page_lookup v bytes pair k =
+    if i =? k then Some (Refusal (Window i v a bytes) true)
+    else if j =? k then Some (Refusal (Window j v b bytes) true) else None.
+Proof.
+  intros Other [A B] [C D]. unfold page_lookup. cbv zeta. rewrite !page_update_exact.
+  destruct (Nat.eqb_spec i k), (Nat.eqb_spec j k); try congruence; subst;
+    rewrite ?(proj2 (Nat.ltb_lt _ _) A), ?(proj2 (Nat.leb_le _ _) B),
+            ?(proj2 (Nat.ltb_lt _ _) C), ?(proj2 (Nat.leb_le _ _) D); reflexivity.
+Qed.
+Theorem page_clear_exact v bytes cells i k :
+  page_lookup v bytes (page_update cells i 0) k =
+    if i =? k then None else page_lookup v bytes cells k.
+Proof. unfold page_lookup. rewrite page_update_exact. now destruct (i =? k). Qed.
+Print Assumptions page_update_exact.
+Print Assumptions page_pair_exact.
+Print Assumptions page_clear_exact.
+
 (* A mixed group holds fifteen separate lengths for one generation.
    A cell is absent (zero) or a positive count of whole 512-byte units. *)
 Definition size_code bytes :=

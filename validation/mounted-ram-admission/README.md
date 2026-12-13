@@ -1771,14 +1771,15 @@ admission change, not the timings to predict throughput.
 
 ### Detect refusal history losses
 
-Compare `--window-pressure offsets-control` with
-`--window-pressure rotate` at the same Pool limit. In `offsets-control`,
-start each read 4 KiB farther into its file than the previous one.
-The eight readers still request 92 KiB apiece. Check
-`refusal_history_losses` in the Pool's `activity` and the root's
-`mount_activity` in both text and JSON.
+Run `--window-pressure offsets-control` with `tidefs/tidefs@03254180f`
+and `--window-pressure offsets` with per-file starting pages. Start
+each read 4 KiB farther into its file than the previous one. The eight
+readers request 92 KiB apiece, starting at pages 23 through 30. Run
+`--window-pressure rotate` at the same Pool limit to compare reads
+that start at the same page. Check `refusal_history_losses` in the
+Pool's `activity` and the root's `mount_activity` in both text and JSON.
 
-With different offsets, the root and Pool both reported four losses
+In `offsets-control`, the root and Pool both reported four losses
 after eight refusals and 196 after 200. Neither child reported any.
 The owner still remembered four windows. Repeating the newest one
 alone transferred 94,396 bytes and moved the root from
@@ -1786,10 +1787,18 @@ alone transferred 94,396 bytes and moved the root from
 The loss count stayed at 196 through the grant and a child unmount,
 then dropped to zero on reimport.
 
-With matching offsets, the owner reported zero losses and served all
-128 warm reads from cache. With distinct offsets it served none of
-those reads from cache. The loss counter measures forgotten requests,
-not lost file data.
+| `--window-pressure` | Groups after pass 2 | Refusal losses through pass 26 | Hits on passes 11–26 |
+|---|---:|---:|---:|
+| `offsets-control` | 4 | 196 | 0 / 128 |
+| `offsets` | 2 | 0 | 128 / 128 |
+| `rotate` | 1 | 0 | 128 / 128 |
+
+With per-file starting pages, `offsets` and `rotate` both transferred
+754,400 bytes in eight grants. Neither displaced a donor on the first
+two passes. After a child unmounted, all eight windows hit again. The
+files matched after read-only reimport. The 128 warm reads at different
+offsets took 398 ms before and 92 ms after in one pair of debug runs
+with concurrent builds. Use the hit counts to assess admission.
 
 ### See refused reads before a dataset receives space
 
