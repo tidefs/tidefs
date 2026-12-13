@@ -1753,10 +1753,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
-**Taken — session 926a, refuse a stacked dependency on the serving ublk disk.**
-Check an ext4 backing directory on a device-mapper stack over the same
-serving disk. Require a definite live refusal without dropping its
-mount or descriptor, and a working independent stacked backing control.
+**Live ublk pack admission follows bounded block dependencies.**
+The [real ublk test](../validation/pack-power/README.md#refuse-stacked-backing-that-depends-on-the-serving-ublk-disk)
+refused ext4 above two layers on the serving disk. Independent
+device-mapper backing accepted pack placement on the same descriptor.
+A separate cold boot matched both full images.
 
 **Live ublk pack admission refuses the serving disk.**
 The [real ublk test](../validation/pack-power/README.md#refuse-a-pack-directory-on-the-serving-ublk-disk)

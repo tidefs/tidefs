@@ -541,13 +541,43 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Refuse stacked backing that depends on the serving ublk disk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL stacked-backing`.
+The fixture mounts verity-enabled ext4 on two device-mapper linear layers
+above the original ublk disk. `tidefs/tidefs@fd3d42314` could not detect
+that dependency and timed out. The [bounded check](../../proofs/local-root/VolumeHandleRetirement.v)
+in `tidefs/tidefs@3e0cf0bcb` refused the mount and its bind-mount alias
+without selecting a directory. The same attachment then configured a
+separate device-mapper stack over a virtio disk, moved a pack, and
+completed another synced write while the first filesystem stayed mounted.
+
+The check follows up to 64 sysfs dependency links, including partition
+parents. It refuses an incomplete walk for a block device. Keep backing
+storage independent: this check cannot see arbitrary filesystem-level
+dependencies, such as a file behind a loop device, and does not guard
+against changing a mounted backing stack after admission.
+
+After a whole-VM kill, the cold boot matched all 64 MiB of the live volume
+and snapshot using direct I/O and refused the stale attachment. Ordinary
+placement, direct self-backing, coalescing reuse and both selector cuts
+also passed on Linux `7.0.0-44-generic` in KVM.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `0cdc4d4afd7905599bfb1b9762f253aebe9749786a295fce49a0bedba479a63f` |
+| Published release CLI | `27aa7b7f7b32745d9abd5e798a01f15f3268045ccc6e240dca1e7a125c42d5a7` |
+| Six published carrier cases | `b1e67e6a3043d2c5da86bdaadad195c9c0cd5b6d7be3646085fb98255283751a` |
+| Published Rocq and generated rule checks | `52042db4a23381480b480e1c93cf4f4b2544a49cf73216dd3286b9f2f6fc5fad` |
+
 ## Refuse a pack directory on the serving ublk disk
 
 Use independent local storage for named packs. Do not mount the backing
 filesystem on the volume that reads those packs, including through an
 intermediate block layer. The admission check detects the serving disk
-and its direct partitions from the held directory's device identity; it
-is not a general block-dependency graph check.
+and its direct partitions from the held directory's device identity. The
+[stacked backing test](#refuse-stacked-backing-that-depends-on-the-serving-ublk-disk)
+exercises the later extension to sysfs block dependencies.
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL self-backing`.
 The fixture mounts a verity-enabled ext4 on the original ublk disk and
