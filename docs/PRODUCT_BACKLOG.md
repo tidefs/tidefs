@@ -2551,6 +2551,12 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
+**Taken — session four: local ublk corrupt-read teardown and reattach.**
+Reproduce the installed shutdown timeout with the original verify-to-corrupt
+boot order. Separate clean process exit and device removal from the new
+writable attach, which must refuse without changing the damaged member.
+Do not treat successful repeats as a fix or change clustered handback.
+
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Installation and administration | [Offline `5466ee2c`](../validation/offline-transfer/README.md#offline-verified-5466ee2c) checked the signed bundle, all 28 closure paths, eight invalid bundles, and three local recovery gates. [Device lifecycle](#installed-loop-replacement-refusal-and-recovery) and [export during scrub](#independent-offline-operator-recovery-e44f08ca) passed on earlier installed builds. | An [earlier ublk corruption shutdown timeout](../validation/offline-transfer/README.md#offline-verified-dad3def9) did not recur in [six focused repeats](../validation/offline-transfer/README.md#corruption-shutdown-repeat); the cause is unknown. Repeat administration on the accepted revision and authenticate the artifact with the release signer. The offline exercise used a disposable key. |
