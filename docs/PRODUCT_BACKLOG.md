@@ -13908,10 +13908,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, measure mounted reclaim drain at the debt bound.**
-Give the existing drain bounded turns between sustained overwrites.
-Measure selected pages, retired work and exact recovery. Do not weaken
-foreground verification or change the queue format.
+**Idle turns did not keep mounted reclaim under the trial bound.**
+On a [strict Linux FUSE singleton](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),
+600 ms between overwrites let the idle drain retire 138 rows during 48
+writes, but the selected index still reached 146 pages. An unpaced
+192-write run reached 253 pages. All cuts reopened exact bytes. Give a
+bounded admission trial explicit retirement turns and a clean pressure
+refusal; do not rely on idle scheduling to meet a 32-page allowance.
 
 **Two reclaim pages did not cover one ordinary selecting sync.**
 The [mounted ticket trial](../validation/mounted-successor-ingress/README.md#measure-the-reclaim-read-ticket-on-ordinary-fuse)

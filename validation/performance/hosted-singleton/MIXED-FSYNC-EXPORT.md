@@ -285,3 +285,43 @@ xfstests, or power-loss recovery.
 | 0 MiB guard trace | `aec65135c617a0f81f9c05afcfb73258ec4e4f0335bc907bcfc38ea19f4760fb` |
 | 4 MiB guard trace | `380de1c21acaf3c30571896649994b04daafd75f60e662c62c0ee89f058c52a7` |
 | 16 MiB guard trace | `91713c727ebd34dfb9e424ed5725dccb08ddce6e499c6e35e0c7d51907ebe716` |
+
+## Measure retirement turns under overwrite load
+
+Can the existing idle drain keep the selected queue within the 32-page
+allowance used in the mounted read-ticket trial? It did not on a 256 MiB
+file-backed singleton. With 600 ms between otherwise identical writes,
+the drain retired rows during the workload, but the index still reached
+146 pages. A timed pause gives the ordinary scheduler a chance to run;
+it does not reserve progress.
+
+Each Linux run used one ordinary strict FUSE mount with `noatime` and
+64 KiB chunks. The client repeatedly overwrote and synchronized one
+128 KiB file. A trace recorded the predecessor index width each time the
+queue encoder checked it, as well as idle and file-boundary drain turns.
+The width includes checks issued by retirement as well as file sync.
+The queue-row count and page count are different: one page can hold
+several rows. Retired rows do not establish physical space reuse.
+
+| Overwrites | Pause between writes | Peak pages during writes | Idle rows retired during writes | Quiet tail | Last live rows sampled in tail |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 48 | None | 193 | 0 | 6 s | 245 |
+| 48 | 600 ms | 146 | 138 | 6 s | 245 |
+| 192 | None | 253 | 0 | 12 s | 965 |
+
+The traced file-boundary checkpoint path retired no rows in these runs;
+the trace does not attribute every commit-time retirement path. After
+killing the owner with the file still open, both read-only and writable
+imports returned the exact last overwrite and guard. Separate 48- and
+192-write cuts without the quiet tail recovered the same bytes. This
+compares drain opportunities, not application throughput or power-loss
+recovery. No scheduling or on-disk change landed.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `3f03ce5fe563b07678c79f1d70e7c215d4a2d3c1` |
+| Trace source | `bd347a1a6dcd42a6ae1646677845a03ae2d67ebf` |
+| Runner on `validate/reclaim-drain-bound` | `fbd831df893b2db1fe86b6b7ec48823cc78975c1` |
+| Release CLI | `ec9a792d842b1729ecd6732b3254869dc1b5ad3c28614da5136936b1592446ea` |
+| Drain opportunities log | `20965f542d0d03e8e6e7c5e085b0182c08ffa8f43712d61b62faa2b523e2b01f` |
+| No-tail cuts log | `4af5458c16c8a3aefc19a6f4bd7233a9b796c043e0aa7e8739aa91fe2461c33d` |

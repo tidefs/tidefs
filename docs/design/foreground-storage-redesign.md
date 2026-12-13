@@ -492,6 +492,15 @@ weaken its recovery. The bounded trial must decline that root until an
 ordinary verified drain makes it eligible. A snapshot or a pin can keep
 the bound full, so expose pressure rather than reclaim referenceable space.
 
+Idle scheduling cannot stand in for that admission guarantee. In the
+[mounted overwrite comparison](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),
+600 ms between overwrites let the existing idle drain retire rows, but
+selected history still exceeded the 32-page trial allowance. Give the
+next trial an explicit, funded retirement turn at a quiescent boundary
+before admitting another debt-producing write. Refuse further growth
+when neither a bounded turn nor the write fits. Keep the existing fresh
+page check for each selecting sync; do not widen the budget on refusal.
+
 First trial one sync: check its captured pages and receipts on an
 existing host lane without holding the mounted owner. Before selection,
 match the predecessor, member and receipt lifetimes, and admitted
