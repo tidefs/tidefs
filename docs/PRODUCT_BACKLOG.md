@@ -904,12 +904,10 @@ evidence that it used combined file preparation.
      **Open on [equal members under volume pressure](design/pool-writeback-and-reuse.md#spend-equal-grants-after-filling-a-named-volume):**
      `67ef41f22` synced only 22 or 30 of 64 scattered pages. Protect the
      remaining file work when admitting ublk writes. Require full spend,
-     clean export and exact reopen. One contiguous fill synced every page
-     but ran out of space closing FUSE. Verify recovery after failed drain
-     without marking the Pool exported.
-     **Taken — session six:** retain a failed two-member export after the
-     contiguous file fill. Check ordinary import, both synced ranges and
-     retrying export in the Pool writeback design. No runtime changes.
+     clean export and exact reopen. Contiguous fills also stopped early
+     (50 or 56 pages). Fund FUSE teardown through the first export. In
+     one repeat both members stayed `ACTIVE` after close ran out of space.
+     Ordinary import recovered both datasets and the next export succeeded.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a

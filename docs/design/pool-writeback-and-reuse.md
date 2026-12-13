@@ -681,6 +681,28 @@ drain fails. Fund the last close as well as the last write, and check
 recovery separately when export fails. These clean-reopen checks complement
 the [parent and child power cuts](../../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror).
 
+**Recovery after a refused export.** On ten more fresh mirrors with the
+4 KiB stride and the same install, seven completed the entire sequence.
+Two ran out of space at file `pwrite` after 56 and 50 pages. Both exported
+and recovered the exact prefixes, zero tails, volume data and remaining
+grants (32 and 56 KiB). Even contiguous reservations can fail.
+
+The tenth run synced all 64 pages and 62,521,344 volume bytes. One extra
+direct 4 KiB volume write at the end of that prefix returned `ENOSPC`.
+The subsequent volume sync and detach succeeded.
+FUSE teardown then reported `ENOSPC`. The export command and foreground
+owner both exited 1. The mount disappeared, but `pool scan` still showed
+`ACTIVE` on both members.
+
+Ordinary writable import on the same host recovered the entire 4 MiB file
+and 64 MiB volume, including both zero tails. `space.reserved` was zero.
+The next export and owner both exited 0. Independent scans of the saved
+images confirmed `ACTIVE` after failure and `EXPORTED` after retry on both
+members, without changing their bytes. This checks a new owner after a
+failed close, not a power cut. The first export still failed. Require space
+for close before accepting the last competing write, even if the remaining
+file balance will reach zero.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
