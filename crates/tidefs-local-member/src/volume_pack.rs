@@ -229,7 +229,7 @@ impl AttachedVolume {
     pub fn install_pack_copy(&mut self, copy: PackedVolume) -> Result<(), Error> {
         copy.cut.check(self)?;
         #[cfg(target_os = "linux")]
-        copy.store.check_directory_owner()?;
+        copy.store.check_directory_quota()?;
         self.packed = Some(copy);
         Ok(())
     }
@@ -523,7 +523,7 @@ impl VolumePackPlan {
         }
         // Linked and verified bytes are not permission to change placement.
         #[cfg(target_os = "linux")]
-        self.destination.check_directory_owner()?;
+        self.destination.check_directory_quota()?;
         self.done.extend(receipt.places);
         Ok(())
     }

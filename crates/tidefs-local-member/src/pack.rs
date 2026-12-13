@@ -384,7 +384,7 @@ impl PackDirectory {
     }
 
     #[cfg(target_os = "linux")]
-    fn check_directory_quota(&self) -> Result<(), Error> {
+    pub(super) fn check_directory_quota(&self) -> Result<(), Error> {
         self.check_directory_owner()?;
         self.check_quota_limits()
     }
