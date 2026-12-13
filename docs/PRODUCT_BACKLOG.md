@@ -30201,6 +30201,10 @@ fresh attach. One-shot copies, S3 mirroring, invalid paths, and
 authoritative backing retain the existing checks. No budget or placement
 authority changed.
 
+**Taken — Pool cache delivery:** make a busy auxiliary pack directory
+refuse a canonical ublk attach with explicitly requested hard block
+ceilings. Preserve the member-only fallback when copying is optional.
+
 An auxiliary pack whose name was linked but whose directory sync failed
 now keeps its create-time inode for exact retirement on clean follow
 detach. It cannot supply a read receipt. With a one-shot directory sync
