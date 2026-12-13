@@ -143,6 +143,24 @@ must reopen byte-for-byte. Use an uninstrumented build for the
 
 ## Hold the predecessor map during a dirty FLUSH
 
+
+<a id="installed-flush-map-walk-5466ee2c"></a>
+
+The [disconnected install of `tidefs/tidefs@5466ee2c`](../offline-transfer/README.md#offline-verified-5466ee2c)
+passed seven real standalone ublk trials on packaged Linux `7.3.8`.
+The sibling synced while a primary FLUSH held a bottom node when the walk
+needed six nodes, whether the edits used separate bottom nodes, separate
+parents, or shared ancestors. The corresponding seven- and eight-node
+controls waited for the hold to release. A damaged held map returned
+`EIO` without changing the Pool selector; the original descriptor retried
+the staged edit after repair. All seven trials reopened both devices and
+checked exact direct reads.
+
+Rocq 9.0.1 closed four `DirtyVolumeMap` properties covering node counts,
+the walk bound and predecessor births. The runtime trial covers a local
+singleton and clean reopen, not crash durability or sustained performance.
+Guest console SHA-256: `66863bc7514d23f03f1cd6b924621bbb9c460f13b5d9c38b3d025790cbea6fcf`.
+
 Use `--hold-volume-map --flush-primary --write-sibling --require-overlap`
 with ordinary standalone ublk. The fixture stages an aligned overwrite
 before arming the hold. The sibling writes and syncs before the primary
