@@ -925,3 +925,15 @@ Proof. rewrite <- map_app. apply nth_error_map. Qed.
 Theorem standalone_write_stays_within_two_leaves start count :
   start < 256 -> count <= 128 -> start + count <= 2 * 256.
 Proof. lia. Qed.
+
+(* The carrier can submit a full leaf of data even at an unaligned offset.
+   Extending classification to that limit still touches at most two leaves. *)
+Theorem full_standalone_write_stays_within_two_leaves start count :
+  start < 256 -> count <= 256 -> start + count <= 2 * 256.
+Proof. lia. Qed.
+
+Theorem full_write_mask_matches_payload first second third fourth index :
+  nth_error (map classify_volume_block first ++ map classify_volume_block second ++
+             map classify_volume_block third ++ map classify_volume_block fourth) index =
+  option_map classify_volume_block (nth_error (first ++ second ++ third ++ fourth) index).
+Proof. rewrite <- !map_app. apply nth_error_map. Qed.
