@@ -36197,6 +36197,14 @@ reopened with the original data. This does not fix that geometry, the
 mixed second refill, or qualify physical power loss or OpenZFS parity.
 Evidence: `cb07e63a4f57a9c452119fdd55723714d45eb8c51fab634015ceb2929cf6cb31`.
 
+**Taken — session three, admit a named overwrite at the stock fuller fill.**
+Keep the 256 MiB singleton's existing FUSE fill, held grants, and recovery
+reserve. Reuse an existing authenticated Pool transition if it can fund
+an overwrite and preserve exact cold recovery; do not lower file capacity
+or change the layout. Start with one shared named ublk descriptor, then
+repeat across extent reuse. This does not claim mirror pressure, general
+FUSE replacement, or performance parity.
+
 **Measured — no stock append window fits the captured fuller pool.**
 On a trace-only build of `0695b160f`, Strict and Writeback both completed
 61 files and accepted 257,687,552 file bytes on a 256 MiB loop member.
