@@ -593,3 +593,34 @@ write failed in 1.791 seconds. The two survivors had voted for different
 leaders in term 3. All three journals still ended at the first edit in
 term 2. All three `--sync-election` controls passed. These are separate
 elections, not a guarantee of failover time.
+
+### Recovery after a split vote
+
+If `--write-election` gets `EIO` on the first write after leader loss,
+it records both survivors' votes and waits up to 12 seconds for each to
+commit in a newer term. This is a diagnostic wait after the failed call.
+It does not extend the holder's timeout or repeat the failed write.
+
+Before calling `fsync` after the error, the test checks that no journal
+contains a second edit, even beyond its commit boundary. It reads the
+original bytes on the same descriptor. An unresolved edit would block
+this read. Only then does it write `LIVE` at offset 0 instead of `QUORUM`
+at offset 7. After the minority, cold restart and grant return checks,
+the holder log must confirm that the inode check failed before submission.
+The test re-raises the first `EIO` even if recovery succeeded.
+
+In six trials on one Linux VM with the CLI from `844106611`, four first
+writes succeeded. In both failures voter 2 had stopped and voters 1 and
+3 had each voted for themselves. Times below start just before `pwrite`.
+The last column reports when the test saw both commits, not the exact
+time the election finished.
+
+| First write | Committed term at error | Split vote term | Both newer commits observed by |
+| --- | ---: | ---: | ---: |
+| `EIO` after 2.044 s | 3 | 5 | 3.258 s |
+| `EIO` after 1.952 s | 2 | 3 | 2.261 s |
+
+Both mounts recovered without reopening the file. On all three voters
+in each failed run, the second edit at index 6 contained `LIVE`. Neither
+failed `QUORUM` write appeared in the journals. The root copies matched
+on each member and the apply cursor pointed to the second edit.

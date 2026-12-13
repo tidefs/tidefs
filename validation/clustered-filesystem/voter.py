@@ -305,6 +305,26 @@ def main():
             (record := boundary(i))['committed'] is not None
             and record['committed']['leader_id'] > earlier for i in slots)
 
+    def after_write_eio(fd, leader, pair, term, started):
+        for slot in pair:
+            record = boundary(slot)
+            vote = record['vote']['leader_id']
+            print(f"at EIO: voter {slot} voted for {vote['voted_for']} in term {vote['term']}; "
+                  f"committed term {record['committed']['leader_id']}", flush=True)
+        wait_for(lambda: all(boundary(s)['committed']['leader_id'] > term for s in pair),
+                 'survivors did not commit a new term after write EIO', interval=.005)
+        print(f'both survivors recorded a newer commit by {time.monotonic() - started:.3f}s',
+              flush=True)
+        # Do not sync away evidence of a pending edit. Both a clear queue
+        # and the original journal prefix are needed before a different write.
+        prefix = committed_edits(journal(leader), 1)
+        require(all(journal_edits(journal(s), 1, committed_only=False) == prefix for s in SLOTS),
+                'failed overwrite left a journal entry')
+        require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'old descriptor lost its original bytes')
+        patch = b'LIVE'
+        require(os.pwrite(fd, patch, 0) == len(patch), 'short independent write after election')
+        return patch + DATA[len(patch):]
+
     try:
         if args.prior_bootstrap_cli:
             before = [boundary(slot) for slot in SLOTS]
@@ -1092,6 +1112,7 @@ def main():
                 require(current[0]['committed']['index'] == before[i][0]['committed']['index']
                         and current[1] == before[i][1], 'no-op/refused rename changed selected member')
             print('cluster FUSE rename preflight preserved aliases and refused replacement and absent source', flush=True)
+        failed_write = None
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
         writable = args.overwrite or args.resize
         dest = 'source' if writable else 'destination'
@@ -1241,7 +1262,7 @@ def main():
                 if args.sync_election:
                     mutate()
                 kill(leader)
-                # No election wait or second application call.
+                # Do not wait for an election or retry the original operation.
                 step = 'write' if args.write_election else 'sync'
                 started = time.monotonic()
                 try:
@@ -1249,12 +1270,20 @@ def main():
                         mutate()
                     else:
                         os.fsync(opened.fileno())
+                except OSError as exc:
+                    if not args.write_election or exc.errno != errno.EIO:
+                        raise
+                    failed_write = exc
+                    print('first write failed with EIO; checking recovery separately', flush=True)
                 finally:
                     print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
                           flush=True)
                 pair = tuple(running)
-                require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
-                        f'{step} succeeded before a new term committed')
+                if failed_write is not None:
+                    expected = after_write_eio(opened.fileno(), leader, pair, term, started)
+                else:
+                    require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
+                            f'{step} succeeded before a new term committed')
                 if args.write_election:
                     os.fsync(opened.fileno())
                 floor = max(boundary(s)['committed']['index'] for s in pair)
@@ -1348,6 +1377,12 @@ def main():
                     'handback changed preflight guard inodes')
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
+        if failed_write is not None:
+            require('first write EIO during inode check; edit not submitted' in log.read_text(),
+                    'holder did not confirm preflight failure')
+            print('distinct write, cold readback and committed handback recovered; first write still failed',
+                  flush=True)
+            raise failed_write
         print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
         while extra_directories:

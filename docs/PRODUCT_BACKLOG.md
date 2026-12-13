@@ -39501,17 +39501,18 @@ before submitting an overwrite. Closing one observation on every route
 with all voters up caused `EIO` at `8d19be61f`. The same call now succeeds
 and adds one edit. Ordinary reads and edit retries are unchanged.
 
-**Taken — session 6952, clustered FUSE availability after a split vote.**
-Keep the original `--write-election` failure visible. Trace recovery of
-the surviving pair and test a different write on the retained descriptor
-in `validation/clustered-filesystem`. No voter or timeout changes.
+**Clustered FUSE recovery after a split vote.** Four of six writes in the
+[leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
+succeeded. Two failed at the inode check with a split vote.
+In both failures, the same descriptor served the original bytes and
+accepted a different write after the pair committed a new term. No
+remount or retry of the failed write was needed for that recovery.
 
-In the
-[final leader-loss trials](../validation/clustered-filesystem/README.md#overwrite-during-a-leader-election),
-two of three writes and all three syncs succeeded. In the failed trial
-each survivor voted for itself. No voter recorded the second edit. Check
-how long the pair takes to commit a new term and whether the same mount
-can resume once it does. Longer pauses alone did not make recovery reliable.
+**Open — first write during a slow election.** The original call still
+returns `EIO` if the writer cannot confirm the inode. In one trial the
+write failed at 2.044 seconds. The test saw a newer commit on both
+survivors at 3.258 seconds. Identify what delays the election before
+changing the wait. A vote cannot replace a fresh majority.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
