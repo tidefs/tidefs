@@ -1073,3 +1073,22 @@ signer and VM cuts, not a production signer or physical power removal.
 | Signed transfer manifest | `17c5c5b120b1654dd2d5f35afda189eabf3c658fbbec2da4cbeae86fea7de9e2` |
 | Installed receiver runtime manifest | `78635779c84acb8d7f03d7c86944c26435cd3e0c0c4142f18dc23e1e0a702570` |
 | Offline install and local recovery log | `18d6727ac8e5c5e768ec2ed9b105ec53be235ba4f7ced59caaad66a7cfbbe456` |
+
+### Signed receiver with bounded compact mirror reads
+
+On December 13, 2026 UTC, the exact published revision
+`tidefs/tidefs@2001ca6cad48bc1e51466379ae3f103803f38f75` built from GitHub
+using the locked workspace and packaged Linux 7.3.8. The disconnected,
+empty receiver verified 28 closure paths. It rejected six bad inputs
+before import and two signed substitutions before publishing a profile.
+The local M2 cuts, FUSE-to-native hardlink recovery and ublk-to-native
+block-height replay all passed. The transfer used a QA signer, not a
+production release signer. This run does not qualify performance or
+clustered recovery.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `443296ceb4fc7ebff759155daabdff849c64ae3a626c91fffcdd7ba9ea43aca3` |
+| Signed transfer manifest | `f2c974a8468637c79637b53c77f6db9962ebf3c8bc1475676f2215b090979e53` |
+| Receiver runtime manifest | `1a497e6bb4375979b88a8599effd1663f97c1ba4686706ca6900d90560f6d5f5` |
+| Offline install and local recovery log | `29dfab2916c2294f7dad6ed6ae41555adb0c022de6302f99094f9a38fed6ff6c` |

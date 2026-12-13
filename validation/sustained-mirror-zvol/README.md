@@ -1596,6 +1596,7 @@ boundary, including a busy worker lane and conflicting frame and semantic
 errors. The model does not prove the Rust I/O or VM recovery.
 
 The reader and its regression landed together at `tidefs/tidefs@2001ca6ca`.
+The [exact published revision passed signed installation and local recovery](../offline-transfer/README.md#signed-receiver-with-bounded-compact-mirror-reads).
 The combined Store checks ran on matching source at `9f7ae6c97`. The
 six-boot mounted cut passed on both signed builds with packaged Linux
 7.3.8: it verified prior data, left both members unchanged during
