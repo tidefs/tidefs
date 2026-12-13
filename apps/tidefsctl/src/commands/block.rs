@@ -752,6 +752,9 @@ fn handle_attach(
         // A live owner receives the Pool UUID, not the supplied labels.
         tidefs_pool_import::verify_selected_label_features(&selected.features)
             .map_err(|error| error.to_string())?;
+        if selected.features.incompat & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT != 0 {
+            return Err("ordinary block attach does not support device-level encryption".into());
+        }
         tidefs_pool_import::verify_selected_device_layouts(selected)
             .and_then(|()| tidefs_pool_import::verify_selected_commit_groups(selected))
             .and_then(|()| tidefs_pool_import::verify_selected_label_feature_agreement(selected))
