@@ -1078,6 +1078,9 @@ evidence that it used combined file preparation.
      receipts, including on members skipped for payload. Protect that
      space before admission. Do not waive the reserve or count on the
      two-member checkpoint fallback for a three-member Pool.
+     **Taken — session six:** locate the first shortfall for the unpaid
+     suffix in the saved member records and compare alternative payload
+     pairs in `validation/local-volume-snapshot-identity`. No Runtime edits.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
