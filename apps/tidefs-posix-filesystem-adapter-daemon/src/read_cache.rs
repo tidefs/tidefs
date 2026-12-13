@@ -512,11 +512,12 @@ impl ReadCache {
         size: u32,
         minimum_generation: u64,
     ) -> Option<Vec<u8>> {
-        self.get_with_end(ino, offset, size, minimum_generation, false)
+        self.get_with_end(ino, offset, size, minimum_generation, false, <[u8]>::to_vec)
     }
 
     /// Read up to a known EOF. The caller must fence the entire inode, not
     /// just the requested range: a distant sparse write can advance EOF.
+    #[cfg(test)]
     pub(crate) fn get_through_eof(
         &mut self,
         ino: u64,
@@ -524,17 +525,21 @@ impl ReadCache {
         size: u32,
         minimum_generation: u64,
     ) -> Option<Vec<u8>> {
-        self.get_with_end(ino, offset, size, minimum_generation, true)
+        self.get_with_end(ino, offset, size, minimum_generation, true, <[u8]>::to_vec)
     }
 
-    fn get_with_end(
+    /// Copy the validated range into the caller's reply storage while the
+    /// entry is stable. A miss never touches that storage. `through_eof`
+    /// requires the caller to fence the entire inode, including sparse growth.
+    pub(crate) fn get_with_end<T>(
         &mut self,
         ino: u64,
         offset: u64,
         size: u32,
         minimum_generation: u64,
         through_eof: bool,
-    ) -> Option<Vec<u8>> {
+        copy_hit: impl FnOnce(&[u8]) -> T,
+    ) -> Option<T> {
         let reply = self.data.get_mut(&ino).and_then(|entry| {
             if entry.generation < minimum_generation {
                 return None;
@@ -566,21 +571,21 @@ impl ReadCache {
                 end
             };
             let bytes = source.get(start..end)?;
-            let bytes = bytes.to_vec();
-            if !bytes.is_empty() {
+            let served = bytes.len() as u64;
+            let reply = copy_hit(bytes);
+            if served != 0 {
                 if entry.layout.paired() {
                     entry.layout = CopyLayout::pair(lower_half);
                 }
                 entry.record_hit();
             }
-            let served = bytes.len() as u64;
             self.stats.hits = self.stats.hits.saturating_add(1);
             self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(served);
             if entry.layout != CopyLayout::Complete {
                 self.stats.window_hits = self.stats.window_hits.saturating_add(1);
                 self.stats.window_hit_bytes = self.stats.window_hit_bytes.saturating_add(served);
             }
-            Some(bytes)
+            Some(reply)
         });
         if reply.is_none() {
             self.stats.misses = self.stats.misses.saturating_add(1);
@@ -1498,6 +1503,25 @@ mod tests {
         assert_eq!(cache.get_range(1, 0, 3, 0), None);
         cache.insert(1, b"old".to_vec(), 8);
         assert_eq!(cache.get_range(1, 0, 3, 9), None);
+    }
+
+    #[test]
+    fn reply_storage_is_used_only_for_covered_current_bytes() {
+        let mut cache = ReadCache::new(1);
+        cache.insert(1, b"abcd", 7);
+        let unexpected = |_: &[u8]| -> usize { panic!("a miss copied into reply storage") };
+        assert_eq!(cache.get_with_end(1, 0, 5, 7, false, unexpected), None);
+        assert_eq!(cache.get_with_end(1, 0, 4, 8, true, unexpected), None);
+        let mut reply = [0xab; 8];
+        let used = cache.get_with_end(1, 2, 8, 7, true, |bytes| {
+            reply[..bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        });
+        cache.invalidate(1);
+        assert_eq!(used, Some(2));
+        assert_eq!(reply, [b'c', b'd', 0xab, 0xab, 0xab, 0xab, 0xab, 0xab]);
+        assert_eq!(cache.get_with_end(1, 0, 4, 7, true, unexpected), None);
+        assert_eq!((cache.stats.hits, cache.stats.hit_bytes, cache.stats.misses), (1, 2, 3));
     }
 
     #[test]

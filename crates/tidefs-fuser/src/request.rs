@@ -9,7 +9,8 @@ use crate::abort::{AbortHandle, AbortRegistry};
 use crate::ll::{fuse_abi as abi, Errno, Response};
 use crate::trace::{errno_name, opcode_name, ERROR_COUNTERS};
 use log::{debug, error, warn};
-use std::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::convert::TryFrom;
 #[cfg(feature = "abi-7-28")]
 use std::convert::TryInto;
@@ -297,9 +298,9 @@ fn slow_request_detail(op: &ll::Operation<'_>) -> Option<String> {
 pub struct Request<'a> {
     /// Channel sender for sending the reply
     ch: RequestSender,
-    /// Request raw data
-    #[allow(unused)]
-    data: &'a [u8],
+    data_len: usize,
+    /// Unused tail of the host receive buffer, disjoint from the parsed frame.
+    reply_space: Cell<&'a mut [u8]>,
     /// Abort handle registered for interruptible blocking operations.
     /// Set by the dispatch loop before calling blocking filesystem methods.
     abort_handle: RefCell<Option<AbortHandle>>,
@@ -311,7 +312,7 @@ impl<'a> std::fmt::Debug for Request<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Request")
             .field("ch", &self.ch)
-            .field("data_len", &self.data.len())
+            .field("data_len", &self.data_len)
             .field("request", &self.request)
             .finish_non_exhaustive()
     }
@@ -321,6 +322,28 @@ impl<'a> Request<'a> {
     /// Create a new request from the given data
     pub(crate) fn new(ch: ChannelSender, data: &'a [u8]) -> Option<Request<'a>> {
         Self::with_sender(RequestSender::Host(ch), data)
+    }
+
+    pub(crate) fn from_receive_buffer(
+        ch: ChannelSender,
+        buffer: &'a mut [u8],
+        received: usize,
+    ) -> Option<Self> {
+        let (frame, spare) = buffer.split_at_mut_checked(received)?;
+        let request = Self::new(ch, frame)?;
+        request.reply_space.set(spare);
+        Some(request)
+    }
+
+    /// Copy a synchronous reply out of a short-lived source such as a locked
+    /// cache entry. Only the first copy can borrow the receive buffer. Never
+    /// expose spare bytes left by a previous request.
+    pub fn copy_for_reply(&self, bytes: &[u8]) -> Cow<'_, [u8]> {
+        let Some(dst) = self.reply_space.take().get_mut(..bytes.len()) else {
+            return Cow::Owned(bytes.to_vec());
+        };
+        dst.copy_from_slice(bytes);
+        Cow::Borrowed(dst)
     }
 
     pub(crate) fn with_sender(ch: RequestSender, data: &'a [u8]) -> Option<Self> {
@@ -335,7 +358,8 @@ impl<'a> Request<'a> {
 
         Some(Self {
             ch,
-            data,
+            data_len: data.len(),
+            reply_space: Cell::new(&mut []),
             request,
             abort_handle: RefCell::new(None),
         })
@@ -1134,6 +1158,41 @@ mod tests {
         0x07, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, // major, minor
         0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // max_readahead, flags
     ]);
+
+    #[test]
+    fn reply_uses_only_the_overwritten_tail_once() {
+        let mut buf = AlignedData([0xab; 56 + 4096]);
+        buf[..56].copy_from_slice(&INIT_REQUEST[..]);
+        let tail = buf[56..].as_ptr();
+        let req = Request::from_receive_buffer(dummy_channel(), &mut buf[..], 56).unwrap();
+        let first = req.copy_for_reply(b"tail");
+        assert!(matches!(first, Cow::Borrowed(_)));
+        assert_eq!(first.as_ptr(), tail);
+        let second = req.copy_for_reply(b"next");
+        assert!(matches!(second, Cow::Owned(_)));
+        assert_eq!(&*first, b"tail");
+        assert_eq!(&*second, b"next");
+        assert_eq!(&buf[..56], &INIT_REQUEST[..]);
+        assert!(buf[60..].iter().all(|&b| b == 0xab));
+    }
+
+    #[test]
+    fn reply_boundary_uses_received_length_not_header_length() {
+        let mut buf = AlignedData([0xab; 64 + 4096]);
+        buf[..56].copy_from_slice(&INIT_REQUEST[..]);
+        let page = [7; 4096];
+        for (len, fits) in [(0, true), (4096, true), (4097, false)] {
+            let req = Request::from_receive_buffer(dummy_channel(), &mut buf[..], 64).unwrap();
+            let data = vec![7; len];
+            let reply = req.copy_for_reply(&data);
+            assert_eq!(matches!(reply, Cow::Borrowed(_)), fits);
+            assert_eq!(&*reply, data.as_slice());
+        }
+        assert_eq!(&buf[56..64], &[0xab; 8]);
+        assert_eq!(&buf[64..], &page);
+        assert!(Request::from_receive_buffer(dummy_channel(), &mut buf[..], 4161).is_none());
+        assert!(matches!(dummy_req().copy_for_reply(&page), Cow::Owned(_)));
+    }
 
     #[test]
     fn request_new_valid_init() {

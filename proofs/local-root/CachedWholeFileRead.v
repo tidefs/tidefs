@@ -540,3 +540,33 @@ Theorem optional_timer_preserves_report enabled start finish threshold :
   slow_report enabled start finish threshold.
 Proof. destruct enabled; reflexivity. Qed.
 Print Assumptions optional_timer_preserves_report.
+
+(* The session splits its existing receive buffer at the number of bytes
+   actually read. The parsed frame remains live. A fitting reply borrows
+   only the overwritten prefix of the spare region, never the old tail. *)
+Definition stage_hit (spare payload : list nat) :=
+  if length payload <=? length spare
+  then payload ++ skipn (length payload) spare
+  else spare.
+Definition send_hit (spare payload : list nat) :=
+  if length payload <=? length spare
+  then firstn (length payload) (stage_hit spare payload)
+  else payload.
+
+Theorem staged_hit_is_exact spare payload : send_hit spare payload = payload.
+Proof.
+  unfold send_hit, stage_hit. destruct (length payload <=? length spare); [|reflexivity].
+  now rewrite firstn_app, firstn_all, Nat.sub_diag, firstn_O, app_nil_r.
+Qed.
+
+Theorem staging_preserves_frame_and_capacity (frame spare payload : list nat) :
+  let buffer := frame ++ stage_hit spare payload in
+  firstn (length frame) buffer = frame /\ length buffer = length (frame ++ spare).
+Proof.
+  simpl. split.
+  - now rewrite firstn_app, firstn_all, Nat.sub_diag, firstn_O, app_nil_r.
+  - unfold stage_hit. destruct (length payload <=? length spare) eqn:Fits; [|reflexivity].
+    apply Nat.leb_le in Fits. repeat rewrite app_length. rewrite length_skipn. lia.
+Qed.
+Print Assumptions staged_hit_is_exact.
+Print Assumptions staging_preserves_frame_and_capacity.

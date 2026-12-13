@@ -301,7 +301,7 @@ impl<FS: Filesystem> Session<FS> {
                         "FUSE device closed",
                     ))
                 }
-                Ok(size) => match Request::new(self.ch.sender(), &buf[..size]) {
+                Ok(size) => match Request::from_receive_buffer(self.ch.sender(), buf, size) {
                     // Dispatch request
                     Some(req) => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);

@@ -5869,13 +5869,13 @@ impl FuseVfsAdapter {
         size: u32,
         lock_owner: Option<u64>,
     ) -> Result<Vec<u8>, Errno> {
-        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, lock_owner)
+        self.dispatch_read_with_context(|| ctx, ino, fh, offset, size, lock_owner, <[u8]>::to_vec)
     }
 
     // Non-root group resolution reads the caller's process status. Keep it
     // local to one request and outside the handle and payload locks.
-    #[tracing::instrument(name = "dispatch_read", skip(self, caller), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
-    fn dispatch_read_with_context<C: std::borrow::Borrow<RequestCtx>>(
+    #[tracing::instrument(name = "dispatch_read", skip(self, caller, copy_hit), fields(ino = %ino, fh = %fh, offset = %offset, size = %size, op = "read"))]
+    fn dispatch_read_with_context<C: std::borrow::Borrow<RequestCtx>, R: AsRef<[u8]> + From<Vec<u8>>>(
         &self,
         caller: impl FnOnce() -> C,
         ino: u64,
@@ -5883,7 +5883,8 @@ impl FuseVfsAdapter {
         offset: i64,
         size: u32,
         lock_owner: Option<u64>,
-    ) -> Result<Vec<u8>, Errno> {
+        copy_hit: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
         // Release can remove the table entry after resolution. Read the
         // cache flags from the same entry as the validated engine handle.
@@ -5943,20 +5944,18 @@ impl FuseVfsAdapter {
         let mut repeated_window = None;
         if let Some(snapshot) = read_snapshot {
             let cached = self.page_cache.lock().ok().and_then(|mut cache| {
-                if through_eof {
-                    let hit = cache.get_through_eof(ino, plan.offset, plan.size, snapshot.generation);
-                    if hit.is_none() && plan.size != 0 && !posix_direct_io {
-                        repeated_window = cache.repeated_window(
-                            ino, plan.offset, plan.size, snapshot.generation,
-                        );
-                    }
-                    hit
-                } else {
-                    cache.get_range(ino, plan.offset, plan.size, snapshot.generation)
+                let hit = cache.get_with_end(
+                    ino, plan.offset, plan.size, snapshot.generation, through_eof, copy_hit,
+                );
+                if hit.is_none() && through_eof && plan.size != 0 && !posix_direct_io {
+                    repeated_window = cache.repeated_window(
+                        ino, plan.offset, plan.size, snapshot.generation,
+                    );
                 }
+                hit
             });
             if let Some(data) = cached {
-                if !data.is_empty() && self.active_read_atime_policy() {
+                if !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
                 }
                 return Ok(data);
@@ -6022,7 +6021,7 @@ impl FuseVfsAdapter {
                                         // Block-volume read failed; fall back to engine.
                                         drop(bv_guard);
                                         let e = self.engine.lock().unwrap();
-                                        return e.read(&engine_fh, plan.offset, plan.size, ctx);
+                                        return e.read(&engine_fh, plan.offset, plan.size, ctx).map(R::from);
                                     }
                                 }
                             }
@@ -6105,7 +6104,7 @@ impl FuseVfsAdapter {
             self.finish_successful_read_atime(ino, ctx);
         }
 
-        Ok(engine_data)
+        Ok(R::from(engine_data))
     }
 
     #[tracing::instrument(skip(self, ctx, data), fields(ino = %ino, fh = %fh, offset = %offset, data_len = data.len(), op = "write"))]
@@ -10197,6 +10196,7 @@ impl Filesystem for FuseVfsAdapter {
         }
         match self.dispatch_read_with_context(
             || Self::ctx_from_req(req), ino, fh, offset, size, lock_owner,
+            |bytes| req.copy_for_reply(bytes),
         ) {
             Ok(data) => reply.data(&data),
             Err(errno) => reply.reply_errno(errno),
@@ -12640,19 +12640,19 @@ mod tests {
             root_ctx()
         };
         let adapter = &mut fixture.adapter;
-        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, None), Err(Errno::EBADF));
+        assert_eq!(adapter.dispatch_read_with_context(caller, ino + 1, fh, 0, 4, None, <[u8]>::to_vec), Err(Errno::EBADF));
         assert_eq!(calls.get(), 0);
         // A miss consumes one context. A noatime hit consumes none.
         for _ in 0..2 {
-            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None).unwrap();
+            let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, <[u8]>::to_vec).unwrap();
             assert_eq!(data, b"data");
             assert_eq!(calls.get(), 1);
         }
         adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, None).unwrap();
+        let empty = adapter.dispatch_read_with_context(caller, ino, fh, 0, 0, None, <[u8]>::to_vec).unwrap();
         assert!(empty.is_empty());
         assert_eq!(calls.get(), 1);
-        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None).unwrap();
+        let data = adapter.dispatch_read_with_context(caller, ino, fh, 0, 4, None, <[u8]>::to_vec).unwrap();
         assert_eq!(data, b"data");
         assert_eq!(calls.get(), 2);
     }

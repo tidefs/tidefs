@@ -207,6 +207,21 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reuse the host receive buffer for cache hits
+
+At `tidefs/tidefs@922ef4a56`, each nonempty mounted cache hit allocated
+and copied a vector before sending the reply. The FUSE host session
+already owns a receive buffer that it reuses after dispatch. Split it
+at the actual receive length, not a length supplied in the frame.
+A hit can use the spare region once. Only the overwritten prefix may
+reach the caller. A short reply must not expose the rest of the buffer.
+
+Copy while holding the cache lock. Release it before updating atime or
+sending the reply. This lets a sibling evict the cache entry without
+waiting for a kernel write or leaving uncharged bytes pinned. Guest
+requests, replies that do not fit and callers requiring owned results
+keep the existing vector path. Engine reads keep their original vectors.
+
 ### Take one pressure snapshot for FUSE admission
 
 At `tidefs/tidefs@0b4fabe90`, FUSE took the governor lock three times

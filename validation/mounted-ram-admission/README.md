@@ -573,6 +573,51 @@ misses. This pair reached 11,600.5 versus 10,837 reads/s with p95 of
 | Before, paired | TideFS FUSE | 10837.0 | 101.6620 | 436.704, 378.119, 349.682, 377.808, 405.755, 396.506, 359.538, 362.959 | 9379, 10833, 11714, 10841, 10095, 10330, 11392, 11285 | 156.840, 107.001, 92.266, 105.887, 97.437, 107.380, 95.855, 95.754 |
 | After, paired | TideFS FUSE | 11600.5 | 95.7360 | 351.128, 353.369, 407.087, 374.366, 352.788, 351.007, 375.096, 345.995 | 11665, 11591, 10062, 10941, 11610, 11669, 10920, 11838 | 94.572, 93.185, 125.710, 105.999, 91.441, 96.900, 100.969, 92.026 |
 
+### Receive buffer reuse
+
+On `tidefs/tidefs@922ef4a56`, each 4 KiB window hit allocated a new
+4 KiB vector. The host now copies the reply into the spare part of its
+receive buffer. It copies the same number of payload bytes once, releases
+the cache lock, then sends the reply. A reply that does not fit still
+uses a vector. No extra pool reservation or session buffer is needed.
+
+For allocation counts, build the existing glibc probe separately:
+
+```sh
+gcc -O2 -shared -fPIC -DTIDEFS_PROBE_BYTES=4096 -DTIDEFS_COUNT_REALLOC \
+  -DTIDEFS_COUNT_CALLOC validation/auxiliary-pack-zvol/frame-alloc.c -o alloc-page.so
+```
+
+In the disposable guest, set `LD_PRELOAD` to the absolute probe path and
+`TIDEFS_FRAME_ALLOC_LOG` to a new file for the foreground import process
+only. After eight warmup reads, measure the increase in log length around
+each advised non-root batch. Each eight-byte record represents one
+successful 4 KiB allocation. Compare that count with the owner's window
+hit delta. For 64, 1,024 and 4,096 hits, the probe counted 64, 1,024 and
+4,096 allocations before the change and zero in all three batches after.
+This probe excludes other allocation sizes and does not measure copies.
+
+For timing, remove the probe. Use both release builds in the non-root
+comparison and then alternate two owners as in the governor comparison.
+The paired median rose from 11,598.5 to 12,116 reads/s and p95 fell from
+95.923 to 86.513 µs. Seven of the eight pairs had higher throughput.
+In separate runs against OpenZFS, both filesystems got faster. TideFS
+reached 11.4% of OpenZFS advised throughput at 11.2 times its p95. The
+ordinary warm reads did not reach the TideFS owner.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, warm | TideFS FUSE | 243591.0 | 3.4335 | 336.589, 282.755, 275.945, 283.151, 236.102, 237.087, 233.824, 262.475 | 194706, 231776, 237497, 231452, 277574, 276421, 280280, 249685 | 7.483, 4.388, 3.981, 4.518, 2.539, 2.538, 2.536, 2.886 |
+| Before, warm | OpenZFS | 100544.5 | 13.4905 | 784.382, 728.203, 750.553, 674.224, 539.178, 565.026, 552.928, 630.837 | 83551, 89997, 87317, 97202, 121548, 115987, 118525, 103887 | 19.441, 16.102, 17.392, 10.879, 7.373, 8.569, 7.990, 16.665 |
+| Before, advised | TideFS FUSE | 10815.0 | 106.2060 | 499.867, 428.047, 488.304, 420.518, 343.708, 342.938, 335.619, 344.479 | 8194, 9569, 8388, 9740, 11917, 11944, 12204, 11890 | 172.855, 132.022, 160.048, 121.149, 91.263, 88.453, 83.919, 88.833 |
+| Before, advised | OpenZFS | 87876.0 | 16.0030 | 47.213, 63.305, 76.764, 50.971, 46.025, 43.541, 41.156, 40.734 | 86756, 64703, 53359, 80360, 88996, 94072, 99525, 100554 | 10.578, 23.019, 28.743, 15.808, 19.127, 16.198, 8.310, 7.950 |
+| After, warm | TideFS FUSE | 277570.0 | 2.4755 | 236.453, 222.572, 263.518, 228.633, 232.162, 254.982, 235.760, 247.334 | 277163, 294448, 248696, 286642, 282286, 257022, 277977, 264970 | 2.465, 2.412, 3.191, 2.425, 2.486, 2.507, 2.446, 3.737 |
+| After, warm | OpenZFS | 119956.0 | 7.4720 | 553.178, 555.981, 542.593, 531.544, 550.450, 527.292, 550.128, 541.441 | 118472, 117875, 120783, 123294, 119059, 124288, 119129, 121040 | 8.158, 8.139, 8.032, 7.234, 7.621, 7.177, 7.290, 7.323 |
+| After, advised | TideFS FUSE | 12094.5 | 84.7265 | 412.302, 344.834, 339.444, 336.638, 337.901, 328.543, 332.904, 341.857 | 9934, 11878, 12067, 12167, 12122, 12467, 12304, 11982 | 87.691, 86.348, 85.039, 83.483, 84.414, 81.778, 83.570, 87.307 |
+| After, advised | OpenZFS | 105929.0 | 7.5750 | 38.778, 38.198, 38.675, 37.661, 39.928, 38.373, 39.718, 38.660 | 105627, 107231, 105908, 108760, 102584, 106742, 103128, 105950 | 7.542, 7.310, 7.637, 7.225, 8.217, 7.316, 7.872, 7.608 |
+| Before, paired | TideFS FUSE | 11598.5 | 95.9225 | 405.790, 341.324, 339.034, 346.870, 416.509, 359.636, 446.645, 337.340 | 10094, 12000, 12081, 11808, 9834, 11389, 9171, 12142 | 119.441, 86.359, 86.226, 91.509, 125.044, 100.336, 204.639, 85.537 |
+| After, paired | TideFS FUSE | 12116.0 | 86.5125 | 355.200, 319.841, 333.287, 339.969, 334.279, 349.527, 336.171, 360.582 | 11532, 12806, 12290, 12048, 12253, 11719, 12184, 11359 | 97.381, 79.989, 83.092, 85.793, 87.043, 94.328, 85.982, 93.922 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

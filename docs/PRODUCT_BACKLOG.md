@@ -19746,10 +19746,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, avoid heap allocation on small mounted read hits.**
-Use a request-local reply buffer without holding a cache lock across the
-FUSE send. Check EOF, coverage, invalidation and larger replies. Compare
-owner hits against the current mounted path.
+**Mounted cache hits reuse the FUSE receive buffer.** The owner copied
+4,096 page replies without a page-sized heap allocation. It used to
+allocate once per hit. [Paired mounted reads](../validation/mounted-ram-admission/README.md#receive-buffer-reuse)
+reached 12,116 versus 11,598.5 reads/s before the change. The FUSE round
+trip still costs much more than an OpenZFS hit.
 
 **FUSE samples inode and global pressure under one governor lock.**
 After a prune callback, the adapter checks global pressure again.
