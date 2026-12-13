@@ -44,3 +44,19 @@ Section CatalogInspection.
     intros H; inversion H; auto.
   Qed.
 End CatalogInspection.
+
+(* Label discovery does not authorize an offline status result. Present
+   members must be disjoint; missing members still report degraded health. *)
+Inductive status_health := Online | Degraded.
+Definition offline_status (claim : owner) (exported exact disjoint missing : bool) :=
+  if disjoint then inspect_catalog status_health claim exported exact
+    (if missing then Degraded else Online)
+  else None.
+
+Theorem overlapping_members_refuse_offline_status claim exported exact missing :
+  offline_status claim exported exact false missing = None.
+Proof. reflexivity. Qed.
+
+Theorem admitted_missing_members_are_degraded :
+  offline_status OfflineAdmin true true true true = Some Degraded.
+Proof. reflexivity. Qed.

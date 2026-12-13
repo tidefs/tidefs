@@ -1317,7 +1317,7 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
     route_live_device_pool_owner_with_format("status", &pool_name, &config, json);
 
     // A read-only owner leaves EXPORTED labels behind while holding its import
-    // claim. Report only the snapshot reassembled under local import exclusion.
+    // claim. Report only labels and ranges selected under local import exclusion.
     let config = match tidefs_pool_import::with_exported_pool_inspection(
         &device_paths,
         std::path::Path::new("/run/tidefs/import"),

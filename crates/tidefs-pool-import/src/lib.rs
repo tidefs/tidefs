@@ -1120,9 +1120,9 @@ fn with_offline_pool_authority(
     with_offline_pool_claim(lock_dir, pool_uuid, || operation(pool_uuid))
 }
 
-/// Inspect the exact exported Pool under local import exclusion, without
-/// activating labels or taking a mounted runtime's place. The inspection must
-/// finish all member activity before returning (including on failure).
+/// Inspect the exported labels and selected member ranges under local import
+/// exclusion without opening the Store. An incomplete roster can still report
+/// degraded health; it does not gain runtime authority.
 pub fn with_exported_pool_inspection<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1130,16 +1130,7 @@ pub fn with_exported_pool_inspection<T>(
     inspect: impl FnOnce(&PoolConfig) -> T,
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let entries = tidefs_pool_scan::scan_labels(device_paths)
-            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
-        let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
-        require_pool_identity(&config, expected_pool)?;
-        if config.state != tidefs_types_pool_label_core::PoolState::Exported {
-            return Err(ImportError::BadPoolState {
-                state: config.state.to_string(),
-            });
-        }
+        let (config, _members) = open_exported_members(device_paths, expected_pool)?;
         Ok(inspect(&config))
     })
 }
@@ -1199,9 +1190,10 @@ pub fn with_exported_pool<T>(
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let members = paths.iter().map(|path| DeviceHandle::open_ro(path, 0))
-            .collect::<Result<Vec<_>, _>>()?;
-        let (config, members) = admit_exported_members(members, expected_pool)?;
+        let (config, members) = open_exported_members(paths, expected_pool)?;
+        if paths.len() == 1 {
+            require_complete_singleton(&config)?;
+        }
         let pool = open_retained_pool(
             &config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineInspection,
         )?;
@@ -1233,6 +1225,7 @@ pub fn with_exported_singleton_rebake<T>(
     let result = (|| {
         let member = DeviceHandle::open_rw(path, 0)?;
         let (config, members) = admit_exported_members(vec![member], expected_pool)?;
+        require_complete_singleton(&config)?;
         let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineRebake)?;
         Ok(operate(pool))
     })();
@@ -1260,6 +1253,26 @@ pub fn with_exported_singleton_rebake<T>(
     }
 }
 
+fn open_exported_members(
+    paths: &[PathBuf],
+    expected_pool: [u8; 16],
+) -> Result<(PoolConfig, Vec<DeviceHandle>), ImportError> {
+    let opened = paths
+        .iter()
+        .map(|path| DeviceHandle::open_ro(path, 0))
+        .collect::<Result<Vec<_>, _>>()?;
+    admit_exported_members(opened, expected_pool)
+}
+
+fn require_complete_singleton(config: &PoolConfig) -> Result<(), ImportError> {
+    if config.device_count != 1 || !config.missing_indices.is_empty() {
+        return Err(ImportError::Assembly {
+            msg: "offline open requires one complete Pool member".into(),
+        });
+    }
+    Ok(())
+}
+
 fn admit_exported_members(
     mut opened: Vec<DeviceHandle>,
     expected_pool: [u8; 16],
@@ -1270,9 +1283,6 @@ fn admit_exported_members(
     let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
         .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
     require_pool_identity(&config, expected_pool)?;
-    if opened.len() == 1 && (config.device_count != 1 || !config.missing_indices.is_empty()) {
-        return Err(ImportError::Assembly { msg: "offline open requires one complete Pool member".into() });
-    }
     if config.state != tidefs_types_pool_label_core::PoolState::Exported {
         return Err(ImportError::BadPoolState { state: config.state.to_string() });
     }
