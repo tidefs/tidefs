@@ -39862,7 +39862,12 @@ takeover, an overwrite, a rename and a refused write needed 12 frames.
 With 11 frames the follower refused startup without changing the member.
 Retries and refusals add no charge. No journal format changed.
 
-**Open — clustered FUSE follower replay capacity.** Limits remain fixed.
+**Taken — session 6952, clustered FUSE append-only renewal bound.**
+Check when a fresh two-cut offer can admit another edit while protecting
+the old limit. Use `cluster-protocol.md` and `proofs/cluster-delegation`
+to decide whether to pursue renewal. No voter or journal changes.
+
+Limits remain fixed.
 Before renewing them, preserve both old and proposed reservations across
 crashes until the log settles the proposal. Existing journals retain their
 limits. Recheck the peak before any edit can grow the live graph.
