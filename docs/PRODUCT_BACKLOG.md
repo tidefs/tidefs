@@ -988,6 +988,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     2 GiB. All four started from the same export. Run independent matched
     trials. On a timeout check the guest's phase, failed wait and volume
     before attributing the delay to Store recovery.
+    **Taken — session six:** run the installed `0c2830283` mixed profile
+    in `validation/sustained-mirror-zvol` against OpenZFS on fresh mirrors.
+    Check both writers, cold access and rollback with the original limits.
+    Keep the first failure if the runner stops. No standalone volume work.
     **Store:** keep exact reads on the [measured mirror](../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).
     Focus on memory and repeated passes. Test a corrupt slot on the
     second member with the saved maximum unchanged. Only compare
