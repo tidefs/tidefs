@@ -940,6 +940,8 @@ fn scan_device_pool_config(
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     tidefs_pool_import::verify_selected_device_classes(&selected)
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
+    tidefs_pool_import::verify_selected_pool_states(&selected)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     config
 }
 
