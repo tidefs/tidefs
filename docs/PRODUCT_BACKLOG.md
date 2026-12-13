@@ -563,6 +563,13 @@ third, and returned its grant. No runtime change was needed. The test
 recorded each guest's clock after the targeted expiry and before any
 other certificate expired.
 
+**Taken — session nine, promoted block voter restart:** check whether a
+promoted voter can restart and lead without the holder-service identity
+in its committed replacement. Require an explicit startup refusal for
+missing or mismatched service operands, and exact Linux ublk recovery
+with the committed identity. Do not change credential renewal, membership
+or grants.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
