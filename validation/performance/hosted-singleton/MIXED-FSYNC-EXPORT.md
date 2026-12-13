@@ -325,3 +325,43 @@ recovery. No scheduling or on-disk change landed.
 | Release CLI | `ec9a792d842b1729ecd6732b3254869dc1b5ad3c28614da5136936b1592446ea` |
 | Drain opportunities log | `20965f542d0d03e8e6e7c5e085b0182c08ffa8f43712d61b62faa2b523e2b01f` |
 | No-tail cuts log | `4af5458c16c8a3aefc19a6f4bd7233a9b796c043e0aa7e8739aa91fe2461c33d` |
+
+## Try one retirement turn before admitting an overwrite
+
+The existing drain could reduce the queue, but it did not keep admitting
+writes under a 32-page predecessor limit. In the trial, the ordinary
+strict FUSE write path quoted the selected reclaim index length without
+reading its body. At 33–64 pages it gave the drain one protected handoff,
+including at most eight planning slices. It re-quoted the selected index
+and returned `EAGAIN` if it still exceeded 32 pages. This was an ingress
+probe for in-place root-dataset overwrites, not a reservation for the
+successor or a hard limit on the next selected queue.
+
+The control completed 48 synced 128 KiB writes. The trial completed six
+writes in the first comparison, even with eight client retries separated
+by 25 ms. In a repeat with diagnostics, one 128 KiB write resumed after a
+refusal; the trial then stalled after the seventh write. The 4 KiB case
+stalled after six. The diagnostic runs ended with 35 or 40 metadata rows
+and no extent rows in the retrying cases. The raw-file checkpoint was
+not due at those samples. The ordinary drain skips filesystem metadata;
+the raw checkpoint can nominate it, but its append-pressure trigger
+had not fired. Retrying the same drain could not remove those rows.
+
+After each refusal the client verified the last acknowledged bytes and
+file size. Read-only and writable imports recovered those bytes and an
+unrelated guard after killing the owner with the file still open. The
+trial did not change `fsync` verification or inject page damage. Keep the
+prototype off `master`: pre-write refusal alone does not establish a
+usable bound. Test a funded metadata retirement path before append
+pressure, including what happens when retained roots or read pins keep
+that path from progressing.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Base source (the same trial binary supplied the disabled control) | `f8623067d3a213e729cafc076840d69689312b0c` |
+| Trial source | `977c895f6a2803eb7510117bda0401316eead3bc` |
+| Diagnostic source on `experiment/reclaim-ingress-budget` | `2493564d80e15bc1ab1471fd0a9913dd9ea92301` |
+| First release CLI | `b144170667760df46a998a26638b4ddb5983fb1f3e1d02f8b9dd7b8d6ecdb115` |
+| Diagnostic CLI | `f268b99a6d1eff2a2e19366d5fac0735ba5005da99dd71cf5174a02ff324b926` |
+| Matched trial log | `7f0a80eb758e22ac081434648aad6a44da44e9650dd3bfdafbbd415f40ee196c` |
+| Diagnostic trial log | `c8c1a88c5c417293a35194f5587e416b730d5a77de5715070c78b65faea25e78` |

@@ -13930,10 +13930,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial an explicit retirement turn before file write admission.**
-Use the selected reclaim index quote to trigger one bounded turn on the
-ordinary singleton write path. Check refusal before admitting the write
-when debt remains over budget. Keep the existing format and sync check.
+**The existing retirement turn did not sustain bounded overwrite admission.**
+A [strict FUSE trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#try-one-retirement-turn-before-admitting-an-overwrite)
+returned `EAGAIN` without changing the last acknowledged bytes. The
+control completed 48 writes; the trial completed at most seven. At the
+stall, the remaining rows were filesystem metadata and the raw
+checkpoint was not due. Keep the trial off `master`. The next path needs
+funded progress for metadata debt while the append span still has room.
 
 **Idle turns did not keep mounted reclaim under the trial bound.**
 On a [strict Linux FUSE singleton](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),

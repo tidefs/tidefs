@@ -501,6 +501,15 @@ before admitting another debt-producing write. Refuse further growth
 when neither a bounded turn nor the write fits. Keep the existing fresh
 page check for each selecting sync; do not widen the budget on refusal.
 
+The [first explicit-turn trial](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#try-one-retirement-turn-before-admitting-an-overwrite)
+reused the idle drain. It refused without changing file bytes, but made
+no sustained progress: filesystem metadata filled the allowance before
+raw append pressure made its retirement path eligible. A reserved turn
+needs a way to retire that class before the grow gate closes. Price the
+legal placements and report debt removed after selection. Do not equate
+an available worker, an extent-only drain, or a wider read allowance
+with progress on metadata debt.
+
 First trial one sync: check its captured pages and receipts on an
 existing host lane without holding the mounted owner. Before selection,
 match the predecessor, member and receipt lifetimes, and admitted
