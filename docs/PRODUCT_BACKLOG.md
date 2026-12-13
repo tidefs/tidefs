@@ -2759,6 +2759,11 @@ Exercise refusal under a competing claim and verify bookmark creation and
 deletion on an exported mirror. Snapshot pruning and all live operations
 remain separate.
 
+**Taken — snajpagent bb61, offline manual snapshot pruning.** Keep the exact
+import claim through `snapshot prune --devices`. Refuse a held claim without
+changing the members; verify retention after clean export. Scheduled pruning
+and bookmark changes are separate.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
