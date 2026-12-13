@@ -25655,6 +25655,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, avoid a clean close round trip on fixed local reads.**
+Check Linux advisory lock ownership and per-close FLUSH on the explicit
+read-only import. Keep final RELEASE, direct I/O and mutable imports.
+Test duplicate descriptors and the mounted warm reopen comparison.
+
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),
 Linux served the data without another owner read. Throughput rose from
