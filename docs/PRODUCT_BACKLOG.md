@@ -3140,6 +3140,11 @@ still reached the existing handoff check. Full-feature authorization tests
 passed, and all 127 rows reported by `diag --json` matched the three authority
 tables. Key dispatch, guest transport and storage behavior are unchanged.
 
+**Taken — snajpagent 1c37, canonical snapshot inventory refusal JSON.**
+Make `snapshot list --canonical-member … --json` return one machine-readable
+failure instead of dropping to text on member or selected-root refusal. Keep
+its success schema, read-only media and ordinary snapshot listing unchanged.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
