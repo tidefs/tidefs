@@ -78,6 +78,7 @@ UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_
 STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
 LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
+WRONG_INODE_READ = sys.argv[4:] == ['wrong-inode-read']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 STAGE_EIO = sys.argv[4:] in (['anonymous-write-eio'], ['anonymous-sync-eio'], ['anonymous-sync-eio-control'])
@@ -92,7 +93,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1038,6 +1039,46 @@ def payload_sector_fault(left, right):
             exact(disk, value)
     assert not left.packs() and not right.packs()
     print('PASS: live kernel pack payload EIO fell back to the exact member; sibling, restored tier and cold reopens exact', flush=True)
+
+
+def wrong_inode_read(volume, value):
+    with volume.attached('inode-substitution', follow=True) as (disk, log):
+        pack = installed(volume, disk, value)
+        seq = volume.diskseq
+        contents = pack.read_bytes()
+        inode = pack.stat().st_ino
+        original = pack.with_suffix('.original')
+        foreign = pack.with_suffix('.foreign')
+        foreign.write_bytes(contents)
+        assert foreign.stat().st_ino != inode
+        pack.rename(original)
+        foreign.rename(pack)
+        try:
+            assert pack.read_bytes() == contents and quota(volume.project) == 7 * BLOCK
+            with pack_open_count(pack) as opens:
+                for _ in range(8):
+                    exact(disk, value)
+                attempted = opens()
+        finally:
+            pack.rename(foreign)
+            original.rename(pack)
+        assert pack.stat().st_ino == inode and volume.diskseq == seq
+        with pack_open_count(pack) as opens:
+            exact(disk, value)
+            assert opens() == 1, 'first new request did not reopen the restored receipt'
+    report = log.read_text()
+    match = re.search(r'auxiliary pack reads=(\d+) fallbacks=(\d+) retired=(\d+) ', report)
+    assert match is not None, report
+    hits, fallbacks, retired = map(int, match.groups())
+    assert hits > 0 and fallbacks == 16 and retired == 1, report
+    assert not volume.packs() and foreign.read_bytes() == contents
+    assert quota(volume.project) == 4 * BLOCK
+    with volume.attached('inode-substitution-reopen', readonly=True) as (disk, _):
+        exact(disk, value)
+    print(f'Wrong inode opens: {attempted}; 16 member frame fallbacks; restored inode reopened on first read', flush=True)
+    expected = 16 if os.environ.get('TIDEFS_TEST_WRONG_INODE_CONTROL') == '1' else 8
+    assert attempted == expected, (attempted, expected)
+    print('PASS: exact ublk bytes and bounded wrong-inode opens; only the original receipt retired', flush=True)
 
 
 def quota_owner(left, right):
@@ -3457,6 +3498,18 @@ if PAYLOAD_FAULT:
     payload_sector_fault(left, right)
     sys.exit(0)
 
+if WRONG_INODE_READ:
+    with left.attached('inode-substitution-neighbor', follow=True) as (disk, _):
+        neighbor = installed(left, disk, 0x21)
+        seq = left.diskseq
+        wrong_inode_read(right, 0x32)
+        assert left.diskseq == seq and left.packs() == {neighbor}
+        assert_pack_reads(neighbor, disk, 0x21)
+    with left.attached('inode-substitution-neighbor-reopen', readonly=True) as (disk, _):
+        exact(disk, 0x21)
+    print('PASS: sibling retained its verified pack and reopened exact member bytes', flush=True)
+    sys.exit(0)
+
 if QUOTA_OWNER:
     quota_owner(left, right)
     sys.exit(0)
@@ -3635,30 +3688,4 @@ with right.attached('quota-recovery-reopen', readonly=True) as (b, _):
 print('PASS: an unlinked pack stayed charged until close; the same root fit without a write', flush=True)
 
 set_limit(22, 40)
-with right.attached('inode-substitution', follow=True) as (b, log):
-    pack = installed(right, b, 0x89)
-    seq = right.diskseq
-    contents = pack.read_bytes()
-    inode = pack.stat().st_ino
-    original = pack.with_suffix('.original')
-    foreign = pack.with_suffix('.foreign')
-    foreign.write_bytes(contents)
-    assert foreign.stat().st_ino != inode
-    pack.rename(original)
-    foreign.rename(pack)
-    assert pack.read_bytes() == contents and quota(22) == 7 * BLOCK
-    for _ in range(8):
-        exact(b, 0x89)
-    pack.rename(foreign)
-    original.rename(pack)
-    assert pack.stat().st_ino == inode and right.diskseq == seq
-    exact(b, 0x89)
-report = log.read_text()
-match = re.search(r'auxiliary pack reads=(\d+) fallbacks=(\d+) retired=(\d+) ', report)
-assert match is not None, report
-hits, fallbacks, retired = map(int, match.groups())
-assert hits > 0 and fallbacks == 16 and retired == 1, report
-assert not right.packs() and foreign.read_bytes() == contents
-with right.attached('inode-substitution-reopen', readonly=True) as (b, _):
-    exact(b, 0x89)
-print('PASS: byte-identical foreign inode bypassed; restored receipt served exact bytes', flush=True)
+wrong_inode_read(right, 0x89)

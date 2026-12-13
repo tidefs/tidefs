@@ -576,6 +576,21 @@ This verifies the local fallback and recovery path for a bounded I/O
 error. It does not simulate loss of the complete tier, separate physical
 devices, or an NVMe performance comparison.
 
+## Reject a substituted pack once per block read
+
+Run `wrong-inode-read` on isolated Linux ublk with the ext4 project quota
+fixture. The test renames an installed pack and puts a byte-identical file
+with a different inode at its old name. It counts opens of that inode
+across eight direct 4 KiB reads while a sibling Pool keeps its verified
+pack installed. The test expects one rejected open per request, two
+verified member frame fallbacks per request, and the original inode to
+serve the first request after its name is restored. Clean detach retires
+only the original pack; both members reopen with exact bytes.
+
+Set `TIDEFS_TEST_WRONG_INODE_CONTROL=1` for the preceding build, which
+reopens the rejected name once per frame. This tests request-local retry
+work and pack identity, not throughput or physical NVMe performance.
+
 ## Retry unlink after the tier becomes writable
 
 Run `readonly-unlink` or `readonly-unlink-s3` with tracefs mounted. The

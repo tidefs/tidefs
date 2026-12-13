@@ -30593,10 +30593,14 @@ member reopen returned exact bytes. This keeps local read authority tied
 to the allocation being pinned; it is not a native dataset quota or a
 physical-tier performance result.
 
-**Taken — Pool cache delivery:** avoid reopening a rejected auxiliary pack
-inode for each frame of one direct block read. Check the same-name
-substitution and immediate recovery on Linux ublk without changing
-placement, quota admission, or member verification.
+**A substituted auxiliary pack is rejected once per block request.** The
+[Linux ublk and ext4 quota check](../validation/auxiliary-project-quota/README.md#reject-a-substituted-pack-once-per-block-read)
+counted 16 → 8 opens of a byte-identical foreign inode across eight direct
+4 KiB reads. Both builds used the member for all 16 frame reads. The first
+request after restoration used the original pack again, the sibling Pool
+kept its pack, and both members reopened with exact bytes. This removes
+redundant opens on the fallback path; it does not change placement or quota
+admission, or establish physical-tier performance.
 
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
