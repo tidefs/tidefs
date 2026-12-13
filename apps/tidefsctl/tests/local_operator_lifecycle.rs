@@ -27,6 +27,7 @@ fn json(command: &mut Command) -> Value {
         .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&stdout)))
 }
 
+#[cfg(feature = "block-volume")]
 fn ready_pool_status(name: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -472,6 +473,47 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     assert_eq!(status["pid"], imported["pid"]);
     assert_eq!(status["mountpoint"], imported["mountpoint"]);
     pool.export();
+}
+
+#[test]
+fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-refusal");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    for (assignment, detail) in [
+        ("typo", "expected key=value"),
+        ("=1", "property name must not be empty"),
+        ("not-a-property=1", "unknown property"),
+        ("perf.write-workers=bad", "validation failed"),
+        ("perf.write-workers=9999", "validation failed"),
+    ] {
+        let output = ctl()
+            .args(["pool", "set", &pool.name, assignment, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(detail), "{output:?}");
+        assert_eq!(digest(), before, "refusing {assignment:?} changed a member");
+    }
+
+    success(ctl()
+        .args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member)
+        .output()
+        .unwrap());
+    let report = json(ctl()
+        .args(["pool", "get", &pool.name, "perf.write-workers", "--devices"])
+        .arg(&pool.member));
+    assert_eq!(report["property"], "perf.write-workers");
+    assert_eq!(report["value"], 2);
 }
 
 #[test]
