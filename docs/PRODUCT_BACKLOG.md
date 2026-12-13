@@ -3405,11 +3405,12 @@ An interrupted write returns the existing confirmed-copy diagnostic without a
 success receipt; the test verified the remaining repair on retry. Successful
 repair output, plain-text errors, and live repair are unchanged.
 
-**Taken — snajpagent 1c37, canonical Pool create refusal JSON.**
-Honor `--json` for canonical Pool creation errors, including byte-size
-conversion before opening a member. Verify invalid sizes leave paths
-untouched and exact creation still reopens. Preserve success output, text
-diagnostics, and ordinary Pool creation.
+**Canonical Pool creation reports JSON refusals.** Overflowing and fractional
+member byte sizes return exit 2 without creating a member. Invalid capacity,
+insufficient space and existing paths return exit 1 without a creation receipt.
+Linux verified that an existing member and a dangling symlink were unchanged,
+and a successful creation reopened with the same root digest. Text diagnostics
+and ordinary Pool creation are unchanged.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
