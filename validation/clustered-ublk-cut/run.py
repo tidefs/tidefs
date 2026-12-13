@@ -283,6 +283,8 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
+            if opts.peer_resident_bytes == 'one-head' and slot == 6:
+                role_env.write('cache_resident_bytes=8192\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -1980,11 +1982,12 @@ def run(opts, tmp):
             if opts.peer_resident_bytes:
                 require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
                         'each cold block must fetch its single nonzero frame')
-                oldest = int(opts.peer_resident_bytes == 'bounded')
+                oldest = int(opts.peer_resident_bytes != 'payload-control')
+                refill = int(opts.peer_resident_bytes == 'one-head')
                 for command, marker, demands in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', 0),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', oldest),
-                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', 0),
+                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', refill),
                 ):
                     rx, control, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
                     commands.write(command)
@@ -2523,8 +2526,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
-    parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
-                        help='probe 32 long frames competing for one 128 KiB node RAM cell')
+    parser.add_argument('--peer-resident-bytes', choices=['bounded', 'one-head', 'payload-control'],
+                        help='probe 32 long frames against the default or an 8 KiB byte ceiling')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',

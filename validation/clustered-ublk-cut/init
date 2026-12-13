@@ -71,8 +71,13 @@ if [ -n "${long_fragments:-}" ]; then
     export TIDEFS_FIXTURE_LONG_FRAGMENTS=1
 fi
 reader() {
-    exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
-        --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
+    holder=$1 key=$2 state=$3 peer=$4
+    set -- block attach-reader --deployment /deployment.toml --holder "$holder" \
+        --private-key "/cert/r$key.key" --state-dir "$state" --socket "$state/block.sock" --rdma-route "/reader-$peer.json"
+    if [ -n "${cache_resident_bytes:-}" ]; then
+        set -- "$@" --cache-resident-bytes "$cache_resident_bytes"
+    fi
+    exec tidefsctl "$@"
 }
 iface=
 for p in /sys/class/net/*; do

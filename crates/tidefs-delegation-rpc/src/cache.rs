@@ -442,6 +442,32 @@ mod tests {
     }
 
     #[test]
+    fn small_resident_ceiling_retains_one_long_frame_and_charges_the_table() {
+        const CEILING: usize = 8 * 1024;
+        let pool = [1; 16];
+        let payload = [42; MAX_PAYLOAD];
+        let refs = [0, 2].map(|ordinal| {
+            let key = FrameKey { kind: Kind::Data, object: ObjectId([2; 16]),
+                dataset: DatasetId([3; 16]), version: 1, ordinal };
+            tidefs_canonical_frame::encode_into(key, &payload, &mut [0; FRAME_BYTES]).unwrap()
+        });
+        for (ceiling, expected) in [(0, 0), (CEILING, 1)] {
+            let cache = VolumeCache::with_resident_limit(ceiling);
+            let mut state = cache.state.lock().unwrap();
+            for reference in refs {
+                state.insert(pool, reference, None, || {
+                    assert!(ceiling > 0);
+                    Box::new(payload)
+                });
+                assert!(state.payload_bytes + state.frames.capacity() * std::mem::size_of::<Entry>() <= ceiling);
+                assert_eq!(state.frames.len(), expected);
+            }
+            assert!(state.payload(pool, &refs[0]).is_none());
+            assert_eq!(state.payload(pool, &refs[1]).is_some(), expected == 1);
+        }
+    }
+
+    #[test]
     fn entry_table_follows_admitted_fills_and_zero_limit() {
         let cache = VolumeCache::default();
         let capacity = || cache.state.lock().unwrap().frames.capacity();
