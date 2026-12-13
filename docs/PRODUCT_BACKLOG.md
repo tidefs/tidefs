@@ -13251,6 +13251,11 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
+**Taken — snajpagent deeb, live snapshot send destination.** Apply the
+same exclusive output creation to the mounted owner. Use one writer for
+local streams and verify the live route refuses an existing member alias
+without damaging the Pool. Keep transport and encoding unchanged.
+
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
 64 MiB source member to 1,068 bytes. Linux regression checks now reject the
