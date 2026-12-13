@@ -14,7 +14,8 @@ use tidefs_pool_import::{
 };
 use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
-    seal_label_with_all_extensions, POOL_LABEL_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE,
+    seal_label_with_all_extensions, PoolLifecycleKindV1, PoolLifecycleRecordV1,
+    POOL_LABEL_LIFECYCLE_V1_MIN_WIRE_SIZE, POOL_LABEL_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_MIN_WIRE_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET,
     POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
@@ -238,6 +239,78 @@ fn pool_scan_refuses_invalid_topology_roster_evidence() {
             assert_eq!(members.each_ref().map(|member| digest(member)), before);
         }
         file.write_all_at(&original, offset + start).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(scan(true).stdout, healthy.stdout);
+    }
+}
+
+#[test]
+fn pool_scan_locates_invalid_lifecycle_and_evacuation_evidence() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, guids) = fixture(work.path(), false);
+    let scan = |json| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "scan"]);
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").args(&members).output().unwrap()
+    };
+    let healthy = scan(true);
+    assert!(healthy.status.success(), "{healthy:?}");
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let lifecycle_offset = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
+        + POOL_LABEL_TOPOLOGY_ROSTER_V1_MIN_WIRE_SIZE
+        + POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE;
+    for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+        let mut original = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut original, offset).unwrap();
+        let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+        let label = decode_label(&original).unwrap();
+        let clear = PoolLifecycleRecordV1::new(
+            1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
+        ).unwrap();
+        let sealed = seal_label_with_all_extensions(label, Some(&layout), Some(&guids), Some(clear))
+            .unwrap();
+        let mut bad_lifecycle = original.clone();
+        encode_label_with_all_extensions(
+            &sealed, Some(&layout), Some(&guids), Some(clear), &mut bad_lifecycle,
+        ).unwrap();
+        let lifecycle_end = lifecycle_offset + POOL_LABEL_LIFECYCLE_V1_MIN_WIRE_SIZE;
+        bad_lifecycle[lifecycle_end - 1] ^= 1;
+
+        let mut bad_evacuation = original.clone();
+        let extension = &mut bad_evacuation[lifecycle_offset..];
+        // Recognized V1 header with zero records and a deliberately bad checksum.
+        extension[..8].copy_from_slice(b"TFSEVAC1");
+        extension[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let checksum = blake3::hash(&extension[..16]);
+        extension[16..48].copy_from_slice(checksum.as_bytes());
+        extension[16] ^= 1;
+
+        for (raw, reason) in [
+            (bad_lifecycle, "Pool lifecycle checksum mismatch"),
+            (bad_evacuation, "completed evacuation extension checksum mismatch"),
+        ] {
+            file.write_all_at(&raw, offset).unwrap();
+            file.sync_all().unwrap();
+            let before = members.each_ref().map(|member| digest(member));
+            let diagnostic = format!("{reason} on {} at label offset {offset}", members[1].display());
+            let text = scan(false);
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+            assert!(text.stdout.is_empty(), "{text:?}");
+            assert!(String::from_utf8_lossy(&text.stderr).contains(&diagnostic), "{text:?}");
+            let json = scan(true);
+            assert_eq!(json.status.code(), Some(1), "{json:?}");
+            assert!(json.stderr.is_empty(), "{json:?}");
+            let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["operation"], "scan", "{report}");
+            assert!(report.get("devices").is_none(), "{report}");
+            assert_eq!(report["error"], diagnostic, "{report}");
+            assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        }
+        file.write_all_at(&original, offset).unwrap();
         file.sync_all().unwrap();
         assert_eq!(scan(true).stdout, healthy.stdout);
     }

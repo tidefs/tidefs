@@ -97,6 +97,27 @@ Section ReadEvidence.
   Proof. reflexivity. Qed.
 End ReadEvidence.
 
+(* The decoder does not know which member or copy supplied its bytes. The
+   reader adds that context to a refusal without changing the decision. *)
+Section ExtensionRefusal.
+  Context {member offset reason copy : Type}.
+
+  Definition locate_extension_error (path : member) (at_byte : offset)
+      (decoded : reason + copy) : (member * offset * reason) + copy :=
+    match decoded with
+    | inl why => inl (path, at_byte, why)
+    | inr selected => inr selected
+    end.
+
+  Theorem extension_refusal_preserves_source path at_byte why :
+    locate_extension_error path at_byte (inl why) = inl (path, at_byte, why).
+  Proof. reflexivity. Qed.
+
+  Theorem extension_success_unchanged path at_byte selected :
+    locate_extension_error path at_byte (inr selected) = inr selected.
+  Proof. reflexivity. Qed.
+End ExtensionRefusal.
+
 Section PathAdmission.
   Inductive backing := RegularFile | BlockDevice | NonMember.
 

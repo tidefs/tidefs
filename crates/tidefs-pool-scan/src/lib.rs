@@ -1059,28 +1059,32 @@ impl PoolLabelReader {
             file.read_exact(&mut full[POOL_LABEL_V1_EXT_WIRE_SIZE..])
                 .map_err(|e| label_io("read label extension", e))?;
         }
+        let invalid_extension = |error| ScanError::InvalidLabelExtension {
+            path: device_path.to_path_buf(),
+            offset,
+            error,
+        };
+        let evacuation_evidence = |msg| ScanError::CompletedEvacuationEvidence {
+            path: device_path.to_path_buf(),
+            offset,
+            msg,
+        };
         match decode_label(&full) {
             Ok(label) => {
                 let topology_roster = decode_topology_roster_v1(&full)
-                    .map_err(|_| ScanError::LabelEvidence {
-                        path: PathBuf::from("<file>"),
-                        msg: "topology roster is corrupt or unreadable".to_string(),
-                    })?
+                    .map_err(invalid_extension)?
                     .map(|roster| {
                         (0..roster.len())
                             .map(|index| {
                                 roster
                                     .member_guid(index)
-                                    .ok_or_else(|| ScanError::LabelEvidence {
-                                        path: PathBuf::from("<file>"),
-                                        msg: "topology roster member is unreadable".to_string(),
-                                    })
+                                    .ok_or_else(|| invalid_extension(LabelError::BadTopologyRoster))
                             })
                             .collect::<Result<Vec<_>, _>>()
                     })
                     .transpose()?;
                 let lifecycle = decode_pool_lifecycle_v1(&full)
-                    .map_err(ScanError::Label)?
+                    .map_err(invalid_extension)?
                     .map(|record| ScannedLifecycleRecord {
                         sequence: record.sequence(),
                         kind: record.kind(),
@@ -1090,10 +1094,7 @@ impl PoolLabelReader {
                     &label,
                     lifecycle.as_ref().map(|record| record.payload.len()),
                 )
-                .map_err(|msg| ScanError::LabelEvidence {
-                    path: PathBuf::from("<file>"),
-                    msg,
-                })?;
+                .map_err(evacuation_evidence)?;
                 let mut extension = full[extension_offset..].to_vec();
                 if full.len() < POOL_LABEL_SIZE {
                     let extension_len = POOL_LABEL_SIZE.saturating_sub(full.len());
@@ -1101,13 +1102,8 @@ impl PoolLabelReader {
                         .read_to_end(&mut extension)
                         .map_err(|e| label_io("read completed evacuation extension", e))?;
                 }
-                let completed_evacuations =
-                    decode_completed_evacuations_label_extension(&extension).map_err(|msg| {
-                        ScanError::LabelEvidence {
-                            path: PathBuf::from("<file>"),
-                            msg,
-                        }
-                    })?;
+                let completed_evacuations = decode_completed_evacuations_label_extension(&extension)
+                    .map_err(evacuation_evidence)?;
                 Ok(Some(ScannedLabelCopy {
                     label_offset: offset,
                     label,
@@ -1116,27 +1112,23 @@ impl PoolLabelReader {
                     completed_evacuations,
                 }))
             }
-            // A valid base label with unusable roster evidence is not an
+            // A valid base label with unusable extension evidence is not an
             // absent copy. The other label cannot resolve that authority.
             Err(
                 error @ (LabelError::BadTopologyRoster
                 | LabelError::TopologyRosterChecksumMismatch
                 | LabelError::DuplicateTopologyRosterGuid
-                | LabelError::UnsupportedTopologyRosterVersion(_)),
-            ) => Err(ScanError::InvalidTopologyRoster {
-                path: device_path.to_path_buf(),
-                offset,
-                error,
-            }),
+                | LabelError::UnsupportedTopologyRosterVersion(_)
+                | LabelError::BadPoolLifecycle
+                | LabelError::UnsupportedPoolLifecycleVersion(_)
+                | LabelError::PoolLifecycleChecksumMismatch),
+            ) => Err(invalid_extension(error)),
             Err(
                 error @ (LabelError::ChecksumMismatch
                 | LabelError::NameTooLong
                 | LabelError::BadPoolState(_)
                 | LabelError::BadDeviceClass(_)
-                | LabelError::BadRedundancyPolicy { .. }
-                | LabelError::BadPoolLifecycle
-                | LabelError::UnsupportedPoolLifecycleVersion(_)
-                | LabelError::PoolLifecycleChecksumMismatch),
+                | LabelError::BadRedundancyPolicy { .. }),
             ) => Err(ScanError::Label(error)),
             Err(_) => Ok(None),
         }
@@ -1539,13 +1531,13 @@ pub enum ScanError {
         /// Version read from the header.
         version: u32,
     },
-    /// Topology roster evidence in a valid base label cannot be used.
-    InvalidTopologyRoster {
-        /// Member containing the roster.
+    /// Topology roster or lifecycle evidence in a valid base label cannot be used.
+    InvalidLabelExtension {
+        /// Member containing the extension.
         path: PathBuf,
         /// Byte offset of the enclosing label copy.
         offset: u64,
-        /// Why the roster was rejected.
+        /// Why the extension was rejected.
         error: LabelError,
     },
     /// Two explicit paths name the same backing, not two members.
@@ -1555,7 +1547,16 @@ pub enum ScanError {
         /// Path that supplies it again.
         repeated: PathBuf,
     },
-    /// Completed evacuation evidence was malformed.
+    /// Completed evacuation evidence could not be decoded.
+    CompletedEvacuationEvidence {
+        /// Member containing the evidence.
+        path: PathBuf,
+        /// Byte offset of the enclosing label copy.
+        offset: u64,
+        /// Why the evidence was rejected.
+        msg: String,
+    },
+    /// Complete Pool topology or lifecycle authorities conflict.
     LabelEvidence {
         /// Path that caused the error.
         path: PathBuf,
@@ -1584,13 +1585,18 @@ impl std::fmt::Display for ScanError {
                 "unsupported label version {version} on {} at label offset {offset}",
                 path.display()
             ),
-            Self::InvalidTopologyRoster {
+            Self::InvalidLabelExtension {
                 path,
                 offset,
                 error,
             } => write!(
                 f,
                 "{error} on {} at label offset {offset}",
+                path.display()
+            ),
+            Self::CompletedEvacuationEvidence { path, offset, msg } => write!(
+                f,
+                "{msg} on {} at label offset {offset}",
                 path.display()
             ),
             Self::LabelEvidence { path, msg } => write!(
@@ -3398,8 +3404,10 @@ mod tests {
         file.sync_all().unwrap();
 
         assert!(matches!(
-            scan_labels(&[path]),
-            Err(ScanError::Label(LabelError::PoolLifecycleChecksumMismatch))
+            scan_labels(std::slice::from_ref(&path)),
+            Err(ScanError::InvalidLabelExtension {
+                path: member, offset: 0, error: LabelError::PoolLifecycleChecksumMismatch,
+            }) if member == path
         ));
     }
 
