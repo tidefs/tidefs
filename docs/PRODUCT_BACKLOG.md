@@ -41715,6 +41715,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — release the Pool owner during one plain mirror allocation read (snajpagent).**
+Pin the exact first receipt target for a clean range within one allocation.
+Keep both receipt observations under the owner and retry through the guarded
+reader on refusal. On mounted Linux, hold the real payload read while a FUSE
+file syncs. Leave packed and cross-allocation reads and installed teardown alone.
+
 **Clean mounted mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, an unrelated FUSE file synced while a cold ublk read held the
 map or leaf read, including the second leaf at the 16 TiB and 1 EiB
