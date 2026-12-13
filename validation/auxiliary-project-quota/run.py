@@ -42,7 +42,8 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR_GROWTH = sys.argv[4:] == ['mirror-growth']
-MIRROR = sys.argv[4:] == ['mirror-capacity'] or MIRROR_GROWTH
+MIRROR_QUOTA_RETRY = sys.argv[4:] == ['mirror-quota-retry']
+MIRROR = sys.argv[4:] == ['mirror-capacity'] or MIRROR_GROWTH or MIRROR_QUOTA_RETRY
 MIRROR_READBACK = sys.argv[4:] == ['mirror-readback']
 MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
 MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
@@ -3291,10 +3292,57 @@ def mirror_growth(left, right, mirror, remote_state):
           'incomplete new cut stayed local; same device and cold members exact', flush=True)
 
 
+def mirror_quota_retry(left, right, mirror, state, first_get, release_get):
+    control = os.environ.get('TIDEFS_TEST_MIRROR_QUOTA_CONTROL') == '1'
+    with left.attached('mirror-quota', follow=True, mirror=mirror, quota_identity='21:24601',
+                       quota_max_kib='16:32') as (a, log), \
+            right.attached('mirror-quota-sibling', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        head = installed(left, a, 0x21)
+        ino = head.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        url = f'/bucket/{head.name}'
+        body = head.read_bytes()
+        assert first_get.wait(12), log.read_text()
+        assert state() == ({url: body}, 1, 1)
+        try:
+            set_limit(21, 28)
+            assert project_charge(21) == (28, 4 * BLOCK)
+            release_get.set()
+            if control:
+                until(lambda: state()[1:] == (2, 2), log.read_text)
+            else:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    exact(a, 0x21)
+                    exact(b, 0x32)
+                    assert state() == ({url: body}, 1, 1), 'retry sent a request above the admitted ceiling'
+                    time.sleep(0.025)
+            assert head.stat().st_ino == ino and (left.diskseq, right.diskseq) == seq
+            assert_pack_reads(head, a, 0x21)
+            assert_pack_reads(sibling, b, 0x32)
+        finally:
+            set_limit(21, 16)
+        until(lambda: state()[1:] == (2, 2), log.read_text)
+        assert state()[0] == {url: body} and head.stat().st_ino == ino
+    log = log.read_text()
+    assert ' remote_verified_bytes=12 KiB ' in log, log
+    assert ' remote_retry_pending=0 ' in log, log
+    refused = 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB'
+    assert (refused in log) != control, log
+    assert not left.packs() and not right.packs()
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('mirror-quota-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print(f'PASS: deferred mirror {"sent" if control else "refused"} above its hard ceiling; '
+          'local and sibling packs and cold member reads exact', flush=True)
+
+
 def mirror_capacity(left, right):
     objects = {}
-    puts = []
+    puts, gets = [], []
     lock = threading.Lock()
+    first_get, release_get = threading.Event(), threading.Event()
 
     class Gateway(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -3326,7 +3374,13 @@ def mirror_capacity(left, right):
             assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
             with lock:
                 body = objects.get(self.path)
-            if body is None:
+                gets.append(self.path)
+                first = len(gets) == 1
+            if MIRROR_QUOTA_RETRY and first:
+                first_get.set()
+                if release_get.wait(15):
+                    self.reply(404)
+            elif body is None:
                 self.reply(404)
             else:
                 self.reply(200, body)
@@ -3341,6 +3395,12 @@ def mirror_capacity(left, right):
             port = server.server_address[1]
             mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
                       '--s3-netrc', netrc]
+            if MIRROR_QUOTA_RETRY:
+                def state():
+                    with lock:
+                        return objects.copy(), len(puts), len(gets)
+                mirror_quota_retry(left, right, mirror, state, first_get, release_get)
+                return
             if MIRROR_GROWTH:
                 def remote_state():
                     with lock:

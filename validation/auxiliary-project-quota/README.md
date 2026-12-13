@@ -813,6 +813,22 @@ restores that byte, checks same-attachment local quota reuse and exact
 remote contents, and verifies live and snapshot bytes on separate cold
 attaches with the gateway stopped.
 
+## Recheck the local quota before retrying a mirror
+
+Run `mirror-quota-retry` on an isolated Linux ublk host. The loopback
+mirror accepts a conditional PUT but holds its first GET. Raise the ext4
+project hard limit from 16 to 28 KiB, then let that GET fail. The next
+attempt must send neither PUT nor GET while the limit exceeds the
+admitted ceiling. Both live devices must still read their original packs.
+Restoring the 16 KiB limit must let the same receipt retry and verify its
+remote bytes, without replacing the local pack or reopening either device.
+Both canonical members must also reopen with exact data after detach.
+
+To reproduce the unchecked retry, run against a build without the
+pre-transfer quota check and set `TIDEFS_TEST_MIRROR_QUOTA_CONTROL=1`.
+This check does not enforce a quota on the S3 service or retract a PUT
+that already began.
+
 ## Verify a mirror without buffering a second pack
 
 Run `mirror-readback` on Linux with glibc. A signed loopback receiver

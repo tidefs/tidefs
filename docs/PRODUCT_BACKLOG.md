@@ -31641,11 +31641,13 @@ exact bytes. The append, changed-pack, removed-pack and damaged-pack
 checks also passed. This covers local follow without S3 and does not
 qualify physical NVMe performance or a cluster-wide limit.
 
-**Taken — Pool cache delivery:** check auxiliary charge before starting a mirror
-transfer. Use the existing exact receipt and admitted pack directory. Test a
-deferred mirror retry after the kernel hard ceiling changes, while the local
-copy and independent sibling remain readable. Do not change remote authority,
-local recovery, or claim a remote quota.
+**Auxiliary mirroring rechecks the local quota before starting a transfer.**
+On [Linux ublk and ext4](../validation/auxiliary-project-quota/README.md#recheck-the-local-quota-before-retrying-a-mirror),
+the old worker sent a retry after the project hard limit rose above the
+admitted ceiling. The fix sent neither PUT nor GET until the limit was
+restored. The same receipt then verified the remote bytes. Both volumes
+kept their local packs and reopened exact canonical data after detach.
+This check does not enforce a remote quota or retract an in-flight PUT.
 
 **Mirrored auxiliary packs survive a disjoint append that hits quota.**
 The [Linux ublk and ext4 regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
