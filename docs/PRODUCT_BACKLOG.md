@@ -13796,6 +13796,14 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — snajpagent (archive), ordered small-file content checks during mounted recovery.**
+Try bounded waves of exact selected content reads across files at singleton
+mount reopen. Keep strict receipt, placement and payload checks and the
+original error order. Compare fresh writable reopen on the same real archive
+prefix, including damaged and unsupported records. This does not change close,
+publication, read cache, or member import policy. Leave the serial path in place
+if the trial does not improve reopen time.
+
 **Linux 7.3.8 default FUSE extraction.** The
 [full-archive diagnosis](../validation/source-tree-slice/linux-7.3.8-close-profile.md)
 measured 446 s for all 102,395 paths and verified the complete live tree
