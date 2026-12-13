@@ -88,3 +88,26 @@ Section ReadAdmission.
 End ReadAdmission.
 
 Print Assumptions admitted_page_wave_fits_both_dimensions.
+
+(* The owner owns the attempt and live-state checks. A stale completion is
+   discarded before interpreting the worker's result, even if it failed. *)
+Inductive WorkerCheck := Verified | Changed | Failed.
+Definition collect_pages same_attempt same_root same_births (check : WorkerCheck)
+    : option bool :=
+  if same_attempt && same_root && same_births then
+    match check with Verified => Some true | Changed => None | Failed => Some false end
+  else None.
+
+Theorem foreign_page_result_is_ignored r b w : collect_pages false r b w = None.
+Proof. reflexivity. Qed.
+
+Theorem stale_page_failure_is_ignored r b :
+  r = false \/ b = false -> collect_pages true r b Failed = None.
+Proof. intros [E | E]; subst; destruct r || destruct b; reflexivity. Qed.
+
+Theorem only_exact_verified_pages_admit a r b w :
+  collect_pages a r b w = Some true ->
+  a = true /\ r = true /\ b = true /\ w = Verified.
+Proof. destruct a, r, b, w; simpl; intros E; try discriminate; auto. Qed.
+
+Print Assumptions only_exact_verified_pages_admit.
