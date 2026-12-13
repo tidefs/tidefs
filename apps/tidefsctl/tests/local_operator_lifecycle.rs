@@ -6536,6 +6536,59 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
 }
 
 #[test]
+fn explicit_dataset_commands_report_discovery_refusals_as_json() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-discovery-refusal");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let missing = work.path().join("missing.img");
+    let blank = work.path().join("blank.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = |path: &Path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    };
+    let before = [digest(&pool.member), digest(&blank)];
+    for (name, device, detail) in [
+        (pool.name.as_str(), &missing, "label scan failed"),
+        (pool.name.as_str(), &blank, "pool assembly failed"),
+        ("unrelated-pool", &pool.member, "devices belong to pool"),
+    ] {
+        let target = format!("{name}/vol");
+        for (command, operation, selectors) in [
+            ("dataset", "list", ["--pool", name]),
+            ("filesystem", "list", ["--pool", name]),
+            ("volume", "list", ["--pool", name]),
+            ("volume", "get", [target.as_str(), "space.capacity"]),
+        ] {
+            let request = || {
+                let mut cmd = ctl();
+                cmd.args([command, operation]).args(selectors).arg("--devices").arg(device);
+                cmd
+            };
+            let output = request().arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).expect("JSON refusal");
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["command"], format!("{command} {operation}"), "{report}");
+            assert_eq!(report["operation"], operation, "{report}");
+            assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
+            for key in ["items", "value", "pool_uuid"] {
+                assert!(report.get(key).is_none(), "{report}");
+            }
+            let output = request().output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(detail), "{output:?}");
+        }
+    }
+    assert_eq!([digest(&pool.member), digest(&blank)], before);
+    assert!(!missing.exists());
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(listed["ok"], true);
+    assert!(listed["items"].is_array(), "{listed}");
+}
+
+#[test]
 fn explicit_pool_commands_report_early_refusals_as_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "discovery-refusal");
