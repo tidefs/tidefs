@@ -922,3 +922,20 @@ Proof. destruct hit; unfold merge_counts; simpl; f_equal; lia. Qed.
 Print Assumptions probe_time_exclusive.
 Print Assumptions bypass_has_no_probe_time.
 Print Assumptions probe_time_merge.
+
+(* The read timer owns one pending observation. A hit with no further
+   work consumes it at the cache decision. Leaving the scope consumes
+   any observation that is still pending. *)
+Definition handler_stamp (ready : bool) (probe : nat) : list nat * bool :=
+  if ready then ([probe], false) else ([], true).
+Definition leave_handler (s : list nat * bool) (done : nat) :=
+  fst s ++ if snd s then [done] else [].
+Theorem one_handler_stamp ready probe done :
+  leave_handler (handler_stamp ready probe) done = [if ready then probe else done].
+Proof. destruct ready; reflexivity. Qed.
+Theorem deferred_handler_stamp hit atime probe done :
+  hit = false \/ atime = true ->
+  leave_handler (handler_stamp (hit && negb atime) probe) done = [done].
+Proof. intros H. rewrite one_handler_stamp. destruct hit, atime; intuition congruence. Qed.
+Print Assumptions one_handler_stamp.
+Print Assumptions deferred_handler_stamp.

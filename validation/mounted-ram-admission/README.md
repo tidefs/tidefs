@@ -766,6 +766,36 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### One completion time for a cache hit
+
+For hits without access-time work, the owner now uses the time it
+finished copying the reply for both the Pool probe and the handler
+histogram. The histogram excludes the final counter update and lock
+release on those hits. The owner still records one handler sample on
+misses, errors and hits that need access-time work.
+
+Run the [probe comparison](#time-inside-a-read-cache-probe) with
+`warm-reads.py --cycle probe` on both builds. Compare `tidefs/tidefs@8df851a8e`
+with the new release build, then repeat in reverse order. Both served all
+3,072 timed reads from the owner cache. Median throughput rose from
+11,932 to 12,282.5 reads/s. The batches overlap, so the timing alone
+doesn't establish a speedup.
+
+In a separate trace on the same guest, warm pages 23 and 37 with eight
+alternating reads. Attach `strace -f -c` to the mounted owner, issue
+1,024 more reads and detach before checking the four initial misses and
+1,028 hits. The two builds each made 1,024 `read` and 1,024 `writev`
+calls. The `clock_gettime` count fell from 3,077 to 2,053. The count
+includes background threads. On hosts that read the clock without a
+system call, this trace cannot count those reads.
+
+| Build | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 11932.0 | 85.8555 | 32.252, 32.009, 32.933, 33.210, 32.112, 30.614, 30.814, 38.627 | 11906, 11997, 11660, 11563, 11958, 12543, 12462, 9941 | 85.365, 84.837, 88.295, 88.142, 86.346, 79.984, 82.554, 102.349 |
+| Before | OpenZFS | 98385.0 | 15.6935 | 4.212, 3.810, 3.927, 3.913, 3.937, 3.893, 3.889, 3.802 | 91164, 100790, 97777, 98125, 97535, 98645, 98747, 100991 | 15.403, 15.446, 18.624, 15.941, 16.033, 16.672, 12.850, 10.210 |
+| After | TideFS FUSE | 12282.5 | 84.8395 | 32.493, 32.349, 31.195, 31.334, 30.376, 29.768, 30.021, 32.083 | 11818, 11870, 12310, 12255, 12641, 12900, 12791, 11969 | 86.469, 86.529, 84.224, 85.455, 81.206, 78.249, 79.884, 85.683 |
+| After | OpenZFS | 95483.0 | 17.6200 | 4.127, 4.113, 4.176, 3.994, 4.050, 3.938, 3.981, 3.980 | 93043, 93356, 91945, 96156, 94810, 97506, 96468, 96491 | 19.086, 18.136, 19.295, 14.424, 16.966, 16.651, 17.648, 17.592 |
+
 ### Time inside a read cache probe
 
 For 3,072 serial hits the owner recorded 5,514,744 ns from read dispatch

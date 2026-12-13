@@ -507,6 +507,21 @@ mod tests {
     // ── LatencyHistogram tests ─────────────────────────────────────────
 
     #[test]
+    fn handler_uses_one_completion_sample_even_after_a_probe() {
+        let h = LatencyHistogram::new();
+        let hit = LatencyTimer::new(&h);
+        hit.finish_at(Duration::from_micros(45));
+        let snap = h.snapshot();
+        assert_eq!((snap.count, snap.sum_ns, snap.buckets[1]), (1, 45_000, 1));
+        {
+            let miss = LatencyTimer::new(&h);
+            let _probe = miss.elapsed();
+            assert_eq!(h.snapshot().count, 1);
+        }
+        assert_eq!(h.snapshot().count, 2);
+    }
+
+    #[test]
     fn histogram_bucket_boundaries() {
         let h = LatencyHistogram::new();
 
@@ -657,19 +672,18 @@ mod tests {
 // LatencyTimer -- drop-guard for recording handler latency
 // ---------------------------------------------------------------------------
 
-/// RAII guard that records elapsed time into a [`LatencyHistogram`]
-/// on drop.  Use at the top of a dispatch handler to automatically
-/// capture end-to-end latency regardless of early returns.
+/// Record one handler sample on drop, including early returns, unless
+/// the handler has already supplied its completion time.
 pub struct LatencyTimer<'a> {
     start: std::time::Instant,
-    histogram: &'a LatencyHistogram,
+    histogram: Option<&'a LatencyHistogram>,
 }
 
 impl<'a> LatencyTimer<'a> {
     pub fn new(histogram: &'a LatencyHistogram) -> Self {
         Self {
             start: std::time::Instant::now(),
-            histogram,
+            histogram: Some(histogram),
         }
     }
 
@@ -677,10 +691,19 @@ impl<'a> LatencyTimer<'a> {
     pub(crate) fn elapsed(&self) -> Duration {
         self.start.elapsed()
     }
+
+    /// Finish with a measured boundary when no more handler work remains.
+    pub(crate) fn finish_at(mut self, elapsed: Duration) {
+        if let Some(histogram) = self.histogram.take() {
+            histogram.record(elapsed);
+        }
+    }
 }
 
 impl<'a> Drop for LatencyTimer<'a> {
     fn drop(&mut self) {
-        self.histogram.record(self.elapsed());
+        if let Some(histogram) = self.histogram {
+            histogram.record(self.elapsed());
+        }
     }
 }

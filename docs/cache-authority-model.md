@@ -500,6 +500,13 @@ Use the same mount lifetime and Pool merge as the corresponding counts.
 Compare the paired warm-read control and check times against serial
 application reads with no other workload on the Pool.
 
+At `tidefs/tidefs@8df851a8e`, a hit without access-time work read the
+clock for dispatch start, cache completion and handler return. The last
+two samples covered the same read. Use the cache completion sample for
+both counters on that path. Record the handler histogram after releasing
+the cache lock. If the owner still has work to do, keep the timer through
+the access-time update or engine read. Count a failed dispatch once too.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

@@ -5983,12 +5983,15 @@ impl FuseVfsAdapter {
                         ino, plan.offset, plan.size, snapshot.generation,
                     );
                 }
-                cache.record_probe_time(hit.is_some(), timer.elapsed());
-                hit
+                let elapsed = timer.elapsed();
+                cache.record_probe_time(hit.is_some(), elapsed);
+                hit.map(|data| (data, elapsed))
             });
-            if let Some(data) = cached {
+            if let Some((data, elapsed)) = cached {
                 if !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
+                } else {
+                    timer.finish_at(elapsed);
                 }
                 return Ok(data);
             }
