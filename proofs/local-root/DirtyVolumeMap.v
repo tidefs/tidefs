@@ -1031,17 +1031,23 @@ Proof.
   destruct (mirror_map_reuse_checks_every_descendant nodes left right N membership); assumption.
 Qed.
 
-(* Mounted admission keeps the flat-map and one-leaf limits. A peer
-   refusal discards the observation; a finished walk has dropped both pins. *)
-Definition mounted_mirror_read_ready flat one_leaf within_budget left_pin right_pin :=
-  flat && one_leaf && within_budget && negb (left_pin || right_pin).
+(* Mounted admission keeps one leaf and caps the mirror walk at five
+   levels below the root. A finished walk has dropped both pins. *)
+Definition mounted_mirror_read_ready depth one_leaf within_budget left_pin right_pin :=
+  (depth <=? 5) && one_leaf && within_budget && negb (left_pin || right_pin).
 
-Theorem mounted_mirror_read_rejoins_only_flat_and_unpinned
-    flat one_leaf within_budget left_pin right_pin :
-  mounted_mirror_read_ready flat one_leaf within_budget left_pin right_pin = true ->
-  flat = true /\ one_leaf = true /\ within_budget = true /\
+Theorem mounted_mirror_read_rejoins_only_bounded_and_unpinned
+    depth one_leaf within_budget left_pin right_pin :
+  mounted_mirror_read_ready depth one_leaf within_budget left_pin right_pin = true ->
+  depth <= 5 /\ one_leaf = true /\ within_budget = true /\
   left_pin = false /\ right_pin = false.
-Proof. now destruct flat, one_leaf, within_budget, left_pin, right_pin. Qed.
+Proof.
+  unfold mounted_mirror_read_ready.
+  intros E. apply andb_true_iff in E as [E pins].
+  apply andb_true_iff in E as [E budget]. apply andb_true_iff in E as [depth_ok leaf].
+  apply Nat.leb_le in depth_ok. apply negb_true_iff in pins. apply orb_false_iff in pins.
+  tauto.
+Qed.
 
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
