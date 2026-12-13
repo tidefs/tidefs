@@ -19724,9 +19724,14 @@ with exact bytes. A focused test also checked the same capacity decision
 with and without retention, and confirmed rollback released the charge.
 No runtime change on `master`; matched performance is not yet qualified.
 
-**Taken — Pool cache delivery:** release the mounted allocation union when
-snapshot or clone deletion commits and removes its cached root. Preserve the
-union when another retained entry still owns the same root.
+**Shipped — release the allocation cache after the last retaining name is deleted.**
+After a snapshot or clone deletion commits, the mounted filesystem drops its
+cached snapshot allocation map if no other name still retains the deleted
+root. Inode allocation maps are unchanged. The old build kept the map after
+the last deletion. In Linux FUSE, deleting a snapshot while its clone remained
+still returned `ENOSPC` for a new symlink. Deleting the clone admitted the
+symlink, and the link target and file bytes matched after reopen. This fixes
+cache lifetime, not the byte ceiling or durable block reclamation.
 
 **Shipped — release cached allocation maps when mounted inodes are removed.**
 The Pool-backed filesystem used to retain the authenticated allocation
