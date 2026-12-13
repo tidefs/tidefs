@@ -2419,11 +2419,12 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
         ("bookmark", LivePoolAdminArg::String(bookmark_name.clone())),
         ("source", LivePoolAdminArg::String(source_name.clone())),
     ]);
+    let describe_error = |error| {
+        format!("failed to create bookmark '{bookmark_name}' from '{source_name}': {error}")
+    };
     let create = |fs: &mut LocalFileSystem| {
         fs.create_bookmark(&bookmark_name, &source_name)
-            .map_err(|error| {
-                format!("failed to create bookmark '{bookmark_name}' from '{source_name}': {error}")
-            })
+            .map_err(describe_error)
     };
     let result = if let Some(devices) = args
         .devices
@@ -2433,7 +2434,18 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, |_| Ok(None), create)
+        change_exported_snapshot_root(
+            pool,
+            devices,
+            "bookmark create",
+            live_args,
+            |fs| {
+                fs.check_bookmark_create(&bookmark_name, &source_name)
+                    .map(|()| None)
+                    .map_err(describe_error)
+            },
+            create,
+        )
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
@@ -2466,10 +2478,8 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         "bookmark",
         LivePoolAdminArg::String(bookmark_name.clone()),
     )]);
-    let delete = |fs: &mut LocalFileSystem| {
-        fs.delete_bookmark(&bookmark_name)
-            .map_err(|error| format!("failed to delete bookmark '{bookmark_name}': {error}"))
-    };
+    let describe_error = |error| format!("failed to delete bookmark '{bookmark_name}': {error}");
+    let delete = |fs: &mut LocalFileSystem| fs.delete_bookmark(&bookmark_name).map_err(describe_error);
     let result = if let Some(devices) = args
         .devices
         .as_deref()
@@ -2478,7 +2488,18 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, |_| Ok(None), delete)
+        change_exported_snapshot_root(
+            pool,
+            devices,
+            "bookmark delete",
+            live_args,
+            |fs| {
+                fs.check_bookmark_delete(&bookmark_name)
+                    .map(|()| None)
+                    .map_err(describe_error)
+            },
+            delete,
+        )
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),

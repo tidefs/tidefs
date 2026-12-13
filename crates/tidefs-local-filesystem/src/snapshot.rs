@@ -1012,6 +1012,27 @@ impl LocalFileSystem {
 // ---------------------------------------------------------------------------
 
 impl LocalFileSystem {
+    /// Validate bookmark creation on the selected root without opening a writer.
+    pub fn check_bookmark_create(&self, bookmark: &str, source: &str) -> Result<()> {
+        self.bookmark_create_input(bookmark, source).map(|_| ())
+    }
+
+    fn bookmark_create_input(
+        &self,
+        bookmark: &str,
+        source: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>, SnapshotSummary)> {
+        let bookmark_bytes = snapshot_name_bytes(bookmark)?;
+        let source_bytes = snapshot_name_bytes(source)?;
+        let summary = self.snapshot_summary(source)?;
+        if self.state.snapshots.contains_key(&bookmark_bytes) {
+            return Err(FileSystemError::SnapshotAlreadyExists {
+                name: bookmark.to_string(),
+            });
+        }
+        Ok((bookmark_bytes, source_bytes, summary))
+    }
+
     /// Create a lightweight bookmark that references a snapshot without
     /// retaining data blocks.
     ///
@@ -1026,18 +1047,8 @@ impl LocalFileSystem {
         let bookmark_name = bookmark_name.as_ref();
         let source_snapshot = source_snapshot.as_ref();
 
-        let bookmark_bytes = snapshot_name_bytes(bookmark_name)?;
-        let source_bytes = snapshot_name_bytes(source_snapshot)?;
-
-        // Verify the source snapshot exists
-        let source = self.snapshot_summary(source_snapshot)?;
-
-        // Ensure no duplicate bookmark name
-        if self.state.snapshots.contains_key(&bookmark_bytes) {
-            return Err(FileSystemError::SnapshotAlreadyExists {
-                name: bookmark_name.to_string(),
-            });
-        }
+        let (bookmark_bytes, source_bytes, source) =
+            self.bookmark_create_input(bookmark_name, source_snapshot)?;
 
         self.begin_mutation("create bookmark")?;
         let created_at_generation = self.bump_generation();
@@ -1069,32 +1080,35 @@ impl LocalFileSystem {
         Ok(bookmark_summary)
     }
 
-    /// Delete a bookmark.
-    pub fn delete_bookmark(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
-        self.ensure_mutation_allowed("delete mounted filesystem bookmark")?;
-        let name = name.as_ref();
+    /// Validate bookmark deletion on the selected root without opening a writer.
+    pub fn check_bookmark_delete(&self, name: &str) -> Result<()> {
+        self.bookmark_delete_input(name).map(|_| ())
+    }
+
+    fn bookmark_delete_input(&self, name: &str) -> Result<(Vec<u8>, &SnapshotRecord)> {
         let name_bytes = snapshot_name_bytes(name)?;
         let record = self
             .state
             .snapshots
             .get(&name_bytes)
-            .cloned()
+            .filter(|record| record.kind == SnapshotKind::Bookmark)
             .ok_or_else(|| FileSystemError::BookmarkNotFound {
                 name: name.to_string(),
             })?;
+        Ok((name_bytes, record))
+    }
 
-        if record.kind != SnapshotKind::Bookmark {
-            return Err(FileSystemError::BookmarkNotFound {
-                name: name.to_string(),
-            });
-        }
-
+    /// Delete a bookmark.
+    pub fn delete_bookmark(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
+        self.ensure_mutation_allowed("delete mounted filesystem bookmark")?;
+        let (name_bytes, record) = self.bookmark_delete_input(name.as_ref())?;
+        let summary = record.summary();
         self.begin_mutation("delete bookmark")?;
         self.bump_generation();
         self.state.snapshots.remove(&name_bytes);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        self.commit_mutation(record.summary())
+        self.commit_mutation(summary)
     }
 
     /// List all bookmarks in the snapshot catalog.
