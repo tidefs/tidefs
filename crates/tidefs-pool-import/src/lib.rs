@@ -1180,7 +1180,7 @@ pub fn with_exported_pool<T>(
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
-        if paths.len() == 1 {
+        if members.len() == 1 {
             require_complete_singleton(&config)?;
         }
         let pool = open_retained_pool(

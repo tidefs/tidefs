@@ -61,6 +61,19 @@ Theorem admitted_missing_members_are_degraded :
   offline_status OfflineAdmin true true true true = Some Degraded.
 Proof. reflexivity. Qed.
 
+(* Count selected and opened members, not every path passed by the caller.
+   A blank device cannot contribute to this count. *)
+Definition admits_offline_store (opened : nat) (complete_singleton : bool) :=
+  match opened with
+  | 0 => false
+  | 1 => complete_singleton
+  | _ => true
+  end.
+
+Theorem one_opened_member_requires_complete_singleton complete :
+  admits_offline_store 1 complete = true -> complete = true.
+Proof. simpl; auto. Qed.
+
 (* Discovery can fail before supplying a Pool identity. A failure report
    never carries health or verification evidence. *)
 Section DiscoveryReport.
