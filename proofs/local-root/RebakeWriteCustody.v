@@ -163,3 +163,70 @@ Proof. reflexivity. Qed.
 
 Print Assumptions visible_inventory_refuses_write_open.
 Print Assumptions inventory_presence_does_not_block_read_only.
+
+(* Durable crash prefixes for a guarded member. Reaching a state here
+   assumes the preceding write was checked after its durability barrier.
+   A torn sector is represented separately from a replay-hidden key. *)
+Inductive guard_prefix :=
+  | BeforeHold | PreparingDurable | InventoryDurable | ArmedDurable | Staged
+  | TerminalDurable | InventoryCleared | ClearDurable | GuardUnreadable.
+
+Definition guarded_ordinary_open cut visible :=
+  match cut with
+  | BeforeHold | ClearDurable => negb visible
+  | _ => false
+  end.
+
+Theorem hidden_inventory_cannot_admit_a_guarded_writer cut :
+  cut <> BeforeHold -> cut <> ClearDurable ->
+  guarded_ordinary_open cut false = false.
+Proof. destruct cut; simpl; intuition. Qed.
+
+Theorem even_cleared_inventory_waits_for_durable_guard_clear :
+  guarded_ordinary_open InventoryCleared false = false /\
+  guarded_ordinary_open ClearDurable false = true.
+Proof. split; reflexivity. Qed.
+
+Definition may_post_guarded_stage armed_durable inventory_matches ceiling_checked :=
+  armed_durable && inventory_matches && ceiling_checked.
+
+Definition may_publish_guard_clear selected terminal retired transferred
+    inventory_cleared terminal_record_matches :=
+  may_clear_attempt selected terminal retired transferred &&
+    inventory_cleared && terminal_record_matches.
+
+Definition may_clear_unarmed cut predecessor_checked ceiling_settled
+    inventory_resolved terminal_record_matches :=
+  match cut with
+  | PreparingDurable | InventoryDurable =>
+      predecessor_checked && ceiling_settled &&
+      inventory_resolved && terminal_record_matches
+  | _ => false
+  end.
+
+Theorem no_guarded_stage_without_durable_arm inventory_matches ceiling_checked :
+  may_post_guarded_stage false inventory_matches ceiling_checked = false.
+Proof. reflexivity. Qed.
+
+Theorem only_preparing_cuts_can_use_pre_stage_clear cut p c i t :
+  may_clear_unarmed cut p c i t = true ->
+  cut = PreparingDurable \/ cut = InventoryDurable.
+Proof. destruct cut; simpl; intuition discriminate. Qed.
+
+Theorem guard_clear_requires_cleared_inventory_and_exact_terminal_evidence
+    selected terminal retired transferred inventory_cleared terminal_record_matches :
+  may_publish_guard_clear selected terminal retired transferred
+    inventory_cleared terminal_record_matches = true ->
+  may_clear_attempt selected terminal retired transferred = true /\
+    inventory_cleared = true /\ terminal_record_matches = true.
+Proof.
+  unfold may_publish_guard_clear.
+  destruct (may_clear_attempt selected terminal retired transferred),
+    inventory_cleared, terminal_record_matches; simpl; intuition discriminate.
+Qed.
+
+Print Assumptions hidden_inventory_cannot_admit_a_guarded_writer.
+Print Assumptions even_cleared_inventory_waits_for_durable_guard_clear.
+Print Assumptions no_guarded_stage_without_durable_arm.
+Print Assumptions only_preparing_cuts_can_use_pre_stage_clear.
+Print Assumptions guard_clear_requires_cleared_inventory_and_exact_terminal_evidence.

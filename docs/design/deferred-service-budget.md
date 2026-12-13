@@ -503,6 +503,86 @@ and does not decode or clear the record. Read-only open can still recover
 the predecessor. This covers visible records only; native admission and
 cases where a damaged prefix hides the key still gate inventory writes.
 
+#### Make the write guard independent of the object log
+
+Keep the attempt record as the authority for which frames an attempt owns.
+It cannot also serve as the only write guard: malformed framing before
+that record can make ordinary replay return a prefix that omits it. Do not
+change ordinary recovery to reject all torn tails, and do not infer safety
+from an absent key, an empty-looking header, or the ceiling high-water mark.
+
+Use a guard in a dedicated, aligned member control sector outside the
+replayed append spans and their checkpoints. Bind it to the guarded format,
+Pool and member identities, and a checked monotonic guard revision. A valid
+record says `Clear`, `Preparing`, or `Armed`. Both held states bind the
+expected attempt digest and the same attempt identity.
+An unreadable, missing, zero, or invalid sector never means `Clear`. Use
+one sector for the first implementation. A tear may require offline repair,
+but there is no alternate stale `Clear` copy to select. Do not share a
+physical write unit with a discovery label, receipt selector, span selector,
+or destruction witness. The current layout does not grant this section a
+sector; define and check that geometry before implementing the wire. Extend
+the shared raw member geometry rather than borrowing apparently unused bytes
+between the existing selectors.
+
+Make the guard mandatory under a permanent incompatible format feature.
+Start on newly provisioned, opt-in singleton members; do not activate it in
+place on an existing member. Initialize the guard and bind its location
+before publishing any usable discovery label. Every discoverable label
+copy for this format must require the feature. Change the raw format
+identity too: label-free Store opens must reject the new raw format, not
+fall back to an old append layout. Verify both refusals with old binaries.
+Trace low-level import, checkpoint, and administrative paths that can
+overwrite or invalidate protected bytes. Do not enable the feature before
+both the native and userspace writers have passed these checks.
+
+Under the retained exclusive claim, a rebake precomputes the expected
+inventory digest and verifies its credit. Persist and read back `Preparing`
+before writing the ceiling/inventory prefix. Only after verifying the
+durable prefix may the owner persist and read back `Armed`. Neither seal
+may issue before that readback. If custody is lost, the next owner uses
+only durable evidence. On guarded members, ordinary writers check for a
+valid `Clear` on their held descriptor before any repair or append. Neither
+held state grants a read-only opener permission to repair. Only a separate,
+bounded recovery path may resolve an attempt.
+
+| Cold observation | Permitted action |
+| --- | --- |
+| Valid `Clear`; no visible attempt | Continue existing ordinary admission checks. |
+| Valid `Clear`; visible attempt | Refuse writes. The two records disagree. |
+| Valid `Preparing` | No stage could have issued. Verify the predecessor and settle the ceiling prefix without reusing burned generations. Clear any exact matching inventory; if the prefix cannot be settled, keep the fence. |
+| Valid `Armed`; matching durable inventory | Resolve the exact predecessor or installed successor as described below. An ordinary writer still refuses. |
+| Valid `Armed`; missing inventory without an exact terminal record, or mismatched digest | Keep the fence. Do not reconstruct ownership from the ceiling or reclaim by key. |
+| Invalid or unreadable guard | Refuse writes independently of the object log. Read-only inspection may still recover the predecessor if its own checks pass. |
+
+A zero stop before the expected inventory does not prove it was never
+published; it might hide durable bytes. `Preparing` supplies independent
+evidence that no stage could have issued, not that no inventory was written.
+Qualify loss of the guard, cuts through each guard write, and damage before
+a durable inventory on disposable Linux media. Separate crash-ordering
+guarantees from arbitrary rollback of an earlier valid sector, which this
+one-sector design cannot detect alone.
+
+Clear the guard only after the stage issuer is terminal, the selected
+transfer or exact retirement is durable (or `Preparing` proves there were
+no stages), and the inventory is verified absent or durably cleared. Write
+terminal evidence bound to the attempt before clearing its inventory. Keep
+that evidence until the guard clear is durable: a cut after inventory clear
+but before guard clear must not make a damaged inventory look like a cleared
+one. A torn guard clear still fences normal writers. Recovery may retry a
+proved clear, not repair an ambiguous guard by fiat. Account for the terminal
+record and guard transitions in the recovery reserve.
+
+This adds a bounded read to cold writable admission and three durable guard
+transitions per offline attempt, not per file sync or stage object. It
+requires no extra device and keeps ordinary crash recovery on unguarded
+members unchanged. Measure the additional offline time on inexpensive
+media; if repeated barriers dominate a maintenance window, batch work
+inside the already-bounded attempt. Do not exchange the write fence for a
+throughput win, or extend this singleton protocol to multi-node tiering.
+
+#### Resolve the selected attempt
+
 Publish an installed-attempt digest in the same canonical selector as
 the successor filesystem and reclaim references. Before selection, check
 that every newly sealed data or queue object transfers into the exact
@@ -514,7 +594,7 @@ cannot discard the only witness first. Recovery distinguishes these cases:
 
 | Verified result | Recovery action |
 | --- | --- |
-| Verified prefix ended before the inventory was durable; no staging could follow | Burn reserved generations; no receipted stage cleanup. |
+| Verified `Preparing`, with the exact predecessor and a settled ceiling prefix | Burn reserved generations; no receipted stage cleanup. |
 | Exact predecessor still selected and no in-flight issuer | Start bounded cleanup of only the verified newly written pairs. Keep reachable or changed pairs; do not infer abandonment from age. |
 | Exact installed-attempt digest selected | Keep its payloads and queue pages. Clear bookkeeping in a later funded checkpoint; never retire them as abandoned. |
 | Neither selection can be verified | Keep custody and the write fence. A reported failure or an expired claim is not a selection result. |
@@ -536,14 +616,15 @@ ownership. On a retry, an exactly absent pair may finish the handoff;
 a different birth must never be deleted. Clear bookkeeping
 last, after verify-and-retire or verify-and-transfer, and count capacity
 only when the allocator admits reuse. No recovery error restores the
-spent receipt generations. A successful move does not require a separate
-inventory-clear barrier; the installed digest makes deferred clearing
-safe. The first exported carrier serializes inventory admission, and
-does not permit automatic retry after uncertain selection.
+spent receipt generations. A verified selection can be reported before
+clearing custody, but ordinary writers remain fenced until the inventory
+and guard clears are durable. Count that time as part of the outage. The
+first exported carrier serializes inventory admission and does not permit
+automatic retry after uncertain selection.
 
-**Is this good enough?** A small member pays one bounded record and a
-wider readback rather than an extra barrier or a full scan on every
-move. Reject the design if the extra inventory and cleanup reserve make
+**Is this good enough?** The bounded inventory avoids a full extra log
+scan, but the guard and terminal evidence cost durable writes. Reject the
+design if the extra inventory and cleanup reserve make
 steady retries consume capacity faster than an ordinary checkpoint can
 return it. The single inventory slot is a correctness limit, not a
 supercomputer design: wider placement needs independently owned
@@ -567,12 +648,13 @@ or resolve abandoned stages.
 selector recovery, reachability, and verified frame ownership are inputs,
 not guarantees established by the model.
 
-Start with the admission and frame-read boundary: exercise a durable
-inventory with no staged objects and a torn inventory under the real
-import claim. Verify ordinary and native writers cannot bypass an
-unresolved attempt and read-only inspection writes nothing. Keep staged
-append and retirement disabled until the decoder, both admission checks,
-and the verified window close agree.
+Start with the format and admission boundary on disposable members.
+Test old binaries against both labels and the raw format header. Under the
+real import claim, exercise `Preparing` with a torn prefix, `Armed` with no
+staged objects, and a damaged frame that hides an `Armed` attempt's key.
+Verify both writer paths refuse and read-only inspection writes nothing.
+Keep staged append and retirement disabled until the decoder, both
+admission checks, and the verified window close agree.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the

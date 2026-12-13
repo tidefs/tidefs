@@ -24174,10 +24174,11 @@ refused a complete raw record at the reserved attempt key without changing
 the image. Read-only inspection recovered the predecessor. Native admission
 and inventory writes are unchanged.
 
-**Taken — snajpagent, design a rebake write guard independent of replay.**
-Specify how a durable guard blocks writers even when log damage hides the
-attempt key. Keep native admission implementation and media writes out of
-this slice.
+**Rebake write guard must not depend on log replay.**
+The [guard design](design/deferred-service-budget.md#make-the-write-guard-independent-of-the-object-log)
+requires a separate control sector and incompatible format feature.
+Validate old-reader refusal and both current admission paths before
+enabling inventory writes. No media or native behavior changed.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
