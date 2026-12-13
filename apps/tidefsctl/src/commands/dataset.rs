@@ -798,9 +798,8 @@ fn route_dataset_devices<'a>(
     };
     let config = scan_device_pool_config(pool, devs, surface, json);
     // A live request passes the Pool UUID, not these paths. Check the
-    // selected ranges before either direct routing or import fallback.
-    #[cfg(target_os = "linux")]
-    tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+    // selected ranges and capacities before direct routing or import fallback.
+    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "dataset",
@@ -1060,9 +1059,8 @@ fn inspect_offline_catalog(
         Ok(Ok(catalog)) => catalog,
         Ok(Err(error)) => exit_dataset_error(surface, error, json),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            // The live claim prevents offline admission from checking the ranges.
-            #[cfg(target_os = "linux")]
-            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+            // The live claim prevents offline admission from opening the roster.
+            tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
                 .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", "list", pool, pool_uuid, json, live_args,
