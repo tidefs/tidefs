@@ -767,9 +767,12 @@ evidence that it used combined file preparation.
      source and clone kept their distinct writes and IDs after promotion,
      snapshot deletion and clean reopen. Physical sharing, mixed
      protection and repair remain unchecked by this test.
-     **Taken — session six:** specify and check a one-pass comparison
-     of single-domain loss cases for shared data in the placement
-     contract and `CloneProtection` model. Not a planner implementation.
+     Compare the [one-pass domain check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#compare-single-domain-losses-in-one-pass)
+     with full loss masks for every pair of partitions on one through
+     six members (44,168 ordered pairs). Reverse the scan and put a
+     conflict on the last member, outside the current copy set. Change
+     its site before publication and require a fresh decision. Measure
+     scratch, roster visits and clone latency with many shared roots.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)

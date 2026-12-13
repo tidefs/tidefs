@@ -765,12 +765,47 @@ the covered destination cases. The check composes across two such edges.
 It proves shard survival, not discovery, reference lifetime or repair I/O.
 Invalidate the comparison on topology change. Do not follow an unbounded
 chain of clone names: use authenticated subtree summaries by birth class.
-For `b` birth cases, `d` destination cases and `m` roster entries the direct
-comparison costs at most `b × d × m` membership checks per class. Reuse it
-by exact revision pair and topology. Bound the number of classes. If the
-summary is incomplete, walk pinned dependencies within budget or refuse.
+Bound the number of classes. If the summary is incomplete, walk pinned
+dependencies within budget or refuse.
 Price any copies, new parent paths and temporary retention of the old view
 before starting. Release no shared ranges on an uncertain publication.
+
+#### Compare single-domain losses in one pass
+
+When each policy covers the loss of any one domain at its own level,
+check that **each destination domain fits inside one birth domain**.
+For example, a birth policy covering one site loss covers one rack loss
+if every rack lies within a site. Do not decide by comparing level names.
+
+The Pool needs a complete, [verified mapping](#bind-every-selected-key-to-one-physical-member)
+at both levels on the same roster. Include members not currently holding
+the object: a repair may use them. For each member, look up its destination
+domain in an initially empty table. Record the member's birth domain on
+the first visit. A different birth domain on any later visit disproves
+containment. Accept only after visiting the whole roster. This checks
+loss cases alone, not whether the placement meets the other requirements
+above. Missing or ambiguous membership cannot establish containment.
+
+- On a small Pool, use an inline table of exact pairs. With `m` members
+  and `d` destination domains, a linear lookup costs at most `m × d`
+  comparisons. A singleton needs no allocation.
+- For a large Pool, use the topology's checked dense destination ordinals
+  and one optional birth ID per ordinal. The pass costs `O(m + d)` time
+  including initialization and `O(d)` scratch. Never size by the largest
+  external ID. Without dense ordinals, a bounded ordered map costs
+  `O(m log(d + 1))` time. Charge scratch before switching. Reuse the
+  result by exact policy pair and topology, not per clone or per block.
+- For overlapping domains or combined failures, use the general test:
+  for each destination loss find one covering birth loss. With `b` birth
+  and `r` requested masks this costs at most `b × r × m` member comparisons.
+  Do not expand unbounded combinations. If neither check fits, copy under
+  a verified destination plan or refuse. Never accept a partial scan.
+
+`one_pass_exact` in [CloneProtection.v](../proofs/local-root/CloneProtection.v)
+proves equality with the general test for two total partitions, including
+the no-loss case. It models exact table operations, not their cost. The
+counterexample puts two racks in one site. Using the rack ID as the site
+ID would accept a share that fails the actual test.
 
 ### Finish a live upgrade without restarting the walk
 

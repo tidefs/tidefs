@@ -64,3 +64,100 @@ Proof. repeat split; reflexivity. Qed.
 
 Print Assumptions shared_after_repair.
 Print Assumptions share_through_two_edges.
+
+(* Each level partitions the same complete roster. A policy covers no loss
+   and the loss of any ONE class. Repeated masks need no deduplication. *)
+Definition class_loss (level : nat -> nat) (x : nat) : loss :=
+  fun m => level m =? level x.
+Definition one_loss level rows := by_members [] :: map (class_loss level) rows.
+
+Section Partitions.
+Variables birth dest : nat -> nat.
+Definition refines (rows : list nat) :=
+  forall x y, In x rows -> In y rows -> dest x = dest y -> birth x = birth y.
+
+Lemma single_loss_iff rows :
+  shareable rows (one_loss birth rows) (one_loss dest rows) = true <-> refines rows.
+Proof.
+  unfold shareable, one_loss. rewrite forallb_forall. split.
+  - intros All x y X Y Same.
+    specialize (All (class_loss dest x) (or_intror (in_map _ _ _ X))).
+    apply existsb_exists in All as [have [[E|H] C]];
+      unfold contains_cut in C; rewrite forallb_forall in C.
+    + subst have. specialize (C x X). unfold class_loss in C.
+      rewrite Nat.eqb_refl in C. discriminate.
+    + apply in_map_iff in H as [z [<- _]].
+      pose proof (C x X) as A. specialize (C y Y).
+      unfold class_loss in A, C. rewrite <- Same, Nat.eqb_refl in C.
+      rewrite Nat.eqb_refl in A. simpl in A, C.
+      apply Nat.eqb_eq in A, C. now rewrite A, C.
+  - intros R need [<-|InMask]; apply existsb_exists.
+    + exists (by_members []). split; [now left|].
+      apply forallb_forall. intros m _. reflexivity.
+    + apply in_map_iff in InMask as [x [<- X]].
+      exists (class_loss birth x). split; [right; now apply in_map|].
+      apply forallb_forall. intros y Y. unfold class_loss.
+      destruct (dest y =? dest x) eqn:E; [|reflexivity].
+      apply Nat.eqb_eq in E. now rewrite (R y x Y X E), Nat.eqb_refl.
+Qed.
+
+(* Abstract exact table from destination ID to birth ID. Its lookup and
+   update cost depends on the representation, not on this function model. *)
+Definition matches (t : nat -> option nat) x :=
+  match t (dest x) with None => true | Some b => birth x =? b end.
+Definition record_domain (t : nat -> option nat) x d :=
+  if d =? dest x then Some (birth x) else t d.
+Fixpoint scan_domains rows t :=
+  match rows with
+  | [] => true
+  | x :: xs => matches t x && scan_domains xs (record_domain t x)
+  end.
+
+Lemma scan_invariant rows t : scan_domains rows t = true <->
+  refines rows /\ forall x, In x rows -> matches t x = true.
+Proof.
+  revert t. induction rows as [|x xs IH]; intro t.
+  - unfold refines. simpl. firstorder.
+  - simpl. rewrite andb_true_iff, IH. split.
+    + intros [X [R Rest]].
+      assert (Agree : forall y, In y xs -> dest y = dest x -> birth y = birth x).
+      { intros y Y Same. specialize (Rest y Y). unfold matches, record_domain in Rest.
+        rewrite Same, Nat.eqb_refl in Rest. now apply Nat.eqb_eq. }
+      split.
+      * intros a b [<-|A] [<-|B] E.
+        -- reflexivity.
+        -- symmetry. apply Agree; auto.
+        -- apply Agree; auto.
+        -- now apply R.
+      * intros y [<-|Y]; [exact X|]. specialize (Rest y Y).
+        unfold matches, record_domain in *. destruct (dest y =? dest x) eqn:E; [|exact Rest].
+        apply Nat.eqb_eq in E. now rewrite (Agree y Y E), E.
+    + intros [R All]. split; [apply All; now left|]. split.
+      * intros a b A B E. apply R; simpl; auto.
+      * intros y Y. specialize (All y (or_intror Y)). unfold matches, record_domain in *.
+        destruct (dest y =? dest x) eqn:E; [|exact All]. apply Nat.eqb_eq in E.
+        apply Nat.eqb_eq. apply R; simpl; auto.
+Qed.
+
+Theorem one_pass_exact rows :
+  scan_domains rows (fun _ => None) =
+  shareable rows (one_loss birth rows) (one_loss dest rows).
+Proof.
+  apply eq_true_iff_eq. rewrite scan_invariant, single_loss_iff.
+  split; [tauto|]. intro H. split; [exact H|]. intros. reflexivity.
+Qed.
+End Partitions.
+
+(* Rack 0 and rack 1 share a site. Checking rack against itself would
+   falsely approve a destination that actually needs site protection.
+   The error can hide until the last member, even with no ID collision. *)
+Example rack_is_not_site :
+  let rack := fun m : nat => m in
+  let site := fun m : nat => if m =? 1 then 0 else m in
+  let empty := fun _ : nat => @None nat in
+  scan_domains rack rack [0;2;3;1] empty = true /\
+  scan_domains rack site [0;2;3;1] empty = false /\
+  scan_domains site rack [0;2;3;1] empty = true.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions one_pass_exact.
