@@ -263,6 +263,19 @@ did not reach its post-rollback check. This was guest loss with
 | Diagnostic cut console | `970603f76016ba22ebec6d7488be7178b000de347d0f4dea51a53710baf3e10d` |
 | Diagnostic cold console | `00583ac8d7c7d54f979f44e9567c3f082e67d55c5709d88a22916e4801cfbc23` |
 
+A trace on the exported diagnostic pair found 3,000 prior/current Pool
+roots and receipts per member. The 1,024-root scan skipped inventory
+planning before rollback. The offline path now permits 4,096 births
+without raising the serving limit or reducing the recovery reserve.
+On a fresh copy of those exact images, a development build of the new
+offline command restored the saved volume. The original guest executable
+verified both live prefixes before rollback, then the restored volume,
+clone and live file after rollback, with both exports succeeding. The
+cold console SHA-256 was
+`b7ce0124762f93acec002d8fde9eabaf4235b67ed29712e60959b13ae5bf52f7`.
+This verifies the previously refused volume pair, not every possible
+history or completion of the full mixed overwrite workload.
+
 **Earlier runs on `0c2830283`: both recovered their last synced bytes;
 neither finished the workload.** Two fresh 64 MiB pairs used the
 [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).

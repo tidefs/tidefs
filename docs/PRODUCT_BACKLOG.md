@@ -1267,10 +1267,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     clone after a guest cut and exported cleanly. Offline rollback still
     refused for space. The full concurrent workload stopped before its
     crash marker.
-    **Taken — session e384, mixed offline rollback:** trace why named
-    inventory retirement cannot pay for rollback on the diagnostic pair.
-    Preserve the recovery reserve. This does not claim changes to mounted
-    overwrite admission, file grants or final export.
+    **Offline rollback scans a longer history under exclusive ownership.**
+    The diagnostic pair had 3,000 roots and receipts per member, above the
+    serving owner's scan limit of 1,024. The offline limit of 4,096 let
+    retirement recover append space without spending the reserve. On a
+    fresh copy of this exact pair, rollback restored the saved volume;
+    the retained clone and live file still matched, and export succeeded.
+    Histories beyond either scan budget still defer without partial
+    retirement. Mounted overwrite admission is unchanged.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
