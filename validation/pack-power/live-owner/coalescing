@@ -92,6 +92,11 @@ write_coalescing() {
     printf '%s\n' "$inst" >/backing/old.instance
 }
 
+expect_coalesce_retirement() {
+    reply=$(packs retire "$1" --instance "$inst" 2>&1) || { printf '%s\n' "$reply"; return 1; }
+    printf '%s\n' "$reply" | grep -q '"retired":[[:space:]]*true' || { printf '%s\n' "$reply"; return 1; }
+}
+
 verify_coalesce_cut() {
     compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
     [ "${#compacted}" = 64 ]
@@ -100,12 +105,12 @@ verify_coalesce_cut() {
             if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 45; fi
             grep -q 'retained by a selected root or open reader' /tmp/refused
         done
-        packs retire "$compacted" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+        expect_coalesce_retirement "$compacted"
     else
         if packs retire "$compacted" --instance "$inst" >/tmp/refused 2>&1; then exit 46; fi
         grep -q 'retained by a selected root or open reader' /tmp/refused
         for key in $(cat /backing/victims); do
-            packs retire "$key" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+            expect_coalesce_retirement "$key"
         done
     fi
     echo "PACK-COALESCE-CUT-RECOVERED $pack_case"
