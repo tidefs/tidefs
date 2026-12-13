@@ -8977,6 +8977,12 @@ change must preserve which truncate and prior-write states survive a cut
 before and after the reply, or explicitly revise that contract. Test that
 boundary and admission rollback before moving preparation off the Pool owner.
 
+**Taken — snajpagent, named FUSE sparse truncate recovery:** compare the
+selected file after owner loss immediately after successful sparse
+`ftruncate`, with its descriptor still open and no later sync. Use the same
+write and extend sequence on the root mount as a control. Record exactly
+which bytes and EOF survive; do not treat an owner kill as a power cut.
+
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
 manifest receipt read for sparse regrowth across an 8 MiB range. The matched
