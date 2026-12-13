@@ -41264,6 +41264,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify clean standalone mirror metadata reads outside the Pool lock (snajpagent).**
+Use the existing pinned verifier for a cold read within one leaf; an unrelated
+export must sync during the hold. Keep guarded payload reads and cross-leaf
+mirror reads unchanged. Does not cover the installed corrupt-read teardown.
+
 **Bounded standalone mirror edits verify committed leaves outside the Pool lock.**
 On Linux, a sibling write synced while the second leaf read was held at
 the 64 GiB split; the baseline waited. The deepest two-path case also let
