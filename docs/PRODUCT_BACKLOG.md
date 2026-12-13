@@ -3312,10 +3312,12 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, mirrored repair after namespace replay.**
-Reproduce the missing inode after an intent-only create and owner loss.
-Distinguish a missing durable test witness from missed replay before
-verifying that subsequent repair preserves unrelated committed inodes.
+**Mirrored repair after reopen preserves replayed and committed inodes.**
+The old test dropped a create intent still queued in memory. The corrected
+fixture syncs the intent, verifies that the committed root is unchanged, and
+reopens the Pool. The same inode is visible after replay and subsequent
+mirror repair, and unrelated committed files retain their bytes. All 15
+focused mounted repair tests passed on Linux. No production code changed.
 
 **The mounted mirror repair retry test injects ENOSPC before target rewrite.**
 The old fault budget allowed a full reclaim-queue write although repair now
