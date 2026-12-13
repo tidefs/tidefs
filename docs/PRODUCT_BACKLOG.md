@@ -14866,11 +14866,11 @@ opening devices; mounted owners also refuse limits sent by older clients.
 The [installed live and offline checks](../validation/mounted-volume-preparation/README.md#pool-integrity-check-limits)
 passed without limits, and offline inspection left the member unchanged.
 
-**Taken — snajpagent 1c37, Pool integrity limit refusal JSON.**
-Make parsed `--max-bytes` values that overflow unit conversion reach the same
-unsupported-limit refusal as ordinary values, before reaching any owner or
-media. Verify the refusal format and exit status; leave verification and
-live-owner admission unchanged.
+**Pool integrity limit refusal preserves JSON for all parsed values.**
+Linux verified that ordinary, overflowing, and fractional byte limits
+return the same unsupported-limit refusal at exit status 2. The CLI no
+longer converts unsupported values or starts discovery. Plain text and the
+full offline check still work; live-owner admission is unchanged.
 
 **The cold filesystem recovery probe reports the selected canonical root.**
 It opens the development Pool read-only. In the Linux fixture, a newer
