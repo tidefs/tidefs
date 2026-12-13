@@ -40541,10 +40541,16 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
-**Taken — Pool cache delivery:** check whether a verified managed block reply
-with no retained fill can publish without taking the cache lock again. Keep the
-exact grant publication check and fresh voter witness. This does not change
-frame routing, cache limits, or grant return.
+**Experimental — publish a verified block reply without a second cache lock.**
+`tidefs/tidefs@11b766597` keeps the exact read-grant publication check and
+skips the cache lock only when no fill is pending. With the cache locked,
+the old build waited; the candidate published exact warm, bypassed, and
+verified-zero replies. Recall still refused publication without changing
+the destination. A three-voter Linux socket test rechecked the witness,
+served exact warm bytes without a fetch, and refused a witness in minority.
+The delegation proof audit passed. No ublk or RDMA carrier run, performance
+comparison, or budget change is claimed. The runtime remains on
+`experiment/peer-private-reply-gate`.
 
 **Managed Linux ublk defers peer-cache backing storage until an admitted
 fill.** A zero-frame reader or a reader denied by the host RAM policy
