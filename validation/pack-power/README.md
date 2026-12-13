@@ -230,3 +230,34 @@ for selected and staging entries. This assumes the backing filesystem honors
 hard-link and directory-sync semantics and that only the Pool owner controls
 `.selected`. It does not guard against privileged tampering with that private
 namespace or qualify pack unlink, coalescing, or mirror performance.
+
+
+### Refuse an unfunded pack move without allocating backing bytes
+
+Set `TIDEFS_TEST_NAMED_PACK_CUT=pack-no-space` in the same fixture as the
+`1` mode. On its move arm, the live owner temporarily raises the raw data
+watermark, then attempts a move on the serving backend. The test requires
+`ENOSPC`, an unchanged root and member frontier, and an empty backing
+directory. It restores the watermark and retries without reopening.
+
+The control `tidefs/tidefs@45c73a1c3` refused the append but left a 64 KiB
+staging file and `.selected`. The fix invokes custody after the ordinary
+append planner has funded the exact successor and before issuing raw
+writes. `VolumeHandleRetirement.v` checks this call order, taking funded
+admission and verified custody as inputs, not modeling media I/O.
+
+On Linux `7.0.0-44-generic`, the integrated `tidefs/tidefs@9ac6fd47401cb66eb5e92b37186121f87d1108fa` test binary left the backing
+directory empty on refusal. The retry on disk sequence 14 reused an old
+raw payload range at chunk 147 and acknowledged chunk 205, where the
+unmoved control returned `ENOSPC`. A whole-guest `SIGKILL` before close
+was followed by exact live and snapshot verification. Two independent
+selector cuts recovered the exact predecessor before the first selector
+and the exact successor after its sync. The daemon library reported 313
+passes and no failures (one ignored, two isolated fixture cases filtered).
+
+Test binary SHA-256:
+`d1d9cf3de0fd146cc96b9682f375593371872fe368db77b7d1e184f8fc07fe6e`.
+Integrated log SHA-256:
+`2cbb3be9358fd554840825a9aeef7640929219ec9b2f95d30da49630c7060b7b`.
+This covers preflight refusal, not external cleanup after a later fault,
+physical power loss, installed operator commands, or performance.

@@ -1116,12 +1116,13 @@ reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
 jobs remain open. No change to the foreground sync contract, and no claim
 of OpenZFS throughput or p95 parity.
 
-**Taken — session 926a, named local pack refusal before backing allocation.**
-On the existing plain raw singleton with an open ublk attachment, check
-whether a move rejected by the raw root append leaves a staged or custody
-inode charged to the backing. Check refusal and retry through the same
-attachment and exact cold bytes. Excludes auxiliary quota placement,
-mirrors, ordinary foreground writes and enabling operator pack commands.
+**Named local pack moves check raw space before allocating the pack.**
+On a plain raw singleton, a rejected root append no longer creates a
+staging or selected pack entry. The [Linux ublk fixture](../validation/pack-power/README.md#refuse-an-unfunded-pack-move-without-allocating-backing-bytes)
+retried on the original descriptor, reused raw bytes, accepted the
+write that the unmoved control refused, and verified live and snapshot
+bytes in a new guest. This does not reclaim packs left by failures after
+admission or make the path operator-accessible.
 
 **Native Pool import refuses selected named-pack roots.** On Linux 7.3.8,
 the installed `pool import --owner kernel --no-mount` accepted a plain
