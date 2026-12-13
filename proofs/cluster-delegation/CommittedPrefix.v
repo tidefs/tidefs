@@ -46,3 +46,27 @@ Theorem announced_truncate_preserves_committed s keep :
  count s <= keep -> count s <= length (entries s) ->
  firstn (count s) (recover (entries s) keep) = firstn (count s) (entries s).
 Proof. intros H _. unfold recover. rewrite firstn_firstn, Nat.min_l by exact H. reflexivity. Qed.
+
+(* Sizes count entries, including the genesis entry. A data reply covers
+   only the part of its matched prefix the sender already knows committed.
+   Never require publication of the uncommitted tail to acknowledge it. *)
+Definition reply_floor window matched advertised :=
+  Nat.min matched advertised - window.
+
+Theorem filesystem_data_reply_bounds_lag window matched advertised seen applied :
+  seen <= applied -> reply_floor window matched advertised <= seen ->
+  Nat.min matched advertised <= applied + window.
+Proof. unfold reply_floor. lia. Qed.
+
+Theorem filesystem_data_reply_ignores_tail window advertised matched extra :
+  advertised <= matched ->
+  reply_floor window (matched + extra) advertised = reply_floor window matched advertised.
+Proof. unfold reply_floor. lia. Qed.
+
+(* One stream of already committed data: between one success and the
+   next, the leader can send one more batch. Retries match the same range. *)
+Theorem filesystem_next_batch_bounded window matched advertised seen applied batch :
+  matched <= advertised -> seen <= applied ->
+  reply_floor window matched advertised <= seen -> batch <= window ->
+  matched + batch <= applied + 2 * window.
+Proof. unfold reply_floor. lia. Qed.

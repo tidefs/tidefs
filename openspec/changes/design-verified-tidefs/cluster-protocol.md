@@ -182,12 +182,9 @@ apply through the read index and verify the held root. A follower's
 reply cannot authorize serving from that follower. Replay still starts
 from the committed journal and verified member cursor.
 
-Leave block traffic, elections and nonempty appends alone. Removing the
-lock from data appends as well could queue new edits behind stalled
-publication. An empty probe brings no new entries. It can still advance
-the commit through a suffix already on disk. No worker, timer, copy of
-the roster or new durable state is needed. A slow journal or a busy
-runtime can still delay a heartbeat.
+An empty probe brings no new entries. It can still advance the commit
+through a suffix already on disk. A slow journal or a busy runtime can
+still delay a heartbeat.
 
 Hold both followers inside member publication after they record the
 first committed overwrite. Require the original descriptor to sync
@@ -196,6 +193,45 @@ a minority can sync, an edit duplicates, or the mirrored cursors and
 cold readback disagree. Compare sustained mounted writes without the
 holds. This test isolates a lock dependency, not general throughput or
 the cause of every intermittent `EIO`.
+
+### Replicate the next overwrite during follower publication
+
+At `tidefs/tidefs@c201cd987`, the first sync passes with both followers
+held inside member publication. The next `pwrite` fails with `EIO`.
+The leader journals it but cannot commit it. The block retirement check
+on data appends waits for the follower's member lock. That wait can
+occupy the second voter worker while the first is syncing the member.
+
+Use the same fixed seats as for probes. Keep all entry checks and let
+Raft match, persist and commit as usual. On a successful data append,
+use the lower of the last index in the request and the leader's commit
+index. Delay the reply if more than one replication batch (16 entries)
+through that index remains unapplied. Wait asynchronously on Raft's
+applied index, not the member lock. A stale observation can delay a
+reply, never justify an early one. Don't wait on heartbeats, higher
+votes, conflicts or uncommitted entries. Waiting for uncommitted work
+could prevent the very reply needed to commit it.
+The existing RPC deadline can cancel the wait, not the stored append.
+Block replacement and election checks stay unchanged.
+
+OpenRaft 0.9.24 sends the next batch on a replication stream only after
+success. With a fixed leader and an already committed stream, the one
+outstanding batch can add 16 more entries before the reply gate closes.
+That allows up to 32 entries (640 KiB of normal payloads at 20 KiB each)
+including the current batch. This is not a bound on the whole journal,
+previously uncommitted suffixes that commit together, or a new leader's
+inherited work. Empty probes still carry commits. Dropping the lock
+without a limit could feed OpenRaft's unbounded apply queue indefinitely.
+The window absorbs brief stalls, not sustained disk overload. The leader
+still orders edits, checks a fresh majority, and applies before answering
+the holder. No new durable state, protocol field or worker is needed.
+
+Hold both followers through a second mounted write and sync. Check
+that the journals advance while the member cursors stay behind. Fill
+the window and require backpressure, then release both followers. Reject
+any duplicate edit, unexpected election, minority success or discrepancy
+in the mirrored cursors and cold readback. Compare sustained mounted
+writes without the holds and exercise interrupted replies and recovery.
 
 ### Check a filesystem edit during a brief follower stall
 

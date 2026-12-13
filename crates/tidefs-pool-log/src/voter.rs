@@ -814,14 +814,38 @@ impl Voter {
                 }
             }
         }
-        // A filesystem cannot replace a voter. Let heartbeats reach Raft
-        // while a follower publishes an edit, but keep backpressure on
-        // appends that bring new entries.
-        let filesystem_probe = self.domain.filesystem && msg.entries.is_empty();
-        if !filesystem_probe && self.applied.retired_voter(from) {
+        // A filesystem has fixed seats. Do not take the member publication
+        // lock for a block retirement check, even on a data append.
+        if !self.domain.filesystem && self.applied.retired_voter(from) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.core.append_entries(msg).await.map_err(io::Error::other)
+        let floor = match (
+            self.domain.filesystem,
+            msg.entries.last(),
+            msg.leader_commit,
+        ) {
+            (true, Some(last), Some(commit)) => {
+                let through = last.log_id.index.min(commit.index);
+                through.checked_sub(MAX_BATCH as u64)
+            }
+            _ => None,
+        };
+        let reply = self
+            .core
+            .append_entries(msg)
+            .await
+            .map_err(io::Error::other)?;
+        // Bound follower lag without waiting for entries that need this
+        // reply to commit. Let Raft reconcile conflicts and advance commit
+        // first. The transport deadline can abandon the wait, not the log.
+        if let (Some(index), AppendEntriesResponse::Success) = (floor, &reply) {
+            self.core
+                .data_metrics()
+                .wait_for(|m| m.last_applied.is_some_and(|id| id.index >= index))
+                .await
+                .map_err(io::Error::other)?;
+        }
+        Ok(reply)
     }
     pub fn enable_replacement_election(&self) -> io::Result<()> {
         if self.node == block_learner::LEARNER
