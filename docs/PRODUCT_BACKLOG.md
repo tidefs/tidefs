@@ -17220,10 +17220,13 @@ change. The read kept its worker slot and import claim; a second read
 returned `EAGAIN`. After drain, the same sync descriptor succeeded and
 both cold imports verified the overwrite. Production dispatch is unchanged.
 
-**Taken — snajpagent, trial parked sync selection with a live member read pin.**
-On the private mount, run the ordinary combined publisher with the
-disjoint read still held. Compare with the clean refusal control and
-check the read's physical births and fresh imports. No runtime promotion.
+**Private FUSE selects a parked sync with a disjoint read pinned.**
+In three Linux runs, the ordinary publisher advanced the root and append
+frontier before the held read was released. The read's manifest and
+chunk payload/receipt identities stayed unchanged. The read returned
+exact bytes, and both cold imports verified the acknowledged overwrite.
+Keep the refusal control; this does not qualify span reuse or change
+production dispatch.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member

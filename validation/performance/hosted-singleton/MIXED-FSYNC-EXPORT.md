@@ -302,6 +302,20 @@ This does not test publication with a live read pin or change production
 dispatch. Linux run log SHA-256:
 `962f8d33bdaa6ba7c0e3499be23d36653bd9c6b69aec0d0e872b0050b1ec9b60`.
 
+#### Select with a disjoint read pin
+
+Run `mounted_reclaim_selects_with_a_disjoint_read_pin` with the same two
+holds. This case lets the ordinary publisher run instead of applying the
+fixture's conservative refusal. `fsync` returned success before the read
+was released. The new root was selected and the append frontier moved
+while the read still held its pin; all manifest and chunk payload/receipt
+identities for that file stayed unchanged. The read then returned exact
+bytes, and both cold imports verified the acknowledged overwrite. Three
+focused runs, eight other mounted cases, and nine reclaim-persistence
+tests passed. The fixture did not force span reuse, and this result does
+not promote the private dispatch path. Linux run log SHA-256:
+`2c7bae4bea2a9ac12b037b5d811c72cc4c0a872f36edf03fccdecfd273d10edc`.
+
 #### Other private cases
 
 On the experiment branch, use the same command with

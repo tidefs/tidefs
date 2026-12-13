@@ -1202,6 +1202,17 @@ drain in the matched comparison. On a cheap host with no spare execution
 credit, refusal is cheaper than an extra dedicated thread. At scale, a
 slow member must not stall receipt of completions for unrelated queues.
 
+The [private live-pin trial](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#select-with-a-disjoint-read-pin)
+completed the ordinary singleton checkpoint before releasing the
+disjoint read. The append frontier advanced and the read's exact
+manifest and chunk births stayed unchanged. Use this as a positive
+control for append-only publication, not evidence that a pin can be
+ignored. A production handoff must establish before publication that
+the whole operation fits the current append span and that neither the
+publisher nor its fallback can relocate or replace a pinned dependency.
+Otherwise keep the clean refusal. `MountedFinalSync.v` models this
+condition; it does not prove that the ordinary publisher establishes it.
+
 A file-backed singleton test compared the worker result with the strict
 queue encoder on a candidate that retained, removed, and added pages.
 The two produced identical index bytes and page writes. Revalidating

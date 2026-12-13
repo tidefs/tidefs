@@ -244,3 +244,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions retained_read_prevents_parked_selection.
 Print Assumptions drained_read_keeps_existing_selection_checks.
+
+(* An append confined to unused space can preserve a reader's exact
+   births. The caller must establish that property and exclude reuse;
+   this model does not turn a successful fixture into admission evidence. *)
+Definition collect_append_with_read id other cancelled root queue dirty outcome
+    (read_pending append_only births_unchanged : bool) :=
+  if read_pending && negb (append_only && births_unchanged) then Discard
+  else collect_checkpoint id other cancelled root queue dirty outcome.
+
+Theorem selection_with_read_requires_preserved_births id other cancelled root queue dirty outcome append_only same :
+  collect_append_with_read id other cancelled root queue dirty outcome true append_only same = Select ->
+  append_only = true /\ same = true /\
+  collect_checkpoint id other cancelled root queue dirty outcome = Select.
+Proof. destruct append_only, same; cbn; intros H; try discriminate; auto. Qed.
+
+Print Assumptions selection_with_read_requires_preserved_births.

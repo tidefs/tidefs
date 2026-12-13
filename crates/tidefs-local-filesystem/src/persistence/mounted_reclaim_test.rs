@@ -148,6 +148,7 @@ struct ReclaimMount {
     budget: WorkerBudget,
     lane: PreparationLane<WorkResult>,
     deferred_read: Option<DeferredRead>,
+    trial_selection_with_read: bool,
     exact_read_credit: Option<ExactReadCredit>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     late_interrupt_cut: Option<LateInterruptCut>,
@@ -266,7 +267,7 @@ impl ReclaimMount {
             Some((libc::EINTR, "collect interrupted filesystem sync"))
         } else if intake_full {
             Some((libc::EAGAIN, "collect filesystem sync with receive paused"))
-        } else if self.read_pending() {
+        } else if self.read_pending() && !self.trial_selection_with_read {
             Some((libc::EAGAIN, "collect filesystem sync with a retained read"))
         } else {
             None
@@ -849,6 +850,12 @@ fn mounted_reclaim_collects_while_deferred_read_is_held() {
     mounted_checked_reclaim_page(false, ParkedExit::DeferredRead);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_selects_with_a_disjoint_read_pin() {
+    mounted_checked_reclaim_page(false, ParkedExit::SelectWithRead);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
@@ -856,6 +863,7 @@ enum ParkedExit {
     LateInterrupt,
     InlineRead,
     DeferredRead,
+    SelectWithRead,
     Interrupt,
     Shutdown,
 }
@@ -961,20 +969,62 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
-    let read_manifest =
-        matches!(exit, ParkedExit::InlineRead | ParkedExit::DeferredRead).then(|| {
-            let inode = fs.stat("/read").unwrap();
-            let key = keyspace.scope(content_object_key_for_version(
-                read_inode,
-                inode.data_version,
-            ));
-            fs.store
-                .pool()
-                .raw_primary_store()
-                .location_of(key)
-                .unwrap()
-                .record_offset
-        });
+    let off_receiver = matches!(exit, ParkedExit::DeferredRead | ParkedExit::SelectWithRead);
+    let read_manifest = (exit == ParkedExit::InlineRead || off_receiver).then(|| {
+        let inode = fs.stat("/read").unwrap();
+        let key = keyspace.scope(content_object_key_for_version(
+            read_inode,
+            inode.data_version,
+        ));
+        fs.store
+            .pool()
+            .raw_primary_store()
+            .location_of(key)
+            .unwrap()
+            .record_offset
+    });
+    let read_keys = (exit == ParkedExit::SelectWithRead).then(|| {
+        let inode = fs.stat("/read").unwrap();
+        let key = keyspace.scope(content_object_key_for_version(
+            read_inode,
+            inode.data_version,
+        ));
+        let (bytes, _) = fs
+            .store
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap();
+        let ContentLayout::Chunked(manifest) = decode_content_layout(&bytes).unwrap() else {
+            panic!("the held read must have an exact chunked layout");
+        };
+        let mut keys = vec![key];
+        keys.extend(
+            manifest
+                .chunks
+                .iter()
+                .filter(|row| !row.is_hole())
+                .map(|row| {
+                    keyspace.scope(content_chunk_object_key_for_version(
+                        read_inode,
+                        row.data_version,
+                        row.chunk_index,
+                    ))
+                }),
+        );
+        assert!(keys.len() > 1);
+        keys
+    });
+    let read_births = |pool: &Pool| {
+        read_keys.as_ref().map(|keys| {
+            keys.iter()
+                .map(|key| {
+                    pool.raw_receipt_identity(DeviceIoClass::Data, *key)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
     if exit == ParkedExit::Interrupt {
@@ -1070,14 +1120,10 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
             );
         }
     };
-    let slots = if exit == ParkedExit::DeferredRead {
-        2
-    } else {
-        1
-    };
+    let slots = if off_receiver { 2 } else { 1 };
     let budget = WorkerBudget::new(Some(slots));
     let mut fs = SharedPoolDatasetOwner::new(fs);
-    if exit == ParkedExit::DeferredRead {
+    if off_receiver {
         fs.worker_budget = budget.clone();
     }
     fs.publish_open_read(read_inode, DIRECT, 1);
@@ -1090,7 +1136,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
 
     let (wake, notify) = UnixDatagram::pair().unwrap();
     let stop = notify.try_clone().unwrap();
-    let deferred_read = (exit == ParkedExit::DeferredRead).then(|| {
+    let deferred_read = off_receiver.then(|| {
         let notify = notify.try_clone().unwrap();
         DeferredRead {
             lane: PreparationLane::new_notifying(move || {
@@ -1130,6 +1176,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         budget: budget.clone(),
         lane,
         deferred_read,
+        trial_selection_with_read: exit == ParkedExit::SelectWithRead,
         exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
@@ -1464,6 +1511,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             | ParkedExit::LateInterrupt
             | ParkedExit::InlineRead
             | ParkedExit::DeferredRead
+            | ParkedExit::SelectWithRead
             | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {
@@ -1611,6 +1659,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         arm_delivery.send(()).unwrap();
     }
     let (sync_task, reply) = start_sync();
+    let mut selected_with_read = None;
     if read_manifest.is_some() {
         let deadline = Instant::now() + WAIT;
         while !area.join("held").exists() {
@@ -1642,7 +1691,6 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            let off_receiver = exit == ParkedExit::DeferredRead;
             if off_receiver {
                 assert!(budget.try_reserve(1).is_none());
                 let (done, duplicate_reply) = mpsc::sync_channel(1);
@@ -1664,7 +1712,11 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 );
                 duplicate_task.join().unwrap();
             }
-            let frontier = fs.borrow().store.pool().raw_member_next_records();
+            let (frontier, births) = {
+                let owner = fs.borrow();
+                let pool = owner.store.pool();
+                (pool.raw_member_next_records(), read_births(pool))
+            };
             // Notification follows terminal delivery, not merely I/O completion.
             std::fs::write(area.join("release"), b"release").unwrap();
             readback_delivered
@@ -1674,7 +1726,22 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 direct_result.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
-            if off_receiver {
+            if exit == ParkedExit::SelectWithRead {
+                reply
+                    .recv_timeout(WAIT)
+                    .expect("fsync must finish before releasing the read")
+                    .unwrap();
+                selected_with_read = Some(selected.recv_timeout(WAIT).unwrap().unwrap());
+                assert!(budget.try_reserve(1).is_some());
+                let owner = fs.borrow();
+                let pool = owner.store.pool();
+                assert!(pool.raw_singleton_read_pins_active());
+                assert_ne!(pool.raw_canonical_selection(), Some(before));
+                assert_ne!(pool.raw_member_next_records(), frontier);
+                assert_eq!(read_births(pool), births);
+                assert!(!owner.inode_has_pending_sync_work(sync_inode));
+                eprintln!("fsync selected while the disjoint read stayed pinned; manifest and chunk births unchanged");
+            } else if off_receiver {
                 assert_eq!(
                     reply
                         .recv_timeout(WAIT)
@@ -1700,36 +1767,46 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             }
             assert!(budget.try_reserve(usize::from(slots)).is_none());
             assert_custody(true);
-            assert_eq!(
-                fs.borrow().store.pool().raw_canonical_selection(),
-                Some(before)
-            );
+            if exit != ParkedExit::SelectWithRead {
+                assert_eq!(
+                    fs.borrow().store.pool().raw_canonical_selection(),
+                    Some(before)
+                );
+            }
             std::fs::write(area.join("release-direct"), b"release").unwrap();
             assert_eq!(
                 direct_result.recv_timeout(WAIT).unwrap().unwrap(),
                 data[SPAN..]
             );
             read_task.join().unwrap();
-            if off_receiver {
+            if exit == ParkedExit::DeferredRead {
                 eprintln!("collected ready sync with EAGAIN while the direct read retained its slot and import claim");
-            } else {
+            } else if exit == ParkedExit::InlineRead {
                 eprintln!(
                     "ready reclaim result waited until the inline read left the FUSE receive loop"
                 );
             }
         });
     }
-    let (sync_task, reply) = if exit == ParkedExit::DeferredRead {
+    let root = if let Some(root) = selected_with_read {
         sync_task.join().unwrap();
         assert!(budget.try_reserve(usize::from(slots)).is_some());
         assert_custody(false);
-        start_sync()
+        root
     } else {
-        (sync_task, reply)
+        let (sync_task, reply) = if exit == ParkedExit::DeferredRead {
+            sync_task.join().unwrap();
+            assert!(budget.try_reserve(usize::from(slots)).is_some());
+            assert_custody(false);
+            start_sync()
+        } else {
+            (sync_task, reply)
+        };
+        reply.recv_timeout(WAIT).unwrap().unwrap();
+        let root = selected.recv_timeout(WAIT).unwrap().unwrap();
+        sync_task.join().unwrap();
+        root
     };
-    reply.recv_timeout(WAIT).unwrap().unwrap();
-    let root = selected.recv_timeout(WAIT).unwrap().unwrap();
-    sync_task.join().unwrap();
     drop((reader, sync));
     assert!(std::process::Command::new("umount")
         .arg(&mount)
