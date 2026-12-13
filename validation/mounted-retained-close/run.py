@@ -15,6 +15,7 @@ import time
 MARKER = b's8-raw-member-fail-this-one-append-only'
 DATA = MARKER + hashlib.shake_256(b'new').digest(4096 - len(MARKER))
 GUARD = hashlib.shake_256(b'committed').digest(4096)
+PEER = hashlib.shake_256(b'peer').digest(4096)
 
 
 def sync(path, *, directory=False):
@@ -47,7 +48,8 @@ def run(args, mode):
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('TIDEFS_') and key != 'LD_PRELOAD'}
         env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '43' * 32
-        guard, target = point / 'guard', point / 'target'
+        guard, target, peer = (point / f for f in ('guard', 'target', 'peer'))
+        cross_file_sync = mode.startswith('peer-')
         owner = None
         live = []
 
@@ -98,15 +100,22 @@ def run(args, mode):
             sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
 
         def verify(expected):
+            files = {guard: GUARD, target: expected}
+            if cross_file_sync:
+                files[peer] = PEER if mode == 'peer-sync' else b''
             for _ in range(2):
-                assert {p.name for p in point.iterdir()} == {'guard', 'target'}
-                assert guard.read_bytes() == GUARD and target.read_bytes() == expected
+                assert set(point.iterdir()) == set(files)
+                for path, data in files.items():
+                    assert path.read_bytes() == data, path
 
         try:
             ctl('create', name, '--file-devices', '--no-mount', '--devices', member)
             mount('seed')
             guard.write_bytes(GUARD)
             target.touch(exist_ok=False)
+            if cross_file_sync:
+                peer.touch(exist_ok=False)
+                sync(peer)
             sync(guard)
             sync(target)
             sync(point, directory=True)
@@ -119,7 +128,28 @@ def run(args, mode):
             else:
                 os.close(fd)
                 assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault before close completed'
-                if not mode.startswith('export'):
+                if cross_file_sync:
+                    declared_clean = os.open(guard, os.O_RDONLY)
+                    live.append(declared_clean)
+                    rd = os.open(target, os.O_RDONLY)
+                    live.append(rd)
+                    assert os.pread(rd, len(DATA), 0) == DATA
+                    os.fsync(declared_clean)
+                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'clean guard sync ran target barrier'
+                    peer_fd = os.open(peer, os.O_RDWR)
+                    live.append(peer_fd)
+                    assert os.write(peer_fd, PEER) == len(PEER)
+                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'peer write ran target barrier'
+                    if mode == 'peer-sync-error':
+                        expect_eio(lambda: os.fsync(peer_fd))
+                        assert (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER') == 1
+                        expect_eio(lambda: os.fsync(rd))
+                        expect_eio(lambda: os.fsync(peer_fd))
+                        print('clean guard sync succeeded; dirty peer sync hit target barrier and fenced both files', flush=True)
+                    else:
+                        os.fsync(peer_fd)
+                        print('dirty peer sync completed; checking which files reached the selected root', flush=True)
+                elif not mode.startswith('export'):
                     # Keep the new read handle open. Its close would otherwise use
                     # the ordinary path and could materialize this dirty inode.
                     rd = os.open(target, os.O_RDONLY)
@@ -146,7 +176,7 @@ def run(args, mode):
                 assert 'FUSE filesystem teardown: Input/output error' in log
                 assert 'Pool label export withheld' in log
             mount('reopen', readonly=True)
-            expected = DATA if mode in ('after-sync', 'export') else b''
+            expected = DATA if mode in ('after-sync', 'export', 'peer-sync') else b''
             verify(expected)
             if mode == 'export-error':
                 export(preserve_active=True)
@@ -183,7 +213,8 @@ def run(args, mode):
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ('cli', 'scratch', 'fault'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
-parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error', 'export', 'export-error'))
+parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error', 'export', 'export-error',
+                              'peer-sync', 'peer-sync-error'))
 args = parser.parse_args()
 if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
         or not args.scratch.is_mount() or any(Path('/run/tidefs').iterdir())

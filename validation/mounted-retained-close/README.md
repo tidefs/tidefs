@@ -47,10 +47,27 @@ read-only owner left the labels `ACTIVE`; a fresh writable owner verified
 the same files and could then export cleanly. Both export cases passed
 twice on the SSD-backed Linux guest. No changes to the runtime were needed.
 
+## Sync of a different file
+
+A clean guard's `fsync` did not touch the retained file. Syncing a dirty
+peer did: the filesystem commits the dirty group after materializing
+the requested inode. Without injection, syncing the peer selected both
+files. Neither file was explicitly synced again before the owner kill.
+With a barrier fault on the retained file, the peer's `fsync` returned
+`EIO`. Retrying either file's sync returned `EIO`. Read-only recovery
+then returned both empty predecessors and the exact synced guard.
+The success and error cases each passed twice in the full rerun.
+
+This test shows that the error can reach an unrelated caller. It does
+not establish that an idle process or the original writer will see the
+error. Keep the trial off by default. A supported policy must define
+which callers can observe a failed group and how the failure stays
+observable after the original handle has closed.
+
 To reproduce, build the trial CLI and the member-error interposer in
 `validation/mounted-close-member-write-failure/fail.c`. Use the usual
 private mount namespace and dedicated ext4 scratch: run `run.py` with
-`CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error export export-error`.
+`CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error export export-error peer-sync peer-sync-error`.
 For the archive use `../source-tree-slice/compare.py` with the trial CLI
 as the stock executable and `--retained-close-pairs --owner-cuts`.
 
@@ -62,3 +79,4 @@ as the stock executable and `--retained-close-pairs --owner-cuts`.
 | Paired archive runs and recovery | `2e86849e6a0f9f7db02a2b756cfee09a4c91c8715aefda0a47aaa9dbf1ab7daa` |
 | Rocq assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 | Linux export cases and close/sync regressions | `f5ac8a35ae57c6679614e8996efb9a8f6032a61ffb673330ec1bcc1367216796` |
+| Linux peer sync and full focused regression run | `8dfa94c1b37a1f1a7a215f520c12ab0ba57d0edfdad830ffb6c36cdca7beeef9` |
