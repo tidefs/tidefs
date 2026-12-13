@@ -2527,6 +2527,109 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
 }
 
 #[test]
+#[ignore = "requires tidefs-local-object-store/distributed-repair and writable TideFS runtime directories"]
+fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "erasure-snapshot-scrub");
+    let members = [pool.member.clone(), work.path().join("member-1"), work.path().join("member-2")];
+    for member in &members[1..] {
+        File::create(member).unwrap().set_len(256 << 20).unwrap();
+    }
+    assert_eq!(json(pool.create().args(&members[1..]).args([
+        "--redundancy", "erasure=2+1", "--no-mount",
+    ]))["state"], "EXPORTED");
+
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::erasure(2, 1);
+    let mut payload = vec![0; 64 << 10];
+    blake3::Hasher::new_derive_key("TideFS retained volume scrub fixture")
+        .finalize_xof().fill(&mut payload);
+    let saved = {
+        let mut runtime = PoolRuntime::open_block_devices(&metadata, &members, &pool.name, policy, &options).unwrap();
+        runtime.create_volume(
+            "vol", runtime.next_named_dataset_id().unwrap(), 4 << 20, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = runtime.open_volume("vol").unwrap();
+        volume.write_blocks(&runtime, 0, &payload).unwrap();
+        volume.flush(&mut runtime).unwrap();
+        drop(volume);
+        let saved = runtime.create_volume_snapshot("vol@saved").unwrap();
+        runtime.pool_mut().sync_all().unwrap();
+        saved
+    };
+
+    let selector = format!("{}/vol@saved", pool.name);
+    let scrub = || {
+        let output = ctl().args(["snapshot", "scrub", &selector, "--json", "--devices"])
+            .args(&members).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        assert_eq!(report["snapshot"], selector, "{report}");
+        assert_eq!(report["state_source"], "offline-explicit-devices", "{report}");
+        assert_eq!(report["repair_attempted"], false, "{report}");
+        (output.status, report)
+    };
+    let digest = || members.each_ref().map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    });
+    let pristine = digest();
+    let (status, healthy) = scrub();
+    assert!(status.success(), "{healthy}");
+    assert_eq!(healthy["pass"], true);
+    assert_eq!(healthy["snapshot_generation"], saved.snapshot_generation);
+    assert_eq!(healthy["payloads"], 1);
+    assert_eq!(digest(), pristine);
+
+    // Locate the exact systematic shard by its complete bytes, not a record
+    // ordinal. Only its body changes; the receipt and remaining shards stay put.
+    let shard = &payload[..payload.len() / 2];
+    let mut located = None;
+    for member in &members {
+        let bytes = fs::read(member).unwrap();
+        for (at, prefix) in bytes.windows(32).enumerate() {
+            if prefix == &shard[..32] && bytes.get(at..at + shard.len()) == Some(shard) {
+                assert!(at >= RECORD_HEADER_LEN);
+                assert_eq!(&bytes[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8], &RECORD_MAGIC_BYTES);
+                assert!(located.replace((member, at as u64)).is_none(), "duplicate shard");
+            }
+        }
+    }
+    let (member, at) = located.expect("retained systematic shard");
+    let raw = File::options().write(true).open(member).unwrap();
+    raw.write_all_at(&[shard[0] ^ 1], at).unwrap();
+    raw.sync_all().unwrap();
+    let damaged = digest();
+    assert_eq!(pristine.iter().zip(&damaged).filter(|(before, after)| before != after).count(), 1);
+
+    {
+        let runtime = PoolRuntime::open_block_devices_read_only(&metadata, &members, &pool.name, policy, &options).unwrap();
+        let volume = runtime.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&runtime, 0, 16).unwrap(), payload);
+    }
+    let (status, failed) = scrub();
+    assert_eq!(status.code(), Some(1), "{failed}");
+    assert_eq!(failed["pass"], false, "{failed}");
+    assert!(failed["scan_error"].as_str().is_some_and(|error| error.contains("erasure placement target")), "{failed}");
+    assert_eq!(digest(), damaged);
+
+    raw.write_all_at(&shard[..1], at).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(digest(), pristine);
+    let (status, restored) = scrub();
+    assert!(status.success(), "{restored}");
+    assert_eq!(restored, healthy);
+    assert_eq!(digest(), pristine);
+}
+
+#[test]
 #[ignore = "requires strace and writable TideFS runtime directories"]
 fn offline_volume_destroy_refuses_retained_snapshots_before_member_writes() {
     let work = tempfile::tempdir().unwrap();
