@@ -63,10 +63,11 @@ def full_captured_bytes(partial):
 
 
 def mapped_padding_allocations(length, shape):
-    yield BLOCK, payload('primary')[:MAPPED_PADDING_DATA]
+    if shape != 'cross-absent-left':
+        yield BLOCK, payload('primary')[:MAPPED_PADDING_DATA]
     if shape == 'triple':
         yield length // 2, payload('padding-middle')[:MAPPED_PADDING_DATA]
-    if shape in ('pair', 'triple', 'cross'):
+    if shape in ('pair', 'triple', 'cross', 'cross-absent-left'):
         yield length - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
 
 
@@ -1650,6 +1651,8 @@ if __name__ == "__main__":
                                   help='hold the third allocation receipt of a sparse 1 MiB read')
         receipt_pair.add_argument('--full-cross-padded-pair', action='store_const', const='cross', dest='mapped_padding',
                                   help='hold the second allocation receipt of a sparse 1 MiB read across two leaves')
+        receipt_pair.add_argument('--full-cross-absent-leaf', choices=('left', 'right'),
+                                  help='hold the sole allocation receipt of a 1 MiB read across an absent leaf')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1898,6 +1901,8 @@ if __name__ == "__main__":
                     or args.pending_read or args.exhaust_while_pinned):
                 parser.error('--absent-neighbor requires a clean receipt hold')
             pair_boundary = ABSENT_LEAF
+        if args.full_cross_absent_leaf:
+            args.mapped_padding = f'cross-absent-{args.full_cross_absent_leaf}'
         if args.mapped_padding and (not args.hold_allocation_receipt or pair_boundary or args.primary_blocks != 1
                                     or args.staged_receipt or args.absent_leaf or args.mapped_hole
                                     or args.flush_primary or args.flush_pair or args.edit_primary
@@ -1908,7 +1913,7 @@ if __name__ == "__main__":
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         if pair_boundary:
             offset = pair_boundary - BLOCK
-        if args.mapped_padding == 'cross':
+        if args.mapped_padding in ('cross', 'cross-absent-left', 'cross-absent-right'):
             offset = ABSENT_LEAF // 2
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
