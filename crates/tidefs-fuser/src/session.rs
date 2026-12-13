@@ -271,7 +271,15 @@ impl<FS: Filesystem> Session<FS> {
     /// having multiple buffers (which take up much memory), but the filesystem methods
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
+        self.run_with_io(|_, _| Ok(()))
+    }
+
+    /// Run one native session with an external completion poll before each
+    /// kernel receive. The callback must return only when the FUSE fd is
+    /// ready (including hangup), or return an error to end the mount.
+    pub fn run_with_io(&mut self, before_receive: impl FnMut(&mut FS, std::os::fd::BorrowedFd<'_>) -> io::Result<()>) -> io::Result<()> {
         let run = self.run_loop(
+            before_receive,
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             None,
         );
@@ -300,13 +308,14 @@ impl<FS: Filesystem> Session<FS> {
     #[doc(hidden)]
     pub fn run_with_test_receive_gate(&mut self, gate: TestReceiveGate<FS>) -> io::Result<()> {
         self.dispatch.test_interrupt_fsync = true;
-        let result = self.run_loop(Some(gate));
+        let result = self.run_loop(|_, _| Ok(()), Some(gate));
         self.dispatch.test_interrupt_fsync = false;
         result
     }
 
     fn run_loop(
         &mut self,
+        mut before_receive: impl FnMut(&mut FS, std::os::fd::BorrowedFd<'_>) -> io::Result<()>,
         #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
         receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
@@ -321,8 +330,9 @@ impl<FS: Filesystem> Session<FS> {
         loop {
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
-                gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;
+                gate(&mut self.dispatch.filesystem, self.ch.fd())?;
             }
+            before_receive(&mut self.dispatch.filesystem, self.ch.fd())?;
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {
