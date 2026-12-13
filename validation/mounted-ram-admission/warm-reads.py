@@ -73,7 +73,7 @@ def read_batch(fd, drop, count, offsets=OFFSETS, expected=EXPECTED):
         assert data == expected[i % width], (i, pos)
     elapsed = time.perf_counter_ns() - begin
     return dict(count=count, elapsed_ns=elapsed, reads_per_second=round(1e9 * count / elapsed),
-                pread_p95_ns=sorted(durations)[(95 * count - 1) // 100])
+                pread_ns=sum(durations), pread_p95_ns=sorted(durations)[(95 * count - 1) // 100])
 
 
 @contextmanager
@@ -127,8 +127,8 @@ def compare(pool, other, non_root):
 
 
 def compare_cycle(pool, other, mode):
-    wide = mode in ('cold', 'loop')
-    expect_hits = mode in ('cache', 'loop')
+    wide = mode in ('cold', 'loop', 'probe')
+    expect_hits = mode in ('cache', 'loop', 'probe')
     offsets = (*OFFSETS, 61 * PAGE)
     if wide:
         offsets += tuple(p * PAGE for p in (12, 31, 57, 14, 33))
@@ -144,6 +144,9 @@ def compare_cycle(pool, other, mode):
                     read_batch(fd, True, width, offsets, expected)
             windows = width if turn and expect_hits else 0
             pool.activity(window_fills=windows, window_hits=0, misses=width * (turn + 1))
+            if mode == 'probe':
+                times = pool.activity(hit_probe_ns=0)
+                assert times['miss_probe_ns'] > 0, times
             now = pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
             if wide:
                 pool.activity(window_history_misses=0, window_displacements=0)
@@ -158,6 +161,9 @@ def compare_cycle(pool, other, mode):
                 if name == 'fuse':
                     assert after['window_hits'] - before['window_hits'] == (384 if expect_hits else 0)
                     assert after['misses'] - before['misses'] == (0 if expect_hits else 384)
+                    if mode == 'probe':
+                        assert after['miss_probe_ns'] == before['miss_probe_ns']
+                        assert 0 < after['hit_probe_ns'] - before['hit_probe_ns'] <= result['pread_ns']
                     assert after['fills'] == windows
                 else:
                     assert after['demand_data_misses'] == before['demand_data_misses']
@@ -173,6 +179,9 @@ def compare_cycle(pool, other, mode):
                 read_batch(tide.fileno(), True, len(scan), scan, data)
             pool.activity(misses=before['misses'] + len(scan), fills=windows,
                           window_displacements=0, window_history_misses=0)
+            if mode == 'probe':
+                scan_times = pool.activity(hit_probe_ns=before['hit_probe_ns'])
+                assert scan_times['miss_probe_ns'] > before['miss_probe_ns']
             pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
             with reader_identity(True):
                 read_batch(tide.fileno(), True, width, offsets, expected)
@@ -366,8 +375,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
-    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop'),
-                      help='check three (engine/cache) or eight (cold/loop) pages as UID/GID 65534')
+    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe'),
+                      help='check three (engine/cache) or eight (cold/loop/probe) pages as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

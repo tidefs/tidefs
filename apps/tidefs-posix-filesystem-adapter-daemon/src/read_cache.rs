@@ -109,6 +109,8 @@ pub struct ReadCache {
 pub(crate) struct ReadCacheStats {
     hits: u64,
     misses: u64,
+    hit_probe_ns: u64,
+    miss_probe_ns: u64,
     hit_bytes: u64,
     fills: u64,
     fill_bytes: u64,
@@ -135,6 +137,8 @@ impl ReadCacheStats {
         Self {
             hits: self.hits.saturating_add(other.hits),
             misses: self.misses.saturating_add(other.misses),
+            hit_probe_ns: self.hit_probe_ns.saturating_add(other.hit_probe_ns),
+            miss_probe_ns: self.miss_probe_ns.saturating_add(other.miss_probe_ns),
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
             fills: self.fills.saturating_add(other.fills),
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
@@ -163,7 +167,8 @@ impl fmt::Display for ReadCacheStats {
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
             self.window_refused_fills)?;
         write!(f, " window_history_misses={} window_displacements={}",
-            self.window_history_misses, self.window_displacements)
+            self.window_history_misses, self.window_displacements)?;
+        write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)
     }
 }
 
@@ -696,6 +701,12 @@ impl ReadCache {
                 governor.release_for_partition(*dataset, BudgetCategory::DataCache, bytes as u64);
             }
         }
+    }
+
+    // Keep timing and counts under the same lock. Bypasses record neither.
+    pub(crate) fn record_probe_time(&mut self, hit: bool, elapsed: std::time::Duration) {
+        let total = if hit { &mut self.stats.hit_probe_ns } else { &mut self.stats.miss_probe_ns };
+        *total = total.saturating_add(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
     }
 
     pub(crate) fn sample(&self) -> ReadCacheSample {
@@ -2060,6 +2071,28 @@ mod tests {
         assert_eq!(cache.repeated_window(4, 0, 8192, 2), None);
         assert_eq!(cache.used_bytes(), 0);
         assert_eq!(cache.table_bytes(), 0);
+    }
+
+    #[test]
+    fn probe_times_stay_separate_across_mounts_and_saturate() {
+        use std::time::Duration;
+        let mut a = ReadCache::new(1);
+        let mut b = ReadCache::new(1);
+        a.record_probe_time(true, Duration::from_nanos(7));
+        a.record_probe_time(false, Duration::from_nanos(19));
+        b.record_probe_time(false, Duration::from_nanos(11));
+        let mut pool = a.sample();
+        pool.include(b.sample());
+        assert_eq!(pool.activity.hit_probe_ns, 7);
+        assert_eq!(pool.activity.miss_probe_ns, 30);
+        b.record_probe_time(false, Duration::MAX);
+        b.record_probe_time(true, Duration::from_nanos(u64::MAX - 1));
+        assert_eq!(b.stats.miss_probe_ns, u64::MAX);
+        let retired = b.stats.plus(a.stats);
+        assert_eq!(retired.hit_probe_ns, u64::MAX);
+        assert_eq!(retired.miss_probe_ns, u64::MAX);
+        assert_eq!(a.stats.hit_probe_ns, 7);
+        assert_eq!(a.stats.miss_probe_ns, 19);
     }
 
     #[test]

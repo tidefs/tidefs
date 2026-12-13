@@ -487,6 +487,19 @@ three-range paths for wider spacing. Compare cold loops after two passes,
 check the first pass retains nothing and verify a single scan across
 several regions. No bitmap work on payload hits.
 
+At `tidefs/tidefs@a1238d24d`, `HIST_READ` measured all reads together.
+Split cumulative dispatch time through the cache decision between hits
+and misses. Include handle checks, generation fences, lock wait and
+copying a hit or recording demand on a miss. Exclude the engine read,
+atime work and FUSE transport. Bypasses have no sample. Preserve the
+existing handler histogram and its boundaries.
+
+Reuse its start time. Read the monotonic clock once more under the
+existing cache lock and add to one of two saturating 64-bit counters.
+Use the same mount lifetime and Pool merge as the corresponding counts.
+Compare the paired warm-read control and check times against serial
+application reads with no other workload on the Pool.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

@@ -5916,7 +5916,7 @@ impl FuseVfsAdapter {
         lock_owner: Option<u64>,
         copy_hit: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Errno> {
-        let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
+        let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
         // Release can remove the table entry after resolution. Read the
         // cache flags from the same entry as the validated engine handle.
         let (resolved_engine_fh, fuse_flags) = self
@@ -5983,6 +5983,7 @@ impl FuseVfsAdapter {
                         ino, plan.offset, plan.size, snapshot.generation,
                     );
                 }
+                cache.record_probe_time(hit.is_some(), timer.elapsed());
                 hit
             });
             if let Some(data) = cached {

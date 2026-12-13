@@ -672,10 +672,15 @@ impl<'a> LatencyTimer<'a> {
             histogram,
         }
     }
+
+    /// Sample a dispatch boundary without stopping the handler histogram.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
 }
 
 impl<'a> Drop for LatencyTimer<'a> {
     fn drop(&mut self) {
-        self.histogram.record(self.start.elapsed());
+        self.histogram.record(self.elapsed());
     }
 }

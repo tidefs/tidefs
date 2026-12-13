@@ -766,6 +766,37 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Time inside a read cache probe
+
+For 3,072 serial hits the owner recorded 5,514,744 ns from read dispatch
+through copying the cached bytes. The reader spent 230,957,237 ns in
+`pread` calls. That gives means of 1.80 and 75.18 µs per read. The probe
+accounted for 2.4% of the total. These measurements don't distinguish
+scheduling, transport and other work outside the probe.
+
+Run the [eight-page comparison](#eight-pages-from-a-cold-start) with
+`warm-reads.py --cycle loop` at `tidefs/tidefs@a1238d24d` and `--cycle probe`
+with the new release build. Repeat in reverse order. Sum the eight TideFS
+`activity.hit_probe_ns` deltas and compare with the sum of `pread_ns`.
+The script checks that only miss time advances during warmup and the
+one-pass scan. Only hit time advances during the timed batches. The
+`--separate-pools` check also compares text and JSON, runs another owner
+and reimports that Pool without changing the first owner's totals.
+
+Median throughput fell 1.3% on the eight-page loop and rose 0.3% on the
+separate paired three-page control. Both changes were smaller than the
+spread across runs. Each probe adds a clock read and a saturating add
+under the existing cache lock.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, eight | TideFS FUSE | 12041.5 | 85.3345 | 29.604, 29.036, 29.108, 70.400, 31.803, 32.140, 31.975, 32.682 | 12971, 13225, 13192, 5455, 12074, 11948, 12009, 11750 | 79.270, 77.223, 75.639, 347.829, 85.382, 87.664, 85.287, 88.926 |
+| Before, eight | OpenZFS | 94393.5 | 13.6515 | 4.079, 4.057, 4.027, 3.967, 4.326, 4.094, 4.172, 3.939 | 94134, 94653, 95368, 96808, 88774, 93798, 92038, 97480 | 13.486, 13.817, 9.072, 9.249, 19.233, 14.626, 18.708, 10.846 |
+| After, eight | TideFS FUSE | 11886.0 | 85.0595 | 31.969, 31.389, 32.653, 33.683, 32.991, 33.036, 30.864, 30.222 | 12012, 12233, 11760, 11400, 11640, 11624, 12442, 12706 | 85.542, 84.533, 84.577, 99.560, 90.265, 90.487, 83.932, 79.321 |
+| After, eight | OpenZFS | 95285.0 | 17.8000 | 3.883, 3.904, 4.856, 4.719, 4.042, 4.069, 4.018, 3.923 | 98903, 98351, 79070, 81372, 95004, 94370, 95566, 97878 | 8.655, 9.223, 18.854, 17.616, 19.063, 17.984, 18.230, 13.506 |
+| Before, three | TideFS paired | 12173.0 | 86.5970 | 335.946, 343.062, 315.859, 374.182, 336.847, 327.258, 404.853, 329.849 | 12189, 11937, 12965, 10944, 12157, 12513, 10115, 12415 | 87.145, 92.300, 81.765, 104.657, 86.049, 82.152, 103.182, 82.943 |
+| After, three | TideFS paired | 12206.0 | 86.1400 | 325.320, 321.671, 339.321, 362.324, 335.298, 337.045, 331.281, 335.681 | 12588, 12730, 12068, 11302, 12213, 12150, 12361, 12199 | 80.281, 80.044, 87.503, 96.349, 86.114, 86.166, 82.505, 86.408 |
+
 ### Eight pages from a cold start
 
 After two passes through eight pages, the owner served all 3,072 timed

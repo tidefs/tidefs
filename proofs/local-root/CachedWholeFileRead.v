@@ -898,3 +898,27 @@ Qed.
 Print Assumptions cold_hit_requires_prior_miss.
 Print Assumptions cold_probe_bounded.
 Print Assumptions cold_scan_no_invented_start.
+
+(* Cumulative nanoseconds from dispatch to the payload decision. An
+   unprobed read has no outcome. The pair is (hit time, miss time). *)
+Definition probe_time (cap : nat) (times : nat * nat) (outcome : option bool) (ns : nat) :=
+  match outcome with
+  | Some true => (Nat.min cap (fst times + ns), snd times)
+  | Some false => (fst times, Nat.min cap (snd times + ns))
+  | None => times
+  end.
+Theorem probe_time_exclusive cap times hit ns :
+  let after := probe_time cap times (Some hit) ns in
+  (if hit then snd after else fst after) = (if hit then snd times else fst times) /\
+  (if hit then fst after else snd after) =
+    Nat.min cap ((if hit then fst times else snd times) + ns).
+Proof. destruct hit; split; reflexivity. Qed.
+Theorem bypass_has_no_probe_time cap times ns : probe_time cap times None ns = times.
+Proof. reflexivity. Qed.
+Theorem probe_time_merge cap a b hit ns :
+  merge_counts cap (probe_time cap a (Some hit) ns) b =
+  probe_time cap (merge_counts cap a b) (Some hit) ns.
+Proof. destruct hit; unfold merge_counts; simpl; f_equal; lia. Qed.
+Print Assumptions probe_time_exclusive.
+Print Assumptions bypass_has_no_probe_time.
+Print Assumptions probe_time_merge.

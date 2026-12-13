@@ -298,6 +298,17 @@ and `window_refused_fills`. These counts are part of the corresponding
 Pool totals. A short read from a whole file counts as a whole-file hit.
 A cached header counts as a window even though it starts at offset zero.
 
+To measure how long the owner takes to reach a cache decision, sample
+`mounted_read_cache.activity` twice during the same import. Divide the
+increase in `hit_probe_ns` by the increase in `hits` to get mean
+nanoseconds per hit. For misses, use `miss_probe_ns` and `misses`. Skip
+intervals with no matching probes or saturated counters.
+
+Timing starts at read dispatch and includes handle checks, lock waits
+and the generation check. It ends after copying a hit or recording demand
+on a miss. It excludes any subsequent engine read, access time update
+and FUSE transport. Concurrent probes can overlap.
+
 To check whether readers return to displaced ranges, compare these
 `mounted_read_cache.activity` counters over the same interval:
 

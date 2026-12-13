@@ -1778,9 +1778,10 @@ def isolated_activity(cli, scratch):
                                window_hits=3, window_hit_bytes=3 * size, window_fills=1,
                                window_fill_bytes=size, window_refused_fills=0)
             a.payload_residency(windows=1, window_bytes=size)
+            assert stats['hit_probe_ns'] > 0 and stats['miss_probe_ns'] > 0, stats
             fields = a.status(text=True).split()
             assert all(f'{key}={value}' in fields for key, value in stats.items()
-                       if key.startswith('window_')), fields
+                       if key.startswith('window_') or key.endswith('_probe_ns')), fields
             assert snapshot(b) == quiet
             live = snapshot(a)
             with b.file.open('rb', buffering=0) as g:
@@ -1797,7 +1798,9 @@ def isolated_activity(cli, scratch):
             b.payload_residency()
             assert snapshot(a) == live
             read(f.fileno(), a.payload[:size])
-            a.activity(hits=4, window_hits=4, window_hit_bytes=4 * size, misses=2)
+            after = a.activity(hits=4, window_hits=4, window_hit_bytes=4 * size, misses=2,
+                               miss_probe_ns=stats['miss_probe_ns'])
+            assert after['hit_probe_ns'] > stats['hit_probe_ns'], after
         a.export()
         assert b.file.read_bytes() == b.payload
         b.export()

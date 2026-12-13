@@ -20019,10 +20019,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show cache probe time per Pool.** Measure
-elapsed time from FUSE read dispatch through the cache decision and
-reply copy. Report hits and misses separately in text and JSON. Check
-against timed reads and independent owners in mounted RAM admission.
+**Pool status reports time spent reaching a read cache decision.**
+Across [3,072 warm hits](../validation/mounted-ram-admission/README.md#time-inside-a-read-cache-probe),
+the owner averaged 1.80 µs through the reply copy. The reader averaged
+75.18 µs per `pread`. The remaining time needs separate measurement.
 
 **The owner recognizes a cold loop of four to eight pages.** After
 two passes through [eight pages](../validation/mounted-ram-admission/README.md#eight-pages-from-a-cold-start),
