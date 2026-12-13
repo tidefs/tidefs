@@ -3523,6 +3523,12 @@ differed by less than 0.5% between `tidefs/tidefs@4ee2b9758` and
 at 1.091× and 1.074× the zvol time, respectively. Timing varied across
 pairs; this did not qualify the two-row gate or establish a regression.
 
+**Taken — session 926a, repeat the timed two-row mirror gate after
+qualifying the QA host for load.** Use the exact integrated `159e8bde3`
+binary, unchanged runner and full trial order. Keep the prior miss;
+report CPU steal across the repeat as well as both row medians and the
+aggregate. No sustained-write, runtime or xfstests classification changes.
+
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
