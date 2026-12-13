@@ -38451,6 +38451,13 @@ actual disk changes. This run does not cover physical power loss, the
 SHA-256: `ba360e23efc7509aef962ccc92a8963e80c3a3d6b4adec3b43b75e48d15c2c89`.
 Rocq log SHA-256: `4971b469aac1abe92fe1e3cc5168efa6574a5215848073a95830c19aa617a291`.
 
+**Taken — session 6952, recover a lost committed reply at exact fit.**
+Combine interrupted raw voter replay with a lost edit reply on the
+original FUSE mount. Check a surviving pair, the exact journal entries,
+member images and handback through `validation/clustered-filesystem`.
+This covers the replay admission acceptance case above, not the packaged
+single-fault run or reservation renewal.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
