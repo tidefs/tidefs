@@ -311,6 +311,12 @@ reservation and before staging. Refuse any present record without reading
 or retiring it. The fixture does not run orphan cleanup. This does not
 establish that other recovery paths are idle.
 
+A prepared inode reservation is an allocation floor, not work for rebake
+to replay. The one-chunk move allocates no inode IDs. Preserve the signed
+allocator state and leave the separate floor record and receipt untouched.
+On writable reopen, ordinary recovery takes the higher of the signed
+counter and that floor. Do not refuse solely because the record exists.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained

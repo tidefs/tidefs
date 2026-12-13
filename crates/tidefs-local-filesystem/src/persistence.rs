@@ -2459,6 +2459,12 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_preserves_prepared_inode_floor() {
+        signed_serial_rebake_cold_open(RebakeCase::PreparedInodeFloor);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_refuses_covered_intent_head() {
         signed_serial_rebake_cold_open(RebakeCase::CoveredIntentHead);
     }
@@ -2559,6 +2565,7 @@ mod prior_manifest_tests {
     enum RebakeCase {
         Select,
         ColdQuote,
+        PreparedInodeFloor,
         CoveredIntentHead,
         OrphanIndex,
         ZeroLinkWithoutIndex,
@@ -2691,6 +2698,18 @@ mod prior_manifest_tests {
             record.inode_id
         });
         let keyspace = FilesystemObjectKeyspace::new(id);
+        let reservation = (case == RebakeCase::PreparedInodeFloor).then(|| {
+            let link = fs.create_symlink("/link", b"data").unwrap();
+            fs.sync_all().unwrap();
+            let pool = fs.pool_runtime().pool();
+            let key = crate::prepared_inode_reservation_key(keyspace);
+            let floor = crate::read_prepared_inode_reservation(pool, keyspace).unwrap();
+            let birth = pool.raw_receipt_identity(DeviceIoClass::Metadata, key).unwrap();
+            let signed_next = fs.next_inode_id();
+            assert!(link.inode_id < signed_next);
+            assert!(signed_next.get() < floor, "the selected root must not already account for the floor");
+            (floor, birth, signed_next)
+        });
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
@@ -2702,7 +2721,7 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
-        if matches!(case, RebakeCase::ColdQuote | RebakeCase::CoveredIntentHead
+        if matches!(case, RebakeCase::ColdQuote | RebakeCase::PreparedInodeFloor | RebakeCase::CoveredIntentHead
             | RebakeCase::OrphanIndex | RebakeCase::ZeroLinkWithoutIndex) {
             use std::sync::atomic::AtomicBool;
 
@@ -2926,6 +2945,33 @@ mod prior_manifest_tests {
             }
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
+            if let Some((floor, birth, signed_next)) = reservation {
+                assert_ne!(successor, old_reference);
+                assert_eq!(fs.read_symlink("/link").unwrap(), b"data");
+                // Read-only open does not raise the signed allocator state
+                // to the independent writable reservation floor.
+                assert_eq!(fs.next_inode_id(), signed_next);
+                let pool = fs.pool_runtime().pool();
+                let key = crate::prepared_inode_reservation_key(keyspace);
+                assert_eq!(pool.raw_receipt_identity(DeviceIoClass::Metadata, key), Some(birth));
+                assert_eq!(crate::read_prepared_inode_reservation(pool, keyspace).unwrap(), floor);
+                drop(fs);
+
+                let primary = SharedPoolDatasetOwner::new(open(RecoveryPolicy::default()));
+                let child = primary.attach_filesystem("child", false).unwrap();
+                {
+                    let mut writable = child.borrow_mut();
+                    assert_eq!(writable.pool_runtime().dataset_root(id), Some(&successor));
+                    assert_eq!(writable.next_inode_id(), InodeId::new(floor));
+                    assert_eq!(writable.create_file("/after", 0o600).unwrap().inode_id, InodeId::new(floor));
+                    writable.sync_all().unwrap();
+                }
+                primary.detach_filesystem(child).unwrap();
+                primary.into_inner().close_mounted().unwrap();
+                let fs = open_child_read_only().unwrap();
+                assert_eq!(fs.stat("/after").unwrap().inode_id, InodeId::new(floor));
+                assert_eq!(fs.read_file("/data").unwrap(), expected);
+            }
             return;
         }
         // The setup can reserve an inode and change the canonical Pool

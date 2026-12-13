@@ -338,6 +338,21 @@ cases; the injected staging-barrier case was not run. The orphan-index
 refusal interval SHA-256 was
 `09852427bf17e2521c2d1cc0153471eee6aad455461d6c5834843982c022029c`.
 
+## Preserve the prepared inode floor across an exported move
+
+On a fresh 64 MiB Linux loop member, an ordinary symlink create left a
+prepared inode reservation above the signed next-inode counter. The
+exported signed move selected the successor without replacing either the
+reservation payload or its receipt. A read-only reopen verified the
+unchanged signed counter, sparse file, symlink target, and snapshot root.
+A writable reopen allocated a new regular file at the reservation floor.
+A second read-only reopen verified that file's inode ID and the moved file.
+
+The loop case and file-backed signed suite ran at
+`tidefs/tidefs@561b97734` with the regression test applied. The suite passed
+18 cases; the injected staging-barrier case was not run. Log SHA-256:
+`af435c8be57d883772e72ea0a63aa01c13a55f33bbf398bb9b43d368f21b76ad`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
