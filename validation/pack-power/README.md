@@ -355,6 +355,45 @@ slice expression matched the compiled proof output.
 | Carrier and ext4 runtime log | `36838587517bfb5e6df1bef7a257f7a9a4b0cbd7910555cc5eaa7a366b9780e0` |
 | Narrow Rocq check log | `028c8f49fbae48ce3d2157c4fc70e7365ec811a36aa2f6ea05708feed1750ce6` |
 
+## Reclaim a pack with two references to one slice
+
+Run `live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL shared-slice` on KVM
+with Linux `7.0.0-44-generic`. Write the same 64 KiB at two offsets and
+move both allocations to one sealed pack. Overwrite each first half,
+leaving two references to the same 32 KiB tail. The stock CLI from
+`tidefs/tidefs@66c2fac7b` returns no retirement candidate. The fixed
+`coalesce` verifies both extents and writes the shared tail once.
+
+The fixture fills the backing filesystem and checks `ENOSPC` on the next
+64 KiB move before cleaning. On `tidefs/tidefs@56249d755`, the free-block
+count was 670 immediately before cleaning, 678 after coalescing and
+retirement, and 660 after the move succeeded. Both retained tails,
+their new heads and the new allocation were checked through the original
+open descriptor at disk sequence 12. The guest was killed with that
+handle open. A separate boot matched both complete volume images (live
+and snapshot) and refused the stale owner instance.
+
+The `shared-before` and `shared-after` modes cut before the first selector
+write and after its verified sync, respectively. Before the selector,
+retirement still refuses the original pack and can remove the unused
+candidate. After the selector, the inverse holds. Both cuts preserved
+the entire live and snapshot images. The five existing coalescing and
+retirement controls also passed. These are guest cuts, not physical
+power loss or a mirror timing result.
+
+The [checked slice identity](../../proofs/local-root/VolumeHandleRetirement.v)
+uses the immutable pack key, absolute byte offset and retained length.
+Equal identities read the same bytes from one output copy, assuming the
+source key binds to the same authenticated bytes during the turn. The
+Rust coalescer uses that identity only after source bounds and digest
+checks; publication and retirement still use the existing Pool path.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `e0f006abb2372a0eec3616d3a3f34c2d18a854691aeb9c25daed42b97afe4a2d` |
+| Fixed release CLI on the tested revision | `c8ec31d4a5082a14967f5b7a1cfb9bdcbeef43ca6bf3108ec6d203d93f147530` |
+| Integrated runs | `1595ec0047bf45605380038622ebc44112a1af17aac116a068756a6571191f1f` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
