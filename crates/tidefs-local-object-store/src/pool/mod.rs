@@ -37535,7 +37535,7 @@ mod tests {
                     assert_eq!(staged[..2], before[..2]);
                     assert_ne!(staged[2], before[2]);
                     if fail {
-                        Err(std::io::Error::from_raw_os_error(libc::EIO))
+                        Err(std::io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error()))
                     } else {
                         member.sync_data()
                     }
@@ -37548,7 +37548,7 @@ mod tests {
             WITNESS_SYNC.with(|hook| assert!(hook.borrow().is_none(), "missed the member barrier"));
             let after = choices(&file);
             if fail {
-                assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(libc::EIO)));
+                assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())));
                 assert!(pool.mutation_requires_reopen());
                 assert_eq!(after[..2], before[..2]);
             } else {
