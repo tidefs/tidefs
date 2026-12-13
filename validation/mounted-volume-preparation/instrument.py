@@ -11,20 +11,22 @@ if sys.argv[2:] == ['packed-pair-owner']:
         ('let owner = lock_pool_runtime(runtime);', 'leader-packed', 'early.is_some()'),
         ('*state = VolumeFlushHandoff::Offered(volume);', 'follower-offered',
          'matches!(&*state, VolumeFlushHandoff::Offered(parked) if parked.is_packed())'),
-        ('let pinned = left.is_some() || right.is_some();', 'owner-released', 'true'),
+        ('let pinned = left.is_some() || right.is_some();' if 'let pinned = left.is_some() || right.is_some();' in text
+         else 'drop(guard);\n                let [left, right] = if let Some(maps) = maps {', 'owner-released', 'true'),
     ):
         start = text.index('fn flush_ready_volume(')
         statement_start = text.index(statement, start)
         indent = text[text.rfind('\n', 0, statement_start) + 1:statement_start]
         # The leader marker must precede the owner wait. The follower's
         # marker follows handoff while its mutex still protects the offer.
-        position = statement_start if marker == 'leader-packed' else statement_start + len(statement)
+        before = marker == 'leader-packed' or statement.startswith('drop(guard)')
+        position = statement_start if before else statement_start + len(statement)
         hook = f'''if let Some(dir) = std::env::var_os("TIDEFS_QA_PACKED_PAIR") {{
     std::fs::write(std::path::Path::new(&dir).join("{marker}"), if {condition} {{ "true" }} else {{ "false" }})
         .expect("QA pair marker");
 }}'''
         hook = '\n'.join(indent + line for line in hook.splitlines())
-        if marker == 'leader-packed':
+        if before:
             text = text[:position - len(indent)] + hook + '\n' + text[position - len(indent):]
         else:
             text = text[:position] + '\n' + hook + text[position:]

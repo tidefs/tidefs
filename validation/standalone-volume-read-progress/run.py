@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -483,6 +483,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
     if expired_turn:
         volumes += ('guard',)
+    if disjoint_pair_read:
+        volumes += ('witness',)
     wide_volume = 'serial' if flush_pair and wide_flush_map else 'primary'
     if wide_volume == 'serial' or overflow_during_sync:
         volumes += ('serial',)
@@ -902,6 +904,17 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     peer_offset.write_text(str(peer_node))
                     probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
                                       TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
+            if disjoint_pair_read:
+                allocation, _ = allocation_positions(image, payload('guard'))
+                node, _ = map_positions(image, allocation, bottom=True)
+                other_offset = row / 'disjoint-offset'
+                other_offset.write_text(str(node))
+                other_arm, other_held, other_release = (row / f'disjoint-{n}' for n in ('arm', 'held', 'release'))
+                os.mkfifo(other_release, 0o600)
+                followup_gate = os.open(other_release, os.O_RDWR | os.O_NONBLOCK)
+                probed_env.update(TIDEFS_TEST_DISJOINT_OFFSET=str(other_offset),
+                                  TIDEFS_TEST_DISJOINT_ARM=str(other_arm), TIDEFS_TEST_DISJOINT_READY=str(other_held),
+                                  TIDEFS_TEST_DISJOINT_RELEASE=str(other_release))
             if pair_in_flight:
                 next_arm, next_held, next_release = (row / f'followup-{n}' for n in ('arm', 'held', 'release'))
                 os.mkfifo(next_release, 0o600)
@@ -929,8 +942,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 probed_env.update(TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER=members[1],
                                   TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER=str(peer_failure))
             devices = attach(probed_env, 'probe')
-            # Warm the writable import's receipt reservation before making the pair.
-            direct_write(devices['guard'], payload('guard'))
+            # Warm the reservation without rewriting the exact disjoint map.
+            warm = 'witness' if disjoint_pair_read else 'guard'
+            direct_write(devices[warm], payload(warm))
             mode = 'flush-fenced' if fault else 'flush'
             first = start_actor('primary', devices['primary'], 1,
                                 mode='flush-fault' if pair_refused_leader else mode)
@@ -1118,20 +1132,42 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 while not held.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
                 assert held.exists(), 'pair did not read the exact requested map'
-                blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                guard_export = 'guard'
+                if disjoint_pair_read:
+                    other_arm.touch(exist_ok=False)
+                    reader = start_actor('guard', devices['guard'], 1)
+                    start(reader)
+                    deadline = time.monotonic() + 5
+                    while not other_held.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert other_held.exists(), 'disjoint export did not read its exact map'
+                    assert not select([reader.stdout], [], [], 0)[0], 'disjoint read replied early'
+                    guard_export = 'witness'
+                blocker = start_actor(guard_export, devices[guard_export], 1, mode='flush-clean')
                 start(blocker)
                 overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
+                if disjoint_pair_read:
+                    assert overlap == (disjoint_pair_read == 'shared-pin'), 'unexpected owner during disjoint hold'
+                    if overlap:
+                        synced(blocker)
+                    os.write(followup_gate, b'g')
+                    os.close(followup_gate)
+                    followup_gate = None
+                    assert select([reader.stdout], [], [], 5)[0]
+                    assert reader.stdout.readline() == b'verified\n'
+                    assert reader.wait(timeout=5) == 0
+                    print('disjoint map read ' + ('released' if overlap else 'held') + ' the Pool owner', flush=True)
                 assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before map release'
                 assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before map release'
                 if pair_refused_reads and not pair_refused_leader:
                     original = damage_pair_map()
-                if overlap:
+                if overlap and not disjoint_pair_read:
                     synced(blocker)
                 os.write(gate, b'g')
                 if not overlap:
                     synced(blocker)
-                print('third export FLUSH ' + ('overlapped the held map read' if overlap else 'waited'), flush=True)
-                assert overlap == require_overlap
+                print('unrelated clean FLUSH ' + ('overlapped the held map read' if overlap else 'waited'), flush=True)
+                assert overlap == (disjoint_pair_read == 'shared-pin' if disjoint_pair_read else require_overlap)
             if hold_pair_encoding:
                 deadline = time.monotonic() + 5
                 while not (encoding / 'claimed').exists() and time.monotonic() < deadline:
@@ -1208,7 +1244,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             def check_pair(successor):
                 for volume in volumes:
                     expected = bytearray(ALLOCATION if first_pair and volume != 'guard' else payload(volume))
-                    if volume != 'guard' and successor:
+                    if volume in ('primary', 'sibling') and successor:
                         expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
                     direct_check(devices[volume], expected)
                 if serial:
@@ -1238,7 +1274,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     steps = 3 if serial_credit else 2 if overflow_during_sync else expected_generations
                 assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
                 return
-            print('all three named volumes reopened byte-exact', flush=True)
+            print(f'all {len(volumes)} named volumes reopened byte-exact', flush=True)
             steps = 2 if pair_refused_reads else 1
             assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
             return
@@ -1939,6 +1975,8 @@ if __name__ == "__main__":
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated FLUSH pair')
+        parser.add_argument('--disjoint-pair-read', choices=('shared-pin', 'separate-pins'),
+                            help='hold a cold third map while both FLUSH predecessors are pinned')
         parser.add_argument('--pair-refused-reads', type=int, choices=(1, 2),
                             help='count exact healthy-side map reads after clean pair refusal')
         parser.add_argument('--pair-refused-leader', action='store_true',
@@ -1963,6 +2001,9 @@ if __name__ == "__main__":
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
+        if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
+                                        or args.wide_flush_map or args.pair_in_flight):
+            parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
         if args.pair_refused_leader and not args.pair_refused_reads:
             parser.error('--pair-refused-leader needs --pair-refused-reads')
         if args.pair_refused_reads and (not args.hold_pair_map or not args.require_overlap
@@ -2185,4 +2226,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read)

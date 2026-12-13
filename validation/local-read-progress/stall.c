@@ -25,10 +25,13 @@ static int exact_member(int fd, const char *member) {
 /* A test-only gate before the real member sync. Do not stop the process:
  * requests on other FUSE sessions and the owner workers stay runnable. */
 static int stall_member_path(int fd, int second_gate, const char *member) {
-    static atomic_flag taken[2] = {ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT};
-    const char *arm = getenv(second_gate ? "TIDEFS_TEST_SYNC_ARM" : "TIDEFS_TEST_STALL_ARM");
-    const char *ready = getenv(second_gate ? "TIDEFS_TEST_SYNC_READY" : "TIDEFS_TEST_STALL_READY");
-    const char *release = getenv(second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
+    static atomic_flag taken[3] = {ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT};
+    const char *arm = getenv(second_gate == 2 ? "TIDEFS_TEST_DISJOINT_ARM"
+        : second_gate ? "TIDEFS_TEST_SYNC_ARM" : "TIDEFS_TEST_STALL_ARM");
+    const char *ready = getenv(second_gate == 2 ? "TIDEFS_TEST_DISJOINT_READY"
+        : second_gate ? "TIDEFS_TEST_SYNC_READY" : "TIDEFS_TEST_STALL_READY");
+    const char *release = getenv(second_gate == 2 ? "TIDEFS_TEST_DISJOINT_RELEASE"
+        : second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
     if (!member || !arm || !ready || !release || access(arm, F_OK)) return 0;
     const char *worker = getenv("TIDEFS_TEST_STALL_WORKER");
     if (worker) {
@@ -193,6 +196,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 FILE *target = fopen(path, "r");
                 unsigned long long wanted;
                 if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
+                const char *disjoint = map ? getenv("TIDEFS_TEST_DISJOINT_OFFSET") : NULL;
+                if (disjoint) {
+                    FILE *other = fopen(disjoint, "r");
+                    unsigned long long at;
+                    if (!other || fscanf(other, "%llu", &at) != 1 || fclose(other)) _exit(197);
+                    if ((unsigned long long)offset + start == at && stall_member_path(fd, 2, member)) _exit(196);
+                }
                 static atomic_uint reads = 0;
                 int matched = (unsigned long long)offset + start == wanted;
                 const char *trace = getenv("TIDEFS_TEST_VOLUME_NODE_READS");
