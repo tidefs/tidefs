@@ -432,6 +432,7 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn pending_write_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] { [None, None] }
 
+    /// Track interrupts for ordinary file writes that may defer their replies.
     #[cfg(target_os = "linux")]
     fn defers_file_write(&self) -> bool { false }
 

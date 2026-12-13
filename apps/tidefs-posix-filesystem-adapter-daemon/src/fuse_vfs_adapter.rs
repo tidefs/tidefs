@@ -4074,11 +4074,17 @@ impl FuseVfsAdapter {
     fn complete_hosted_ingress(&mut self) {
         let Some(lane) = self.hosted_ingress.as_mut() else { return; };
         let owner = lane.owner.clone();
+        use tidefs_inode_attributes::timestamp::TimestampPolicy as InodeTimestamp;
+        let timestamp = match self.timestamp_policy {
+            TimestampPolicy::StrictAtime => InodeTimestamp::Strictatime,
+            TimestampPolicy::RelativeAtime => InodeTimestamp::Relatime,
+            TimestampPolicy::NoAtime => InodeTimestamp::Noatime,
+        };
         for (index, job) in std::mem::take(&mut lane.jobs).into_iter().enumerate() {
             let Some(HostedIngressJob { transfer, handle, abort, reply, started }) = job else { continue; };
             let ino = handle.inode_id.get();
             let current = !abort.is_aborted() && self.resolve_file_handle(ino, handle.fh_id.0, 0).is_ok_and(|live| live == handle);
-            match owner.collect_detached_ingress(transfer, current, self.timestamp_policy) {
+            match owner.collect_detached_ingress(transfer, current, timestamp) {
                 Ok(Err(transfer)) => self.hosted_ingress.as_mut().unwrap().jobs[index] =
                     Some(HostedIngressJob { transfer, handle, abort, reply, started }),
                 Ok(Ok(written)) => {
