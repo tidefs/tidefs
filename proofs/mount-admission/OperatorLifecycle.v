@@ -315,15 +315,25 @@ Print Assumptions invalid_selected_layout_denies_reuse.
 
 (* A nonempty selection agrees on a transaction group exactly when its
    smallest and largest groups agree. Ownership cannot resolve disagreement. *)
-Definition may_reuse_commit_group owner (oldest newest : nat) : bool :=
-  owner && Nat.eqb oldest newest.
+Definition selected_commit_groups_agree (oldest newest : nat) : bool :=
+  Nat.eqb oldest newest.
+
+Definition may_reuse_commit_group owner oldest newest : bool :=
+  owner && selected_commit_groups_agree oldest newest.
 
 Theorem different_selected_commit_groups_deny_reuse owner oldest newest :
   oldest <> newest -> may_reuse_commit_group owner oldest newest = false.
 Proof.
-  intro H. apply Nat.eqb_neq in H. unfold may_reuse_commit_group.
+  intro H. apply Nat.eqb_neq in H.
+  unfold may_reuse_commit_group, selected_commit_groups_agree.
   rewrite H. now destruct owner.
 Qed.
+
+Theorem different_selected_commit_groups_deny_launch oldest newest :
+  oldest <> newest -> selected_commit_groups_agree oldest newest = false.
+Proof. apply Nat.eqb_neq. Qed.
+
+Print Assumptions different_selected_commit_groups_deny_launch.
 
 Definition may_reuse_feature_words owner incompat_agrees ro_agrees compat_agrees :=
   owner && incompat_agrees && ro_agrees && compat_agrees.

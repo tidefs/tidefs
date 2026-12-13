@@ -1178,14 +1178,14 @@ fn handle_pool_import(
     // owner still validates the labels on the devices it opens.
     tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+    tidefs_pool_import::verify_selected_commit_groups(&selected).unwrap_or_else(|error| {
+        exit_pool_import_error(&pool_name, json, &format!("committed transaction group: {error}"))
+    });
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
         tidefs_pool_import::verify_selected_label_feature_agreement(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         tidefs_pool_import::verify_selected_device_layouts(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
-        tidefs_pool_import::verify_selected_commit_groups(&selected).unwrap_or_else(|error| {
-            exit_pool_import_error(&pool_name, json, &format!("committed transaction group: {error}"))
-        });
         tidefs_pool_import::verify_selected_device_classes(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         // Per-member fallback need not agree on the Pool state.
