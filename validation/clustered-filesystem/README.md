@@ -744,6 +744,11 @@ All successful runs checked minority refusal, exact edit history, cold
 readback and grant return. These elections do not establish a failure
 rate or a bound on failover time.
 
+An [independent disconnected-build repeat](../offline-transfer/README.md#offline-verified-985546fd)
+passed 12 first-operation trials, including first overwrite and `fsync`
+after the loss of each voter. Each also checked minority refusal, exact
+edit history, cold readback and grant handback.
+
 ### Late observation recovery
 
 Use `--mounted --overwrite --observe-window` to isolate the holder's

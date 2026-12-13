@@ -474,3 +474,41 @@ they do not prove that the installed I/O followed those rules.
 | Raw console where the prepare stop was missed | `1a54cdc22878fe17970a80118e51a8c705d4605422aa8160873a20fd0cd004bb` |
 | Selector witness model assumptions | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
 | Shared completion model assumptions | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
+<a id="offline-verified-985546fd"></a>
+
+### Disconnected install and clustered FUSE elections on `985546fd`
+
+On December 13, 2026, the disconnected receiver installed
+`tidefs/tidefs@985546fdf31bbd758a1e85c1e4867fbd508af4e0`. It checked the signature and 28 closure
+paths, refused eight bad inputs, and passed all three local recovery gates
+with the packaged Linux 7.3.8 kernel on the first run.
+
+The same installed CLI ran the [mounted election fixture](../clustered-filesystem/README.md#repeat-elections-after-a-split)
+on Linux 6.8.0-147-generic in private network and mount namespaces. The
+first overwrite or `fsync` after stopping the leader succeeded in all 12
+trials without a retry. Each trial also checked exact journal edits,
+retained descriptor data, minority sync refusal in 3–4 ms, cold readback,
+and grant handback.
+
+| Stopped voter | First overwrite | First `fsync` |
+| --- | --- | --- |
+| 1 | 2 passed, 1.774–1.776 s | 2 passed, 1.756–1.757 s |
+| 2 | 2 passed, 2.523–2.525 s | 1 passed, 1.756 s |
+| 3 | 2 passed, 1.771–1.775 s | 3 passed, 1.753–1.765 s |
+
+Rocq 9.0.1 checked the exact `QuorumCut.v` and `FilesystemMount.v`
+modules. `filesystem_repeat_gap`, `isolated_cannot_form_quorum`, and
+`sync_recheck_needs_pair` had no global assumptions. The timing theorem
+assumes regular ticks and no delay for a shorter log; the trials do not
+establish a failover deadline or rate, qualify clustered block, or test
+sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive (71,700,326 bytes) | `4365c6b78a526ea879791bceb43f4ede1262798814bc8d936c2b232c4df88d7b` |
+| Identical producer and receiver closure manifests | `edc122bf21014ec053aa1856056f95b52044c6034b1e4d40d4f890564f8dc17a` |
+| Receiver runtime hash list | `23b16e571c70e003a0f566102cc7f81f88df39e99d9003189699301939f60b43` |
+| Mounted election log | `36d8423c02694294f32085f5ff493cd874d7d64924ca633fcc0d05d2de118d04` |
+| Election trial outcomes | `83dee8ff7a3f442ae386f9b4bf1979a38893a5bd946d9c6f31d02ce436bea8d9` |
+| Model assumptions | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
