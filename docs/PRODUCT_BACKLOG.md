@@ -41336,6 +41336,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE interrupted after activation.**
+Hold the offer reply after a queued grant commits. Check withdrawal or
+return of the unused grant and a separate replacement mount through
+`validation/clustered-filesystem`.
+
 **Clustered FUSE handoff with failed stderr.** The writer now skips a
 progress message when a full pipe would block withdrawal. At
 `tidefs/tidefs@256f8aaad`, a two-second handoff was still stuck after
