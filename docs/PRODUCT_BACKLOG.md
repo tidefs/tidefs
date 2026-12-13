@@ -34939,6 +34939,16 @@ Evidence (matched control / rebased recovery / held scrub):
 `fc9482d48866c2a576c79192d63869f8d848bf66431767d5d76471d8e9c907ac` /
 `2840ec54ccd219b9cff2ab18674b2a5c9b57b535fcf6d512bcee27c0441cdb0c`.
 
+**Taken — session three, funded volume-release progress under singleton pressure.**
+Test the stock cursor on a full raw singleton. When at most sixteen rows
+are ready but their batch cannot leave the existing held credit and
+recovery floor, try an exact smaller prefix only after a nonwriting
+refusal. One turn still selects at most one cursor update. Do not retry
+an uncertain handoff, skip an unprocessed row or alter mirror release.
+Require a mismatched full-prefix control on the same carrier, exact
+cold FUSE and ublk recovery, and a negative case where even one row
+cannot fit. Do not claim physical reuse from cursor advance alone.
+
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private
 `f2f0c6a4c` acknowledged a 4 KiB overwrite after one pair barrier while
