@@ -15059,10 +15059,12 @@ base. The tests verified unchanged source bytes, plus refusal without an
 output file on a held import claim or malformed base. The live sender still
 flushes before reading. This check does not exercise receiving or transport.
 
-**Taken — snajpagent, VFSSEND2 snapshot send header ID validation.**
-Refuse malformed explicit Pool and dataset IDs before export. Verify that
-omission still uses the default and that valid IDs reach the stream exactly.
-Leave member-path routing and stream format unchanged.
+**Snapshot send rejects malformed VFSSEND2 header IDs.** The old offline
+CLI wrote a stream after substituting zeros for a malformed ID. The Linux
+regression verifies that invalid `--pool-id` and `--dataset-id` values create
+no output and leave the source member unchanged. Valid IDs reach the stream
+byte for byte; omitted IDs still default to zeros. No stream format or
+member-path routing change.
 
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
