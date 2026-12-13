@@ -510,11 +510,16 @@ evidence that it used combined file preparation.
   member, including with `--zero`. Exercise a generated collision and
   bounded refusal through the Pool creation carrier. Import, add, and
   replacement stay outside this slice.
-  **Taken — snajpagent deeb, local member replacement:** avoid ambiguous
-  replay keys for new replacement identities, including missing-member
-  recovery and the retiring identity. Preserve durable identities on resume
-  and refuse ambiguity before candidate mutation. Creation, import, and add
-  remain outside this slice.
+  **Local member replacement:** a new candidate needs a distinct replay ID
+  across the full durable roster, including the retiring or missing member.
+  Generation retries at most 64 times. Resume keeps the nominated full GUID
+  and refuses ambiguous evidence before candidate mutation. A focused test
+  injected a collision with the missing member and checked unchanged survivor
+  and candidate bytes; removing the check admitted that candidate. Both
+  [mounted rebuild cuts](../validation/missing-mirror-rebuild/README.md) passed
+  on Linux 6.8.0-155 with the Cargo build at `3ad7d9cdf`: retry kept the saved
+  GUID, recovered exact live and snapshot data, and mounted a writable successor.
+  These checks do not qualify physical power loss, performance, or device add.
   Extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
   to creation, writable import, add and replacement before mutation. Use
   two different device GUIDs with equal first eight bytes. Try a one-copy
