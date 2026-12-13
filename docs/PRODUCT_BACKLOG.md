@@ -42144,12 +42144,21 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
-**Taken — Pool cache delivery: shared node auxiliary custody ceiling.**
-Try one preconfigured Linux limit across independent following auxiliary
-attachments. Keep the reservation with exact pack custody, including
-unconfirmed retirement. Compare real ublk contention, returned credit,
-and owner loss under separate kernel quotas. Do not equate live custody
-with disk consumption or admission on another node.
+**Experimental — one Linux node limit for auxiliary pack custody.**
+The prototype at `tidefs/tidefs@bc069441d` reserves an exclusive page
+range before staging and holds it through verified placement and uncertain
+retirement. Two Linux ublk owners on separate Pools and ext4 projects
+shared a 12 KiB limit. One owner kept the reservation through repeated
+retirement sync failures after unlink; the waiter served from its member
+and filled on the same device once the reservation returned. In a separate
+run, owner death returned the reservation without freeing its abandoned
+pack's ext4 charge. Both runs recovered exact live and snapshot data.
+Rocq checked the range bound and the sum of disjoint ranges.
+
+The runtime and fixtures remain on `experiment/auxiliary-node-custody`.
+Every participating owner needs the same policy inode and length before
+attachment. This is not a live policy update, a disk quota, or cluster
+accounting. No matched performance result.
 
 **Experimental — bound live auxiliary pack custody bytes.**
 The prototype at `tidefs/tidefs@e156754c7` reserves the complete pack
