@@ -8605,6 +8605,87 @@ fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-label-features");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    json(pool.create().arg("--no-mount"));
+    let altered = work.path().join("member-with-unsupported-features.img");
+    fs::copy(&pool.member, &altered).unwrap();
+    let file = File::options().read(true).write(true).open(&altered).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap();
+    let roster = decode_topology_roster_v1(&original).unwrap().map(|roster| {
+        (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+    });
+    let lifecycle = decode_pool_lifecycle_v1(&original).unwrap();
+    let offsets = [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64];
+    let volume = format!("{}/vol", pool.name);
+    let list = || {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", &pool.name]);
+        command
+    };
+    let create = || {
+        let mut command = ctl();
+        command.args(["volume", "create", &volume, "--size", "1MiB"]);
+        command
+    };
+    let refuse = |output: Output, command, operation| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report, serde_json::json!({
+            "ok": false, "command": command, "operation": operation,
+            "error": "unsupported feature flags 0x8000000000000000 require a different importer",
+        }));
+    };
+    json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let before = json(&mut list())["items"].clone();
+    let unknown = 1 << 63;
+    for (incompat, ro_compat, compat) in [(unknown, 0, 0), (0, unknown, 0), (0, 0, unknown)] {
+        let mut label = decode_label(&original).unwrap();
+        label.features_incompat |= incompat;
+        label.features_ro_compat |= ro_compat;
+        label.features_compat |= compat;
+        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        for offset in offsets {
+            file.write_all_at(&bytes, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        let inventory = list().args(["--json", "--devices"]).arg(&altered).output().unwrap();
+        let mutation = create().args(["--json", "--devices"]).arg(&altered).output().unwrap();
+        refuse(inventory, "dataset list", "list");
+        refuse(mutation, "volume create", "create");
+        let mut found = vec![0; POOL_LABEL_SIZE];
+        for offset in offsets {
+            file.read_exact_at(&mut found, offset).unwrap();
+            assert_eq!(found, bytes, "dataset command changed the label at {offset}");
+        }
+    }
+    assert_eq!(json(&mut list())["items"], before);
+    json(create().arg("--devices").arg(&pool.member));
+    let exact = json(list().arg("--devices").arg(&pool.member));
+    assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    pool.export();
+    refuse(
+        list().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
+        "dataset list", "list",
+    );
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_dataset_commands_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "dataset-roster");
