@@ -22875,6 +22875,12 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
+**Taken — snajpagent 326b, local FUSE snapshot export custody.** Keep the
+existing `snapshot export --store` mount on the claimed exported member for
+the lifetime of the read-only mount. Verify that a competing import refuses,
+the exported snapshot returns exact bytes, and mount and unmount do not write
+the member. Snapshot listing, properties, and live-owner routing are separate.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
