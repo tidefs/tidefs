@@ -4186,6 +4186,16 @@ enum VolumeEdit<'a> {
     Zero { count: u64, preserve_mappings: bool },
 }
 
+impl VolumeEdit<'_> {
+    fn bounded_block_count(&self) -> Option<u64> {
+        match self {
+            Self::Data(data) => data.nonzero.map(|_| (data.payload.len() / volume_ranges::BLOCK) as u64),
+            Self::Zero { count, .. } if *count <= ClassifiedVolumeWrite::SMALL_BLOCKS as u64 => Some(*count),
+            Self::Zero { .. } => None,
+        }
+    }
+}
+
 fn plan_volume_leaf_changes<'a>(
     source: &volume_ranges::DirtyLeaf,
     start: u16,
@@ -4227,12 +4237,8 @@ fn plan_volume_leaf_changes<'a>(
 
 impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     fn fresh_leaf_ranges(&self) -> impl Iterator<Item = VolumeLeafRange> + '_ {
-        let count = match &self.operation {
-            VolumeEdit::Data(data) if data.nonzero.is_some() => Some((data.payload.len() / volume_ranges::BLOCK) as u64),
-            VolumeEdit::Zero { count, .. } => Some(*count),
-            _ => None,
-        };
-        let ranges = count.filter(|_| self.volume.root.map_root.is_some())
+        let ranges = self.operation.bounded_block_count()
+            .filter(|_| self.volume.root.map_root.is_some())
             .and_then(|count| self.volume.bounded_leaf_ranges(self.start_block, count));
         ranges.into_iter().flatten().filter(|range| range.count != 0
             && !self.planned.as_ref().is_some_and(|entries| entries.iter().any(|p| p.0 == range.index)))
@@ -4369,28 +4375,40 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
 #[derive(Clone, Copy)]
 pub struct ClassifiedVolumeWrite<'a> {
     payload: &'a [u8],
-    nonzero: Option<u64>,
+    nonzero: Option<[u64; 2]>,
 }
 
 impl<'a> ClassifiedVolumeWrite<'a> {
-    const MAX_BLOCKS: usize = u64::BITS as usize;
+    const SMALL_BLOCKS: usize = u64::BITS as usize;
+    const STANDALONE_BLOCKS: usize = 2 * Self::SMALL_BLOCKS;
 
     pub fn classify(payload: &'a [u8]) -> Self {
+        Self::classify_bounded(payload, Self::SMALL_BLOCKS)
+    }
+
+    pub fn classify_standalone(payload: &'a [u8]) -> Self {
+        Self::classify_bounded(payload, Self::STANDALONE_BLOCKS)
+    }
+
+    fn classify_bounded(payload: &'a [u8], limit: usize) -> Self {
         use volume_ranges::BLOCK;
-        let nonzero = (payload.len() <= Self::MAX_BLOCKS * BLOCK && payload.len() % BLOCK == 0)
-            .then(|| {
-                payload.chunks_exact(BLOCK).enumerate().fold(0u64, |mask, (index, bytes)| {
-                    mask | (u64::from(volume_block_has_data(bytes)) << index)
-                })
-            });
+        let nonzero = (payload.len() <= limit * BLOCK && payload.len() % BLOCK == 0).then(|| {
+            let mut masks = [0; 2];
+            for (index, bytes) in payload.chunks_exact(BLOCK).enumerate() {
+                masks[index / Self::SMALL_BLOCKS] |= u64::from(volume_block_has_data(bytes))
+                    << (index % Self::SMALL_BLOCKS);
+            }
+            masks
+        });
         Self { payload, nonzero }
     }
 
     fn block(&self, at: usize) -> Option<&'a [u8]> {
         use volume_ranges::BLOCK;
         let bytes = &self.payload[at..at + BLOCK];
+        let index = at / BLOCK;
         let has_data = match self.nonzero {
-            Some(mask) => mask & (1u64 << (at / BLOCK)) != 0,
+            Some(masks) => masks[index / Self::SMALL_BLOCKS] & (1u64 << (index % Self::SMALL_BLOCKS)) != 0,
             None => volume_block_has_data(bytes),
         };
         has_data.then_some(bytes)
@@ -5641,14 +5659,8 @@ impl PoolVolume {
         start_block: u64,
         write: ClassifiedVolumeWrite<'data>,
     ) -> PlannedLocalVolumeEdit<'volume, 'data> {
-        let count = (write.payload.len() / volume_ranges::BLOCK) as u64;
-        let bounded = write.nonzero.is_some();
         let operation = VolumeEdit::Data(write);
-        let planned = if bounded {
-            self.plan_private_volume_changes(start_block, count, &operation)
-        } else {
-            None
-        };
+        let planned = self.plan_private_volume_changes(start_block, &operation);
         PlannedLocalVolumeEdit {
             volume: self,
             start_block,
@@ -5675,7 +5687,7 @@ impl PoolVolume {
         &mut self, start_block: u64, block_count: u64, preserve_mappings: bool,
     ) -> PlannedLocalVolumeEdit<'_, 'static> {
         let operation = VolumeEdit::Zero { count: block_count, preserve_mappings };
-        let planned = self.plan_private_volume_changes(start_block, block_count, &operation);
+        let planned = self.plan_private_volume_changes(start_block, &operation);
         PlannedLocalVolumeEdit {
             volume: self,
             start_block,
@@ -5685,11 +5697,10 @@ impl PoolVolume {
     }
 
     fn plan_private_volume_changes<'data>(
-        &self, start_block: u64, block_count: u64,
-        operation: &VolumeEdit<'data>,
+        &self, start_block: u64, operation: &VolumeEdit<'data>,
     ) -> Option<PrivateVolumeChanges<'data>> {
         let vacant = volume_ranges::DirtyLeaf::default();
-        let planned: Vec<_> = self.bounded_leaf_ranges(start_block, block_count)?.into_iter()
+        let planned: Vec<_> = self.bounded_leaf_ranges(start_block, operation.bounded_block_count()?)?.into_iter()
             .filter(|range| range.count != 0)
             .filter_map(|range| {
                 let leaf = self.dirty_ranges.get(&range.index)
@@ -5706,7 +5717,7 @@ impl PoolVolume {
         use volume_ranges::{BLOCK, BLOCKS};
         if self.export_pin.is_none()
             || self.root.geometry.block_size_bytes as usize != BLOCK
-            || !(1..=ClassifiedVolumeWrite::MAX_BLOCKS.min(BLOCKS as usize) as u64).contains(&block_count)
+            || !(1..=ClassifiedVolumeWrite::STANDALONE_BLOCKS.min(BLOCKS as usize) as u64).contains(&block_count)
             || self.check_range(start_block, block_count).is_err()
         {
             return None;
@@ -12035,6 +12046,25 @@ mod tests {
     }
 
     #[test]
+    fn classified_standalone_volume_write_checks_both_mask_words() {
+        use volume_ranges::BLOCK;
+        let mut bytes = vec![0; 129 * BLOCK];
+        for block in [0, 63, 65, 127] {
+            bytes[(block + 1) * BLOCK - 1] = 1;
+        }
+        for count in [65, 128, 129] {
+            let payload = &bytes[..count * BLOCK];
+            let classified = ClassifiedVolumeWrite::classify_standalone(payload);
+            let guarded = ClassifiedVolumeWrite { payload, nonzero: None };
+            assert_eq!(classified.nonzero.is_some(), count <= 128);
+            assert!(ClassifiedVolumeWrite::classify(payload).nonzero.is_none());
+            for block in 0..count {
+                assert_eq!(classified.block(block * BLOCK), guarded.block(block * BLOCK));
+            }
+        }
+    }
+
+    #[test]
     fn classified_volume_write_agrees_with_guarded_scan() {
         use volume_ranges::BLOCK;
         let mut bytes = vec![0; 65 * BLOCK];
@@ -12048,7 +12078,7 @@ mod tests {
             let payload = &bytes[..blocks * BLOCK];
             let staged = ClassifiedVolumeWrite::classify(payload);
             let inline = ClassifiedVolumeWrite { payload, nonzero: None };
-            assert_eq!(staged.nonzero, mask);
+            assert_eq!(staged.nonzero, mask.map(|low| [low, 0]));
             for block in 0..blocks {
                 assert_eq!(staged.block(block * BLOCK), inline.block(block * BLOCK));
             }

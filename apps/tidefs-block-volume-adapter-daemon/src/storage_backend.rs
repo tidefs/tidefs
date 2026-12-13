@@ -1183,7 +1183,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 })?;
             }
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
+                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify_standalone(payload);
                 let edit = volume.plan_local_write(start_block, write);
                 apply_standalone_volume_edit(runtime, edit)?;
             }

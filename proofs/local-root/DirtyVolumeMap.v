@@ -913,3 +913,15 @@ Qed.
 Theorem shared_parent_flush_budget (level : nat) :
   1 <= level -> (3 + (level - 1) <= 6 <-> level <= 4).
 Proof. lia. Qed.
+
+(* The two mask words describe only the borrowed payload, not a media view.
+   Index 64 starts the second word without reusing bits of the first word. *)
+Theorem split_write_mask_matches_payload first second index :
+  nth_error (map classify_volume_block first ++ map classify_volume_block second) index =
+  option_map classify_volume_block (nth_error (first ++ second) index).
+Proof. rewrite <- map_app. apply nth_error_map. Qed.
+
+(* An admitted request of up to 128 blocks cannot leave its second leaf. *)
+Theorem standalone_write_stays_within_two_leaves start count :
+  start < 256 -> count <= 128 -> start + count <= 2 * 256.
+Proof. lia. Qed.
