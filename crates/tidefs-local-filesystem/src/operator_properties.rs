@@ -449,7 +449,11 @@ pub fn snapshot_properties(
             return Err("captured source does not match the catalog identity".into());
         }
         let kind = match (source_type, root.source_reference.kind) {
-            (DatasetType::Filesystem, DatasetRootKind::Filesystem) => "filesystem",
+            (DatasetType::Filesystem, DatasetRootKind::Filesystem) => {
+                runtime.load_root_reference(root.source_reference)
+                    .map_err(|error| format!("could not verify the captured filesystem root: {error}"))?;
+                "filesystem"
+            }
             (DatasetType::Volume, DatasetRootKind::Volume) => "volume",
             _ => return Err("captured source has the wrong dataset type".into()),
         };

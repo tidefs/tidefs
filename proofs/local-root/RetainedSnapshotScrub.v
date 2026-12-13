@@ -67,6 +67,21 @@ Theorem verified_chain_requires_both_typed_roots catalog descriptor source trans
   descriptor = true /\ source = true.
 Proof. destruct catalog, descriptor, source, transaction; cbn; intuition discriminate. Qed.
 
+(* Property reads authenticate the referenced root, not every copy or payload. *)
+Definition filesystem_snapshot_properties catalog descriptor (captured : nat)
+    (verify_root : nat -> bool) :=
+  if catalog && descriptor && verify_root captured
+  then Some captured else None.
+
+Theorem filesystem_properties_require_the_captured_root catalog descriptor captured verify_root reported :
+  filesystem_snapshot_properties catalog descriptor captured verify_root = Some reported ->
+  reported = captured /\ verify_root captured = true.
+Proof.
+  unfold filesystem_snapshot_properties.
+  destruct catalog, descriptor; cbn; try discriminate.
+  destruct (verify_root captured); intro H; [inversion H; auto | discriminate].
+Qed.
+
 (* Report a selected scope independently of the verification result, but
    only return evidence for a completed scan. Catalog refusal has no scope. *)
 Inductive SnapshotScope := FilesystemSnapshot | VolumeSnapshot.
