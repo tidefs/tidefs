@@ -3643,9 +3643,12 @@ without reading or changing either Pool's properties. Explicit devices
 still select either owner. Name-only property commands work again after
 one owner exports.
 
-**Taken — snajpagent bb61, unique live owner for name-only Pool integrity-check.**
-Reject ambiguous live Pool names without returning a verifier report. Keep
-explicit-device authority and the missing-offline-input diagnostic unchanged.
+**Name-only Pool integrity-check requires one reachable Pool UUID.**
+On Linux, two mounted Pools with the same name previously returned a passing
+report from one owner. Integrity-check now reports both UUIDs without
+returning a verifier report. The same routing guard covers `device remove`;
+neither owner receives a removal request when the name is ambiguous. Explicit
+integrity inputs and the missing-offline-input diagnostic are unchanged.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
