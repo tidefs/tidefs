@@ -171,9 +171,13 @@ enum RawReceiptLocationCheck {
 }
 
 #[cfg(test)]
+type WitnessSync = Box<dyn FnOnce(&File) -> io::Result<()>>;
+
+#[cfg(test)]
 thread_local! {
     pub(crate) static BLOCK_STORE_OPEN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static WITNESS_SYNC: std::cell::RefCell<Option<WitnessSync>> = const { std::cell::RefCell::new(None) };
     #[cfg(target_os = "linux")]
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -8853,7 +8857,13 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let result = (|| {
             let staged = self.stage_raw_receipt_witness_prefix(birth, payload)?;
-            let barrier = RawPositionedIo::SingleAttempt.sync_data(&self.current_file);
+            let sync = || RawPositionedIo::SingleAttempt.sync_data(&self.current_file);
+            #[cfg(test)]
+            let barrier = WITNESS_SYNC.with(|hook| {
+                hook.borrow_mut().take().map_or_else(sync, |hook| hook(&self.current_file))
+            });
+            #[cfg(not(test))]
+            let barrier = sync();
             self.finish_raw_receipt_witness_prefix(staged, barrier)
         })();
         if result.is_err() {

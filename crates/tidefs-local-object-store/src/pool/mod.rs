@@ -37505,6 +37505,65 @@ mod tests {
     }
 
     #[test]
+    fn exact_raw_witness_barrier_keeps_normal_selectors_at_predecessor() {
+        use crate::store::{RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS, WITNESS_SYNC};
+        use std::os::unix::fs::FileExt;
+
+        fn choices(file: &fs::File) -> [[u8; LEN]; 3] {
+            SLOTS.map(|offset| {
+                let mut bytes = [0; LEN];
+                file.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            })
+        }
+        for fail in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let root = Pool::canonical_root_key();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+            let file = fs::File::open(&config.devices[0].path).unwrap();
+            let before = choices(&file);
+            assert_eq!(before, [before[0]; 3]);
+            WITNESS_SYNC.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |member| {
+                    let staged = choices(member);
+                    assert_eq!(staged[..2], before[..2]);
+                    assert_ne!(staged[2], before[2]);
+                    if fail {
+                        Err(std::io::Error::from_raw_os_error(libc::EIO))
+                    } else {
+                        member.sync_data()
+                    }
+                }));
+            });
+            let mut started = false;
+            let result = pool.replace_canonical_root_if_current(&prior.1, 9, 0, &mut started,
+                |_| b"successor".to_vec());
+            assert!(started);
+            WITNESS_SYNC.with(|hook| assert!(hook.borrow().is_none(), "missed the member barrier"));
+            let after = choices(&file);
+            if fail {
+                assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(libc::EIO)));
+                assert!(pool.mutation_requires_reopen());
+                assert_eq!(after[..2], before[..2]);
+            } else {
+                assert_eq!(result.unwrap(), CanonicalRootReplacement::Selected { pool_barrier_complete: true });
+                assert_eq!(after, [after[2]; 3]);
+            }
+            drop(pool);
+            let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            let selected = reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+            if fail { assert_eq!(selected, prior); }
+            else { assert_eq!(selected.0, b"successor"); }
+        }
+    }
+
+    #[test]
     fn ordinary_raw_root_barrier_reuses_only_current_selector() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
