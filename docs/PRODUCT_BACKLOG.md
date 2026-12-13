@@ -36830,6 +36830,11 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
+**Taken — extend standalone clean reads to the existing single-path map budget (snajpagent).**
+Retain and revalidate every observed interior node for one clean leaf.
+Check sibling progress at the walk limit, damage refusal, exact reopen,
+and guarded behavior past the limit. Mounted reads retain their flat limit.
+
 **Clean standalone ublk reads can verify one interior map node outside the Pool lock.**
 On Linux, sibling reads completed during the held interior read for both
 populated and sparse requests in a two-level map. The baseline and the
