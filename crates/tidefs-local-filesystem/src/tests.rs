@@ -5308,7 +5308,7 @@ fn last_snapshot_or_clone_deletion_drops_only_the_retained_allocation_union() {
         let current = fs.stat("/payload").unwrap();
         let roots = [snapshot.source_root];
         let cache = |fs: &LocalFileSystem| fs.filesystem.authenticated_content_allocation_cache
-            .retained_entries(&roots).cloned();
+            .retained_entries(&roots).map(<[_]>::to_vec);
         let old_union = cache(&fs).expect("warm exact retained allocation");
         assert_eq!(old_union.len(), 1);
 
@@ -5335,6 +5335,63 @@ fn last_snapshot_or_clone_deletion_drops_only_the_retained_allocation_union() {
         drop(reopened);
         cleanup(&root);
     }
+}
+
+#[test]
+fn retained_allocation_denial_preserves_the_snapshot_capacity_decision() {
+    use tidefs_cache_core::{BudgetCategory::InodeState, Governor};
+
+    let root = temp_root("retained-allocation-admission");
+    let grain = u64::from(content_chunk_size());
+    let policy = LocalStorageAllocatorPolicy::new(2 * grain, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+    fs.stop_background_scheduler();
+    fs.create_file("/payload", 0o600).unwrap();
+    let saved = vec![0x31; 32];
+    fs.replace_file("/payload", &saved).unwrap();
+    let snapshot = fs.create_snapshot("keep").unwrap();
+    let live = vec![0x42; 32];
+    fs.replace_file("/payload", &live).unwrap();
+
+    let governor = Governor::mounted_read_cache();
+    let dataset = fs.cache_budget_partition();
+    let sibling = [0x81; 16].into();
+    governor.admit_for_partition(sibling, InodeState, 17).unwrap();
+    let limit = governor.partition_limit(dataset, InodeState);
+    assert!(limit > 0);
+    fs.filesystem.authenticated_content_allocation_cache
+        .set_retained_budget(governor.clone(), dataset);
+    let roots = [snapshot.source_root];
+    governor.admit_for_partition(dataset, InodeState, limit).unwrap();
+    let oversized = vec![0x51; grain as usize + 1];
+    let check = |fs: &mut LocalFileSystem| {
+        let error = fs.replace_file("/payload", &oversized).unwrap_err();
+        assert!(matches!(error, FileSystemError::NoSpace {
+            resource: LocalStorageResource::ContentBytes, requested, capacity, ..
+        } if requested == 3 * grain && capacity == 2 * grain), "{error:?}");
+        assert_eq!(fs.read_file("/payload").unwrap(), live);
+    };
+    check(&mut fs);
+    assert!(fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).is_none());
+    assert_eq!(governor.partition_used(dataset, InodeState), limit);
+    governor.release_for_partition(dataset, InodeState, limit);
+
+    check(&mut fs);
+    let retained = fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).unwrap();
+    assert_eq!(retained.len(), 1);
+    let charge = (std::mem::size_of::<CommittedRootSummary>() + std::mem::size_of::<(ObjectKey, u64)>()) as u64;
+    assert_eq!(governor.partition_used(dataset, InodeState), charge);
+    check(&mut fs);
+    assert_eq!(governor.partition_used(dataset, InodeState), charge);
+    fs.rollback_to_snapshot("keep").unwrap();
+    assert_eq!(governor.partition_used(dataset, InodeState), 0);
+    assert_eq!(governor.partition_used(sibling, InodeState), 17);
+    drop(fs);
+
+    let reopened = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert_eq!(reopened.read_file("/payload").unwrap(), saved);
+    drop(reopened);
+    cleanup(&root);
 }
 
 #[test]
