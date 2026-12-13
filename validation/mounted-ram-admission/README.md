@@ -345,6 +345,35 @@ changing any dataset's retained charge. The test also checks read-only
 reopen. For the pre-fix build, use `--inode-refill control`: the same
 request reads back exactly but drops one 128-byte root inode entry.
 
+## Verify cache credit after joined root close
+
+Run the private `/run` fixture with `--joined-root-credit released-rw` and
+`--joined-root-credit released-ro`. Use `control-rw` and `control-ro` with
+the unchanged binary to reproduce the retained charges. The fixture
+warms the root and a child mounted at a separate path, then unmounts and
+joins only the root. It checks both cache charges, the original child
+descriptor, the same Pool PID, and the host slot. Remounting the root
+must return the original file and attribute, and may use cache again.
+
+On Linux `6.8.0-147-generic`, the unchanged build kept 36,113 B (writable)
+or 35,581 B (read-only) of root inode state and 65,724 B of root payload
+and tables. The fixed build released both categories. The child kept its
+inode and payload charges, and clean export released the host slot.
+
+| Check | Log SHA-256 |
+| --- | --- |
+| Writable control, `tidefs/tidefs@d360209bb` | `94cd6d09b1acd5bb27540827ea6607193df5d4b01c72f1589955bf3d2932f118` |
+| Read-only control, same binary | `5de8bbb5b7d7f0d637e7db52434da4a844803ed311bdf1ee04c85cd442e4aee1` |
+| Writable fixed, `tidefs/tidefs@cf59bd82d` | `7062ae4a57edefe7d3a78334c67e9cd7efa30c6c8eb460a0bdddd9f309be6e2b` |
+| Read-only fixed, same binary | `942d7f85f1cdb132ca79a041651513dccfb14f52c90fbd7eb27a5fe44efeb46f` |
+| Strict root remount, same binary | `4c2acb25716d364d22666230b5550f1ea1d2c2a8854b083886e4592a0ea2fb7d` |
+| [Joined root close and sync fault](../power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier), same binary on Linux `7.0.0-44-generic` | `972db2fee252e17ad07443ab8eff78127f822b88ace9b74ae0bc2e2253a9cd69` |
+
+The separate `--siblings` fixture failed the same full-residency equality
+assertion after child remount with both binaries, after checking payload
+counts and charges. That assertion remains unresolved. The root-close
+test does not measure latency or qualify cache performance.
+
 ## Verify release of drained whole-file cache tables
 
 On an isolated Linux guest with `/dev/fuse` and mount permission, run:

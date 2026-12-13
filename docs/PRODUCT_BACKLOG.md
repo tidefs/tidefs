@@ -20578,9 +20578,14 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
-**Taken — Pool cache delivery:** check whether a joined root FUSE carrier
-returns its derived inode cache credit while sibling filesystems keep the
-Pool owner alive. Keep the host slot and the root's publication rules.
+**Shipped — return root FUSE cache credit after the carrier joins.**
+On Linux, the old owner kept about 35 KiB of inode state and 64 KiB of
+payload charged after closing the root mount. The fix drops the root's
+derived read caches on both writable and read-only closes. A mounted
+sibling kept its exact bytes and charges, and the same Pool owner held
+its host slot and reopened the root. The [joined-close tests](../validation/mounted-ram-admission/README.md#verify-cache-credit-after-joined-root-close)
+also preserved the final sync error and the attached block volume's write
+fence. This changes neither the cache limits nor the foreground read path.
 
 **Local FUSE root remount preserves the import's coherency profile.**
 On Linux, the old build retained 64 KiB of payload after remounting a
