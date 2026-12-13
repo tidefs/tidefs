@@ -3564,6 +3564,11 @@ properties. When a later named filesystem failed authentication, neither
 command returned a partial report. Reads and refusals preserved member
 bytes and modification time. Rooted and block-only checks still pass.
 
+**Taken — snajpagent 065d, offline Pool setter on named-only filesystems.**
+`pool set --devices` must authenticate the selected named roots before
+writable activation, publish the Pool property under the retained claim,
+and export without creating a default `root`. Preserve other Pool modes.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
