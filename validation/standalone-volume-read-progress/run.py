@@ -1789,7 +1789,7 @@ if __name__ == "__main__":
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
         bottom_hold = parser.add_mutually_exclusive_group()
-        bottom_hold.add_argument('--bottom-flush-width', type=int, choices=range(3, 8), default=0,
+        bottom_hold.add_argument('--bottom-flush-width', type=int, choices=range(3, 9), default=0,
                                  help='hold the last bottom node of a standalone FLUSH')
         bottom_hold.add_argument('--three-bottom-flush', action='store_const', const=3, dest='bottom_flush_width',
                                  help='equivalent to --bottom-flush-width 3')
