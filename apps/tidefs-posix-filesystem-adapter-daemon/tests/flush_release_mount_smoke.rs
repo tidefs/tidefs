@@ -282,3 +282,62 @@ fn buffered_sync_capacity_refusal_preserves_visible_and_reopened_bytes() {
     assert_eq!((sync, close), (None, None));
     teardown.unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_capacity_refusal_does_not_depend_on_retained_ram() {
+    use std::os::unix::fs::symlink;
+    use tidefs_cache_core::BudgetCategory::InodeState;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    let _guard = serial_test_guard();
+    let grain = u64::from(content_chunk_size());
+    let mut budget = None;
+    let mut mnt = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::new(2 * grain, 128),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.replace_file("/payload", &[0x31; 32]).unwrap();
+        fs.create_snapshot("keep").unwrap();
+        fs.replace_file("/payload", &[0x42; 32]).unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        let (governor, dataset) = engine.shared_pool_owner().read_cache_budget();
+        let grant = governor.partition_limit(dataset, InodeState);
+        assert!(grant > 0);
+        governor.admit_for_partition(dataset, InodeState, grant).unwrap();
+        budget = Some((governor, dataset, grant));
+        engine
+    });
+    let path = mnt.path("payload");
+    let (governor, dataset, grant) = budget.unwrap();
+    let absent = mnt.path("new-link");
+    // Creating a symlink plans its one-grain allocation before changing
+    // the namespace. The live file and its snapshot already use both grains.
+    let error = symlink("payload", &absent).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+    assert_eq!(governor.partition_used(dataset, InodeState), grant);
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let live = read_file(&path);
+    assert_eq!(live.len(), 32);
+    assert_eq!(live, [0x42; 32]);
+    governor.release_for_partition(dataset, InodeState, grant);
+    mnt.remount();
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let reopened = read_file(&path);
+    assert_eq!(reopened.len(), 32);
+    assert_eq!(reopened, live);
+}
