@@ -1704,6 +1704,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [Either original member rebuilt the tight mirror](../validation/power-cut/README.md#rebuild-the-tight-mirror-from-either-member)
     without its mate after acknowledged churn. Both rebuilt pairs passed
     exact live and saved reads, rollback, and export in fresh boots.
+    **Taken — session 926a, detached scrub during tight mixed reclaim.**
+    Hold one older named-volume scrub across live mixed churn and a new
+    allocation. Keep both original writers, finish the scrub on its
+    exact view, and check the same live and saved bytes after a VM cut.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
