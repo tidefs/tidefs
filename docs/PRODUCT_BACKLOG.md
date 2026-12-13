@@ -25229,6 +25229,12 @@ either member. An incomplete roster, a wrong key, or a missing snapshot
 left no mount directory or claim. The legacy singleton `--store` test also
 passed. This does not add live-owner or named-filesystem snapshot mounts.
 
+**Taken — snajpagent 841f, retained-root authority for snapshot export.**
+A bookmark is only a metadata anchor. Refuse to open its historical root
+for a read-only FUSE export, even when another snapshot still retains the
+bytes. Check the existing retained-root authority before loading the root.
+The shared loader also protects extraction; bounded output remains separate.
+
 **FUSE snapshot export selects the named filesystem.** With explicit
 exported members, `snapshot export POOL/FILESYSTEM@SNAP MOUNT --devices
 MEMBER...` opens the selected filesystem read-only before looking up the
