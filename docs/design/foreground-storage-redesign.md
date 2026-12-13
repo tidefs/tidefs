@@ -655,6 +655,40 @@ sustained or skewed load. Keep the prototype off `master`.
 | Mounted and focused reclaim checks | `5cdf53371dca08033f11a9ddc70b709f1bcc0b7fc71e3c73e8a4f455fd5d9dc1` |
 | Rocq fold, route and quote checks | `ce2cd03e43cfa2a303cc35200b76da55fc24c690f86534806f3ec92b0bdf3608` |
 
+#### Trial coupled filesystem metadata and debt
+
+The trial quotes room in the active batch before staging a filesystem
+candidate. The quote belongs to one Pool owner and the selected generation
+and queue digest. One coupled publication selects the typed filesystem
+root and active debt. The row quote does not reserve physical bytes or
+admit a file write. The existing Pool publisher still prices the final
+member append.
+
+On disposable Linux, the fixture staged a permission change using the
+normal signed filesystem transaction encoder. It verified that a
+one-row-short quote left the selector and member frontier unchanged.
+Damage to a selected base page also refused the fixture's strict
+prepublication check at the same frontier. That check was not an
+ordinary file sync. The first member sealed only the candidate metadata;
+read-only FUSE reopened it at mode `0600`. The second member selected
+the root and debt together; it reopened at mode `0640`. The recovery
+fixture checked the exact effective queue on both sides. The guard's
+file content did not change.
+
+The runtime stays on the experiment branch. Before connecting this
+mechanism to the normal write path, reserve a conservative metadata
+and extent row ceiling before accepting dirty bytes. Hold the grant
+through file sync and reject unsafe operations before they mutate the
+trial Pool. Test process cuts, live damage refusal and writable reopen.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `1f35d45772891dc4b78b355e73c0f12c3dd2dc48` |
+| Read-only recovery CLI | `fec86003da1a01ee7589977511ec663057be857ea386353bdb3415ab88fc3e68` |
+| Linux fixture executable | `7884fe82b8faec842fcf8a61d996f13292d2f98ad454dedcb1cc4cf1ecbb5e95` |
+| Mounted and focused reclaim checks | `18e41427d0cd8a504e154ab5956f7436fce3cb9f452e8daf94eae5a5b0941a8b` |
+| Rocq fold and admission checks | `fc446b26fbe56184e9f3f8d249de2aba2eae41ba67740f9025bd8d85b83c85b9` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
