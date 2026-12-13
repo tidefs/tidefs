@@ -3026,6 +3026,36 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_symlink_preserves_non_utf8_target_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "symlink-target-bytes");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let target = b"../native-\xff";
+    let source = work.path().join(OsStr::from_bytes(b"native-\xff"));
+    let link = pool.mount.join("link");
+    let payload = b"the original target";
+    fs::write(source, payload).unwrap();
+    symlink(OsStr::from_bytes(target), &link).expect("create a symlink with native target bytes");
+    let check = || {
+        assert_eq!(fs::read_link(&link).unwrap().as_os_str().as_bytes(), target);
+        assert_eq!(fs::symlink_metadata(&link).unwrap().len(), target.len() as u64);
+        assert_eq!(fs::read(&link).unwrap(), payload);
+    };
+    check();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    check();
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_reopen_reads_from_the_selected_raw_checkpoint() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
