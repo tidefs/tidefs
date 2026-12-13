@@ -20235,6 +20235,11 @@ Two readers took the Pool mutex slow path on about 2.2% of acquisitions;
 one reader did not take it. Examine payload work before redesigning the
 lock for this workload. No runtime or verification policy changed.
 
+**Taken — Pool cache delivery:** test one vectored member read for an
+eligible detached named-volume payload. Keep full allocation, framing,
+and receipt verification, and leave the map, writer, and recovery paths
+unchanged. Check exact direct reads and corruption refusal on Linux ublk.
+
 The [mixed-carrier loss test](../validation/mounted-ram-admission/#verify-shared-admission-with-a-managed-block-reader)
 verified that a fresh ordinary FUSE import took the node RAM slot after a
 managed block reader was killed. The existing FUSE mount still read exact
