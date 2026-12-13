@@ -955,6 +955,24 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Observe committed block cache charges through quorum recovery
+
+On `experiment/ordered-peer-ram-status`, run the three-block RXE fixture
+with `--warm-minority-read --reader-host-ram free --reader-cache-frames 2
+--peer-cache-status`. Run once with `--peer-cache-slots 1`, once with `0`,
+and once without that option. The fixture checks `cluster volume-status
+--json` through separate writer and operator credentials.
+
+With one allowance, both credentials see the same exact ublk grant
+charged 128 KiB and the source grant uncharged. After two voter kernels
+stop, direct reads fail with `EIO` and status reports `unknown`, with no
+grant list or cache totals. After quorum returns, the same reader can
+read exact bytes and its charge remains until its grant return commits.
+The zero-slot case reports a confirmed zero limit and charge; the
+uncapped case preserves the old output without cache fields. These are
+committed allowances, not measured resident bytes or fencing evidence.
+The fixture does not qualify the experimental cap for release.
+
 ### Check the dataset lock across count-file replacement
 
 Add `--peer-ram-replace-limit` to `--same-dataset-peer-ram`. After the first

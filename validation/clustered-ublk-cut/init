@@ -617,6 +617,23 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    cache_status() {
+        phase=$1
+        for role in writer operator; do
+            case "$role" in
+                writer) set -- --holder "$writer_holder" --private-key /cert/writer.key;;
+                operator) set -- --operator --private-key /cert/operator.key;;
+            esac
+            rc=0
+            tidefsctl cluster volume-status --deployment /deployment.toml --json "$@" >/peer-status.log 2>&1 || rc=$?
+            case "$phase:$rc" in
+                minority:2|open:0|restored:0|returned:0) ;;
+                *) cat /peer-status.log; fail "unexpected $role cache status exit $rc for $phase";;
+            esac
+            printf 'CUT-PEER-STATUS %s %s ' "$phase" "$role"
+            cat /peer-status.log
+        done
+    }
     if [ "$mode" = read-host-refusal ]; then
         [ -c /dev/ublk-control ] || fail 'valid control device required before masking'
         mkdir -p /run/tidefs/cache-ram
@@ -1376,6 +1393,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 echo 'CUT-HOST-FUSE-EXACT reserved';;
             fuse-second|fuse-reader-loss) mount_host_fuse; check_host_fuse bypassed;;
         esac
+        if [ "${peer_cache_status:-0}" = 1 ]; then cache_status open; fi
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
         if [ "$action" = PROBE-ONE-FRAME ]; then
@@ -1519,7 +1537,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
-        elif [ -n "${long_fragments:-}" ]; then
+        elif [ -n "${long_fragments:-}" ] || [ "${peer_cache_status:-0}" = 1 ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'
             busybox dmesg -n 4 || fail 'restore console log level'
@@ -1528,10 +1546,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         fi
         cat /holder.log
         ! grep -q 'reader grant returned' /holder.log || fail 'reader returned without quorum'
+        if [ "${peer_cache_status:-0}" = 1 ]; then cache_status minority; fi
         echo "CUT-MINORITY-REFUSED $count"
         # The host collected the refusal, not a local poweroff as a fence.
         IFS= read -r action </dev/ttyS0 || fail 'missing minority guest stop command'
-        [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'
+        if [ "${peer_cache_status:-0}" = 1 ]; then
+            [ "$action" = RETURN-AFTER-MAJORITY ] || fail 'missing cache status recovery command'
+            cache_status restored
+            consumer direct-one /dev/ublkb0 "$count" || fail 'reopened majority exact reader'
+            kill -TERM "$pid" || fail 'signal cache status reader'
+            wait "$pid" || { cat /holder.log; fail 'cache status reader did not return'; }
+            check_reader_return
+            cache_status returned
+        else
+            [ "$action" = STOP-READER ] || fail 'invalid minority guest stop command'
+        fi
         poweroff -f
     fi
     if [ "$mode" = read-drain ]; then

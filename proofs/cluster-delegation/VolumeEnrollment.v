@@ -499,3 +499,27 @@ Definition preflight_expired (now not_after : nat) := not_after <? now.
 Theorem preflight_expiry_after_last_valid_second now not_after :
   preflight_expired now not_after = true <-> not_after < now.
 Proof. apply Nat.ltb_lt. Qed.
+
+(* Charge status is a projection of exactly one confirmed reservation view.
+   A recalled row is still a row until its committed return removes it. *)
+Definition cache_status (limit : option nat) (view : option reservation_view)
+    (charged : nat -> bool) : option (nat * list nat) :=
+  match limit, view with
+  | Some n, Some v => Some (n, filter charged (active_grants v))
+  | _, _ => None
+  end.
+
+Theorem no_confirmed_cache_status_without_a_view limit charged :
+  cache_status limit None charged = None.
+Proof. now destruct limit. Qed.
+
+Theorem reported_cache_charge_is_an_exact_grant limit view charged n keys key :
+  cache_status limit (Some view) charged = Some (n, keys) -> In key keys ->
+  limit = Some n /\ In key (active_grants view) /\ charged key = true.
+Proof.
+  destruct limit; simpl; [|discriminate]. intros H K. inversion H; subst.
+  apply filter_In in K. tauto.
+Qed.
+
+Print Assumptions no_confirmed_cache_status_without_a_view.
+Print Assumptions reported_cache_charge_is_an_exact_grant.

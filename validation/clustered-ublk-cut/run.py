@@ -207,7 +207,7 @@ def stage(opts, report, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
+    operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner or opts.peer_cache_status
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
@@ -280,7 +280,8 @@ def stage(opts, report, tmp):
                 (role / 'reordered.toml').write_text('[[holders]]'.join([prefix, *reversed(holders)]))
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
-        if operator and (slot == 4 or (opts.operator_expiry and slot == 6)):
+        if operator and (slot == 4 or (opts.operator_expiry and slot == 6) or
+                         (opts.peer_cache_status and slot == (7 if opts.replacement_reader else 6))):
             stage_key('o1', role / 'cert/operator.key')
             if slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
@@ -317,6 +318,8 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
+            if opts.peer_cache_status and slot == 6:
+                role_env.write('peer_cache_status=1\ncache_return_check=1\n')
             if opts.zero_blocks:
                 role_env.write(f'zero_blocks={opts.zero_blocks}\n')
             if opts.mixed_zero_head or opts.mixed_zero_tail:
@@ -1964,6 +1967,40 @@ def client_service_expiry(lab, expiry_window):
     print('PASS: a fresh holder skipped an expired TLS service route and the current majority served exact I/O', flush=True)
 
 
+def check_peer_cache_status(lines, slots):
+    views = {}
+    for line in lines:
+        if line.startswith('CUT-PEER-STATUS '):
+            _, phase, role, encoded = line.split(' ', 3)
+            require((phase, role) not in views, 'duplicate cache status phase')
+            views[phase, role] = json.loads(encoded)
+    for role in ('writer', 'operator'):
+        unknown = views['minority', role]
+        require(unknown['status'] == 'unknown' and 'peer_cache' not in unknown and 'grants' not in unknown,
+                'minority published cache accounting')
+        previous = None
+        for phase in ('open', 'restored', 'returned'):
+            view = views[phase, role]
+            require(view['status'] == 'confirmed' and view['source'] == 'quorum', 'unconfirmed cache accounting')
+            rows = {r['holder']: r for r in view['grants']}
+            live = phase != 'returned'
+            require(set(rows) == set(READERS[:(2 if live else 1)]), 'wrong exact grants in cache status')
+            if slots is None:
+                require('peer_cache' not in view and all('peer_cache_charged' not in row for row in rows.values()),
+                        'uncapped status invented charges')
+            else:
+                charged = bool(slots and live)
+                require(view['peer_cache'] == {'limit_bytes': slots * 131072, 'charged_bytes': int(charged) * 131072},
+                        'wrong committed cache bytes')
+                require(rows[READERS[0]]['peer_cache_charged'] is False and
+                        (not live or rows[READERS[1]]['peer_cache_charged'] is charged), 'wrong grant charged')
+            if phase == 'restored':
+                require(previous == rows, 'quorum restoration changed the grants or cache charges')
+            previous = rows
+            print(f'PEER-CACHE-STATUS {role} {phase} {json.dumps(view, sort_keys=True)}', flush=True)
+    print(f'PASS: quorum-confirmed committed peer cache status (limit slots={slots})', flush=True)
+
+
 def run(opts, tmp, expiry_window):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -2664,9 +2701,25 @@ def run(opts, tmp, expiry_window):
                     lab.traffic[6, source] > controls[6, source] and
                     lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal with an idle RDMA path')
             require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
-            with commands:
-                commands.write(b'STOP-READER\n')
-            lab.wait('minority reader guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
+            if opts.peer_cache_status:
+                for s in votes:
+                    if s != source:
+                        lab.spawn(s, 'reopen-minority')
+                lab.wait('restored majority for cache status', lambda: leader() and
+                         all(lab.has(s, 'holder service on') for s in votes), 90)
+                with commands:
+                    commands.write(b'RETURN-AFTER-MAJORITY\n')
+                lab.wait('reader return after quorum restoration', lambda: 6 not in lab.vm, 90, holders=(6,))
+                require(lab.has(6, 'CUT-READER-CACHE-DRAINED'), 'returned without confirmed cache drain')
+                check_peer_cache_status(lab.lines[6], opts.peer_cache_slots)
+                with lab.vm[source].stdin as stop:
+                    stop.write(b'STOP-SOURCE\n')
+                lab.wait('source return after cache status', lambda: source not in lab.vm, 90, holders=(source,))
+                require(lab.has(source, 'cluster frame source: grant returned at committed index'), 'source did not return')
+            else:
+                with commands:
+                    commands.write(b'STOP-READER\n')
+                lab.wait('minority reader guest poweroff', lambda: 6 not in lab.vm, 30, holders=(6,))
         elif opts.fragment_recall:
             lab.spawn(7, 'handoff-fragment')
             lab.wait('warm guard and writer guest armed', lambda: lab.has(6, 'CUT-FAULT-ARM') and
@@ -2871,7 +2924,7 @@ def run(opts, tmp, expiry_window):
                 lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
-        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
+        require(len(lab.boot_ids) == opts.guests + 3 + 2 * (opts.minority_read or opts.peer_cache_status),
                 f'missing independent Linux boots: {lab.boot_ids}')
         if opts.reader_acquire_cut:
             require(set(lab.dropped_reader_acquire) == set(votes) and
@@ -2975,6 +3028,8 @@ def main():
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
+    parser.add_argument('--peer-cache-status', action='store_true',
+                        help='check confirmed cache charges through a minority, restored quorum and clean return')
     parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
                         help='compare zero and one committed slots on the same RXE reader workload')
     parser.add_argument('--reader-host-ram',
@@ -3212,6 +3267,9 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
+    if opts.peer_cache_status:
+        require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free',
+                '--peer-cache-status requires the direct two-frame warm/minority fixture and a free host slot')
     if opts.peer_cache_slots is not None:
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free' and not opts.reader_control_cut and
