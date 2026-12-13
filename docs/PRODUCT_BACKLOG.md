@@ -7627,6 +7627,13 @@ NVMe images, the ublk between-selectors image, both mirror cut pairs and
 compiler and run logs. Evidence manifest SHA-256:
 `50ddb438dd1fffa22e620c8c3a22195a7509b8d17924d35b7d3784fe6db4c9b0`.
 
+**Taken — session b851, host owner loss and block handback on the alias package.**
+Use the exact signed `tidefs/tidefs@2076d7804` install for the host owner-loss
+case and ordinary native block to ublk handback. Include an ext4 flush and
+VM cut, a confirmed successor on a single normal selector, and a failed
+native write that must recover its predecessor. This checks the existing
+operator paths, not a new block or filesystem implementation.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
