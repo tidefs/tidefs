@@ -230,6 +230,125 @@ fn capture(
     }
 }
 
+#[test]
+#[ignore = "requires a gated Linux raw member on disposable media"]
+fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
+    use crate::{admission::LocalAdmissionUsage, write_buffer_space::BufferedClaim, AdmittedBufferedWrite};
+    let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").unwrap());
+    let fail = match std::env::var("TIDEFS_PARK_RESULT").as_deref() {
+        Ok("ok") => false,
+        Ok("eio") => true,
+        _ => panic!("choose an explicit member gate outcome"),
+    };
+    assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+    let member = area.join("device.img");
+    std::fs::File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    let devices = std::slice::from_ref(&member);
+    let options = StoreOptions::default();
+    let auth = RootAuthenticationKey::demo_key();
+    let mut fs = LocalFileSystem::open_with_block_devices(&area, devices, options.clone(), auth).unwrap();
+    fs.stop_background_scheduler();
+    fs.enable_idle_reclaim();
+    let earlier = fs.create_file("/earlier", 0o640).unwrap().inode_id;
+    let later = fs.create_file("/later", 0o640).unwrap().inode_id;
+    for path in ["/earlier", "/later"] { fs.write_file(path, 0, &OLD).unwrap(); }
+    fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    fs.write_file("/earlier", 0, &NEW).unwrap();
+    let boundary = fs.store.local_file_sync_start();
+    let mut attempt = fs.begin_mounted_commit();
+    let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
+    let checkpoint = capture(&mut fs, &mut prepared).unwrap();
+    let pending = reclaim_persistence::pending_checkpoint(&fs.store, fs.object_keyspace(), &checkpoint.candidate).unwrap();
+    let selected = fs.store.generation();
+    let initial_usage = fs.filesystem.write_admission.usage();
+    assert!(fs.filesystem.pending_permits.contains_key(&earlier));
+    assert!(!fs.filesystem.pending_permits.contains_key(&later));
+    let base = fs.committed_inode_record(later).unwrap();
+    assert_eq!(base.size, NEW.len() as u64);
+    let layout = fs.read_committed_content_layout(later, &base).unwrap();
+    let (cost, grain) = fs.quote_buffered_write(later, 0, base.size, base.size, &base, 0, Some(&layout)).unwrap();
+    let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+    let update = DatasetRootUpdate {
+        dataset_id, kind: DatasetRootKind::Filesystem,
+        semantic_generation: checkpoint.publication.root.generation,
+        bytes: &checkpoint.root_bytes, unwritten_bytes: checkpoint.unwritten_bytes,
+    };
+    let reclaim = match &pending {
+        Some(reclaim_persistence::PendingQueue::Paged { index, pages }) => {
+            Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate { dataset_id, index, pages })
+        }
+        None => None,
+        _ => panic!("combined queue must be paged"),
+    };
+    let staged = fs.filesystem.staged_checkpoint.as_mut().expect("the first buffered file has a staged debit");
+    let (parked, slot) = fs.store.try_park_filesystem_checkpoint(&update, reclaim, &checkpoint.entries, cost, Some(staged))
+        .unwrap().expect("fund staged row and one successor together");
+    assert_eq!(fs.store.generation(), selected);
+    std::fs::File::create_new(area.join("arm")).unwrap();
+    let (result, permit, taken) = thread::scope(|scope| {
+        let store = &mut fs.store;
+        let publishing = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
+        let deadline = Instant::now() + WAIT;
+        while !area.join("entered").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let entered = area.join("entered").exists();
+        let finished = publishing.is_finished();
+        let permit = fs.filesystem.write_admission.try_admit_dirty_write(NEW.len() as u64, 1);
+        let taken = slot.take(cost);
+        let usage = fs.filesystem.write_admission.usage();
+        std::fs::write(area.join("release"), b"release").unwrap();
+        let result = publishing.join().unwrap();
+        assert!(entered && !finished, "prepared member submission was not held: {result:?}");
+        assert_eq!(usage.dirty_bytes, initial_usage.dirty_bytes + NEW.len() as u64);
+        assert_eq!(usage.dirty_ops, initial_usage.dirty_ops + 1);
+        assert_eq!(usage.outstanding_permits, initial_usage.outstanding_permits + 1);
+        (result, permit.unwrap(), taken.expect("accept exact slot while publisher is held"))
+    });
+    assert!(!fs.filesystem.pending_permits.contains_key(&later));
+    assert!(!fs.filesystem.write_buffers.contains_key(&later));
+    let prepared = prepared.checkpoint.expect("sealed accounting image");
+    let previous = std::mem::replace(&mut fs.filesystem.state.space_accounting, prepared.accounting);
+    if fail {
+        assert!(matches!(result, Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))));
+        assert!(taken.into_payload(&fs.store).is_none());
+        fs.filesystem.write_admission.release(permit).unwrap();
+        assert_eq!(fs.filesystem.write_admission.usage(), initial_usage);
+        let outcome = fs.complete_mounted_selection(&mut attempt, previous, result.map(|_| checkpoint.publication).map_err(Into::into));
+        fs.settle_mounted_commit(attempt, outcome).unwrap_err();
+        assert!(fs.mutation_requires_reopen());
+    } else {
+        assert!(result.unwrap());
+        *fs.filesystem.reclaim_queue.lock().unwrap() = checkpoint.candidate;
+        fs.complete_mounted_selection(&mut attempt, previous, Ok(checkpoint.publication)).unwrap();
+        fs.finish_mounted_commit(false, false).unwrap();
+        fs.settle_mounted_commit(attempt, Ok(())).unwrap();
+        fs.finish_inode_sync_barrier(Some(boundary)).unwrap();
+        assert_eq!(fs.filesystem.write_admission.usage().dirty_bytes, NEW.len() as u64);
+        assert_eq!(fs.filesystem.write_admission.usage().dirty_ops, 1);
+        assert_eq!(fs.read_file("/later").unwrap(), OLD);
+        let id = permit.id();
+        let claim = taken.into_payload(&fs.store).expect("settled turn transfers its exact file claim");
+        let mut admitted = Some(AdmittedBufferedWrite { permit, claim: BufferedClaim { claim, grain } });
+        assert_eq!(fs.committed_inode_record(later).unwrap(), base);
+        let ancestors = fs.quota_ancestors_for_inode(later);
+        fs.write_file_by_inode_with_ancestors(later, &ancestors, "/later", 0, &NEW, None, &mut admitted).unwrap();
+        assert!(admitted.is_none());
+        assert_eq!(fs.filesystem.pending_permits[&later].id(), id);
+        assert_eq!(fs.filesystem.write_admission.usage().outstanding_permits, 1);
+        assert_eq!(fs.store.generation(), selected + 1, "the buffered successor is not yet selected");
+        fs.fsync_file("/later").unwrap();
+        assert_eq!(fs.filesystem.write_admission.usage(), LocalAdmissionUsage::default());
+    }
+    drop(fs);
+    let recovered = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &area, devices, "tidefs", Default::default(), options, auth, RecoveryPolicy::ReadOnly,
+    ).unwrap();
+    let expected = if fail { &OLD } else { &NEW };
+    for path in ["/earlier", "/later"] { assert_eq!(recovered.read_file(path).unwrap(), *expected); }
+}
+
 fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
     crate::ReclaimQueueEntry::new(
         crate::ReclaimObjectKey([prefix; 32]),
