@@ -64,11 +64,13 @@ def full_captured_bytes(partial):
 
 def mapped_padding_allocations(length, shape):
     if shape != 'cross-absent-left':
-        yield BLOCK, payload('primary')[:MAPPED_PADDING_DATA]
+        first = length // 2 + BLOCK if shape == 'cross-pair-right' else BLOCK
+        yield first, payload('primary')[:MAPPED_PADDING_DATA]
     if shape == 'triple':
         yield length // 2, payload('padding-middle')[:MAPPED_PADDING_DATA]
-    if shape in ('pair', 'triple', 'cross', 'cross-absent-left'):
-        yield length - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
+    if shape in ('pair', 'triple', 'cross', 'cross-absent-left', 'cross-pair-left', 'cross-pair-right'):
+        end = length // 2 if shape == 'cross-pair-left' else length
+        yield end - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
 
 
 def mapped_padding_bytes(length, shape):
@@ -649,6 +651,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if volume == 'primary' and mapped_padding:
                 for at, data in mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding):
                     direct_write(devices[volume], data, offset + at)
+                if mapped_padding == 'cross-pair-right':
+                    direct_write(devices[volume], payload('outside-hole')[:BLOCK], offset - BLOCK)
                 direct_check(devices[volume], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
                 continue
             if volume == 'primary' and pair_boundary:
@@ -1547,6 +1551,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
             direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
+            if mapped_padding == 'cross-pair-right':
+                direct_check(devices['primary'], payload('outside-hole')[:BLOCK], offset - BLOCK)
         else:
             direct_check(devices['primary'], expected, primary_seed_at)
         if full_hole:
@@ -1669,6 +1675,8 @@ if __name__ == "__main__":
                                   help='hold the second allocation receipt of a sparse 1 MiB read across two leaves')
         receipt_pair.add_argument('--full-cross-absent-leaf', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a 1 MiB read across an absent leaf')
+        receipt_pair.add_argument('--full-cross-pair-beside-hole', choices=('left', 'right'),
+                                  help='hold a 1 MiB read with both allocations on the chosen side')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1923,6 +1931,8 @@ if __name__ == "__main__":
             pair_boundary = ABSENT_LEAF
         if args.full_cross_absent_leaf:
             args.mapped_padding = f'cross-absent-{args.full_cross_absent_leaf}'
+        if args.full_cross_pair_beside_hole:
+            args.mapped_padding = f'cross-pair-{args.full_cross_pair_beside_hole}'
         if args.mapped_padding and (not args.hold_allocation_receipt or pair_boundary or args.primary_blocks != 1
                                     or args.staged_receipt or args.absent_leaf or args.mapped_hole
                                     or args.flush_primary or args.flush_pair or args.edit_primary
@@ -1933,7 +1943,7 @@ if __name__ == "__main__":
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         if pair_boundary:
             offset = pair_boundary - BLOCK
-        if args.mapped_padding in ('cross', 'cross-absent-left', 'cross-absent-right'):
+        if args.mapped_padding and args.mapped_padding.startswith('cross'):
             offset = ABSENT_LEAF // 2
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
