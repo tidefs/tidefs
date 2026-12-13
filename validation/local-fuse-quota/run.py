@@ -3,6 +3,7 @@
 import argparse
 import errno
 import hashlib
+import json
 import os
 import secrets
 import subprocess as sp
@@ -12,7 +13,10 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description='Distinguish dataset quota from physical capacity on Linux FUSE.')
 parser.add_argument('binary', type=Path)
-parser.add_argument('--loop', action='store_true', help='attach a fresh Linux loop member')
+backend = parser.add_mutually_exclusive_group()
+backend.add_argument('--loop', action='store_true', help='attach a fresh Linux loop member')
+backend.add_argument('--uneven-mirror', action='store_true',
+                     help='check two-copy space on 512, 64 and 64 MiB file members')
 parser.add_argument('--inherited', action='store_true', help='inherit the parent quota and kill the owner before reopening')
 parser.add_argument('--expect-collapsed', action='store_true', help='negative control on the old package')
 args = parser.parse_args()
@@ -55,12 +59,28 @@ def extend(fd, offset, want, reason):
     print(reason, errno.errorcode[want], flush=True)
 
 
-def run(root, member, file_device):
+def mirror_space(pool, mountpoint, phase):
+    fs = os.statvfs(mountpoint)
+    listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json'))
+    root, = [item for item in listing['items'] if item['name'] == pool]
+    status = json.loads(ctl('pool', 'status', pool, '--json'))
+    assert status['members_expected'] == status['members_present'] == 3
+    carrier = status['carrier_statfs']
+    sample = (fs.f_bavail * fs.f_frsize, root['available'],
+              carrier['avail_blocks'] * carrier['fragment_size'])
+    print('MIRROR-AVAILABLE', phase, *sample, flush=True)
+    return sample
+
+
+def run(root, devices, file_device):
     pool = 'qquota' + secrets.token_hex(4)
     parent = pool + '/limited'
     target = parent + '/child' if args.inherited else parent
-    members = ('--devices', member)
+    members = ('--devices', *devices)
     backing = ('--file-devices',) if file_device else ()
+    if args.uneven_mirror:
+        backing += ('--redundancy', 'replicated=2')
+        samples = []
     ctl('pool', 'create', pool, '--no-mount', *backing, *members)
     ctl('filesystem', 'create', parent, '--no-mount', '--property', f'space.quota={LIMIT}', *members)
     if args.inherited:
@@ -94,6 +114,8 @@ def run(root, member, file_device):
     owner = start()
     try:
         ctl('filesystem', 'mount', target, limited)
+        if args.uneven_mirror:
+            samples.append(mirror_space(pool, root_mnt, 'mounted'))
         quota = ctl('filesystem', 'get', target, 'space.quota')
         if args.inherited:
             assert 'inherited from' in quota, quota
@@ -144,6 +166,8 @@ def run(root, member, file_device):
             export(owner)
         owner = start()
         ctl('filesystem', 'mount', target, limited)
+        if args.uneven_mirror:
+            samples.append(mirror_space(pool, root_mnt, 'reopened'))
         fd = os.open(path, os.O_RDWR)
         try:
             assert path.read_bytes() == original
@@ -159,6 +183,13 @@ def run(root, member, file_device):
                                'UNLIMITED-POOL-RESERVATION')
         print('RECOVERED-BYTES', len(original), hashlib.sha256(original).hexdigest(), flush=True)
         export(owner)
+        if args.uneven_mirror:
+            # At least one copy must fit outside the largest member, even
+            # if both smaller members could devote every byte to payload.
+            sizes = [device.stat().st_size for device in devices]
+            outside = sum(sizes) - max(sizes)
+            for sample in samples:
+                assert len(set(sample)) == 1 and 0 < sample[0] <= outside, (sample, outside)
     finally:
         if owner.poll() is None:
             owner.kill()
@@ -170,16 +201,18 @@ def run(root, member, file_device):
 
 with tempfile.TemporaryDirectory(prefix='tidefs-local-quota-') as scratch:
     root = Path(scratch)
-    image = root / 'member'
-    with image.open('xb') as f:
-        f.truncate(256 * MIB if args.loop else 128 * MIB)
+    sizes = (512, 64, 64) if args.uneven_mirror else (256 if args.loop else 128,)
+    images = [root / f'member-{i}' for i in range(len(sizes))]
+    for image, size in zip(images, sizes):
+        with image.open('xb') as f:
+            f.truncate(size * MIB)
     if args.loop:
-        loop = sp.check_output(['losetup', '--find', '--show', image], text=True, timeout=10).strip()
+        loop = sp.check_output(['losetup', '--find', '--show', images[0]], text=True, timeout=10).strip()
         try:
             sp.run(['udevadm', 'settle', '--timeout=12'], check=True, timeout=15)
-            run(root, loop, file_device=False)
+            run(root, [loop], file_device=False)
         finally:
             sp.run(['losetup', '--detach', loop], check=True, timeout=10)
     else:
-        run(root, image, file_device=True)
+        run(root, images, file_device=True)
 print('REPRODUCED-QUOTA-ERRNO-COLLAPSE' if args.expect_collapsed else 'QUOTA-ERRNO-PASS', flush=True)

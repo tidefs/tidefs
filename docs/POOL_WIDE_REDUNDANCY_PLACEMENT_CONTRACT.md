@@ -945,6 +945,17 @@ the same physical limit for several datasets in `publish_dataset_space`.
 `project_statfs` also applies logical limits and reserves. Changing just
 the width in the division would still overstate what fits on uneven disks.
 
+**Fix the existing two-copy report first.** On the [installed uneven mirror](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
+all three reports exceeded even the *entire* size of the two smaller
+members combined. In the existing raw credit walk, accumulate the maximum
+eligible payload credit alongside the sum after per-member costs. Cap the
+two-copy result at `min(sum / 2, sum - max)` with a wide checked sum. This
+also gives the smaller credit for two members. Keep the receipt and
+generation checks on every required authority. Apply outstanding claims
+once. Do not patch `df` alone or apply the pair formula to erasure coding.
+This tightens the upper bound. It does not show that an individual extent
+fits or that a reservation can survive the next publication.
+
 **One exact case.** Start with the same eligible disks for every new unit.
 Use equal, interchangeable slots after charging existing claims and funding
 the [whole publication](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable).

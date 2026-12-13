@@ -813,9 +813,11 @@ evidence that it used combined file preparation.
      legal pair, a quota failure, loss of a required member and unchanged
      disk geometry. Flush accepted data and verify it after cold import.
      Compare scan and index cost including updates and foreground p95.
-     **Taken — session six:** check installed Linux FUSE `statfs` against
-     the outside-disk capacity bound on an uneven three-member two-copy
-     Pool. Include a cold reopen control. No allocator or runtime edits.
+     **Open on `0c2830283`:** [the installed quota test](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members)
+     found 328,413,184 bytes available where at most 134,217,728 fit.
+     Cap two-copy credit at the sum outside the largest eligible member
+     as well as half the total. Repeat `--uneven-mirror` through reopen.
+     Preserve the quota distinction and check a balanced roster too.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
