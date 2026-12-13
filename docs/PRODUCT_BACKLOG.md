@@ -43398,6 +43398,13 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
+**Taken — session b851, rerun installed recovery and software–circuit correspondence.**
+Pin `67e85402495087a330519e23a44c04697de56554`. Build it offline, install it in an empty disconnected
+store, and run the repaired FUSE and ublk recovery rows and canonical two-cut
+history. Use the same archive and locked Cargo sources for the formal and
+file-backed circuit replay. This checks the frame and receipt contract;
+it does not change board interfaces or accept physical power loss or FPGA execution.
+
 The offline-built Nix package from `5cafb479d3306b723d1df3a489abd807e735192e` passed the
 canonical singleton recovery history on pinned Linux 7.0. In QEMU on both
 virtio-blk and emulated NVMe, the first cut followed the mounted FUSE rename
