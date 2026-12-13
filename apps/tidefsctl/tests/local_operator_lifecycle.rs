@@ -4725,7 +4725,35 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let shortened = full_size / 2;
     file.set_len(shortened).unwrap();
     file.sync_all().unwrap();
-    refuse(&format!("member has {shortened} bytes, label declares {full_size}"));
+    let short_error = format!("member has {shortened} bytes, label declares {full_size}");
+    refuse(&short_error);
+    let short_before = fingerprints();
+    for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
+        let [status, integrity, get] = ["status", "integrity-check", "get"].map(|operation| {
+            let operand = if operation == "get" { workers } else { None };
+            inspect(operation, operand, &paths).arg("--json").output().unwrap()
+        });
+        let list = inspect("list-props", None, &paths).output().unwrap();
+        let set = inspect("set", Some("perf.write-workers=3"), &paths).output().unwrap();
+        let export = inspect("export", None, &paths).output().unwrap();
+        assert_eq!([&status, &integrity, &get, &list, &set, &export].map(|out| out.status.code()), [Some(1); 6],
+            "short member: status={status:?}, integrity={integrity:?}, get={get:?}, list={list:?}, set={set:?}, export={export:?}");
+        for (output, failed, evidence) in [(status, "ok", "health"), (integrity, "pass", "verifier"), (get, "ok", "value")] {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report[failed], false, "{report}");
+            assert!(report.get(evidence).is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(&short_error), "{report}");
+        }
+        for output in [list, set, export, inspect("export", None, &paths).arg("--force").output().unwrap()] {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(&short_error), "{output:?}");
+        }
+        assert_eq!(get_workers(&[])["value"], 2);
+        assert_eq!(fs::read(&claim).unwrap(), held);
+    }
+    assert_eq!(fingerprints(), short_before);
     file.set_len(full_size).unwrap();
     write_second_label(decode_label(&second).unwrap());
     let repeated = json(&mut import(members));
@@ -4747,7 +4775,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     assert_eq!(success(list_snapshots(members)), inventory);
     assert!(String::from_utf8_lossy(&holds()).contains("holds=0"));
     success(hold_snapshot(members));
-    pool.export();
+    success(inspect("export", None, &members).output().unwrap());
     assert_eq!(get_workers(&members)["value"], 4);
     assert!(!claim.exists());
     let mut label = decode_label(&second).unwrap();
