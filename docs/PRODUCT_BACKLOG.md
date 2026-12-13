@@ -2506,6 +2506,11 @@ neither image. Removing either member and reopening the survivor read-only
 preserved the 5 MiB file and passed the file and snapshot scrub checks.
 This changes reporting, not topology selection, import admission, or repair.
 
+**Taken — snajpagent bb61, mounted device removal refusal.** Attribute the
+member-image change observed around a refused removal with the root detached.
+Check whether the removal request, a prior carrier close, or independent owner
+work changed either member. Keep the sole-writable-root admission rule.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
