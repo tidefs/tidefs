@@ -2128,6 +2128,26 @@ pub struct ReplacementReadSource {
 }
 
 impl ReplacementReadSource {
+    /// Validate only the owner-quoted pair while holding a raw read pin.
+    /// The caller still owns import custody and must collect the worker.
+    pub fn read_quoted_dependency(
+        &self, quote: &RawDependencyReadQuote, credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        let Some(lease) = self.member.raw.pin_shared() else { return Ok(None); };
+        let Some((payload, receipt)) = self.member.raw.receipt_pair(quote.key, placement_receipt_object_key(quote.key)) else {
+            return Ok(None);
+        };
+        let birth = RawReceiptIdentity {
+            member: self.member.device_guid, topology: self.member.placement_epoch, payload, receipt,
+        };
+        if birth != quote.birth || !credit.charge(replacement_pair_bound(birth, |loc| lease.frame_read_bound(loc))) {
+            return Ok(None);
+        }
+        read_replacement_pair(quote.key, birth, None, self.reserved_through, |location| {
+            self.member.accounting.observe(lease.read_plain_frame_once(location))
+        })
+    }
+
     pub fn read_dependency(
         &self, key: ObjectKey, body: &mut ReplacementReadCredit, control: &mut ReplacementReadCredit,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>> {
@@ -17553,11 +17573,16 @@ impl Pool {
         })
     }
 
+    /// Compare indexed identities after detached work. This does not read media.
+    pub fn raw_dependency_quote_is_current(&self, quote: &RawDependencyReadQuote) -> bool {
+        self.raw_replacement_pair(quote.key) == Some(quote.birth)
+    }
+
     /// Read only the quoted pair. A changed birth is not a new read grant.
     pub fn read_quoted_raw_dependency(
         &self, quote: &RawDependencyReadQuote, credit: &mut ReplacementReadCredit,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        if self.raw_replacement_pair(quote.key) != Some(quote.birth)
+        if !self.raw_dependency_quote_is_current(quote)
             || !credit.charge(self.raw_replacement_pair_bound(quote.birth))
         {
             return Ok(None);

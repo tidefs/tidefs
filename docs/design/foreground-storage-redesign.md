@@ -503,10 +503,15 @@ result to a different publication or wait to make the group larger.
 
 Price the selected index before reading it. Once its digest verifies,
 price all selected page frames and both receipt observations per page
-before issuing any page reads. The Linux owner-held fixture checks this
-boundary at exact fit and with one request or byte missing. It bounds
-the index size, page count, and individual page payload. It does not
-fund retirement or prove that a detached result is safe to select.
+before issuing any page reads. The Linux raw-singleton fixture checks
+this boundary at exact fit and with one request or byte missing. A scoped
+worker reads the prepaid pages against the quoted record identities;
+the owner keeps the Pool open through collection. The owner discards a
+completed check after a new canonical generation, even when the reclaim
+index and pages are unchanged. This tests the handoff, not mounted
+dispatch. A mounted trial must still retain the import claim through
+terminal collection, match the exact sync attempt, and check that damage
+reports match the shipped path before selection.
 
 **Is this good enough?** It provides a way to bound work under pressure,
 not an OpenZFS or Ceph advantage. A serial client still pays for every

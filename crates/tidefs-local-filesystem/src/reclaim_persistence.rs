@@ -230,30 +230,65 @@ mod tests {
         RootAuthenticationKey, StoreOptions,
     };
 
-    use tidefs_local_object_store::pool::RawDependencyReadQuote;
-    use tidefs_pool_runtime::ReplacementReadCredit;
+    use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
+    use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
 
-    // Owner-held admission fixture, not a publication ticket or fallback.
-    fn check_bounded_pages(
+    struct ReclaimReadWave {
+        predecessor: FilesystemRootReplacement,
+        index: RawDependencyReadQuote,
+        pages: Vec<([u8; 32], RawDependencyReadQuote)>,
+        budget: ReplacementReadCredit,
+    }
+
+    struct CheckedReclaimReadWave(ReclaimReadWave);
+
+    impl ReclaimReadWave {
+        fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
+            let mut budget = self.budget;
+            for (digest, quote) in &self.pages {
+                let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
+                    return Ok(None);
+                };
+                if receipt.payload_digest != *digest {
+                    return Err(corrupt("selected mounted reclaim page differs from its index"));
+                }
+            }
+            Ok(Some(CheckedReclaimReadWave(self)))
+        }
+    }
+
+    impl CheckedReclaimReadWave {
+        fn is_current(self, runtime: &PoolRuntime) -> bool {
+            let Self(wave) = self;
+            let pool = runtime.pool();
+            runtime.filesystem_replacement_source(&wave.predecessor).is_some()
+                && pool.raw_dependency_quote_is_current(&wave.index)
+                && wave.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
+        }
+    }
+
+    // Admission fixture, not a publication ticket or fallback.
+    fn prepare_bounded_pages(
         runtime: &PoolRuntime,
         keyspace: FilesystemObjectKeyspace,
         credit: &mut ReplacementReadCredit,
         max_pages: usize,
         max_page_body: u64,
-    ) -> Result<bool> {
+    ) -> Result<Option<ReclaimReadWave>> {
         if max_pages > 256 {
-            return Ok(false);
+            return Ok(None);
         }
         let Some((key, digest)) = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let pool = runtime.pool();
         let max_index = tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(max_pages).unwrap();
         let Some(index_quote) = pool.quote_raw_dependency_read(key, max_index as u64) else {
-            return Ok(false);
+            return Ok(None);
         };
+        let predecessor = runtime.capture_filesystem_root_replacement(keyspace.dataset_id())?;
         let Some((index, receipt)) = pool.read_quoted_raw_dependency(&index_quote, credit)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if receipt.payload_digest != digest {
             return Err(corrupt("selected mounted reclaim index digest differs"));
@@ -263,10 +298,10 @@ mod tests {
         for (count, digest) in index_rows(&index)? {
             let len = (count * ENTRY_BYTES) as u64;
             if len > max_page_body {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(quote) = pool.quote_raw_dependency_read(page_key(keyspace.dataset_id(), digest), len) else {
-                return Ok(false);
+                return Ok(None);
             };
             if quote.payload_len() != len {
                 return Err(corrupt("selected mounted reclaim page differs from its index"));
@@ -276,23 +311,15 @@ mod tests {
             }
             let cost = quote.credit();
             let (Some(reads), Some(bytes)) = (remaining.reads.checked_sub(cost.reads), remaining.bytes.checked_sub(cost.bytes)) else {
-                return Ok(false);
+                return Ok(None);
             };
             remaining = ReplacementReadCredit { reads, bytes };
             plan.push((*digest, quote));
         }
         // Charge every page before the first page read can fail.
-        let mut wave = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
+        let budget = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
         *credit = remaining;
-        for (digest, quote) in plan {
-            let Some((_, receipt)) = pool.read_quoted_raw_dependency(&quote, &mut wave)? else {
-                return Ok(false);
-            };
-            if receipt.payload_digest != digest {
-                return Err(corrupt("selected mounted reclaim page differs from its index"));
-            }
-        }
-        Ok(true)
+        Ok(Some(ReclaimReadWave { predecessor, index: index_quote, pages: plan, budget }))
     }
 
     #[test]
@@ -325,7 +352,7 @@ mod tests {
         assert_eq!(before.total_read_ops, stats().total_read_ops);
         for (mut credit, max_pages) in [(total, 2), (ReplacementReadCredit { bytes: index_cost.bytes - 1, ..total }, 3)] {
             let original = credit;
-            assert!(!check_bounded_pages(&fs.store, keyspace, &mut credit, max_pages, ENTRY_BYTES as u64).unwrap());
+            assert!(prepare_bounded_pages(&fs.store, keyspace, &mut credit, max_pages, ENTRY_BYTES as u64).unwrap().is_none());
             assert_eq!(credit, original);
             assert_eq!(before.total_read_ops, stats().total_read_ops);
         }
@@ -336,18 +363,44 @@ mod tests {
         ] {
             let original = credit;
             let start = stats();
-            assert!(!check_bounded_pages(&fs.store, keyspace, &mut credit, 3, max_page_body).unwrap());
+            assert!(prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, max_page_body).unwrap().is_none());
             assert_eq!(credit, ReplacementReadCredit { reads: original.reads - index_cost.reads, bytes: original.bytes - index_cost.bytes });
             assert_eq!(stats().total_read_ops - start.total_read_ops, index_cost.reads);
         }
         let mut credit = total;
         let start = stats();
-        assert!(check_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap());
+        let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
         assert_eq!(credit, ReplacementReadCredit::default());
+        let source = pool.replacement_read_source().unwrap().unwrap();
+        let checked = std::thread::scope(|scope| scope.spawn(move || wave.read(&source)).join().unwrap())
+            .unwrap().unwrap();
+        assert!(checked.is_current(&fs.store));
         assert_eq!(stats().total_read_ops - start.total_read_ops, total.reads);
         assert_eq!(stats().total_write_ops, before.total_write_ops);
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
+
+        let mut credit = total;
+        let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap().unwrap();
+        let source = pool.replacement_read_source().unwrap().unwrap();
+        let generation = fs.store.generation();
+        let checked = std::thread::scope(|scope| {
+            let (start, go) = std::sync::mpsc::sync_channel(0);
+            let work = scope.spawn(move || {
+                go.recv().unwrap();
+                wave.read(&source)
+            });
+            let publish = fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+                dataset_id: keyspace.dataset_id(), index: &index, pages: &[],
+            });
+            start.send(()).unwrap();
+            let checked = work.join().unwrap().unwrap().unwrap();
+            publish.unwrap();
+            checked
+        });
+        assert!(fs.store.generation() > generation);
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
+        assert!(!checked.is_current(&fs.store));
     }
 
     #[test]

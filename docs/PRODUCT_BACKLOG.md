@@ -15546,9 +15546,14 @@ grant without reads. A short page grant spent only the index read cost;
 an exact grant checked every page without writing. This is an owner-held
 test, not mounted dispatch, retirement admission, or a speedup.
 
-**Taken — snajpagent, detach one funded selected reclaim read wave.**
-Keep its exact member and record identities through collection. Reject
-the result if the owner selected another root. No mounted dispatch.
+**Reject detached reclaim readback after a new selection.**
+On a Linux file-backed raw singleton, a scoped worker verified each
+quoted page against its original receipt and physical record. The owner
+accepted the check only for the captured root. Selecting a new generation
+with the same queue made the completed check stale. The fixture joins the
+worker before releasing the Pool. No mounted dispatch or timing change.
+Run log SHA-256:
+`c4d18ffd80e3c18731fe5a3561b8918db36f5d771adb7571ee6b081817da63fb`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
