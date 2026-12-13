@@ -1564,7 +1564,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False):
                 print('short pinned map read fell back to the guarded map', flush=True)
             if short_peer:
                 assert (row / 'short-peer-map').is_file(), 'did not shorten the exact peer map read'
-                print('short peer map read fell back to the guarded mirror', flush=True)
+                print('short peer node read fell back to the guarded mirror', flush=True)
             if node_hold:
                 check_volume_node(member, disks['volume'], at, node_hold)
             if receipt_hold:
@@ -1880,15 +1880,18 @@ if __name__ == '__main__':
                                              'scan-serial', 'scan-overlap',
                                              'scan-wide-serial', 'scan-wide-overlap',
                                              'scan-oversized', 'scan-wide-plain'))
-        parser.add_argument('--mirror', action='store_true', help='use two raw members for the mounted map hold')
-        parser.add_argument('--short-peer-map', action='store_true', help='shorten the held map on its peer')
+        parser.add_argument('--mirror', action='store_true', help='use two raw members for the mounted map or leaf hold')
+        parser.add_argument('--short-peer-map', action='store_true', help='shorten the held node on its peer')
         args = parser.parse_args()
         if args.mirror and args.mode not in ('flush-map-five-level-two-branches-serial',
                                               'flush-map-five-level-two-branches-overlap',
                                               'flush-map-six-level-last-branches-serial',
                                               'flush-map-six-level-last-branches-overlap',
-                                              'flush-map-six-level-three-branches-nine-serial'):
-            parser.error('--mirror requires a supported mounted map hold')
+                                              'flush-map-six-level-three-branches-nine-serial',
+                                              'plan-wide-committed-leaf-cross-branch-serial',
+                                              'plan-wide-committed-leaf-cross-branch-overlap',
+                                              'plan-committed-leaf-deep-overlap'):
+            parser.error('--mirror requires a supported mounted map or leaf hold')
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
