@@ -756,6 +756,9 @@ evidence that it used combined file preparation.
      to two copies, for files and volumes. Require verified copies or
      refusal with the old live root intact. Test two disks at one site
      separately from two sites. Measure bytes copied and held to drain.
+     **Taken — session six:** check the existing local mirror with ublk
+     after clone promotion, source snapshot deletion and clean reopen.
+     This baseline does not cover mixed protection or a repair.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
