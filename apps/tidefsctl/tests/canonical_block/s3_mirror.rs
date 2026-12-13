@@ -259,11 +259,30 @@ fn pair_refuses_a_bad_second_frame_without_publishing_the_first() {
     read_with_s3_reply(MirrorReadTrial::RescuePair { bad_second: true });
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn split_ranges_rescue_one_direct_block() {
+    read_with_s3_reply(MirrorReadTrial::SplitPair { bad_second: false, slow: false });
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn split_ranges_reject_corrupt_second_frame() {
+    read_with_s3_reply(MirrorReadTrial::SplitPair { bad_second: true, slow: false });
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn split_ranges_share_one_deadline() {
+    read_with_s3_reply(MirrorReadTrial::SplitPair { bad_second: false, slow: true });
+}
+
 #[derive(Clone, Copy)]
 enum MirrorReadTrial {
     HoldRange,
     RescueLaterFrame { valid_reply: bool },
     RescuePair { bad_second: bool },
+    SplitPair { bad_second: bool, slow: bool },
     Full { hold: bool },
 }
 
@@ -310,11 +329,14 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     listener.set_nonblocking(true).unwrap();
     let pair_control = std::env::var_os("TIDEFS_TEST_RANGE_PAIR_CONTROL");
     let pair = matches!(trial, MirrorReadTrial::RescuePair { .. });
-    assert!(pair_control.is_none() || pair);
+    let split = matches!(trial, MirrorReadTrial::SplitPair { .. });
+    let slow = matches!(trial, MirrorReadTrial::SplitPair { slow: true, .. });
+    assert!(pair_control.is_none() || pair || split);
     let pair_width = if pair && pair_control.is_none() { 8192 } else { 4096 };
     let rejected = pair_control.is_some() || matches!(trial,
         MirrorReadTrial::RescueLaterFrame { valid_reply: false } |
-        MirrorReadTrial::RescuePair { bad_second: true });
+        MirrorReadTrial::RescuePair { bad_second: true } |
+        MirrorReadTrial::SplitPair { bad_second: true, .. } | MirrorReadTrial::SplitPair { slow: true, .. });
     let ranges = Arc::new(AtomicUsize::new(0));
     let counted = ranges.clone();
     let readbacks = Arc::new(AtomicUsize::new(0));
@@ -327,6 +349,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     let proxy = thread::spawn(move || {
         let mut objects = std::collections::BTreeMap::new();
         let mut stalled = None;
+        let mut first_object = None;
         loop {
             match stopped.try_recv() {
                 Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
@@ -403,6 +426,18 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                     assert_eq!(hi - lo + 1, pair_width);
                     if first_range {
                         first_start.store(lo, Ordering::SeqCst);
+                        first_object = Some(key);
+                        if slow {
+                            thread::sleep(Duration::from_millis(1250));
+                        }
+                    } else if split {
+                        assert_ne!(first_object.as_ref(), Some(&key));
+                        assert_eq!(lo, 4096);
+                        if slow {
+                            assert!(stalled.is_none());
+                            stalled = Some(socket);
+                            continue;
+                        }
                     }
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {pair_width}\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     let body_start = if matches!(trial, MirrorReadTrial::RescueLaterFrame { valid_reply: false }) {
@@ -413,6 +448,9 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                     let mut reply = bytes[body_start..body_start + pair_width].to_vec();
                     if matches!(trial, MirrorReadTrial::RescuePair { bad_second: true }) && pair_width == 8192 {
                         reply[4096 + tidefs_canonical_frame::HEADER_BYTES] ^= 0xff;
+                    }
+                    if !first_range && matches!(trial, MirrorReadTrial::SplitPair { bad_second: true, .. }) {
+                        reply[tidefs_canonical_frame::HEADER_BYTES] ^= 0xff;
                     }
                     socket.write_all(&reply).unwrap();
                 } else {
@@ -458,7 +496,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         .arg(&netrc);
     let control = std::env::var_os("TIDEFS_TEST_OPTIONAL_RANGE_CONTROL");
     if let Some(binary) = control.as_ref().or(pair_control.as_ref()) {
-        assert!(pair || matches!(trial, MirrorReadTrial::HoldRange));
+        assert!(pair || split || matches!(trial, MirrorReadTrial::HoldRange));
         let mut old = Command::new(binary);
         old.args(command.get_args());
         command = old;
@@ -538,13 +576,14 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     }
     if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
-    } else if pair || matches!(trial, MirrorReadTrial::RescueLaterFrame { .. }) {
+    } else if pair || split || matches!(trial, MirrorReadTrial::RescueLaterFrame { .. }) {
         use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
         let media = OpenOptions::new().read(true).write(true).open(&member).unwrap();
         let image = fs::read(&member).unwrap();
         let first = usize::from(!pair);
+        let offset = if split { 4096 } else { 0 };
         let mut damaged = Vec::new();
-        for q in first..2 {
+        for q in first..if split { 3 } else { 2 } {
             let payload = &expected[q * MAX_PAYLOAD..(q + 1) * MAX_PAYLOAD];
             let mut offsets = image.chunks_exact(FRAME_BYTES).enumerate()
                 .filter_map(|(i, f)| (f[HEADER_BYTES..] == *payload).then_some((i * FRAME_BYTES + HEADER_BYTES) as u64));
@@ -562,21 +601,28 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         #[repr(align(4096))]
         struct Page([u8; 4096]);
         let mut got = Page([0xcc; 4096]);
-        let read = direct.read_at(&mut got.0, 0);
+        let began = Instant::now();
+        let read = direct.read_at(&mut got.0, offset);
+        let elapsed = began.elapsed();
         for &(at, original) in &damaged {
             media.write_all_at(&[original], at).unwrap();
         }
         media.sync_all().unwrap();
         let start = range_start.load(Ordering::SeqCst);
         let count = ranges.load(Ordering::SeqCst);
-        eprintln!("cross-frame direct read: {read:?}, signed requests: {count}, first range: {start}, length: {pair_width}");
-        assert_eq!((count, start), (1, (first + 1) * FRAME_BYTES));
+        eprintln!("cross-frame direct read: {read:?}, signed requests: {count}, first range: {start}, length: {pair_width}, elapsed: {elapsed:?}");
+        assert_eq!((count, start), (if split && pair_control.is_none() { 2 } else { 1 },
+                                   (first + 1) * FRAME_BYTES));
+        if slow {
+            assert!(elapsed >= Duration::from_millis(1850) && elapsed < Duration::from_millis(2900),
+                    "split foreground deadline: {elapsed:?}");
+        }
         if rejected {
             assert_eq!(read.unwrap_err().raw_os_error(), Some(libc::EIO));
             assert_eq!(got.0, [0xcc; 4096]);
         } else {
             assert_eq!(read.unwrap(), got.0.len());
-            assert_eq!(got.0, expected[..4096]);
+            assert_eq!(got.0, expected[offset as usize..offset as usize + 4096]);
         }
     } else {
         for path in packs {
@@ -608,7 +654,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     end.send(()).unwrap();
     proxy.join().unwrap();
     let text = fs::read_to_string(log).unwrap();
-    if pair && !rejected {
+    if (pair || split) && !rejected {
         assert!(text.contains("s3_frame_reads=2 s3_read_fallbacks=0"), "{text}");
     }
     if matches!(trial, MirrorReadTrial::Full { .. }) {
