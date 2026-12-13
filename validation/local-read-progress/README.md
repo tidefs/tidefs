@@ -286,10 +286,12 @@ primary append and check the attached writer instead. Reopen checks the
 old file and both suffixes in order.
 
 On a complete mirror, use the same wait and overlap expectations for
-`append-admission --mirror`, `append-unaligned --mirror`, and
-`append-mirror-crossing-tail --mirror`. The crossing case appends 32 KiB
-with only 16 KiB left in the old tail. Use `--expect-wait` on the
-candidate for `append-buffered --mirror` and `append-small-crossing --mirror`.
+`append-admission --mirror`, `append-unaligned --mirror`,
+`append-mirror-crossing-tail --mirror`, and `append-buffered --mirror`.
+The crossing case appends 32 KiB with only 16 KiB left in the old tail.
+The buffered case stages 4 KiB and appends 32 KiB in the same chunk.
+Use `--expect-wait` on the candidate for `append-buffered-small --mirror`
+and `append-small-crossing --mirror`.
 `append-mirror-conflict --mirror --require-overlap` starts another append
 to the same file while the peer manifest read is held. Only the unrelated
 sync finishes before release; both append suffixes must reopen in order.

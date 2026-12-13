@@ -43216,24 +43216,25 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — detach the committed manifest for a buffered mirror append (snajpagent).**
-After an aligned committed EOF, a second append of 4–128 KiB that fits
-in the buffered tail can read its immutable mirror manifest off-lock.
-Hold that peer read on Linux and verify unrelated sync plus both suffixes.
-Keep dirty-state admission, live EOF, dispatch and publication unchanged.
+**A bounded buffered mirrored FUSE append verifies its committed manifest off-lock.**
+After an aligned committed EOF, a second append can use the current
+manifest if the existing dirty extent and new suffix fit in one chunk.
+On primary and attached mounts, an unrelated sync finished while the
+peer manifest read was held; the matched attached baseline waited.
+Both suffixes reopened in order. A 2 KiB second append still waited.
 
 **A bounded clean mirrored FUSE append can verify its manifest across the old tail off-lock.**
 On primary and attached mounts, an unrelated file synced while a 32 KiB
 append across the old tail held the peer manifest read; the matched
 attached baseline waited. Both files reopened byte-for-byte. Live EOF,
-space admission and publication stay guarded. Dirty, sub-4 KiB and wider
-mirror appends are unchanged.
+space admission and publication stay guarded. Sub-4 KiB and wider
+crossing mirror appends are unchanged.
 
 **A clean mirrored FUSE append that fits the old tail verifies its manifest off-lock.**
 On primary and attached mounts, an unrelated file synced while the peer
 manifest read was held; the matched attached baseline waited. The old
 tail and append suffix reopened byte-for-byte. The writer still selects
-live EOF and admits space under the owner. Dirty appends stay guarded.
+live EOF and admits space under the owner.
 
 **A clean aligned mirrored FUSE append verifies its manifest off-lock.**
 On primary and attached mounts, an unrelated file synced while the append

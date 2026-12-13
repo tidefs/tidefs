@@ -327,7 +327,11 @@ aligned EOF can use the same manifest verifier. From a partial tail,
 the append may touch that chunk and at most one new chunk. The retained
 layout does not reserve an offset. After dropping the pins, recheck the
 clean inode, exact layout and span using its stored grain, then select
-live EOF and admit space under the owner. Dirty appends stay guarded.
+live EOF and admit space under the owner. A buffered append can borrow
+its committed manifest if the buffer is one contiguous extent from an
+aligned base EOF and the new suffix still fits in that same chunk.
+Recheck the base and geometry after the read; never carry dirty bytes,
+space credit, or an append offset across the unlock.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
