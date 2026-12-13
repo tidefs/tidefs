@@ -12843,7 +12843,9 @@ The [mounted allocation trial](../validation/performance/hosted-singleton/CURREN
 Both selector cuts recovered the expected allocation, and live and snapshot
 scrub detected body damage. The [shared READ trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-reads-keep-released-slots-pinned)
 kept a slot pinned across a timed-out reply and verified shared capacity across
-two Pool owners. The [shared WRITE trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-writes-do-not-select-the-root)
+two Pool owners. The [buffered READ trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#buffered-misses-use-the-shared-read-service)
+repeated the width control with clean whole-file reads and let a sibling
+inode sync on the same mount during a held read. The [shared WRITE trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-writes-do-not-select-the-root)
 verified the same width control for writes. The Pool still selected the file
 and allocation together. The [slot reservation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#a-detached-slot-does-not-lock-the-append-frontier)
 then let the filesystem engine select an unrelated inode while a worker held

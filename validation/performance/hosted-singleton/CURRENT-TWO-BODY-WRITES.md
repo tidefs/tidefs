@@ -260,8 +260,8 @@ Pool B completed before A was released. Both payloads matched in full.
 The implementation and reproducer are on `experiment/detached-shared-read`.
 The tests cover aligned 128 KiB direct reads on disposable file-backed
 singletons. The writes in that run used ordinary FUSE and the Pool publisher.
-The following trial covers a scoped shared WRITE path. Buffered reads and
-matched OpenZFS performance remain unverified.
+The following trials cover scoped shared WRITE and buffered READ paths.
+Matched OpenZFS performance remains unverified.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -358,3 +358,24 @@ trial does not measure throughput against OpenZFS.
 | Timeout, interrupt and scrub reproducer | `eb55e38a0071d6971cf0f8d18632e11f33fbdc33` |
 | Linux timeout and interrupt log | `f1eff2ef7b9e36834b0bacbefd703cab7cd6deeda7426aced01ab08c4940e57a` |
 | Linux mounted scrub log | `65736bcb6f977849550dbf0c87661469de66e871e8812094f718ff800558a5eb` |
+
+
+## Buffered misses use the shared READ service
+
+Ordinary `pread` on a read-only file handle reached the detached READ
+worker on a cache miss. An unrelated inode on the same mount completed
+its write and `fsync` while the read worker was held. On release the read
+returned the original bytes, and read-only import verified both files.
+Two independent Pool owners shared the service: B waited at width one and
+returned exact bytes before A's release at width two.
+
+The trial covers a clean whole 128 KiB file on a `noatime` mount without
+writeback caching. It does not qualify buffered same-inode overwrite or
+timeout behavior. The direct-I/O stale and timeout controls still passed.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment and reproducer | `20a41e8617947516d6eb378c8c5ea2a2d1d87ed4` |
+| Linux same-mount log | `3796a05d3199b6a98fc74310b48764b3a215eace5f665ef4904dd97d3053e18a` |
+| Linux shared width log | `6813fa0ee0e8f12e5b06d4d52f42c194736e2292773bd18f058e63c12cb6c800` |
+| Linux direct-read regression log | `58df04452e688ed76d63df013d0be36c2f7078aa5bdec5add9c73eb0c394b147` |
