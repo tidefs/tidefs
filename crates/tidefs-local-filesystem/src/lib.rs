@@ -2641,7 +2641,7 @@ pub struct PendingHostedClose {
     mount: u64,
     file: PreparedSmallFile,
     base: InodeRecord,
-    manifest: encoding::ContentManifestObject,
+    manifest: ContentManifestObject,
     pending: tidefs_local_object_store::pool::PendingFileSeal,
 }
 
