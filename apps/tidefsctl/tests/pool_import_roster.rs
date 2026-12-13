@@ -507,6 +507,68 @@ fn offline_export_refuses_unsupported_selected_label_features() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_export_refuses_invalid_selected_device_layouts() {
+    use tidefs_local_object_store::device_layout::{
+        decode_device_layout_v1, encode_device_layout_v1, DEVICE_LAYOUT_V1_CRC32C_OFFSET,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, roster) = fixture(work.path(), false);
+    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let label = decode_label(&original).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let mut bad_crc = layout;
+    bad_crc[DEVICE_LAYOUT_V1_CRC32C_OFFSET] ^= 1;
+    let mut mismatched = layout;
+    let mut decoded = decode_device_layout_v1(&layout).unwrap();
+    decoded.device_size_bytes += 4096;
+    encode_device_layout_v1(&decoded, &mut mismatched);
+
+    let export = |force| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "export", NAME]);
+        if force {
+            cmd.arg("--force");
+        }
+        cmd.arg("--devices").args(&members).output().unwrap()
+    };
+    for (layout, reason) in [(bad_crc, "CRC32C mismatch"), (mismatched, "device size mismatch")] {
+        let sealed = seal_label_with_all_extensions(label.clone(), Some(&layout), Some(&roster), None).unwrap();
+        let mut raw = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&sealed, Some(&layout), Some(&roster), None, &mut raw).unwrap();
+        for offset in [0, backup] {
+            file.write_all_at(&raw, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        let before = members.each_ref().map(|path| digest(path));
+        let results = [false, true].map(export);
+        assert!(results.iter().all(|output| output.status.code() == Some(1)), "{results:?}");
+        for output in results {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(&format!("{} at offset 0", members[1].display())), "{error}");
+        }
+        assert_eq!(members.each_ref().map(|path| digest(path)), before);
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+
+    for offset in [0, backup] {
+        file.write_all_at(&original, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    let restored = export(true);
+    assert!(restored.status.success(), "{restored:?}");
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_destroy_refuses_a_foreign_redundant_label() {
     for (name, zero) in [("foreign-tombstone", false), ("foreign-zero", true)] {
         let work = tempfile::tempdir().unwrap();

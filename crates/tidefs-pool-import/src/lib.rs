@@ -1515,9 +1515,18 @@ pub fn pool_export(
             });
         }
         for member in &admitted {
-            verify_admin_label_features(
-                &member.label, &member.handle.device_path, member.handle.label_offset,
-            )?;
+            let path = &member.handle.device_path;
+            let offset = member.handle.label_offset;
+            verify_admin_label_features(&member.label, path, offset)?;
+            let layout_error = |error| ImportError::Assembly {
+                msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
+            };
+            let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(&member.bytes)
+                .map_err(|error| layout_error(error.to_string()))?;
+            if let Some(layout) = layout {
+                validate_label_layout(&layout, member.label.device_capacity_bytes)
+                    .map_err(layout_error)?;
+            }
         }
         export_admitted_labels(admitted, force)
     })
@@ -2869,19 +2878,23 @@ fn ensure_device_layout_records_decode(report: &LabelAgreementReport) -> Result<
         let Some(device_layout_v1) = &member.device_layout_v1 else {
             continue;
         };
-        let layout = decode_device_layout_v1(device_layout_v1).map_err(|e| ImportError::Io {
-            device_path: Some(member.device_path.clone()),
-            msg: format!("decode DeviceLayoutV1 from label: {e}"),
-        })?;
-        if layout.device_size_bytes != member.device_capacity_bytes {
-            return Err(ImportError::Io {
+        validate_label_layout(device_layout_v1, member.device_capacity_bytes)
+            .map_err(|msg| ImportError::Io {
                 device_path: Some(member.device_path.clone()),
-                msg: format!(
-                    "DeviceLayoutV1 device size mismatch: label capacity {} bytes, layout {} bytes",
-                    member.device_capacity_bytes, layout.device_size_bytes
-                ),
-            });
-        }
+                msg,
+            })?;
+    }
+    Ok(())
+}
+
+fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
+    let layout = decode_device_layout_v1(bytes)
+        .map_err(|error| format!("decode DeviceLayoutV1 from label: {error}"))?;
+    if layout.device_size_bytes != capacity {
+        return Err(format!(
+            "DeviceLayoutV1 device size mismatch: label capacity {capacity} bytes, layout {} bytes",
+            layout.device_size_bytes,
+        ));
     }
     Ok(())
 }

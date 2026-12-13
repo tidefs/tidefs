@@ -4173,10 +4173,13 @@ claim, naming the member and label offset. Both images stay unchanged and
 the claim is released. Restoring the supported labels permits export.
 Owner-managed export and redundant label selection are unchanged.
 
-**Taken — snajpagent ba0690, device-layout records before offline Pool export.**
-Refuse malformed or capacity-mismatched device-layout records on the opened
-members selected for explicit offline export. Preserve redundant copy
-selection and owner-managed export.
+**Explicit offline Pool export checks selected device-layout records.**
+On Linux, ordinary and forced export previously reported success with an
+invalid layout checksum. Both now refuse invalid checksums and layout
+capacities that disagree with the label, naming the member and copy offset.
+The images stay unchanged and the claim is released. Restoring the original
+layout permits export. Redundant copy selection and owner-managed export
+are unchanged.
 
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down
