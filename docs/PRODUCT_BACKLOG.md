@@ -37695,10 +37695,13 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read one allocation and surrounding holes in a large standalone ublk request (snajpagent).**
-Trace one nonzero-offset 1 MiB read within a leaf while the allocation
-receipt is held. Keep the existing map and allocation bounds and verify
-exact bytes, damage refusal and reopen.
+**Standalone ublk can read one allocation and surrounding holes outside the Pool lock in replies up to 1 MiB.**
+On Linux, a sibling write synced while the receipt for a 32 KiB allocation
+was held during a single 1 MiB read at a nonzero offset. The baseline
+waited. An unreadable receipt took the guarded path and returned exact
+bytes; damaged payload was refused without changing the caller buffer.
+Both volumes reopened byte-for-byte. The existing map and allocation
+budgets and mounted and clustered admission are unchanged.
 
 **Standalone reads of one allocation beside holes within a mapped leaf can release the Pool lock.**
 On Linux, a sibling finished while the allocation receipt was held; the

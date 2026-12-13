@@ -54,11 +54,14 @@ Use `--absent-neighbor left` or `--absent-neighbor right` instead of
 must put the zero block on the chosen side and preserve the data block.
 
 Use `--mapped-padding` instead to read one 32 KiB allocation between two
-4 KiB holes in the same leaf. The 40 KiB reply stays within the existing
-64 KiB admission limit.
+4 KiB holes in the same leaf. Use `--full-mapped-padding` for the same
+allocation in a 1 MiB read at a 1 MiB offset. The block trace checks that
+the latter is one request. Add `--write-sibling` to check a synced sibling
+write, and `--check-range-fallback` for unreadable receipt and damaged
+payload checks.
 
 The hold establishes sibling progress, not speed. It does not cover
-writes during the hold or mounted and clustered carriers.
+mounted or clustered carriers.
 
 ## Hold the volume map
 
