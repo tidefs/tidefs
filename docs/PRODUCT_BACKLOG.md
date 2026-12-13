@@ -3265,11 +3265,12 @@ live owner's health or a passing verifier report. `pool status` and
 owner, its claim, and the backing images stayed unchanged. Name-only and
 exact disjoint inputs still work, as does exported inspection.
 
-**Taken — snajpagent 1c37, selected label features before live Pool inspection.**
-Check ordinary explicit `pool status` and `pool integrity-check` against a live
-owner when the supplied labels require unsupported features. Verify refusal
-without health or verifier evidence, with named and supported exact controls.
-Leave background import, snapshot routing, export and destroy separate.
+**Live Pool inspection refuses unsupported features on explicit members.**
+On Linux, `pool status` and `pool integrity-check` previously returned the
+live owner's results for an explicit same-Pool image with an unsupported label
+feature. Both now refuse unsupported bits in any of the three feature words
+without reporting health or verifier results. The owner, claim and both images
+stay unchanged. Requests by name or with the supported member still work.
 
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
