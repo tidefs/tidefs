@@ -378,7 +378,7 @@ pub(super) mod tests {
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
-        for name in ["before", "after", "damaged", "appended", "frozen"] {
+        for name in ["before", "after", "damaged", "appended", "frozen", "fold-prepared", "folded"] {
             let member = area.join(name);
             let raw = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&member).unwrap();
             raw.set_len(64 << 20).unwrap();
@@ -392,6 +392,10 @@ pub(super) mod tests {
             let mut old = BPlusTreeReclaimQueue::new();
             for k in [1, 2, 3] {
                 old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), -i64::from(k), ReclaimQueueFamily::Extent));
+            }
+            let fold_case = matches!(name, "fold-prepared" | "folded");
+            if fold_case {
+                old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([128; 32]), -128, ReclaimQueueFamily::Extent));
             }
             encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap()
                 .persist(&mut fs.store, keyspace).unwrap();
@@ -413,7 +417,7 @@ pub(super) mod tests {
                 fs.recovery_policy = RecoveryPolicy::ReadOnly;
                 continue;
             }
-            if matches!(name, "after" | "appended" | "frozen") {
+            if fold_case || matches!(name, "after" | "appended" | "frozen") {
                 assert!(!fs.store.select_verified_flat_reclaim_base(generation - 1, base).unwrap());
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
                 assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
@@ -423,7 +427,7 @@ pub(super) mod tests {
                 assert_eq!(fs.store.filesystem_reclaim_index(id).unwrap().unwrap(), empty_debt_index(base));
             }
             let mut expected = old.clone();
-            if matches!(name, "appended" | "frozen") {
+            if fold_case || matches!(name, "appended" | "frozen") {
                 use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_ROWS;
                 let update = |k, delta| ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), delta, ReclaimQueueFamily::Extent);
                 let rows = (0..MAX_DEBT_ROWS).map(|i| update(1 + (i % 7) as u8, -(i as i64) - 101)).collect::<Vec<_>>();
@@ -455,7 +459,7 @@ pub(super) mod tests {
                 let location = fs.store.pool().raw_primary_store().location_of(batch_key).unwrap();
                 let mut keys = std::collections::BTreeSet::new();
                 protect_pages(&fs.store, keyspace, &mut keys).unwrap();
-                assert_eq!(keys.len(), 6);
+                assert_eq!(keys.len(), if fold_case { 7 } else { 6 });
                 assert!(keys.contains(&index_key) && keys.contains(&batch_key));
                 if name == "appended" {
                     std::fs::write(area.join("batch-offset"), location.payload_offset.to_string()).unwrap();
@@ -483,6 +487,10 @@ pub(super) mod tests {
                     assert_eq!(refs.frozen, Some((MAX_DEBT_ROWS, digest)));
                     assert!(refs.active.is_none());
                     assert_eq!(load_debt(&fs.store, keyspace, &index, |_| {}).unwrap().entries(), expected.entries());
+                    let plan = if fold_case {
+                        let (generation, predecessor) = frozen(&fs);
+                        Some(fs.store.prepare_reclaim_fold(generation, predecessor).unwrap().unwrap())
+                    } else { None };
                     let newer = [update(1, -401), update(9, -402), update(1, -403)];
                     assert!(append_verified_debt(&mut fs, &newer).unwrap());
                     for row in newer { expected.insert(row); }
@@ -504,10 +512,46 @@ pub(super) mod tests {
                     let active = debt_batch_key(id, active);
                     let mut keys = std::collections::BTreeSet::new();
                     protect_pages(&fs.store, keyspace, &mut keys).unwrap();
-                    assert_eq!(keys.len(), 7);
+                    assert_eq!(keys.len(), if fold_case { 8 } else { 7 });
                     assert!(keys.contains(&index_key) && keys.contains(&batch_key) && keys.contains(&active));
                     assert_eq!(fs.store.dataset_root(id), Some(&semantic));
-                    std::fs::write(area.join("frozen-offset"), location.payload_offset.to_string()).unwrap();
+                    if name == "frozen" {
+                        std::fs::write(area.join("frozen-offset"), location.payload_offset.to_string()).unwrap();
+                    }
+                    if let Some(plan) = plan {
+                        let (_, base_index) = fs.store.filesystem_reclaim_base(id, *refs.base).unwrap();
+                        let (_, inherited) = index_rows(&base_index).unwrap().last().unwrap();
+                        let inherited_key = page_key(id, inherited);
+                        let member = fs.store.pool().raw_primary_store();
+                        let inherited_offset = member.location_of(inherited_key).unwrap().payload_offset;
+                        let inherited_history = member.version_locations_of(inherited_key);
+                        if name == "folded" {
+                            let active_ref = refs.active;
+                            assert!(fs.store.install_reclaim_fold(&plan).unwrap());
+                            let selection = fs.store.pool().raw_canonical_selection();
+                            let frontier = fs.store.pool().raw_member_next_records();
+                            assert!(!fs.store.install_reclaim_fold(&plan).unwrap());
+                            assert_eq!(fs.store.pool().raw_canonical_selection(), selection);
+                            assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                            let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                            let folded = debt_index(&index).unwrap();
+                            assert!(folded.frozen.is_none());
+                            assert_eq!(folded.active, active_ref);
+                            let (_, base_after) = fs.store.filesystem_reclaim_base(id, *folded.base).unwrap();
+                            assert_eq!(index_rows(&base_after).unwrap().last().unwrap().1, inherited);
+                            assert_eq!(fs.store.pool().raw_primary_store().version_locations_of(inherited_key), inherited_history);
+                            assert_eq!(load_debt(&fs.store, keyspace, &index, |_| {}).unwrap().entries(), expected.entries());
+                            let mut keys = std::collections::BTreeSet::new();
+                            protect_pages(&fs.store, keyspace, &mut keys).unwrap();
+                            assert!(keys.contains(&active) && keys.contains(&inherited_key) && !keys.contains(&batch_key));
+                            assert!(fs.store.pool().raw_primary_store().location_of(batch_key).is_some());
+                            assert_eq!(fs.store.dataset_root(id), Some(&semantic));
+                            std::fs::write(area.join("inherited-offset"), inherited_offset.to_string()).unwrap();
+                            eprintln!("fold replaced the base and cleared frozen with the exact newer active ref; inherited history unchanged; stale reinstall refused");
+                        } else {
+                            eprintln!("unselected fold left frozen and later active rows selected");
+                        }
+                    }
                     eprintln!("freeze retained the exact batch receipt and history; fresh active rows won on reopen; stale, damaged and occupied freeze attempts did not issue");
                 }
                 eprintln!("63 + 1 rows selected, 63 + 2 and stale attempts wrote no records; semantic root unchanged");
