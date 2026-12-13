@@ -3272,14 +3272,15 @@ impl PoolImport {
     // Step 2: open devices
     // ------------------------------------------------------------------
 
-    /// Open and admit the present leaves. Missing leaves are not invented
-    /// here; the existing label and topology checks decide degraded import.
+    /// Open the present leaves and check their geometry before taking a
+    /// claim. The existing label and topology checks decide degraded import.
     fn open_devices(&mut self, read_only: bool) -> Result<(), ImportError> {
-        let devices = open_admitted_members(
+        let mut devices = open_admitted_members(
             &self.pool_config.device_tree,
             &self.label_offsets,
             read_only,
         )?;
+        verify_opened_member_capacities(&self.pool_config.device_tree, &mut devices)?;
         self.stats.devices_opened = devices.len();
         self.devices = devices;
         Ok(())

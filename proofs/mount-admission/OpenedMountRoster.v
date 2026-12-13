@@ -56,20 +56,40 @@ End Launch.
 
 (* The launcher can refuse a known-short backing from discovery. Passing
    this check alone does not grant custody or authorize the child. *)
-Definition background_capacity_fits (sizes : list (nat * nat)) :=
+Definition member_capacities_fit (sizes : list (nat * nat)) :=
   forallb (fun size => Nat.leb (snd size) (fst size)) sizes.
 
-Theorem short_discovery_member_refuses_background_launch sizes actual declared :
+Lemma short_member_refuses_capacity_admission sizes actual declared :
   In (actual, declared) sizes -> actual < declared ->
-  background_capacity_fits sizes = false.
+  member_capacities_fit sizes = false.
 Proof.
-  intros Present Short. unfold background_capacity_fits.
+  intros Present Short. unfold member_capacities_fit.
   destruct (forallb _ sizes) eqn:Fits; [|reflexivity].
   apply forallb_forall with (x := (actual, declared)) in Fits; [|exact Present].
   cbn in Fits. apply Nat.leb_gt in Short. congruence.
 Qed.
 
+Theorem short_discovery_member_refuses_background_launch sizes actual declared :
+  In (actual, declared) sizes -> actual < declared ->
+  member_capacities_fit sizes = false.
+Proof. apply short_member_refuses_capacity_admission. Qed.
+
+(* Discovery can fit even when the handles opened by the importer do not.
+   Only the retained sizes can pass this gate before acquiring the claim. *)
+Definition can_claim_opened_members retained disjoint :=
+  disjoint && member_capacities_fit retained.
+
+Theorem short_opened_member_refuses_import_claim retained disjoint actual declared :
+  In (actual, declared) retained -> actual < declared ->
+  can_claim_opened_members retained disjoint = false.
+Proof.
+  intros Present Short. unfold can_claim_opened_members.
+  rewrite (short_member_refuses_capacity_admission retained actual declared Present Short).
+  now rewrite andb_false_r.
+Qed.
+
 Print Assumptions short_discovery_member_refuses_background_launch.
+Print Assumptions short_opened_member_refuses_import_claim.
 
 (* The adapter supplies the verified handle, not the result of a second
    lookup by path. Assume the held handle still refers to the same medium
