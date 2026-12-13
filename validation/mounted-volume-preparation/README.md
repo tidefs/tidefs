@@ -732,9 +732,11 @@ The same-size edit across 64 GiB requires ten objects. Run
 baseline, and `plan-wide-committed-leaf-six-level-outer-overlap` on the
 ten-object candidate. `plan-wide-committed-leaf-six-level-deep-serial`
 crosses 16 TiB and waits on the ten-object build. Use the corresponding
-`-deep-overlap` mode on the eleven-object build. Its `-top-serial` control
-crosses 4 PiB and must still wait. All rows check FUSE and ublk bytes after
-reopen.
+`-deep-overlap` mode on the eleven-object build. Use `-top-serial` and
+`-deepest-serial` on that build for the 4 PiB and 1 EiB splits. On the
+shared-walk build, use `-top-overlap` and `-deepest-overlap`: FUSE must
+sync while the second leaf read is held. All rows check FUSE and ublk
+bytes after reopen.
 
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf

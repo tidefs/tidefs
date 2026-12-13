@@ -9685,17 +9685,19 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — share the complete two-leaf edit walk with mounted ublk (snajpagent).**
-Hold the second committed leaf of a 256 KiB overwrite at the 4 PiB and
-1 EiB splits. Preserve both carriers' request-size and admission rules,
-revalidate live births, and check exact reopen.
+**Mounted and standalone ublk share the full bounded two-leaf edit walk.**
+On Linux, FUSE synced while the second leaf of a mounted 256 KiB overwrite
+was held at the 4 PiB and 1 EiB splits. The eleven-object baseline waited
+at both splits. Both carriers reopened byte-for-byte. The shared walk
+observes at most ten interior nodes; request-size limits, live predecessor
+and capacity checks, and clustered admission are unchanged.
 
 **Mounted ublk edits can verify eleven objects outside the Pool lock.**
 On Linux, FUSE synced while the second leaf of a 256 KiB overwrite
 across 16 TiB was held in a six-level map. The ten-object baseline waited,
-and the 4 PiB split still waited on the new build. Both carriers reopened
-byte-for-byte. Predecessor revalidation and capacity admission still run
-under the owner.
+and the 4 PiB split still waited on the eleven-object build. Both carriers
+reopened byte-for-byte. Predecessor revalidation and capacity admission
+still run under the owner.
 
 **Mounted ublk edits can verify ten objects outside the Pool lock.**
 On Linux, unrelated FUSE sync finished while the second leaf of a 256 KiB
