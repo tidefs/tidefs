@@ -9748,6 +9748,20 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert_eq!(json(ctl().args(get))["value"], 1 << 20);
     let second_uuid = prepare(&second, "2MiB");
     assert_ne!(first_uuid, second_uuid);
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &first.name, "--no-mount"]);
+        command
+    };
+    let claims = || [&first_uuid, &second_uuid].map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
+    let import_before = claims();
+    let ambiguous_import = import().arg("--json").output().unwrap();
+    assert_eq!(claims(), import_before);
+    let explicit = [&first, &second].map(|pool| json(import().arg("--devices").arg(&pool.member)));
+    for (reply, uuid) in explicit.iter().zip([&first_uuid, &second_uuid]) {
+        assert_eq!(reply["pool_uuid"], uuid.as_str());
+        assert_eq!(reply["already_owned"], true);
+    }
     let inventory = |pool: &Pool<'_>| json(ctl().args(list).arg("--devices").arg(&pool.member))["items"].clone();
     let before = [inventory(&first), inventory(&second)];
     for (operation, args) in [
@@ -9775,7 +9789,24 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert_eq!(json(ctl().args(get))["value"], 2 << 20);
     json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
     assert!(inventory(&second).as_array().unwrap().iter().any(|row| row["name"] == new_volume));
+    let unique = json(&mut import());
+    assert_eq!(unique["pool_uuid"], second_uuid);
+    assert_eq!(unique["pid"], explicit[1]["pid"]);
+    assert_eq!(unique["already_owned"], true);
     second.export();
+
+    // Both owners have been exported before reporting a regressed receipt.
+    assert_eq!(ambiguous_import.status.code(), Some(1), "{ambiguous_import:?}");
+    assert!(ambiguous_import.stderr.is_empty(), "{ambiguous_import:?}");
+    let refusal: Value = serde_json::from_slice(&ambiguous_import.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["operation"], "import", "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("ambiguous live-owner identity"), "{refusal}");
+    assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{refusal}");
+    for field in ["pool_uuid", "pid", "already_owned"] {
+        assert!(refusal.get(field).is_none(), "{refusal}");
+    }
 }
 
 #[test]
