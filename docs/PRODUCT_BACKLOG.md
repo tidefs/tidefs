@@ -23423,6 +23423,11 @@ the exact difference between the authenticated roots across cold reopen.
 No queue entry was selected and no object was retired. The queue design
 now requires packed full-key pages and retains fresh damage checks.
 
+**Taken — snajpagent, check exported rebake's inherited reclaim pages.**
+Apply the bounded exact page check before the reservation marker. Exercise
+short credit, inherited page damage, and a funded Linux loop control.
+Keep the mounted path and queue wire format unchanged.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
