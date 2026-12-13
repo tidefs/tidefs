@@ -29960,6 +29960,25 @@ same live custody. Do not lower the floor or credit the prefix before
 selection. Candidate SHA-256 `a9c8cd7f1497fdfb6fc7c969a02c49fe74190462e9994773a26f09971c18963b`;
 source, runner and Linux traces: `d7c60b25fd520d74a798bb93263b926550bfd50475a7d27acbd3b4acb30d5b23`.
 
+**A real joined quote can fit the terminal chunk that buffering refuses.**
+The same 72-file mixed fixture on Linux reproduced one 128 KiB shortage
+in both profiles. At each refusal, a read-only candidate included all 32
+chunks and the signed successor dependencies with the existing held
+claims. The Store quoted 4,333,568 staging bytes and 8,384,512 free after
+verified retirement against the unchanged 8,380,416 floor. The split body
+quote narrowly passed in these captures, but the live buffered claim then
+refused 131,873 bytes. Each profile recovered the actual accepted bytes
+after killing the owner. A separate six-pass trial committed the accepted
+prefix and retried: it still left the same shortage on every refill.
+
+Test consumption of an exact joined quote at the admission boundary under
+one owner before acknowledging the incoming bytes. Do not waive the live
+claim for data left buffered, infer space from the prefix, or lower the
+floor. A passing quote is not a successful write, and the previous runs
+also saw split body refusals in other placements. Exact Linux captures:
+`7dbd86b2729166bf294804aaf84c88be48a6a7ba6f9f41e1b8e8bd9d4c41c2a9`; prefix-settle repeat:
+`4190888d6e8ac5d6e292baa32dbecd9b6f8db1b8d3460811347d77eb6dffb3eb`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
