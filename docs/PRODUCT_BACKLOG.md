@@ -3703,6 +3703,12 @@ Both images were unchanged, the exact list still reached the same owner,
 and after export it returned the original offline status. Canonical status
 and the retained-handle checks on exported members are unchanged.
 
+**Taken — snajpagent 1c37, exact supplied paths before live Pool integrity.**
+Check whether ordinary `pool integrity-check --devices` reports verification
+while ignoring an extra path. Refuse before calling the live owner, preserve
+valid live and exported checks, and leave the separate live export and
+canonical inspection paths alone.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
