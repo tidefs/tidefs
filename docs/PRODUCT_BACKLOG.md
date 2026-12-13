@@ -3448,11 +3448,13 @@ an extra blank device was supplied. Both export modes now refuse without
 writing either image and release the import claim. Exact-roster forced export
 and live-owner export still pass.
 
-**Taken — snajpagent 1c37, exact supplied paths for exported read-only inspection.**
-Check whether `snapshot list --devices` can succeed while ignoring a supplied
-path. Refuse unused paths in `with_exported_read_only_pool` without publishing
-rows or changing members. Preserve the existing read-only and receipt policy;
-leave label-reopen safety, writable admission and mounted routing separate.
+**Exported snapshot listing refuses unused supplied devices.** On Linux,
+`snapshot list --devices` previously returned inventory when it ignored a
+blank image. The read-only helper now requires every supplied path to select
+an admitted member. On a singleton and a mirror, the CLI refused without
+rows regardless of input order, released the claim, and left each image
+unchanged. Retrying with the exact roster returned the same inventory. The
+receipt policy, writable admission and mounted routing are unchanged.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
