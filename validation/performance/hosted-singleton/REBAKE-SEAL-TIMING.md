@@ -597,6 +597,21 @@ separately. It did not publish labels, verify fixed-region roots, or run a
 guarded writer. Log SHA-256:
 `bc2e02dd3d86fe493106fd99a96e031d7a16493269f8f0cddc0712d5126d4aec`.
 
+## Verify the initial guarded singleton label publication cut
+
+On a regular file and a 64 MiB Linux loop device, the retained-descriptor
+check distinguished a trailing-only initial publication from two exact
+labels. It refused leading-only and unlabeled images, a wrong expected Pool
+name, damage in either root representation, and unexpected bytes in a root
+gap or either label-owned range. Whole-member hashes matched after every
+inspection. The legacy creator supplied the initial Store and roots; the
+fixture supplied the guarded header, sector, and labels.
+
+Ten focused checks passed at `tidefs/tidefs@f2d49c804` with this change
+applied. Rocq checked the prerequisites for both positive observations.
+The run did not exercise a guarded writer or a power cut. Log SHA-256:
+`fa8591be3a5d6a47092f5434d0e7caa0bcad26581f19cd7bc7b5130af588635c`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

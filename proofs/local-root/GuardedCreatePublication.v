@@ -132,3 +132,28 @@ Proof.
 Qed.
 
 Print Assumptions initial_store_requires_every_exact_observation.
+
+(* A retained inspection reports a publication cut, never a write permit. *)
+Inductive publication_evidence := Refused | TrailingOnly | BothExact.
+
+Definition observe_publication store roots trailing leading :=
+  if store && roots then
+    match trailing, leading with
+    | Exact, Blank => TrailingOnly
+    | Exact, Exact => BothExact
+    | _, _ => Refused
+    end
+  else Refused.
+
+Theorem trailing_only_requires_exact_initial_prerequisites store roots trailing leading :
+  observe_publication store roots trailing leading = TrailingOnly ->
+  store = true /\ roots = true /\ trailing = Exact /\ leading = Blank.
+Proof. destruct store, roots, trailing, leading; simpl; intuition discriminate. Qed.
+
+Theorem both_labels_require_exact_initial_prerequisites store roots trailing leading :
+  observe_publication store roots trailing leading = BothExact ->
+  store = true /\ roots = true /\ trailing = Exact /\ leading = Exact.
+Proof. destruct store, roots, trailing, leading; simpl; intuition discriminate. Qed.
+
+Print Assumptions trailing_only_requires_exact_initial_prerequisites.
+Print Assumptions both_labels_require_exact_initial_prerequisites.

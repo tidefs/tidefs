@@ -649,9 +649,16 @@ readback at each boundary before issuing the next write group:
 retained descriptor. It requires the exact identities, clear revision 1,
 initial selectors, no zeroing witness, and the complete uncompressed
 generation-zero marker frame followed by a full zero stop. It compares
-fixed ranges below the guard without replay or repair. A caller must still
-verify fixed-region roots and labels separately; the check grants no write
-authority and supplies no evidence about physical durability.
+fixed ranges below the guard without replay or repair.
+
+`verify_guarded_singleton_publication` adds exact initial root and discovery
+label checks on the same retained member. It requires the caller's expected
+Pool name and identities. It checks the full initial commit reservation,
+including the system area, and treats the leading label as blank only if
+the entire label-owned range before the commit region is zero. It reports
+an exact trailing label with a blank leading range, or two exact labels.
+Neither observation grants custody or permission to write, repair, or
+import. It supplies no evidence about physical durability.
 
 On retry, a wholly blank observation can start. With an exact trailing
 label and blank leading label, fill only the leading label, and only after

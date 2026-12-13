@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{flock, open, openat, FlockOperation, Mode, OFlags};
@@ -734,6 +734,114 @@ fn canonical_creation_label(
     decode_label(&encoded).map_err(CreateError::Label)
 }
 
+fn initial_creation_label(
+    pool_guid: [u8; 16],
+    device_guid: [u8; 16],
+    name: &str,
+    capacity: u64,
+) -> PoolLabelV1 {
+    use tidefs_types_pool_label_core::features;
+
+    let mut label = PoolLabelV1::new(pool_guid, device_guid, name);
+    label.pool_state = PoolState::Exported;
+    label.commit_group = INITIAL_TXG;
+    label.label_commit_group = INITIAL_TXG;
+    label.device_capacity_bytes = capacity;
+    label.system_area_pointer = INITIAL_SYSTEM_AREA_OFFSET;
+    label.system_area_size = INITIAL_SYSTEM_AREA_SIZE;
+    label.features_incompat = features::POOL_LABEL_V1;
+    label.features_compat = features::DEVICE_CLASS_AWARE;
+    label
+}
+
+/// Observed label publication on an exact initial guarded singleton.
+/// Neither observation grants permission to write or import.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuardedSingletonPublication {
+    TrailingOnly,
+    BothExact,
+}
+
+/// Verify initial publication against an independently known identity and
+/// name. The caller must keep the retained member stable during observation.
+/// This reads the Store, fixed roots and label ranges without repairing them.
+/// It does not acquire custody or establish physical durability.
+pub fn verify_guarded_singleton_publication(
+    file: &mut File,
+    path: &Path,
+    pool_guid: [u8; 16],
+    device_guid: [u8; 16],
+    name: &str,
+) -> Result<GuardedSingletonPublication, CreateError> {
+    use tidefs_types_pool_label_core::features;
+
+    let invalid = |reason: &str| CreateError::AmbiguousMedia {
+        device_path: path.to_path_buf(),
+        reason: reason.into(),
+    };
+    PoolCreator::validate_name_length(name)?;
+    if name.is_empty() || name.contains('\0') {
+        return Err(invalid("guarded publication requires an exact nonempty Pool name"));
+    }
+    tidefs_local_object_store::LocalObjectStore::verify_guarded_store_genesis(
+        file, path, pool_guid, device_guid,
+    )?;
+    let capacity = file.seek(SeekFrom::End(0)).map_err(|error| CreateError::Io {
+        device_path: Some(path.to_path_buf()),
+        msg: format!("measure guarded publication capacity: {error}"),
+    })?;
+    let layout = DeviceLayoutPolicy::Slice0Small.compute(capacity)
+        .map_err(|error| invalid(&format!("guarded publication layout: {error}")))?;
+    let mut layout_bytes = [0; POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+    encode_device_layout_v1(&layout, &mut layout_bytes);
+    let mut label = initial_creation_label(pool_guid, device_guid, name, capacity);
+    label.redundancy_policy = RedundancyPolicy::replicated(1);
+    label.features_incompat |= features::REBAKE_GUARD_INCOMPAT;
+    let label = seal_label_with_device_layout(label, Some(&layout_bytes))?;
+    let mut expected = [0; POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
+    encode_label_with_device_layout(&label, Some(&layout_bytes), &mut expected)?;
+
+    let read = |offset, bytes: &mut [u8]| {
+        file.read_exact_at(bytes, offset).map_err(|error| CreateError::Io {
+            device_path: Some(path.to_path_buf()),
+            msg: format!("read guarded publication at {offset}: {error}"),
+        })
+    };
+    let exact_label = |bytes: &[u8]| {
+        bytes.starts_with(&expected) && bytes[expected.len()..].iter().all(|&b| b == 0)
+    };
+    // Both root representations occupy the commit-region reservation, not
+    // label padding. Check its unused gap as well as each encoded root.
+    let system_at = (INITIAL_SYSTEM_AREA_OFFSET - COMMIT_RECORD_REGION_OFFSET) as usize;
+    let (commit, _) = initial_commit_region();
+    let system = encode_initial_system_area(&pool_guid)?;
+    let mut observed = vec![0; (COMMIT_RECORD_REGION_MAX as usize).max(POOL_LABEL_SIZE)];
+    let roots = &mut observed[..COMMIT_RECORD_REGION_MAX as usize];
+    read(COMMIT_RECORD_REGION_OFFSET, roots)?;
+    let (commit_region, system_region) = roots.split_at(system_at);
+    if !commit_region.starts_with(&commit)
+        || commit_region[commit.len()..].iter().any(|&b| b != 0)
+        || &*system_region != system.as_slice()
+    {
+        return Err(invalid("guarded publication requires exact initial fixed roots"));
+    }
+
+    let trailing = &mut observed[..POOL_LABEL_SIZE];
+    read(capacity - POOL_LABEL_SIZE as u64, trailing)?;
+    if !exact_label(trailing) {
+        return Err(invalid("guarded publication requires the exact trailing label"));
+    }
+    let leading = &mut observed[..COMMIT_RECORD_REGION_OFFSET as usize];
+    read(0, leading)?;
+    if leading.iter().all(|&b| b == 0) {
+        Ok(GuardedSingletonPublication::TrailingOnly)
+    } else if exact_label(leading) {
+        Ok(GuardedSingletonPublication::BothExact)
+    } else {
+        Err(invalid("guarded publication requires a blank or exact leading label"))
+    }
+}
+
 fn store_encryption_config(config: &PoolCreateConfig) -> Option<StoreEncryptionConfig> {
     config.encryption_key.as_ref().map(|key| {
         StoreEncryptionConfig::new(
@@ -997,21 +1105,12 @@ impl PoolCreator {
                 )?,
                 CreationLabelState::Retry { valid, .. } => valid.label.device_guid,
             };
-            let mut label = PoolLabelV1::new(pool_guid, device_guid, &config.pool_name);
-            label.pool_state = PoolState::Exported;
+            let mut label = initial_creation_label(
+                pool_guid, device_guid, &config.pool_name, handle.capacity_bytes,
+            );
             label.device_index = handle.device_index;
             label.device_count = device_count;
-            label.topology_generation = 0;
-            label.commit_group = INITIAL_TXG;
-            label.label_commit_group = INITIAL_TXG;
-            label.device_capacity_bytes = handle.capacity_bytes;
-            label.system_area_pointer = INITIAL_SYSTEM_AREA_OFFSET;
-            label.system_area_size = INITIAL_SYSTEM_AREA_SIZE;
-            label.device_class = DeviceClass::Hdd;
-            label.device_health = 0; // Online
             label.redundancy_policy = config.redundancy;
-            label.features_incompat = tidefs_types_pool_label_core::features::POOL_LABEL_V1;
-            label.features_compat = tidefs_types_pool_label_core::features::DEVICE_CLASS_AWARE;
 
             if config.clustered {
                 label.set_clustered();
@@ -1124,18 +1223,8 @@ impl PoolCreator {
         bootstrap_labelled_pool(bootstrap_admission)?;
 
         // Phase 5: create initial committed root (epoch 1, txg 1).
-        let commitment_hash = seal_commit_hash(INITIAL_TXG, CommitGroupId(INITIAL_TXG), None, &[]);
+        let (region_bytes, commitment_hash) = initial_commit_region();
         let root_pointer = RootPointer::new(CommitGroupId(INITIAL_TXG), 0);
-
-        let record = ParsedCommitRecord {
-            epoch_number: INITIAL_TXG,
-            commit_group_id: INITIAL_TXG,
-            commit_hash: commitment_hash,
-            prior_epoch_hash: None,
-            dirty_object_ids: vec![],
-        };
-
-        let region_bytes = encode_commit_record_region(&[record]);
         let system_area = encode_initial_system_area(&pool_guid)?;
 
         // Write the userspace VBCR region and kmod-readable committed-root
@@ -1238,6 +1327,18 @@ fn encode_initial_vcrp_pointer(
     let checksum: [u8; 32] = blake3::hash(&pointer[..INITIAL_VCRP_HEADER_SIZE]).into();
     pointer[INITIAL_VCRP_HASH_OFFSET..INITIAL_VCRP_RECORD_SIZE].copy_from_slice(&checksum);
     pointer
+}
+
+fn initial_commit_region() -> (Vec<u8>, [u8; 32]) {
+    let commit_hash = seal_commit_hash(INITIAL_TXG, CommitGroupId(INITIAL_TXG), None, &[]);
+    let record = ParsedCommitRecord {
+        epoch_number: INITIAL_TXG,
+        commit_group_id: INITIAL_TXG,
+        commit_hash,
+        prior_epoch_hash: None,
+        dirty_object_ids: vec![],
+    };
+    (encode_commit_record_region(&[record]), commit_hash)
 }
 
 fn encode_initial_system_area(pool_guid: &[u8; 16]) -> Result<Vec<u8>, CreateError> {
@@ -1436,6 +1537,117 @@ mod tests {
             for offset in [0, MIN_DEVICE_BYTES - POOL_LABEL_SIZE as u64] {
                 assert_eq!(handle.read_label_at(offset).unwrap().device_guid, guid);
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guarded_singleton_publication_checks_roots_and_owned_label_bytes() {
+        use std::os::unix::fs::FileTypeExt;
+        use tidefs_types_pool_label_core::features;
+
+        const CAPACITY: u64 = 64 << 20;
+        const RAW_HEADER: u64 = 270_336;
+        let dir = tempfile::tempdir().unwrap();
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_PUBLICATION_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(std::fs::metadata(&path).unwrap().file_type().is_block_device());
+            path
+        } else {
+            temp_device(&dir, "member", CAPACITY)
+        };
+        let name = "guarded-publication";
+        let config = PoolCreateConfig {
+            pool_name: name.into(),
+            pool_guid: Some([0xa3; 16]),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        let created = PoolCreator::create_pool(std::slice::from_ref(&path), &config).unwrap();
+        let pool = created.pool_guid;
+        let member = created.device_guids[0];
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut reader = File::open(&path).unwrap();
+        let trailing = CAPACITY - POOL_LABEL_SIZE as u64;
+        let guard_at = trailing - 4096;
+        let mut header = [0; 80];
+        disk.read_exact_at(&mut header, RAW_HEADER).unwrap();
+        assert_eq!(&header[..8], b"TFSBLK2\0");
+        header[..8].copy_from_slice(b"TFSBLK3\0");
+        header[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let checksum = blake3::derive_key("TideFS guarded raw member header v3", &header[..48]);
+        header[48..].copy_from_slice(&checksum);
+        disk.write_all_at(&header, RAW_HEADER).unwrap();
+        let mut guard = [0; 4096];
+        guard[..8].copy_from_slice(b"TFSRBG1\0");
+        guard[8..12].copy_from_slice(&1u32.to_le_bytes());
+        guard[16..24].copy_from_slice(&1u64.to_le_bytes());
+        let mut checksum = blake3::Hasher::new_derive_key("TideFS rebake guard sector v1");
+        checksum.update(&header);
+        checksum.update(&guard_at.to_le_bytes());
+        checksum.update(&guard[..4064]);
+        guard[4064..].copy_from_slice(checksum.finalize().as_bytes());
+        disk.write_all_at(&guard, guard_at).unwrap();
+
+        // Keep the roots and Store bytes from the real legacy creator. Only
+        // the fixture changes the format and labels; no guarded writer runs.
+        let mut encoded = [0; POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
+        disk.read_exact_at(&mut encoded, trailing).unwrap();
+        let mut label = decode_label(&encoded).unwrap();
+        let layout = decode_device_layout_v1_bytes(&encoded).unwrap().unwrap();
+        label.features_incompat |= features::REBAKE_GUARD_INCOMPAT;
+        let label = seal_label_with_device_layout(label, Some(&layout)).unwrap();
+        encode_label_with_device_layout(&label, Some(&layout), &mut encoded).unwrap();
+
+        let verify = |file: &mut File, name| verify_guarded_singleton_publication(file, &path, pool, member, name);
+        let hash_media = || {
+            let mut hasher = blake3::Hasher::new();
+            let mut bytes = [0; 64 << 10];
+            for offset in (0..CAPACITY).step_by(bytes.len()) {
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                hasher.update(&bytes);
+            }
+            hasher.finalize()
+        };
+        let check = |file: &mut File, name, expected: Result<GuardedSingletonPublication, &str>| {
+            disk.sync_all().unwrap();
+            let before = hash_media();
+            let observed = verify(file, name);
+            match expected {
+                Ok(state) => assert_eq!(observed.unwrap(), state),
+                Err(reason) => {
+                    let error = observed.unwrap_err().to_string();
+                    assert!(error.contains(reason), "expected {reason:?}: {error}");
+                }
+            }
+            assert_eq!(hash_media(), before);
+        };
+
+        let blank = [0; POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
+        disk.write_all_at(&encoded, 0).unwrap();
+        disk.write_all_at(&blank, trailing).unwrap();
+        check(&mut reader, name, Err("requires the exact trailing label"));
+        disk.write_all_at(&blank, 0).unwrap();
+        check(&mut reader, name, Err("requires the exact trailing label"));
+        disk.write_all_at(&encoded, trailing).unwrap();
+        check(&mut reader, name, Ok(GuardedSingletonPublication::TrailingOnly));
+        disk.write_all_at(&encoded, 0).unwrap();
+        check(&mut reader, name, Ok(GuardedSingletonPublication::BothExact));
+        check(&mut reader, "other-pool", Err("requires the exact trailing label"));
+
+        for (at, reason) in [
+            (COMMIT_RECORD_REGION_OFFSET, "requires exact initial fixed roots"),
+            (COMMIT_RECORD_REGION_OFFSET + 4096, "requires exact initial fixed roots"),
+            (INITIAL_SYSTEM_AREA_OFFSET + 2 * INITIAL_SYSTEM_AREA_BLOCK_SIZE, "requires exact initial fixed roots"),
+            (COMMIT_RECORD_REGION_OFFSET - 1, "requires a blank or exact leading label"),
+            (CAPACITY - 1, "requires the exact trailing label"),
+        ] {
+            let mut byte = [0];
+            disk.read_exact_at(&mut byte, at).unwrap();
+            disk.write_all_at(&[byte[0] ^ 1], at).unwrap();
+            check(&mut reader, name, Err(reason));
+            disk.write_all_at(&byte, at).unwrap();
         }
     }
 
