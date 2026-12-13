@@ -15845,6 +15845,10 @@ bytes. The detached consumer is test-only; mounted publication is unchanged.
 Run log SHA-256:
 `7653f0a8a40779ae42f6b46512b676fb924bb6fc1f1ab3dda80dfa27e8f46910`.
 
+**Taken — snajpagent, own the staged state of a combined filesystem checkpoint.**
+Exercise selection and stale refusal on a raw singleton. Keep the mounted
+path strict and synchronous until the handoff is qualified.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
