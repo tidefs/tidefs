@@ -476,6 +476,7 @@ mod tests {
                 serial: o.serial,
                 mode: Access::Write,
                 recall_requested: false,
+                peer_cache_charged: false,
             }]
         );
         let recall = table.recall(o).unwrap();

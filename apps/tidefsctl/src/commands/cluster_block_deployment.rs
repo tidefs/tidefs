@@ -740,6 +740,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
     let deploy = validate(&args.deployment)?;
     let pool = canonical_hex(deploy.domain.pool);
     let dataset = canonical_hex(deploy.domain.dataset);
+    let cache_slots = deploy.domain.peer_cache_slots;
     let roster = deploy.block_roster()?.seal();
     let (client, writer) = if args.operator {
         (deploy.operator_client(&args.private_key)?, None)
@@ -802,17 +803,29 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
             "read"
         }
     };
+    let charged = view.blockers.iter().filter(|g| g.peer_cache_charged).count();
+    let slot_bytes = tidefs_cache_core::PEER_READ_CACHE_BYTES;
     if args.json {
-        let grants: Vec<_> = view.blockers.iter().map(|g| serde_json::json!({
-            "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
-            "mode": mode(g.mode), "recall_requested": g.recall_requested,
-        })).collect();
-        println!(
-            "{}",
-            serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+        let grants: Vec<_> = view.blockers.iter().map(|g| {
+            let mut row = serde_json::json!({
+                "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
+                "mode": mode(g.mode), "recall_requested": g.recall_requested,
+            });
+            if cache_slots.is_some() {
+                row["peer_cache_charged"] = g.peer_cache_charged.into();
+            }
+            row
+        }).collect();
+        let mut status = serde_json::json!({"pool_id": pool, "dataset_id": dataset,
             "status": "confirmed", "source": "quorum", "voter_slot": slot,
-            "applied_index": view.applied_index, "grants": grants})
-        );
+            "applied_index": view.applied_index, "grants": grants});
+        if let Some(limit) = cache_slots {
+            status["peer_cache"] = serde_json::json!({
+                "limit_bytes": u64::from(limit) * slot_bytes,
+                "charged_bytes": charged as u64 * slot_bytes,
+            });
+        }
+        println!("{status}");
     } else {
         println!(
             "Volume {pool}/{dataset}: quorum confirmed by voter {slot} at applied index {}",
@@ -834,6 +847,9 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
                     "not requested"
                 }
             );
+        }
+        if let Some(limit) = cache_slots {
+            println!("Peer cache: {charged}/{limit} allowances charged ({slot_bytes} bytes each; not resident bytes)");
         }
         println!("Reservation status only; not device liveness or fencing evidence.");
     }

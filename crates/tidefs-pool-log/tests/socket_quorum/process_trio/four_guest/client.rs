@@ -32,6 +32,7 @@ fn recalled_reader(o: GrantOffer) -> tidefs_delegation_rpc::authority::BlockingG
         serial: o.serial,
         mode: o.mode,
         recall_requested: true,
+        peer_cache_charged: false,
     }
 }
 pub(super) async fn live<T>(

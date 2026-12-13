@@ -74,6 +74,8 @@ pub mod governor;
 pub mod l2arc;
 #[cfg(target_os = "linux")]
 mod mounted_ram;
+/// Bytes reserved by one managed peer cache, not actual residency.
+pub const PEER_READ_CACHE_BYTES: u64 = 128 * 1024;
 const MOUNTED_READ_RAM_BYTES: u64 = 40 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub use mounted_ram::PeerReadReservation;

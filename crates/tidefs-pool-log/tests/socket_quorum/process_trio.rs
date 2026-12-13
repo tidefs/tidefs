@@ -837,6 +837,7 @@ async fn queued_writer_after_takeover_needs_each_readers_polled_return() {
         serial: g.serial,
         mode: Access::Read,
         recall_requested: true,
+        peer_cache_charged: false,
     };
     let before = wc.writer_wait(id, &w, ticket).await.unwrap().unwrap();
     assert_eq!(before.blockers.len(), 2);

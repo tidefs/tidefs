@@ -8,8 +8,9 @@ use tidefs_delegation_rpc::{
 pub(super) const QUERY: u8 = 6;
 pub(super) const FILESYSTEM_BUSY_QUERY: u8 = 7;
 pub(super) const VOLUME_QUERY: u8 = 8;
+pub(super) const VOLUME_CACHE_QUERY: u8 = 18;
 pub(super) fn query(opcode: u8) -> bool {
-    matches!(opcode, QUERY | FILESYSTEM_BUSY_QUERY | VOLUME_QUERY)
+    matches!(opcode, QUERY | FILESYSTEM_BUSY_QUERY | VOLUME_QUERY | VOLUME_CACHE_QUERY)
 }
 pub(super) const REPLY: u16 = 0x0312;
 const PREFIX: usize = 40; // request digest and applied index; zero index means no authorized snapshot
@@ -17,7 +18,7 @@ const ROW: usize = 34; // holder, incarnation, serial, access, recall requested
 pub(super) fn valid_len(len: usize) -> bool {
     (PREFIX..=PREFIX + ROW * MAX_HOLDERS).contains(&len) && (len - PREFIX).is_multiple_of(ROW)
 }
-pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>) -> Vec<u8> {
+pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>, cache_query: bool) -> Vec<u8> {
     let mut b = Vec::with_capacity(PREFIX + ROW * view.map_or(0, |v| v.blockers.len()));
     b.extend(hash);
     b.extend(view.map_or(0, |v| v.applied_index.get()).to_le_bytes());
@@ -30,12 +31,12 @@ pub(super) fn encode(hash: [u8; 32], view: Option<&WriterWait>) -> Vec<u8> {
                 Access::Read => 1,
                 Access::Write => 2,
             });
-            b.push(u8::from(r.recall_requested));
+            b.push(u8::from(r.recall_requested) | (u8::from(cache_query && r.peer_cache_charged) << 1));
         }
     }
     b
 }
-fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
+fn decode(b: &[u8], ticket: Nz, slots: Option<u8>) -> io::Result<Option<WriterWait>> {
     if !valid_len(b.len()) {
         return Err(bad());
     }
@@ -51,6 +52,11 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
     }
     let mut blockers = Vec::with_capacity((b.len() - PREFIX) / ROW);
     for r in b[PREFIX..].chunks_exact(ROW) {
+        let flags = r[33];
+        let peer_cache_charged = flags & 2 != 0;
+        if flags > if slots.is_some() { 3 } else { 1 } || (peer_cache_charged && r[32] != 1) {
+            return Err(bad());
+        }
         blockers.push(BlockingGrant {
             holder: r[..16].try_into().unwrap(),
             incarnation: nz(r, 16)?,
@@ -60,12 +66,14 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
                 2 => Access::Write,
                 _ => return Err(bad()),
             },
-            recall_requested: match r[33] {
-                0 => false,
-                1 => true,
-                _ => return Err(bad()),
-            },
+            recall_requested: flags & 1 != 0,
+            peer_cache_charged,
         });
+    }
+    if let Some(limit) = slots {
+        if blockers.iter().filter(|row| row.peer_cache_charged).count() > usize::from(limit) {
+            return Err(bad());
+        }
     }
     Ok(Some(WriterWait {
         applied_index,
@@ -98,11 +106,12 @@ impl Client {
         {
             return Err(bad());
         }
+        let slots = self.domain.peer_cache_slots;
+        let op = if slots.is_some() { VOLUME_CACHE_QUERY } else { VOLUME_QUERY };
         decode(
-            &self
-                .acquire_exchange(id, scope, VOLUME_QUERY, Nz::MIN.get(), Some(roster))
-                .await?,
+            &self.acquire_exchange(id, scope, op, Nz::MIN.get(), Some(roster)).await?,
             Nz::MIN,
+            slots,
         )?
         .ok_or_else(|| io::Error::other("no applied reservation position"))
     }
@@ -124,6 +133,7 @@ impl Client {
                 .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt.get(), None)
                 .await?,
             Nz::MIN,
+            None,
         )
     }
 
@@ -141,6 +151,7 @@ impl Client {
                 .acquire_exchange(id, scope, QUERY, ticket.get(), None)
                 .await?,
             ticket,
+            None,
         )
     }
 }
@@ -149,25 +160,45 @@ impl Client {
 mod tests {
     use super::*;
     #[test]
+    fn capped_status_keeps_recall_and_charge_distinct() {
+        let t = Nz::MIN;
+        let mut v = WriterWait { applied_index: t, blockers: vec![BlockingGrant {
+            holder: [1; 16], incarnation: t, serial: t, mode: Access::Read,
+            recall_requested: true, peer_cache_charged: true,
+        }] };
+        let wire = encode([1; 32], Some(&v), true);
+        assert_eq!(decode(&wire, t, Some(1)).unwrap(), Some(v.clone()));
+        assert!(decode(&wire, t, None).is_err());
+        assert!(decode(&wire, t, Some(0)).is_err());
+        let mut bad = wire.clone();
+        bad[PREFIX + 32] = 2;
+        assert!(decode(&bad, t, Some(1)).is_err());
+        let old = encode([1; 32], Some(&v), false);
+        v.blockers[0].peer_cache_charged = false;
+        assert_eq!(decode(&old, t, None).unwrap(), Some(v));
+    }
+
+    #[test]
     fn bounded_status_is_distinct_from_absent_or_malformed() {
         let t = Nz::new(9).unwrap();
-        let mut b = encode([0; 32], None);
-        assert_eq!(decode(&b, t).unwrap(), None);
+        let mut b = encode([0; 32], None, false);
+        assert_eq!(decode(&b, t, None).unwrap(), None);
         b.extend([0; ROW]);
-        assert!(decode(&b, t).is_err());
+        assert!(decode(&b, t, None).is_err());
         let row = BlockingGrant {
             holder: [2; 16],
             incarnation: Nz::MIN,
             serial: t,
             mode: Access::Write,
             recall_requested: false,
+            peer_cache_charged: false,
         };
         let v = WriterWait {
             applied_index: t,
             blockers: vec![row; MAX_HOLDERS],
         };
-        let b = encode([7; 32], Some(&v));
-        assert_eq!(decode(&b, t).unwrap(), Some(v));
+        let b = encode([7; 32], Some(&v), false);
+        assert_eq!(decode(&b, t, None).unwrap(), Some(v));
         assert!(!valid_len(b.len() + ROW));
         assert!(!valid_len(b.len() - 1));
         assert!(!valid_len(usize::MAX));
@@ -180,7 +211,7 @@ mod tests {
         ] {
             let mut bad = b.clone();
             bad[i] = x;
-            assert!(decode(&bad, t).is_err());
+            assert!(decode(&bad, t, None).is_err());
         }
     }
 }
