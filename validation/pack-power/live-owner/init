@@ -48,7 +48,7 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ]; then
+    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -84,20 +84,50 @@ write)
     grep -q 'stale attachment instance' /tmp/refused; [ -z "$(ls -A /backing/packs)" ]
     if ctl block local-packs "$pool/other" status >/tmp/refused 2>&1; then exit 32; fi
     grep -q 'original attachment only' /tmp/refused
+    move_chunk=2
+    if [ "$pack_case" = self-backing ]; then
+        move_chunk=20
+        # Put a writable verity-enabled ext4 on this exact attachment, not
+        # on the virtio backing device. Keep the original descriptor open.
+        dd if=/self.raw of=/dev/ublkb0 bs=1048576 seek=0 conv=fsync
+        mkdir /self
+        mount -t ext4 /dev/ublkb0 /self
+        [ "$(stat -c %d /self/packs)" = "$(stat -c %d /self)" ]
+        mkdir /alias
+        mount -o bind /self/packs /alias
+        echo PACK-SELF-BACKING-TRY
+        for candidate in /self/packs /alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
+        done
+        [ -z "$(ls -A /self/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo PACK-SELF-BACKING-REFUSED
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
     head -c 65536 /dev/urandom >/tmp/second
-    fd-check write 2097152 /tmp/second
-    packs move 2 --instance "$inst" | tee /tmp/moved
+    fd-check write "$((move_chunk*1048576))" /tmp/second
+    packs move "$move_chunk" --instance "$inst" | tee /tmp/moved
     grep -q '"moved":[[:space:]]*true' /tmp/moved
-    packs move 2 --instance "$inst" | tee /tmp/noop
+    packs move "$move_chunk" --instance "$inst" | tee /tmp/noop
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
-    fd-check read 2097152 /tmp/second
-    fd-check read 1048576 /tmp/first
+    fd-check read "$((move_chunk*1048576))" /tmp/second
+    if [ "$pack_case" != self-backing ]; then
+        fd-check read 1048576 /tmp/first
+    fi
     head -c 4096 /dev/urandom >/tmp/third
-    fd-check write 3145728 /tmp/third
+    fd-check write "$(((move_chunk+1)*1048576))" /tmp/third
+    if [ "$pack_case" = self-backing ]; then
+        umount /alias
+        umount /self
+    fi
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
     sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
@@ -110,7 +140,7 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
