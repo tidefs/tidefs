@@ -666,10 +666,16 @@ evidence that it used combined file preparation.
      Prove that the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
      before relying on changed entries alone. This change does not qualify
      sustained performance.
-     **Taken — session six:** trace the catalog rows copied by snapshot
-     and clone validation on cold Pool open. Specify a bounded lookup
-     plan for both dataset kinds in `design/adaptive-storage.md`. This
-     covers the checks after the full join, not incremental publication.
+
+     **Cold open after the join:** [check ancestry without copying the
+     catalog per edge](design/adaptive-storage.md#check-ancestry-without-copying-the-catalog-per-edge).
+     At 29 entries the diagnostic owner copied 696 rows with 24 extra
+     filesystems and 9,048 with 24 extra clones. Use borrowed path rows
+     and one checked ID lookup plan for both carriers. Extend the join
+     model to preserve ordered parent IDs, path checks and error order.
+     Test two clones sharing a snapshot, cycles, a stale summary, wrong
+     source and tight import memory. Repeat the six cold reopens on
+     both builds. Check the first verified reads, not just lookup time.
   3. **Directory through Pool root:** extend the wide-directory and manifest
      work with a cross-directory replacement. Grow unrelated xattrs and names.
      Count visits, hashes and writes through catalog publication for lookup,

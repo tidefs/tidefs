@@ -778,6 +778,89 @@ rank cut. `switch_to_sort` preserves it when compaction emits exactly one
 minimum per occupied slot and sorting preserves the remaining rows. Neither
 proves packed writes, I/O order or precedence over other errors.
 
+### Check ancestry without copying the catalog per edge
+
+At `0c2830283`, [PoolRuntime::open](../../crates/tidefs-pool-runtime/src/lib.rs)
+already checks the typed roots against a sorted list of dataset IDs and
+kinds. It discards that list. The next three checks still copy every
+catalog row to follow a single parent or look up a known ID.
+[DatasetCatalog](../../crates/tidefs-dataset-catalog/src/lib.rs) calls
+[`entries()`](../../crates/tidefs-btree/src/lib.rs) before searching, so
+even a match at the first key copies the last entry's properties.
+
+**Cold mirror diagnostic.** Start with the [mixed seed](../../validation/power-cut/mixed-mirror):
+the root filesystem, a volume, a snapshot of each and a clone of the
+volume snapshot. Add unmounted filesystems, snapshots of that volume or
+more clones of the same snapshot. Export each fresh pair of 128 MiB
+members. Boot two clean Linux `7.0.0-44-generic` guests per pair on separate
+byte-identical copies, one with the installed default CLI and one with
+only the import owner instrumented. In all twelve reopens the FUSE file
+(4 KiB) and the first 128 KiB of both ublk devices matched the seed.
+Both attachments drained and the owner exported cleanly.
+
+| Extra filesystems / snapshots / clones | Rows | Lineage | Snapshots | Clones | Copies across both opens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 / 0 / 0 | 5 | 20 | 15 | 25 | 120 |
+| 24 / 0 / 0 | 29 | 116 | 87 | 145 | 696 |
+| 0 / 24 / 0 | 29 | 812 | 783 | 145 | 3,480 |
+| 0 / 0 / 24 | 29 | 1,508 | 87 | 2,929 | 9,048 |
+| 8 / 8 / 8 | 29 | 812 | 319 | 1,073 | 4,408 |
+| 16 / 16 / 16 | 53 | 2,756 | 1,007 | 3,657 | 14,840 |
+
+The middle three counts are rows copied **per runtime open** in the
+diagnostic owner. Each import ran the checks twice with identical counts.
+Sum `entries().len()` separately at the published-lineage walk, its
+parent search, `list_all` and `get_by_id`, resetting at each phase.
+For `N` entries, `L` parent steps across published chains, `S` snapshots
+and `C` unpromoted volume clones, the three phases copied `N(1+L)`,
+`N(1+S)` and `N(1+4C)` rows respectively. The four lookups are the clone,
+its snapshot, the source volume and the clone again at volume open.
+These are logical row copies at those sites, not total allocation, disk
+reads or elapsed time. The 18-console manifest (six seeds plus reopens)
+has SHA-256 `8ea147f0b7bc05876bb62ba8ac002d0407cfbb8754b5f2d82745551f13965db0`.
+
+**Implementation target.** Keep one checked view for this open, not a
+second catalog. The catalog owns path and parent resolution. The runtime
+owns typed roots, immutable reads and the decision to expose a carrier.
+
+1. If the caller has the path, borrow the exact entry from the existing
+   path tree. Check its ID against the reference before using the kind,
+   flags or parent. Walk entries in path order without `list_all` copies.
+   Keep that order for error reporting. Do not copy property blobs.
+2. For ID-only edges, extend the temporary `CatalogRootJoin` on open.
+   Sort full IDs once with borrowed row and path references. Keep the
+   compact kind-only check for publications that have no ancestry work.
+   Reject duplicate IDs before lookup. Use binary search for each parent,
+   or a linear search within one small inline array if it wins on the
+   target. Never allocate a new array per edge. An isolated path lookup
+   should not build this index. Drop it before changing the catalog.
+3. Keep the published chain's exact hash input: own ID, then successive
+   parent IDs in order. A cached parent digest cannot replace those bytes.
+   Check snapshot base paths at every edge. Preserve duplicate-edge and
+   cycle errors separately. For long chains use a walk number per sorted
+   slot instead of searching the entire visited prefix at every step.
+   Clear marks before reusing a number. Sharing a parent across two walks
+   is legal. Verify the selected snapshots and clones against their own
+   immutable references, not today's source data.
+
+For the sorted plan budget `O(N)` temporary slots, `O(N log N)` setup
+and `O((L + S + C) log N)` ID lookup work. Count path bytes compared,
+chain bytes hashed and immutable reads separately. Deep chains can still
+make `L` quadratic. Size the slots and marks against import memory before
+allocation. If only the existing compact join fits, permit a borrowed
+scan only within a checked work limit; otherwise report resource exhaustion
+before activation. Do not skip verification. For a paged catalog, group
+ID requests by authenticated page under one selected root, not one remote
+round trip per link. No per-carrier or per-node copy of the authority.
+
+Repeat the six shapes with deep lineage and large unrelated properties.
+Compare peak memory, copied bytes and time through first verified file
+and volume reads with the unmodified build and matched OpenZFS mirror.
+Reject a plan that still copies the catalog per edge, loses the small
+case to index setup or accepts a renamed source with the wrong identity.
+Check [reuse across opens](#reuse-verification-within-one-import) separately:
+removing one open alone leaves the same growth in the other.
+
 ### Reuse verification within one import
 
 **Proposal.** Keep the read-only access check. Avoid repeating a pure
