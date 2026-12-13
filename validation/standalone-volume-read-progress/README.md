@@ -680,6 +680,14 @@ Use `late-pack` instead of `relock` on the baseline, where packing waits
 for the member sync to finish. Both success cases select one generation
 and reopen the three volumes byte-for-byte.
 
+To check the shared raw read slot, run `--flush-pair success --pair-map-level 4
+--hold-pair-map --packed-pair-owner relock --disjoint-pair-read shared-pin`.
+The fixture holds the pair's leader map and a third export's cold map,
+then issues a clean FLUSH on a fourth export. Use `separate-pins` on the
+baseline, where the fourth export waits for the cold map to return.
+Both runs check that the pair selects only after release, that it selects
+one generation, and that all four volumes reopen byte-for-byte.
+
 To check leader reuse after a clean refusal, run `--flush-pair success
 --hold-pair-map --require-overlap --pair-refused-reads 1`. Use `2` on the
 baseline. The fixture damages the follower's map during the held leader

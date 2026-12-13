@@ -40138,10 +40138,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — use one raw read slot for both standalone singleton FLUSH maps (snajpagent).**
-Hold one pair map read and a disjoint export's real map read. Keep enough
-read admission for the disjoint export to leave the Pool lock. Keep both
-verified births, individual walk budgets, and live pair selection checks.
+**Standalone singleton FLUSH pairs share one raw read slot.** On Linux,
+a disjoint map read held the Pool lock on the baseline, which reserved
+both slots for the pair. With one slot left free, a fourth export synced
+while both map reads were held. The pair still selected one generation,
+and all four volumes reopened byte-for-byte. The two walks keep separate
+birth checks and budgets; pair publication and failure fencing are unchanged.
 
 **Populated standalone singleton FLUSH pairs pack before owner admission.**
 On Linux, both packs finished during a held member sync; the baseline
