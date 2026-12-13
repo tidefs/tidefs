@@ -18389,6 +18389,11 @@ reopen. The older CLI also passed the file-member case: the Pool can
 refuse an oversized reservation before the shared accounting check.
 These were source builds, not disconnected installs.
 
+**Taken — session four, installed local FUSE quota and capacity refusal.**
+Repeat clean export and inherited quota after owner loss on the offline
+`a2b1f21e` package. Check `EDQUOT`, `ENOSPC`, and exact retained bytes on
+both backing types. No allocation, quota, or clustered runtime changes.
+
 <a id="mixed-file-grants-after-mirror-rebuild"></a>
 
 **Two cuts passed on a healthy mirror and after member replacement.**
