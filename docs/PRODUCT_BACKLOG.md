@@ -19562,18 +19562,17 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
-**Taken — Pool cache delivery:** check snapshot-aware finite content capacity
-before a buffered FUSE extension changes the visible file. Preserve earlier
-accepted writes on the same inode when the new write is refused.
-
-**Open — refused buffered `O_SYNC` extension remains visible until unmount.**
-On Linux FUSE, a snapshot and the live file filled the content allowance.
-A one-byte extension returned `ENOSPC`, but the open file still exposed
-that byte. Retry sync, close, and unmount also reported `ENOSPC`. Reopen
-returned only the original 32 bytes. The runtime from `tidefs/tidefs@d99119f38`
-reproduced this without the retained-root RAM experiment. The focused
-reproducer is `tidefs/tidefs@45d6d2393` on `validate/mounted-buffered-sync-refusal`.
-The fix must preserve earlier acknowledged dirty writes. No runtime change landed.
+**Shipped — refuse a buffered extension before exposing bytes that do not fit.**
+With a finite content limit and a retained snapshot or clone, buffered growth
+checks the authenticated allocation union before adding bytes to the dirty
+overlay. Materialization still checks capacity. On Linux FUSE, the one-byte
+`O_SYNC` extension still returned `ENOSPC`, but the open file stayed at 32
+bytes, sync and close succeeded, unmount was clean, and reopen returned the
+exact prior bytes. On the old build, the refused byte remained visible and
+sync, close, and unmount failed (`tidefs/tidefs@45d6d2393`). A focused test
+also kept an earlier dirty write on the same inode through refusal and
+reopen, and admitted the extension after deleting the snapshot. No new cache
+admission policy or performance claim.
 
 **Experimental — account for retained-root allocation summaries in mounted inode RAM.**
 `tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
