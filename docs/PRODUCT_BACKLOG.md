@@ -7312,6 +7312,14 @@ native and FUSE readback. The four `NativeDirSync` model checks closed.
 Evidence manifest: `31e9472863f2c63404db11f784bf8b53b389d3c26749fa1d639a51b319ef511d`.
 This does not cover `syncfs` or certify an installed release.
 
+**Taken — session b851, ordinary native cross-directory replacement.**
+Reproduce the ordinary native VFS refusal when moving a regular file onto
+an occupied name in another directory. Check the two-parent transition,
+retained read handles, and exact old or new namespace after a selection
+fault. Scope the fix to the admitted single-link regular-file lane, using
+one existing Pool publication and the same media for FUSE readback. Do not
+claim directory moves, exchange, shared-manifest layout, or performance parity.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
