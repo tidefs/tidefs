@@ -3870,10 +3870,12 @@ labels remained `ACTIVE`. Read-only reopen authenticated the named filesystem
 and recovered the volume's requested capacity and zeroed first block. This
 does not certify a clean export or change recovery before commit.
 
-**Taken — snajpagent deeb, filesystem parents for nested offline dataset creation.**
-Match live creation by rejecting a volume as the parent of a new named
-filesystem or volume before writable open. Leave top-level creation and
-explicit default-root initialization unchanged.
+**Nested offline dataset creation requires a filesystem parent.** On an
+exported Linux Pool, `filesystem create` previously created a child under a
+volume. Both filesystem and volume creation now reject a volume parent
+before writing any member. A volume created under a filesystem parent kept
+its capacity on reopen. Top-level creation still works without a default
+root, and live creation is unchanged.
 
 **Offline dataset creation checks the catalog before writing.** The previous
 `filesystem create --devices` wrote to a member even when the parent was
