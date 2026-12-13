@@ -13718,6 +13718,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, measure ready mounted file-sync prefixes.**
+Measure which consecutive kernel file-sync requests an ordinary local
+FUSE owner could gather without waiting, and which already share a
+selected root. Preserve dispatch order and record the potential number of
+saved publications before proposing a change to the publisher.
+
 **Keep the final barrier for mounted file `fdatasync`.** Reusing the
 fresh selector seal removed 16 member `fsync` calls from 16 file syncs
 in the single-client trace. Owner-loss cuts and a final reread fault
