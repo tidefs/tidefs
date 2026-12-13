@@ -9922,7 +9922,7 @@ mod tests {
 
     #[test]
     fn live_volume_reclaim_lifecycle_resizes_then_destroys_canonical_root() {
-        let (engine, _td) = temp_fs();
+        let (engine, td) = temp_fs();
         let created = live_dataset_admin(
             &engine,
             "create",
@@ -9943,8 +9943,8 @@ mod tests {
         );
         assert_eq!(resized["ok"], true, "resize response: {resized}");
         assert!(resized["text"].as_str().is_some_and(|text| {
-            text.contains("size=16384") && text.contains("resize_generation=2")
-        }));
+            text.contains("size=16 KiB  block_size=") && text.contains("resize_generation=2")
+        }), "human resize response: {resized}");
         assert_eq!(
             engine
                 .fs
@@ -9955,6 +9955,21 @@ mod tests {
                 .capacity_bytes,
             16384
         );
+
+        let resized = live_admin(
+            &engine,
+            "dataset",
+            "resize",
+            json!({"name": "volume0", "type": "volume", "size": 20480}),
+            true,
+        );
+        assert_eq!(resized["ok"], true, "machine resize response: {resized}");
+        assert_eq!(resized["json"]["size"], 20480);
+        assert_eq!(resized["json"]["resize_generation"], 3);
+        drop(engine);
+        let owner = PoolDatasetOwner::open(td.path()).expect("reopen after volume resize");
+        assert_eq!(owner.open_pool_volume("volume0").unwrap().geometry().capacity_bytes, 20480);
+        let engine = VfsLocalFileSystem::new(owner);
 
         let destroyed = live_dataset_admin(
             &engine,
@@ -9969,6 +9984,9 @@ mod tests {
                 && text.contains("secure_erasure=false")
         }));
         assert!(engine.fs.borrow().open_pool_volume("volume0").is_err());
+        drop(engine);
+        let owner = PoolDatasetOwner::open(td.path()).expect("reopen after volume destroy");
+        assert!(!owner.dataset_catalog().contains("volume0"));
     }
 
     #[test]
