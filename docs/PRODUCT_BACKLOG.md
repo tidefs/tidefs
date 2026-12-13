@@ -23828,10 +23828,16 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** trace the first uncached read after restored
-quorum in the experimental zero-slot fixture. Keep application retries off.
-Distinguish witness, pair lookup and peer receive from publication; leave
-the separate successor-writer diagnosis to its owner.
+**Diagnosed — the uncached recovery read stalled before a receive was posted.**
+On the diagnostics branch `tidefs/tidefs@5185c0fcb`, two Linux ublk/RXE
+runs reproduced EIO after both status roles confirmed the restored quorum.
+The deeper trace reached the sink's peer TLS handshake and returned
+`WouldBlock` before sending a frame selector or posting a receive. The
+source did not log entry to its TLS handler for that request. This rules
+out receive completion and cache publication for that failure, but does
+not yet explain why the source did not begin its handshake. The same
+fixture also completed cleanly with exact RXE data and committed return.
+No runtime fix, retries, or timeout changes landed.
 
 **Verified — a promoted voter refuses a changed experimental peer RAM limit.**
 On `tidefs/tidefs@4583e1cd6`, the promoted voter refused a zero-to-one or
