@@ -272,17 +272,32 @@ Qed.
 
 Print Assumptions repeat_explicit_import_refuses_unused_path.
 
-(* A live owner establishes custody but cannot make a requested member's
-   selected label compatible. A zero unsupported mask denotes admission. *)
+(* A zero unsupported mask and a supported transform are necessary for
+   either route. They do not replace the child's retained-member checks. *)
+Definition selected_filesystem_features_supported unsupported encrypted :=
+  Nat.eqb unsupported 0 && negb encrypted.
+
 Definition may_reuse_explicit_import owner_reachable unsupported : bool :=
-  owner_reachable && Nat.eqb unsupported 0.
+  owner_reachable && selected_filesystem_features_supported unsupported false.
 
 Theorem unsupported_selected_feature_denies_reuse owner unsupported :
   unsupported <> 0 -> may_reuse_explicit_import owner unsupported = false.
 Proof.
-  intro H. apply Nat.eqb_neq in H. unfold may_reuse_explicit_import.
+  intro H. apply Nat.eqb_neq in H.
+  unfold may_reuse_explicit_import, selected_filesystem_features_supported.
   rewrite H. now destruct owner.
 Qed.
+
+Theorem unsupported_selected_feature_denies_launch unsupported encrypted :
+  unsupported <> 0 -> selected_filesystem_features_supported unsupported encrypted = false.
+Proof. intro H. apply Nat.eqb_neq in H. unfold selected_filesystem_features_supported. now rewrite H. Qed.
+
+Theorem encrypted_selected_feature_denies_launch unsupported :
+  selected_filesystem_features_supported unsupported true = false.
+Proof. unfold selected_filesystem_features_supported. now rewrite andb_false_r. Qed.
+
+Print Assumptions unsupported_selected_feature_denies_launch.
+Print Assumptions encrypted_selected_feature_denies_launch.
 
 (* A present layout must decode, describe the selected member capacity,
    and match the layout produced by its declared policy.

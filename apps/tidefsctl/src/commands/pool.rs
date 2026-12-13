@@ -1171,9 +1171,11 @@ fn handle_pool_import(
             "pool import requires every supplied device to be a selected Pool member",
         );
     }
+    // Both startup and reuse require supported filesystem labels. A new
+    // owner still validates the labels on the devices it opens.
+    tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
+        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
-        tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
-            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         tidefs_pool_import::verify_selected_label_feature_agreement(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         tidefs_pool_import::verify_selected_device_layouts(&selected)
