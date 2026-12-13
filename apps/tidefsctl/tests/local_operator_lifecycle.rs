@@ -9565,6 +9565,116 @@ fn integrity_reports_the_offline_root_and_live_named_filesystem_scope() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_integrity_selects_an_exact_filesystem_without_a_default_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "named-integrity");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    for path in ["data", "sibling"] {
+        json(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &format!("{}/{path}", pool.name),
+                    "--devices",
+                ])
+                .arg(&pool.member),
+        );
+    }
+    json(
+        ctl()
+            .args([
+                "volume",
+                "create",
+                &format!("{}/blocks", pool.name),
+                "--size",
+                "4MiB",
+                "--devices",
+            ])
+            .arg(&pool.member),
+    );
+    pool.mount_dataset_again(Some("data"), &[], &[]);
+    let witness = pool.mount.join("witness");
+    fs::write(&witness, b"named filesystem integrity witness").unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let check = |pool: &Pool, dataset: Option<&str>| {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", &pool.name]);
+        if let Some(dataset) = dataset {
+            command.args(["--dataset", dataset]);
+        }
+        command.arg("--devices").arg(&pool.member);
+        command
+    };
+    let digest = |pool: &Pool| {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let refusal = |command: &mut Command, expected: &str| {
+        let output = command.arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pass"], false, "{report}");
+        assert!(
+            report["error"].as_str().unwrap().contains(expected),
+            "{report}"
+        );
+        assert!(
+            report.get("dataset_path").is_none() && report.get("verifier").is_none(),
+            "{report}"
+        );
+    };
+    let before = digest(&pool);
+    let report = json(&mut check(&pool, Some("data")));
+    assert_eq!(report["pass"], true, "{report}");
+    assert_eq!(report["state_source"], "offline-explicit-devices");
+    assert_eq!(report["dataset_path"], "data");
+    assert!(
+        report["verifier"]["checked_content_objects"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let report = json(&mut check(&pool, Some("sibling")));
+    assert_eq!(report["pass"], true, "{report}");
+    assert_eq!(report["dataset_path"], "sibling");
+    assert_eq!(report["verifier"]["checked_content_objects"], 0);
+    refusal(
+        &mut check(&pool, None),
+        "existing canonical filesystem root",
+    );
+    refusal(
+        &mut check(&pool, Some("missing")),
+        "absent from the canonical catalog",
+    );
+    refusal(&mut check(&pool, Some("blocks")), "not a filesystem");
+    refusal(
+        check(&pool, Some("data")).env(KEY, "43".repeat(32)),
+        "root authentication",
+    );
+    assert!(!claim.exists());
+    assert_eq!(digest(&pool), before);
+
+    pool.mount_dataset_again(Some("sibling"), &["--read-only"], &[]);
+    let held = fs::read(&claim).unwrap();
+    refusal(&mut check(&pool, Some("data")), "already imported");
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(json(&mut check(&pool, None))["dataset_path"], "sibling");
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_integrity_refuses_missing_raw_mirror_selectors_without_writing() {
     use std::os::unix::fs::FileExt;
 
