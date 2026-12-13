@@ -3151,6 +3151,12 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
+**Taken — session e384, offline snapshot mutation recovery handoff.**
+When writable recovery, activation, or the operation requires reopen, stop
+member activity then release the exact ordinary import claim without
+publishing clean labels. Verify the handoff on rollback selector failures.
+Bookmark, hold, clone, prune and live owner custody are separate.
+
 **Offline volume clone creation checks both operands before activation.**
 The old CLI issued two member writes before refusing a missing snapshot.
 Linux tracing now shows no member writes for a missing snapshot or occupied
