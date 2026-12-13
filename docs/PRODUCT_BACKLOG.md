@@ -16673,6 +16673,10 @@ selection, retained the dirty overwrite, and left both cold imports exact
 after retry. At most one frame can delay collection. This does not promise
 priority for interrupts that are not yet readable or change production dispatch.
 
+**Taken — snajpagent, stop a cancelled private reclaim wave at a page boundary.**
+Hold one member read in a two-page wave. Check that the worker drains
+the issued page but does not start the next page after cancellation.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
