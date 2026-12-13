@@ -1990,7 +1990,6 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
 fn inspect_exported_feature_filesystem<T>(
     target: &DatasetTarget,
     devices: Option<&[PathBuf]>,
-    object_type: DatasetTypeArg,
     command: &str,
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(&LocalFileSystem) -> Result<T, String>,
@@ -2018,13 +2017,15 @@ fn inspect_exported_feature_filesystem<T>(
                 return Err("opened member name no longer matches the requested Pool".into());
             }
             let key = super::required_root_authentication_key(command)?;
-            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            let target_id =
-                require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
-            if *target_id.as_bytes() != fs.mounted_dataset_id() {
-                return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to report root filesystem flags".into());
-            }
+            let fs = LocalFileSystem::open_mounted_on_pool(
+                read_only,
+                &target.dataset,
+                options.clone(),
+                Default::default(),
+                key,
+                RecoveryPolicy::ReadOnly,
+            )
+            .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
             inspect(&fs)
         },
     );
@@ -2090,7 +2091,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     let has_edits = args.enable.iter().chain(&args.disable).any(|name| !name.trim().is_empty());
     if args.list || !has_edits {
         let report = inspect_exported_feature_filesystem(
-            &target, args.devices.as_deref(), object_type, command, live_args,
+            &target, args.devices.as_deref(), command, live_args,
             |fs| {
                 if args.list {
                     Ok(Some(feature_flags_report(fs, &target.dataset)))
