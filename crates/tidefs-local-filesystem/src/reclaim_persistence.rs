@@ -563,7 +563,7 @@ pub(super) mod tests {
             initial.close_mounted().unwrap();
             drop(initial);
             pool_export(devices, &locks, pool_uuid, false).unwrap();
-            let mut owner = Some(pool_import_owned_for_filesystem_mount(devices, &locks, false).unwrap());
+            let mut owner = Some(pool_import_owned_for_filesystem_mount(devices, &locks, false, None).unwrap());
             let import = owner.as_mut().unwrap();
             let pool_uuid = import.imported().config.pool_uuid;
             let record = locks.join(pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -629,7 +629,7 @@ pub(super) mod tests {
             if let Some(owner) = owner {
                 owner.export().unwrap();
                 assert!(!record.exists());
-                let mut owner = pool_import_owned_for_filesystem_mount(devices, &locks, true).unwrap();
+                let mut owner = pool_import_owned_for_filesystem_mount(devices, &locks, true, None).unwrap();
                 let pool = owner.open_mounted_pool(dir.path(), &options, AdmittedPoolOpen::ReadOnly).unwrap();
                 let cold = LocalFileSystem::open_mounted_on_pool(
                     pool, "root", options, Default::default(), auth, RecoveryPolicy::ReadOnly,

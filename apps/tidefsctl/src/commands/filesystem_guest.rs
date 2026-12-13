@@ -59,6 +59,7 @@ pub(super) fn run(args: Args) -> Result<(), String> {
         &args.devices,
         Path::new("/run/tidefs/import"),
         args.read_only,
+        None,
     )
     .map_err(|e| format!("import named Pool: {e}"))?;
     let cfg = &import.imported().config;

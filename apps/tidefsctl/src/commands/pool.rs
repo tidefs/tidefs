@@ -242,6 +242,10 @@ pub enum PoolCommand {
         #[arg(long = "encryption-envelope", value_name = "PATH")]
         encryption_envelope: Option<PathBuf>,
 
+        /// Exact Pool selected by the background launcher.
+        #[arg(long, hide = true, requires_all = ["foreground", "devices"], value_parser = parse_import_uuid)]
+        expected_pool_uuid: Option<[u8; 16]>,
+
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -478,6 +482,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             range_writes,
             lock_dir,
             encryption_envelope,
+            expected_pool_uuid,
             json,
         } => handle_pool_import(
             pool_name,
@@ -495,6 +500,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             range_writes,
             lock_dir,
             encryption_envelope,
+            expected_pool_uuid,
             json,
         ),
         PoolCommand::Status {
@@ -979,6 +985,10 @@ pub(super) fn hex_guid(bytes: &[u8; 16]) -> String {
 // pool import
 // ---------------------------------------------------------------------------
 
+fn parse_import_uuid(value: &str) -> Result<[u8; 16], &'static str> {
+    super::live_owner::parse_hex_uuid(value).ok_or("expected 32 hexadecimal digits for the Pool UUID")
+}
+
 fn handle_pool_import(
     pool_name: String,
     owner: ImportOwner,
@@ -995,6 +1005,7 @@ fn handle_pool_import(
     range_writes: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
+    expected_pool_uuid: Option<[u8; 16]>,
     json: bool,
 ) {
     let _guard = super::authz::require_local_only("pool import");
@@ -1065,7 +1076,7 @@ fn handle_pool_import(
         }
         super::mount::serve_imported(
             pool_name, devices, mountpoint, read_only, encryption_envelope,
-            fuse.into(), exit_on_unmount, rebuild_only,
+            fuse.into(), exit_on_unmount, rebuild_only, expected_pool_uuid,
             #[cfg(feature = "cluster")]
             lease,
         );

@@ -901,6 +901,7 @@ pub(super) fn run_selected_root_fixture(args: SelectedRootFixtureArgs) {
         true,
         false,
         false,
+        None,
     );
 }
 
@@ -913,6 +914,7 @@ pub(super) fn serve_imported(
     runtime: PoolMountRuntimeArgs,
     exit_on_unmount: bool,
     rebuild_only: bool,
+    expected_pool_uuid: Option<[u8; 16]>,
     #[cfg(feature = "cluster")] lease: ClusterImportArgs,
 ) {
     let mount = mountpoint.is_some();
@@ -943,6 +945,7 @@ pub(super) fn serve_imported(
         mount,
         true,
         exit_on_unmount,
+        expected_pool_uuid,
     );
 }
 
@@ -951,6 +954,7 @@ fn start_userspace(
     mount: bool,
     managed_root: bool,
     exit_on_unmount: bool,
+    expected_pool_uuid: Option<[u8; 16]>,
 ) {
     let operation = if managed_root { "pool import" } else { "filesystem probe-selected-root" };
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
@@ -1000,6 +1004,14 @@ fn start_userspace(
         process::exit(1);
     };
     let existing_config = scan_device_pool_config(&args.pool_name, devices, operation);
+    if let Some(expected) = expected_pool_uuid.filter(|uuid| *uuid != existing_config.pool_uuid) {
+        eprintln!(
+            "tidefsctl {operation}: selected Pool UUID {} differs from opened Pool UUID {}",
+            hex_uuid(&expected),
+            hex_uuid(&existing_config.pool_uuid),
+        );
+        process::exit(1);
+    }
 
     // Complete all CLI preflight before activating labels or acquiring the
     // import exclusion. The unique import owner is created only immediately
@@ -1271,6 +1283,7 @@ fn start_userspace(
         devices,
         &lock_dir,
         args.read_only,
+        Some(existing_config.pool_uuid),
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { .. }) => {
@@ -1296,24 +1309,6 @@ fn start_userspace(
             process::exit(1);
         }
     };
-    #[cfg(feature = "cluster")]
-    if args.cluster && import_owner.imported().config.pool_uuid != existing_config.pool_uuid {
-        let imported_pool_uuid = import_owner.imported().config.pool_uuid;
-        let export_error = import_owner.export().err();
-        let release_error = mount_authority.release_unmounted().err();
-        eprintln!(
-            "tidefsctl {operation}: imported Pool GUID {} differs from cluster-authorized Pool GUID {}{}{}",
-            hex_uuid(&imported_pool_uuid),
-            hex_uuid(&existing_config.pool_uuid),
-            export_error
-                .map(|error| format!("; Pool export also failed: {error}"))
-                .unwrap_or_default(),
-            release_error
-                .map(|error| format!("; Pool lease release also failed: {error}"))
-                .unwrap_or_default(),
-        );
-        process::exit(1);
-    }
     let imported = import_owner.imported();
     let cfg = &imported.config;
     let stats = &imported.stats;

@@ -108,7 +108,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
         let options = StoreOptions::default();
         for paths in [members.clone(), [members[1].clone(), members[0].clone()]] {
             let before = members.each_ref().map(|p| digest(p));
-            let mut mount = pool_import_owned_for_filesystem_mount(&paths, &locks, false).unwrap();
+            let mut mount = pool_import_owned_for_filesystem_mount(&paths, &locks, false, None).unwrap();
             drop(
                 mount
                     .open_mounted_pool(&metadata, &options, AdmittedPoolOpen::MountAccessProbe)
@@ -147,7 +147,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
                 .unwrap()
                 .export()
                 .unwrap();
-            let mut owner = pool_import_owned_for_filesystem_mount(&members, &locks, true).unwrap();
+            let mut owner = pool_import_owned_for_filesystem_mount(&members, &locks, true, None).unwrap();
             drop(
                 owner
                     .open_mounted_pool(&metadata, &options, AdmittedPoolOpen::ReadOnly)

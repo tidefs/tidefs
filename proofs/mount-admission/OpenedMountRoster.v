@@ -33,6 +33,27 @@ Section Mount.
   Qed.
 End Mount.
 
+(* The launcher identity must agree with the foreground scan before that
+   scan's identity can be used to acquire a Pool claim. *)
+Section Launch.
+  Context {PoolId : Type}.
+  Variable equal : PoolId -> PoolId -> bool.
+  Hypothesis equal_exact : forall a b, equal a b = true -> a = b.
+
+  Definition launch_claim (selected : option PoolId) (scanned admitted : PoolId) :=
+    (match selected with Some id => equal id scanned | None => true end) &&
+    equal scanned admitted.
+
+  Theorem background_claim_needs_the_launcher_identity selected scanned admitted :
+    launch_claim (Some selected) scanned admitted = true -> selected = admitted.
+  Proof.
+    unfold launch_claim. rewrite andb_true_iff.
+    intros [Scan Admit]. apply equal_exact in Scan, Admit. congruence.
+  Qed.
+
+  Print Assumptions background_claim_needs_the_launcher_identity.
+End Launch.
+
 (* The adapter supplies the verified handle, not the result of a second
    lookup by path. Assume the held handle still refers to the same medium
    while ownership is retained. Root validation is an independent step. *)

@@ -137,7 +137,8 @@ impl AutoMount {
             .map_err(|err| format!("open {}: {err}", log_path.display()))?;
         let mut cmd = Command::new(&self.executable);
         cmd.arg0(format!("tidefsd {pool}"))
-            .args(["pool", "import", pool, "--foreground"]);
+            .args(["pool", "import", pool, "--foreground", "--expected-pool-uuid"])
+            .arg(self.uuid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
         if let Some(path) = self.mountpoint.as_ref() {
             cmd.arg("--mountpoint").arg(path);
         } else {

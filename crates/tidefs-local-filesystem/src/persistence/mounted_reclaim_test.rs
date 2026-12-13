@@ -984,6 +984,7 @@ fn mounted_reclaim_recovers_selected_file_before_quota_tail() {
             &members,
             &locks,
             policy == RecoveryPolicy::ReadOnly,
+            None,
         )
         .unwrap();
         let pool = import.open_mounted_pool(&area, &options, view).unwrap();
@@ -1085,7 +1086,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         fs.stop_background_scheduler();
         fs
     };
-    let mut import = pool_import_owned_for_filesystem_mount(devices, &locks, false).unwrap();
+    let mut import = pool_import_owned_for_filesystem_mount(devices, &locks, false, None).unwrap();
     let mut fs = open(&mut import, RecoveryPolicy::default());
     let pool_uuid = import.imported().config.pool_uuid;
     let record = locks.join(
@@ -1114,7 +1115,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
             matches!(pool_export(devices, &locks, pool_uuid, false), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
         );
         assert!(
-            matches!(pool_import_owned_for_filesystem_mount(devices, &locks, true), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
+            matches!(pool_import_owned_for_filesystem_mount(devices, &locks, true, None), Err(ImportError::AlreadyImported { pool_uuid: id }) if id == pool_uuid)
         );
     };
     assert_custody(false);
@@ -1685,7 +1686,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         drop(fs);
         Arc::try_unwrap(import).unwrap().export().unwrap();
         assert!(!record.exists());
-        let mut imported = pool_import_owned_for_filesystem_mount(devices, &locks, true).unwrap();
+        let mut imported = pool_import_owned_for_filesystem_mount(devices, &locks, true, None).unwrap();
         let cold = open(&mut imported, RecoveryPolicy::ReadOnly);
         assert_eq!(cold.store.pool().raw_canonical_selection(), Some(before));
         assert_eq!(cold.read_file("/sync").unwrap(), OLD);
@@ -2039,6 +2040,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             devices,
             &locks,
             policy == RecoveryPolicy::ReadOnly,
+            None,
         )
         .unwrap();
         let mut cold = open(&mut cold_import, policy);

@@ -814,10 +814,12 @@ pub fn pool_import_owned(
 /// supported by the mounted raw-only recovery path. Refuse encrypted media
 /// before taking import custody. Take the claim without changing labels;
 /// the mounted owner activates them only after its access probe succeeds.
+/// A caller that already selected a Pool supplies its exact UUID.
 pub fn pool_import_owned_for_filesystem_mount(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     read_only: bool,
+    expected_pool: Option<[u8; 16]>,
 ) -> Result<PoolImportOwner, ImportError> {
     pool_import_owned_inner(
         device_paths,
@@ -827,7 +829,7 @@ pub fn pool_import_owned_for_filesystem_mount(
         true,
         true,
         ImportClaim::Ordinary,
-        None,
+        expected_pool,
     )
 }
 
@@ -4195,17 +4197,17 @@ mod tests {
         let devices = std::slice::from_ref(&member);
         let lock = lock_dir.join(hex_uuid(&guid));
         let before = fs::read(&member).unwrap();
-        let owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false).unwrap();
+        let owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false, None).unwrap();
         assert_eq!(fs::read(&member).unwrap(), before);
         assert!(matches!(
-            pool_import_owned_for_filesystem_mount(devices, &lock_dir, false),
+            pool_import_owned_for_filesystem_mount(devices, &lock_dir, false, None),
             Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid
         ));
         owner.export().unwrap();
         assert!(!lock.exists());
         assert_eq!(fs::read(&member).unwrap(), before);
 
-        let mut owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false).unwrap();
+        let mut owner = pool_import_owned_for_filesystem_mount(devices, &lock_dir, false, None).unwrap();
         owner.activate_admitted_labels().unwrap();
         let active = fs::read(&member).unwrap();
         assert_eq!(tidefs_types_pool_label_core::decode_label(&active).unwrap().pool_state, PoolState::Active);
@@ -6180,6 +6182,7 @@ mod tests {
         for read_only in [true, false] {
             let mut mount = pool_import_owned_for_filesystem_mount(
                 std::slice::from_ref(&path), &lock_dir, read_only,
+                None,
             ).unwrap();
             fs::rename(&path, &held_path).unwrap();
             fs::rename(&replacement_path, &path).unwrap();
@@ -6366,7 +6369,7 @@ mod tests {
         let media = fs::read(&member).unwrap();
 
         assert!(matches!(
-            pool_import_owned_for_filesystem_mount(devices, &lock_dir, true),
+            pool_import_owned_for_filesystem_mount(devices, &lock_dir, true, None),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
         ));
         assert!(matches!(
@@ -6401,7 +6404,7 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
         successor.export().unwrap();
-        pool_import_owned_for_filesystem_mount(devices, &lock_dir, false)
+        pool_import_owned_for_filesystem_mount(devices, &lock_dir, false, None)
             .unwrap()
             .export()
             .unwrap();
