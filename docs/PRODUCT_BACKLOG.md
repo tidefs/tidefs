@@ -3698,10 +3698,12 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
-**Taken — snajpagent deeb, final label export after offline dataset creation.**
-After a committed filesystem or volume creation and failed label export,
-release the stopped import claim without reporting a clean export. Verify
-both dataset kinds after read-only reopen on a mirror.
+**A failed final export after offline dataset creation releases the claim.**
+On a Linux mirror, both `filesystem create` and `volume create` reported that
+creation committed but label export failed. The claim was removed and both
+labels remained `ACTIVE`. Read-only reopen authenticated the named filesystem
+and recovered the volume's requested capacity and zeroed first block. This
+does not certify a clean export or change recovery before commit.
 
 **Offline dataset creation checks the catalog before writing.** The previous
 `filesystem create --devices` wrote to a member even when the parent was
