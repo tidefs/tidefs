@@ -127,6 +127,23 @@ End NameLookup.
 
 (* The adapter captures the previously verified ordered rows at open. The
    existing DirectoryPage theorems apply only after fresh admission. *)
+(* Root equality is a storage key, not authority. The barrier still checks
+   the writer's exact cut and selected member before OPENDIR succeeds. *)
+Definition reuse_open_rows {A} s majority checked (selected captured : nat) (rows : list A) :=
+  if may_observe s && majority && checked && Nat.eqb selected captured then Some rows else None.
+
+Theorem reuse_open_needs_exact_verified_selection A s majority checked selected captured (rows got : list A) :
+  reuse_open_rows s majority checked selected captured rows = Some got ->
+  s = Idle /\ majority = true /\ checked = true /\ selected = captured /\ got = rows.
+Proof.
+  unfold reuse_open_rows.
+  destruct s; simpl; try discriminate.
+  destruct majority, checked; simpl; try discriminate.
+  destruct (Nat.eqb selected captured) eqn:E; [|discriminate].
+  apply Nat.eqb_eq in E. intros [= <-]. auto.
+Qed.
+Print Assumptions reuse_open_needs_exact_verified_selection.
+
 Definition directory_rows {A} s majority (captured : list A) :=
   if may_observe s && majority then Some captured else None.
 Theorem directory_reply_is_captured {A} s majority (capture reply : list A) :

@@ -114,6 +114,12 @@ impl Client {
 }
 
 impl FilesystemQueue<'_> {
+    /// Identity of the root named by the next observation, not proof it is
+    /// still selected. A user of retained bytes must confirm that observation.
+    pub fn observation_root(&self) -> [u8; 32] {
+        self.root
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }

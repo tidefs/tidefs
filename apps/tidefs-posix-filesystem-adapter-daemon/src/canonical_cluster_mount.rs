@@ -33,25 +33,30 @@ struct Adapter<'q, 'h> {
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
     // None is a live sync-only handle. It never acquires a capture.
-    directories: BTreeMap<u64, Option<Arc<DirectoryEntries>>>,
+    directories: BTreeMap<u64, Option<DirectoryCapture>>,
     last: u64,
     atomic_trunc: bool,
+}
+
+struct DirectoryCapture {
+    root: [u8; 32],
+    rows: Arc<DirectoryEntries>,
 }
 
 // Reuse storage, not authority. The caller has already checked a fresh
 // observation, including names, order and inode numbers. At most 64 handles
 // participate, and no capture outlives its last handle.
 fn share_directory(
-    directories: &BTreeMap<u64, Option<Arc<DirectoryEntries>>>,
+    directories: &BTreeMap<u64, Option<DirectoryCapture>>,
     rows: DirectoryEntries,
 ) -> Arc<DirectoryEntries> {
     match directories
         .values()
         .rev()
         .flatten()
-        .find(|prior| prior.as_ref() == &rows)
+        .find(|prior| prior.rows.as_ref() == &rows)
     {
-        Some(prior) => Arc::clone(prior),
+        Some(prior) => Arc::clone(&prior.rows),
         None => Arc::new(rows),
     }
 }
@@ -445,19 +450,28 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(fh) = self.last.checked_add(1) else {
             return reply.error(libc::EMFILE);
         };
-        let rows = if self.queue.pending() {
+        let root = self.queue.observation_root();
+        let capture = if self.queue.pending() {
             // A failed O_TRUNC can leave no descriptor to fsync. Opening
             // the root must neither retry the edit nor offer any names.
             None
-        } else {
-            match self.confirmed(Observe::Directory) {
-                Ok(FilesystemResult::Directory(rows)) => Some(rows),
-                _ => return reply.error(libc::EIO),
+        } else if let Some(prior) = self.directories.values().rev().flatten().find(|p| p.root == root) {
+            let rows = Arc::clone(&prior.rows);
+            // Barrier names this exact root and still verifies the selected
+            // member, grant, fresh majority and holder publication gate.
+            if let Err(e) = self.barrier() {
+                return reply.error(e);
             }
+            Some(DirectoryCapture { root, rows })
+        } else {
+            let rows = match self.confirmed(Observe::Directory) {
+                Ok(FilesystemResult::Directory(rows)) => rows,
+                _ => return reply.error(libc::EIO),
+            };
+            Some(DirectoryCapture { root, rows: share_directory(&self.directories, rows) })
         };
         self.last = fh;
         if reply.try_opened(fh, 0).is_ok() {
-            let capture = rows.map(|rows| share_directory(&self.directories, rows));
             self.directories.insert(fh, capture);
         }
     }
@@ -471,7 +485,7 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(e);
         }
         match &self.directories[&fh] {
-            Some(rows) => super::canonical_mount::directory_page(rows, offset, reply),
+            Some(capture) => super::canonical_mount::directory_page(&capture.rows, offset, reply),
             None => reply.error(libc::EIO),
         }
     }
@@ -576,13 +590,13 @@ mod tests {
         let mut handles = BTreeMap::new();
         for id in 0..64 {
             let rows = share_directory(&handles, entries(b'a', 2));
-            handles.insert(id, Some(rows));
+            handles.insert(id, Some(DirectoryCapture { root: [1; 32], rows }));
         }
-        let first = handles[&0].as_ref().unwrap();
+        let first = &handles[&0].as_ref().unwrap().rows;
         assert!(handles
             .values()
             .flatten()
-            .all(|other| Arc::ptr_eq(first, other)));
+            .all(|other| Arc::ptr_eq(first, &other.rows)));
         let renamed = share_directory(&handles, entries(b'b', 2));
         let replaced = share_directory(&handles, entries(b'a', 3));
         assert!(!Arc::ptr_eq(first, &renamed));
