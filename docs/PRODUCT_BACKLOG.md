@@ -20323,6 +20323,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, retain several larger reads beside a header.**
+Check writable reopens in both read orders and the last byte of credit.
+Keep the header and body positions within a single eviction decision.
+
 **A 4 KiB header can share an entry with a larger window.** In the
 [mixed reopen comparison](../validation/mounted-ram-admission/README.md#a-small-header-and-a-larger-read),
 the owner served all 2,048 warm reads from the cache, up from zero.
