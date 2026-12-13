@@ -27,8 +27,9 @@ Theorem custody_admitted_total used bytes limit next :
   custody_admit used bytes limit = Some next ->
   next = used + bytes /\ next <= limit.
 Proof.
-  unfold custody_admit. destruct (Nat.leb_spec (used + bytes) limit);
-    intro H; inversion H; auto.
+  unfold custody_admit. destruct (Nat.leb (used + bytes) limit) eqn:fits;
+    intro admitted; inversion admitted.
+  split; [reflexivity | now apply Nat.leb_le in fits].
 Qed.
 
 Theorem custody_release_exact other bytes : other + bytes - bytes = other.
