@@ -904,6 +904,9 @@ evidence that it used combined file preparation.
      clean export and exact reopen. One contiguous fill synced every page
      but ran out of space closing FUSE. Verify recovery after failed drain
      without marking the Pool exported.
+     **Taken — session six:** retain a failed two-member export after the
+     contiguous file fill. Check ordinary import, both synced ranges and
+     retrying export in the Pool writeback design. No runtime changes.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a
