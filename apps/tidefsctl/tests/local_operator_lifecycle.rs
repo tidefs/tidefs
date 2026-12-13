@@ -166,6 +166,66 @@ impl Drop for Pool<'_> {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
+fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
+    use std::os::unix::fs::symlink;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "launch-identity");
+    let selected = json(pool.create().arg("--no-mount"));
+    let replacement = work.path().join("replacement.img");
+    File::create(&replacement).unwrap().set_len(256 << 20).unwrap();
+    let other = json(ctl()
+        .args(["pool", "create", &pool.name, "--no-mount", "--file-devices", "--devices"])
+        .arg(&replacement));
+    assert_ne!(selected["pool_guid"], other["pool_guid"]);
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let before = [digest(&pool.member), digest(&replacement)];
+    let path = work.path().join("selected");
+    let next = work.path().join("next");
+    symlink(&pool.member, &path).unwrap();
+    symlink(&replacement, &next).unwrap();
+
+    // The launcher prepares this directory after scanning the member. Delay
+    // exec so the foreground child starts only after the path is substituted.
+    let trace = work.path().join("launch.trace");
+    let mut child = Command::new("strace")
+        .args(["--kill-on-exit", "-f", "-e", "trace=execve", "-e", "inject=execve:delay_enter=2s", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "import", &pool.name, "--json", "--mountpoint"])
+        .arg(&pool.mount).arg("--devices").arg(&path).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !pool.mount.is_dir() {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let result = child.wait_with_output().unwrap();
+            panic!("launcher did not prepare a mountpoint: {result:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    fs::rename(&next, &path).unwrap();
+    let refused = child.wait_with_output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let error = report["error"].as_str().unwrap();
+    let (_, log) = error.rsplit_once("; log: ").expect("launched child log");
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!([digest(&pool.member), digest(&replacement)], before, "substituted Pool was written: {log}");
+    assert!(log.contains("selected Pool UUID") && log.contains("differs from opened Pool UUID"), "{log}");
+    for metadata in [selected, other] {
+        let uuid = metadata["pool_guid"].as_str().unwrap().replace('-', "");
+        assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
+    }
+
+    let mounted = json(ctl().args(["pool", "import", &pool.name, "--mountpoint"])
+        .arg(&pool.mount).arg("--devices").arg(&pool.member));
+    assert_eq!(mounted["state"], "Active");
+    assert!(pool.mount.is_dir());
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
