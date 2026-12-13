@@ -2657,6 +2657,7 @@ def initialize_slots(cli, scratch):
         pool.export()
     print('PASS: unconfigured FUSE retention blocked initialization until export', flush=True)
 
+    runtime_before = set(RUNTIME.iterdir())
     pair = [sp.Popen([*command, str(n), '--initialize'], stdout=sp.PIPE, stderr=sp.PIPE)
             for n in (1, 2)]
     results = [child.communicate(timeout=10) for child in pair]
@@ -2671,7 +2672,7 @@ def initialize_slots(cli, scratch):
     assert len({inode for inode, _, _ in inodes}) == 32
     assert all(mode & 0o777 == 0o644 and links == 1 for _, mode, links in inodes)
     assert all(p.stat().st_uid == 0 for p in slots)
-    assert set(RUNTIME.iterdir()) == {policy}
+    assert set(RUNTIME.iterdir()) == runtime_before | {policy}
     sp.run([*command, '1'], check=True, timeout=10)
 
     work = Path(tempfile.mkdtemp(prefix='mounted-initialize-', dir=scratch))
