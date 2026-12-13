@@ -7891,6 +7891,11 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
+**Taken — session b851, signed native linked-file checkpoint.**
+Build and install an exact signed `tidefs/tidefs@e461df2e` bundle in an empty
+receiver. Use the installed kernel and module for full sync, selector cuts,
+and the pending-alias refusal. No module substitution.
+
 **Native full file sync preserves the links of the selected inode.**
 The existing bounded checkpoint now accepts a linked regular file on full
 `fsync`, without changing any name or making automatic folds eligible.
