@@ -3136,10 +3136,12 @@ with the exact counts. The mounted FUSE control preserved holds through
 owner loss. This does not qualify an offline power-loss cut or change
 bookmark mutations, pruning, or live routing.
 
-**Taken — session e384, offline root snapshot mutation recovery handoff.**
-Apply the exact ordinary claim handoff to uncertain writable root operations
-after local I/O stops. Test a mirrored offline hold failure without changing
-bookmark preflight, no-op pruning, or live behavior.
+**Uncertain offline root snapshot mutations release their import claim.**
+When writable recovery, activation, mutation, or close requires a reopen,
+the command stops local I/O and releases its claim without a clean export.
+In Linux QA, an injected hold selector failure left both members `ACTIVE`,
+removed the claim, and preserved the snapshot and file bytes on cold reopen.
+Read-only preflights, no-op prune, and live routing are unchanged.
 
 **Offline bookmark edits check operands before opening a writer.** With
 explicit members, `snapshot bookmark create` and `delete` validate the
