@@ -40104,6 +40104,12 @@ separate lost **committed** resize still blocked writes after two syncs.
 Overwrite and rename retry passed too. This tests process restart on one
 host, not independent machine loss or follower space admission.
 
+**Taken — session 6952, clustered FUSE lost refusal across an election.**
+Stop the leader after the mount loses a write decision and before `fsync`.
+Check that the surviving pair recovers the exact result, that the next
+edit gets its own decision and that the file size stays correct. Focus on
+`validation/clustered-filesystem` and the filesystem queue in `tidefs-pool-log`.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
