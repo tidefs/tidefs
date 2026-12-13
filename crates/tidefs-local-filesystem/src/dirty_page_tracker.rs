@@ -174,6 +174,24 @@ impl DirtyPageTracker {
         self.ranges = ranges;
     }
 
+    /// Mark this inode's current non-pending ranges for its synchronous
+    /// barrier. Return the selected geometry in offset order for settlement.
+    /// Callers serialize capture and settlement against this inode's writes.
+    pub fn start_inode_writeback(&mut self, inode: InodeId) -> Vec<(u64, u64)> {
+        let Some(ranges) = self.ranges.get_mut(&inode) else {
+            return Vec::new();
+        };
+        let mut selected = Vec::new();
+        for range in ranges {
+            if range.lifecycle != DirtyLifecycleState::WritebackPending {
+                selected.push((range.offset, range.length));
+                range.lifecycle = DirtyLifecycleState::WritebackPending;
+                range.writeback_error = None;
+            }
+        }
+        selected
+    }
+
     /// Mark a non-clean range as sealed into writeback.
     pub fn start_writeback_range(&mut self, inode: InodeId, offset: u64, length: u64) -> bool {
         if length == 0
