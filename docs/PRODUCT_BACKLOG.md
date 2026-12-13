@@ -47718,6 +47718,12 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, unconfirmed clustered filesystem writer at startup.**
+Correct the direct writer timeout in `cluster_filesystem_mount.rs` when
+voters may have issued a grant but no reply reached the client. Check
+that no FUSE mount starts and that a replacement reports the outstanding
+grant in `validation/clustered-filesystem`. Leave queued handoff alone.
+
 **Clustered FUSE reads after a delayed reply.** Observation streams now
 measure their 100 ms reuse window from the last frame send, not local
 publication. In the [mounted check](../validation/clustered-filesystem/README.md#delayed-observation-reply),
