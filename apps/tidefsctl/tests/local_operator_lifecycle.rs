@@ -2987,10 +2987,10 @@ fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
 struct TestTmpfs<'a>(&'a Path);
 
 impl<'a> TestTmpfs<'a> {
-    fn mount(path: &'a Path) -> Self {
+    fn mount(path: &'a Path, size: &str) -> Self {
         success(
             Command::new("mount")
-                .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
+                .args(["-t", "tmpfs", "-o", &format!("size={size}"), "tmpfs"])
                 .arg(path)
                 .output()
                 .unwrap(),
@@ -3028,7 +3028,7 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
         File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
     }
     fs::create_dir(&blocked).unwrap();
-    let mounted = TestTmpfs::mount(&blocked);
+    let mounted = TestTmpfs::mount(&blocked, "1m");
     fs::write(blocked.join("anchor"), b"host-owned").unwrap();
     let refusal = ctl().args(["pool", "export", &pool.name]).output().unwrap();
     assert!(!refusal.status.success(), "{refusal:?}");
@@ -3082,7 +3082,7 @@ fn pool_export_leaves_siblings_mounted_when_an_explicit_path_is_replaced() {
     }
     success(Command::new("umount").arg(&explicit).output().unwrap());
     // Outside the Pool root: this is a path replacement, not a submount.
-    let replacement = TestTmpfs::mount(&explicit);
+    let replacement = TestTmpfs::mount(&explicit, "1m");
     let anchor = explicit.join("anchor");
     fs::write(&anchor, b"host-owned").unwrap();
 
@@ -5201,6 +5201,51 @@ fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pag
             .unwrap(),
     );
     assert_eq!(fs::read(extracted).unwrap(), saved.concat());
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_extract_leaves_no_output_when_host_space_runs_out() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-no-space");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let payload = pool.mount.join("file");
+    let saved = (0..=u8::MAX).collect::<Vec<_>>().repeat(256);
+    fs::write(&payload, &saved).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+
+    let host = work.path().join("output");
+    fs::create_dir(&host).unwrap();
+    let _mount = TestTmpfs::mount(&host, "128k");
+    let filler = host.join("filler");
+    fs::write(&filler, [0; 96 * 1024]).unwrap();
+    let output = host.join("snapshot-file");
+    let extract = || {
+        ctl()
+            .args(["snapshot", "extract", &target, "file", "-o"])
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let refused = extract();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("No space left on device"),
+        "{refused:?}"
+    );
+    assert!(!output.exists(), "partial extract used the final filename");
+    assert_eq!(fs::read_dir(&host).unwrap().count(), 1);
+    assert_eq!(fs::metadata(&filler).unwrap().len(), 96 * 1024);
+
+    fs::remove_file(filler).unwrap();
+    success(extract());
+    assert_eq!(fs::read(output).unwrap(), saved);
+    assert_eq!(fs::read_dir(&host).unwrap().count(), 1);
     pool.export();
 }
 
