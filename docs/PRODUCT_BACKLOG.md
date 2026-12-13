@@ -2750,6 +2750,10 @@ ranges, and `DEGRADED` when only one mirror member is supplied. Image bytes
 and discovery results stay unchanged. A live read-only owner still holds
 the import claim when its endpoint is hidden. Status does not open the Store.
 
+**Taken — snajpagent bb61, JSON for early offline Pool refusals.** Preserve
+machine-readable failure for `pool status --json` and `pool integrity-check
+--json` when explicit-device discovery or Pool name matching fails.
+
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
 Linux CLI regression now lists the volume snapshot on an exported singleton
