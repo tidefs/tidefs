@@ -615,6 +615,26 @@ setup and teardown off the data path. Retain at most one live owner per
 link, not a server per request. Expect startup and import cost on each
 handoff, not on ordinary packets.
 
+### Observe a directory tree from the guest
+
+A read of a known path cannot tell whether another name disappeared,
+directory iteration duplicates a name or metadata followed the wrong
+inode. Use two unrelated directories. Give the open regular file a
+binary `user.*` attribute larger than one page before moving it between
+them. Keep its descriptor open through rename. Add a relative symlink
+at the destination and resolve it from a different working directory.
+Exercise create, conflict, replace, list, short read and removal of a
+second attribute. Verify the exact surviving names without assuming
+listing order. Compare target bytes and resolve the link back to the
+same file. Check both directories after sync and on both restricted
+remounts, including denied mutations.
+
+Use the existing xfstests models for rename, link targets and attributes,
+and the ordinary mounted dispatcher. Keep the file transport independent
+of these operations. No metadata cache on the card, additional dispatch
+queue or per-packet work. The test assumes a single guest with no other
+writers and a successful export, not crash recovery.
+
 ### Restart local management between grants
 
 At `02d805070` the simulator guesses the next number and the supervisor

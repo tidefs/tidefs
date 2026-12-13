@@ -348,16 +348,21 @@ Look for `PASSED identical terminal write retries on both MACs`.
   `BLKROGET`, tries a direct write, compares all original bytes and checks
   the 16 new sectors for zeroes. The read-only session must leave the
   generation, member digest and modification time unchanged.
-- Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates a directory
-  and file, writes 128 KiB and overwrites 8,193 bytes at offset 4,093.
+- Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates
+  `stage/tmp`, writes 128 KiB and overwrites 8,193 bytes at offset 4,093.
   It shrinks the file to 122,997 bytes and regrows it. Linux checks the
   surviving prefix and zero-filled suffix before and after each remount.
   The MAC must see a 131,152-byte FUSE write request and a 131,088-byte
   read reply. Both need 257 sectors. The owner must report exactly two
-  successful writes despite the lost acknowledgment. Linux also renames
-  the open file, adds and removes a hard link and deletes a second inode
-  to exercise the priority queue.
-  The test requires successful file, directory and filesystem sync replies.
+  successful writes despite the lost acknowledgment.
+
+Linux sets two user attributes on the open file, replaces one with a
+4,097-byte binary value and checks that another create fails with `EEXIST`.
+It moves the file to `work/ready` and removes the second attribute through
+its original descriptor. It adds a relative symlink `work/current`, adds
+and removes a hard link and deletes a second inode to exercise the priority
+queue. The test requires successful sync replies for the file, both
+directories and the filesystem.
 
 The guest also submits an asynchronous direct write to sector 32. The
 [board model](linux/card.cpp) discards both acknowledgments. After the
@@ -384,10 +389,13 @@ dataset. Then it sets `access.readonly=on` on `cardfs/parent` and opens
 its child without the session restriction. The block driver stays attached
 across this last filesystem replacement.
 
-In each case Linux must get `EROFS` on truncate, create and unlink. The
-board checks for the errors on the filesystem link. Linux reads the synced
-file and disk and checks the file name, mode, link count, size and missing
-temporary name. The test compares the member digest, modification time
+In each case Linux must get `EROFS` on truncate, create, unlink, rename,
+symlink creation and attribute replacement and removal. The board checks
+for error replies on the filesystem link. On all three mounts Linux lists
+both directories and checks each name exactly once, in either order. It
+checks the link target and reads the file and attribute through the link.
+An undersized buffer must give `ERANGE` and the removed attribute must
+give `ENODATA`. The test compares the member digest, modification time
 and generation across each read-only session. All three mounts must finish
 `DESTROY`. The board must report that both MACs drained. A dropped connection
 without that confirmation is an error. Expect `PASSED Linux` from both

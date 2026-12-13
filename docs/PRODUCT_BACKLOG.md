@@ -50578,13 +50578,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: serve a Linux directory tree and its metadata.**
-The card boot checks known paths but never enumerates a directory or
-follows a symlink. In `gateware/frame`, exercise directory listing, relative
-symlinks, cross-directory rename and user xattrs through the real named
-virtio-fs owner. Check the resulting tree and metadata after remount and
-read-only refusal without changing the block export. Trace any refusal to
-its owning layer. No alternate FUSE dispatcher.
+**Taken — FPGA gateware maintainer: give each virtio-fs export its own mount tag.**
+All cards report `tidefs`. In `gateware/frame`, let trusted management
+set the guest-visible tag before exposing the filesystem function. Keep
+it stable across driver reset and owner replacement. Check the LiteX BAR
+and mount by the selected name from Linux. Keep storage identity separate
+from the guest name and don't change virtio-blk.
+
+The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+now moves an open regular file between directories, lists both directories
+and follows a relative symlink. A 4,097-byte binary user attribute and the
+128 KiB file survived both remounts. The restricted and inherited read-only
+exports refused rename, symlink creation and attribute edits. The member
+stayed unchanged. This covers the existing named owner and generated RTL,
+not all POSIX operations or physical hardware.
 
 The [local manager](../gateware/frame/README.md#restart-the-local-manager)
 now saves one checksummed handoff per link. Fresh managers rejected both

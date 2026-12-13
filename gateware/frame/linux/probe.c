@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 // Runs as PID 1's child in the diskless test guest only.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -8,6 +9,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #include <linux/fs.h>
 #include <linux/aio_abi.h>
@@ -33,6 +35,72 @@ static void silent_volume(int disk, int file, void *page) {
     CHECK(syscall(SYS_io_destroy, ctx) == 0);
     CHECK(pread(disk, page, 512, 16384) == -1 && errno == EIO);
     puts("Linux: file sync completed with block write pending; write and fenced read failed");
+}
+
+// Use a binary value across a page boundary. An xattr is not a string.
+static const char attr[] = "user.payload";
+static const char extra[] = "user.staging";
+static unsigned char value[4097];
+static const char link_path[] = "/mnt/work/current";
+static const char source[] = "/mnt/stage/tmp";
+static const char path[] = "/mnt/work/ready";
+
+static void publish(int fd) {
+    struct stat held, named;
+    CHECK(fsetxattr(fd, attr, "old", 3, XATTR_CREATE) == 0);
+    CHECK(fsetxattr(fd, extra, "x", 1, XATTR_CREATE) == 0);
+    CHECK(fsetxattr(fd, attr, value, sizeof value, XATTR_REPLACE) == 0);
+    CHECK(fsetxattr(fd, attr, "bad", 3, XATTR_CREATE) == -1 && errno == EEXIST);
+    CHECK(rename(source, path) == 0);
+    CHECK(fstat(fd, &held) == 0 && stat(path, &named) == 0 && held.st_ino == named.st_ino);
+    CHECK(fremovexattr(fd, extra) == 0);
+    CHECK(symlink("ready", link_path) == 0);
+}
+
+// Compare names as a multiset: no fixed iteration order, no duplicates.
+static void listing(const char *directory, int populated) {
+    DIR *dir = opendir(directory);
+    CHECK(dir != NULL);
+    unsigned ready = 0, current = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) break;
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!strcmp(name, "ready")) ++ready;
+        else if (!strcmp(name, "current")) ++current;
+        else {
+            fprintf(stderr, "unexpected directory entry: %s/%s\n", directory, name);
+            exit(1);
+        }
+    }
+    CHECK(errno == 0 && closedir(dir) == 0);
+    CHECK(ready == populated && current == populated);
+}
+
+static void check_tree(int readback) {
+    struct stat file, followed;
+    char target[32], names[128];
+    unsigned char actual[sizeof value];
+    if (readback) {
+        CHECK(rename(path, source) == -1 && errno == EROFS);
+        CHECK(symlink("ready", source) == -1 && errno == EROFS);
+        CHECK(setxattr(path, attr, "bad", 3, XATTR_REPLACE) == -1 && errno == EROFS);
+        CHECK(removexattr(path, attr) == -1 && errno == EROFS);
+    }
+    listing("/mnt/stage", 0);
+    listing("/mnt/work", 1);
+    CHECK(lstat(source, &file) == -1 && errno == ENOENT);
+    CHECK(readlink(link_path, target, sizeof target) == 5 && !memcmp(target, "ready", 5));
+    CHECK(stat(path, &file) == 0 && stat(link_path, &followed) == 0 && file.st_ino == followed.st_ino);
+    CHECK(listxattr(path, names, sizeof names) == sizeof attr && !memcmp(names, attr, sizeof attr));
+    CHECK(getxattr(path, extra, NULL, 0) == -1 && errno == ENODATA);
+    CHECK(getxattr(path, attr, NULL, 0) == sizeof value);
+    CHECK(getxattr(path, attr, actual, sizeof actual - 1) == -1 && errno == ERANGE);
+    CHECK(getxattr(link_path, attr, actual, sizeof actual) == sizeof value);
+    CHECK(!memcmp(actual, value, sizeof value));
+    puts("Linux: directory listings, moved inode, relative symlink and 4097-byte user xattr verified");
 }
 
 int main(int argc, char **argv) {
@@ -103,7 +171,7 @@ int main(int argc, char **argv) {
     }
     if (!readback) puts("Linux: named volume write, flush, crossing and final sectors");
 
-    const char *path = "/mnt/work/ready";
+    for (unsigned i = 0; i < sizeof value; ++i) value[i] = i * 31 + (i >> 8);
     const char *tmp = "/mnt/work/tmp";
     struct stat st;
     umask(0);
@@ -116,7 +184,8 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof patch; ++i) patch[i] = payload[offset + i] ^ 0xff;
     if (!readback) {
         CHECK(mkdir("/mnt/work", 0750) == 0);
-        int fd = open(tmp, O_CREAT | O_EXCL | O_RDWR, 0640);
+        CHECK(mkdir("/mnt/stage", 0750) == 0);
+        int fd = open(source, O_CREAT | O_EXCL | O_RDWR, 0640);
         CHECK(fd >= 0);
         CHECK(write(fd, payload, sizeof payload) == sizeof payload);
         CHECK(pread(fd, actual, length - cut, cut) == length - cut);
@@ -127,7 +196,7 @@ int main(int argc, char **argv) {
         CHECK(pread(fd, actual, 1, cut) == 0);
         CHECK(ftruncate(fd, length) == 0);
         silent_volume(disk, fd, page);
-        CHECK(rename(tmp, path) == 0);
+        publish(fd);
         CHECK(close(fd) == 0);
         CHECK(link(path, tmp) == 0);
         CHECK(stat(tmp, &st) == 0 && st.st_nlink == 2);
@@ -136,7 +205,9 @@ int main(int argc, char **argv) {
         // leaves its inode live, so it need not issue a priority FORGET.
         fd = open(tmp, O_CREAT | O_EXCL | O_RDWR, 0600);
         CHECK(fd >= 0 && close(fd) == 0 && unlink(tmp) == 0);
-        int dir = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+        int dir = open("/mnt/stage", O_RDONLY | O_DIRECTORY);
+        CHECK(dir >= 0 && fsync(dir) == 0 && close(dir) == 0);
+        dir = open("/mnt/work", O_RDONLY | O_DIRECTORY);
         CHECK(dir >= 0 && fsync(dir) == 0 && syncfs(dir) == 0 && close(dir) == 0);
     } else {
         CHECK(open(path, O_WRONLY | O_TRUNC) == -1 && errno == EROFS);
@@ -145,12 +216,13 @@ int main(int argc, char **argv) {
         CHECK(stat(tmp, &st) == -1 && errno == ENOENT);
         printf("Linux: %s read-only filesystem refused truncate, create and unlink\n", argv[1]);
     }
+    check_tree(readback);
     memcpy(payload + offset, patch, sizeof patch);
     memset(payload + cut, 0, length - cut);
     memset(actual, 0xa5, sizeof actual);
     CHECK(stat(path, &st) == 0 && st.st_nlink == 1 && (st.st_mode & 0777) == 0640);
     CHECK(st.st_size == sizeof payload);
-    int fd = open(path, O_RDONLY);
+    int fd = open(link_path, O_RDONLY);
     CHECK(fd >= 0 && read(fd, actual, sizeof actual) == sizeof actual);
     CHECK(memcmp(payload, actual, sizeof payload) == 0);
     CHECK(read(fd, actual, 1) == 0);
