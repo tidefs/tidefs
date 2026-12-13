@@ -4469,9 +4469,13 @@ either order, without changing the catalog, import claim, or blank image.
 An exact-device request still creates and lists the volume, and offline
 inventory finds it after export. Snapshot routing is separate.
 
-**Taken — snajpagent deeb, unique live owner for name-only block attach.**
-Refuse same-name live Pools before routing an attach without `--devices`.
-Keep explicit-device selection and standalone recovery unchanged.
+**Name-only block attach requires a unique live Pool owner.** On Linux,
+an attach for a name shared by two live Pools previously reached one owner’s
+ublk preflight. It now refuses before routing and names both Pool UUIDs.
+The regression found no disk record or change to either import claim.
+Explicit-device requests still reach the selected owner, and name-only
+requests reach the owner again once only one remains. This verifies routing,
+not a successful ublk attachment. Standalone recovery is unchanged.
 
 **Block attach refuses unused paths before contacting the owner.**
 On Linux, `block attach --devices` with an extra blank image previously reached
