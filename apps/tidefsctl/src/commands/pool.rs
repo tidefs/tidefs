@@ -1132,7 +1132,7 @@ fn handle_pool_import(
         live_args.0.insert("no_mount".into(), LivePoolAdminArg::Bool(true));
     }
     let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "pool", "import", &pool_name, json, live_args,
         );
     };
