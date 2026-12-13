@@ -62,7 +62,7 @@ pub enum MaintenanceReply {
     Stale,
 }
 pub(super) fn operator_scope(d: &Domain) -> Scope {
-    // Not a holder identity. Authentication uses only the sealed operator leaf.
+    // Not a holder identity. Authentication uses the enrolled operator key and a live TLS leaf.
     Scope { pool: d.pool, dataset: d.dataset, holder: [0; 16], incarnation: Nz::MIN }
 }
 #[derive(Clone)]
@@ -148,13 +148,13 @@ impl Server {
         &self,
         s: &mut (impl AsyncRead + AsyncWrite + Unpin),
         leaf: &CertificateDer<'static>,
+        is_operator: bool,
         v: &Voter,
     ) -> io::Result<()> {
         let e = self
             .enrollment
             .iter()
             .find(|e| &e.holder.leaf == leaf);
-        let is_operator = self.operator.as_ref() == Some(leaf);
         let scope = if is_operator {
             operator_scope(&self.domain)
         } else {

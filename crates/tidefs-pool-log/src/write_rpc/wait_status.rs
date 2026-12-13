@@ -73,7 +73,7 @@ fn decode(b: &[u8], ticket: Nz) -> io::Result<Option<WriterWait>> {
     }))
 }
 impl Client {
-    /// Inspect canonical block reservations with the exact sealed operator
+    /// Inspect canonical block reservations with the enrolled block operator
     /// credential. Uses the same barrier and view as the writer query.
     pub async fn operator_volume_reservations(
         &self,

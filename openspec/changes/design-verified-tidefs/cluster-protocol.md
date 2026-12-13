@@ -833,6 +833,14 @@ write contract.
 There is no checkpoint install, voter replacement, or physical power-loss
 qualification.
 
+The canonical block operator row still seals the original leaf, even after
+expiry. Only operator ingress can use a reissued leaf: TLS must authenticate
+it directly under the original CA, and the presented leaf must match the
+key, issuer and subject of the sealed row and permit client, not server,
+authentication. No roster or membership state is rewritten. Status and new
+maintenance decisions still require the existing fresh quorum and exact
+operands. Holders and voter endpoints still use exact leaves.
+
 For canonical block volumes only, the pinned operator may admit one
 nonvoting learner. Admission adds an exact consensus route and leaf digest to
 the Raft log without changing its voting sets. The leader checks the applied

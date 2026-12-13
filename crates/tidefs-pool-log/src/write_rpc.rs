@@ -552,11 +552,13 @@ impl Server {
         let mut s = tls.accept(tcp).await?;
         let conn = s.get_ref().1;
         let protocol = conn.alpn_protocol().ok_or_else(denied)?;
-        let leaf = conn
-            .peer_certificates()
-            .and_then(|c| c.first())
-            .ok_or_else(denied)?
-            .clone();
+        let peer = conn.peer_certificates().ok_or_else(denied)?;
+        let leaf = peer.first().ok_or_else(denied)?.clone();
+        // TLS already verified client auth and key possession. A reissue must
+        // be a direct leaf, not a chain through a delegated issuer.
+        let is_operator = protocol == ACQUIRE_ALPN && self.operator.as_ref().is_some_and(|enrolled| {
+            enrolled == &leaf || (peer.len() == 1 && crate::matches_block_operator_leaf(enrolled, &leaf))
+        });
         if protocol == crate::block_replacement::SERVICE_PROBE {
             if !self.replacement_probe_peers.as_ref().is_some_and(|peers| peers.iter().any(|p| p.leaf == leaf)) {
                 return Err(denied());
@@ -582,7 +584,7 @@ impl Server {
                 filesystem_read::ALPN => self.observe_filesystem(&mut s, &leaf, v).await,
                 CLOSE_ALPN => self.self_close(&mut s, &leaf, v).await,
                 tidefs_delegation_rpc::ALPN => self.release(&mut s, v).await,
-                ACQUIRE_ALPN => self.acquire(&mut s, &leaf, v).await,
+                ACQUIRE_ALPN => self.acquire(&mut s, &leaf, false, v).await,
                 _ => Err(denied()),
             };
         }
@@ -610,7 +612,7 @@ impl Server {
             return self.release(&mut s, v).await;
         }
         if protocol == ACQUIRE_ALPN {
-            return self.acquire(&mut s, &leaf, v).await;
+            return self.acquire(&mut s, &leaf, is_operator, v).await;
         }
         if protocol == WRITER_READ_ALPN {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;

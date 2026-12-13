@@ -94,10 +94,17 @@ must then read both original blocks, sync a third, verify all three, and
 return its grant. This does not test expiration of a live grant or credential
 renewal.
 
-Run with `--operator-expiry --blocks 2 --member-mib 192` to test the optional
-operator certificate. The operator first confirms maintenance status. After the
-same voter restart, its attempt to enter maintenance must fail, and a valid
-holder must still verify, write, and return as in the holder-expiry check.
+Run with `--operator-expiry --blocks 2 --member-mib 112` to test an operator
+certificate reissued against the original key by the original CA. After the
+initial writer returns its grant, the operator commits a maintenance hold.
+Reopen the original journals after a whole-kernel cut with the old operator
+leaf expired. The old leaf, a reissue for another key, and a reissue with a
+different role must fail. A current reissue cannot confirm an exact resume
+with one voter. With quorum restored, the reissued operator must observe the
+same hold and confirm reservation status, refuse a different hold ID, and
+resume the exact hold. Finally, a new writer reads both acknowledged blocks,
+syncs and verifies a third, and confirms grant return through the original
+roster.
 
 Run `--consensus-expiry` and `--service-expiry` separately, each with
 `--blocks 2 --member-mib 192`, to expire one endpoint on slot 3 after the

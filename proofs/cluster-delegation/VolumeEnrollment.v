@@ -445,20 +445,38 @@ Proof.
   rewrite !andb_true_iff, Nat.eqb_eq. intros [[H ->] G]. auto.
 Qed.
 
-(* The optional operator is also a passive client row for roster recovery.
-   A maintenance request uses its own live certificate, not holder authority. *)
-Definition operator_may_manage retained current_tls presented quorum :=
-  use_holder retained current_tls presented quorum.
+(* The historical leaf stays in the journal seal. At operator ingress only,
+   a different leaf must use the same enrolled key, issuer and subject and
+   present a directly CA-authenticated client chain. A holder still uses exact
+   leaf equality. TLS proof of key possession and the current quorum are
+   separate premises; this model does not model certificates or consensus. *)
+Definition operator_may_manage (enrolled : option nat)
+    (presented : nat) (direct key issuer_subject live quorum : bool) :=
+  match enrolled with
+  | Some sealed => ((sealed =? presented) || (direct && key && issuer_subject)) && live && quorum
+  | None => false
+  end.
 
-Theorem expired_operator_remains_pinned_but_cannot_manage pin presented quorum :
+Theorem expired_operator_remains_pinned_but_cannot_manage pin presented direct key identity quorum :
   retain_holder false Expired true pin = Some pin /\
-  operator_may_manage (retain_holder false Expired true pin) false presented quorum = false.
-Proof. now split. Qed.
+  operator_may_manage (retain_holder false Expired true pin) presented direct key identity false quorum = false.
+Proof. simpl. rewrite andb_false_r. now split. Qed.
 
-Theorem operator_management_requires_exact_current_credential retained live presented quorum :
-  operator_may_manage retained live presented quorum = true ->
-  retained = Some presented /\ live = true /\ quorum = true.
-Proof. apply live_holder_still_requires_exact_current_credential. Qed.
+Theorem reissued_operator_needs_exact_key_and_direct_live_chain sealed presented direct key identity live quorum :
+  sealed <> presented ->
+  operator_may_manage (Some sealed) presented direct key identity live quorum = true ->
+  direct = true /\ key = true /\ identity = true /\ live = true /\ quorum = true.
+Proof.
+  intro H. apply Nat.eqb_neq in H. simpl. rewrite H. simpl. rewrite !andb_true_iff. intuition.
+Qed.
+
+Theorem operator_reissue_without_quorum_cannot_manage enrolled presented direct key identity live :
+  operator_may_manage enrolled presented direct key identity live false = false.
+Proof. destruct enrolled; simpl; [apply andb_false_r | reflexivity]. Qed.
+
+Theorem operator_reissue_cannot_add_enrollment presented direct key identity live quorum :
+  operator_may_manage None presented direct key identity live quorum = false.
+Proof. reflexivity. Qed.
 
 (* The original endpoint roster is retained byte-for-byte; only currently
    authenticated routes can reach the existing two-of-three quorum. *)

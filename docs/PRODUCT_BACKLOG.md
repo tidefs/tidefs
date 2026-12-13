@@ -607,11 +607,17 @@ synced write and grant return. No runtime change or restart of the promoted
 slot was needed. This requires a live successor majority; it does not
 qualify physical network or host loss.
 
-**Taken — session nine, reissue an expired block operator certificate:**
-recover a held canonical block volume using a current certificate for the
-same enrolled operator key under the same CA, without editing the sealed
-roster. Check wrong-key refusal, fresh quorum and the exact held revision
-through installed Linux maintenance and ublk. No holder or voter rotation.
+**Delivered — recover a held block volume after operator certificate expiry.**
+Reissue from the original CA for the enrolled key and pass
+`--operator-certificate` on the operator command, without substituting the
+original leaf in the roster. After a kernel restart the installed Linux
+fixture refused the expired leaf, wrong key and wrong role. A lone voter
+could not confirm resume. A restored quorum confirmed hold 7, refused a
+wrong hold, and resumed at revision 9. A new ublk writer verified the two
+previously acknowledged blocks, synced and verified a third, and returned
+its grant at index 13. See [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-an-expired-operator-certificate)
+and the [crash fixture](../validation/clustered-ublk-cut/README.md).
+Key rotation, holder and voter renewal, and CA replacement remain open.
 
 ### Shared storage implementation
 

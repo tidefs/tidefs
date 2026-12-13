@@ -64,12 +64,45 @@ existing holder or prove that a machine or RDMA endpoint is fenced.
 
 An expired holder or operator certificate stays in the sealed roster. It does not
 prevent voters from reopening an existing journal or another, valid holder
-from authenticating. The expired holder cannot start a new attachment, and an
-expired operator cannot make a new maintenance request or query operator status.
-Expiry does not release an existing grant or constitute a fence. Return
-grants before their holder certificates expire. Do not remove the expired
-row or substitute a new certificate: either edit changes the roster seal.
-An existing maintenance hold stays in force.
+from authenticating. Expiry does not release a grant, lift a maintenance hold,
+or fence a machine. Return grants before their holder certificates expire.
+Do not remove an expired row or replace its certificate in the deployment:
+either edit changes the roster seal.
+
+### Recover an expired operator certificate
+
+If you still control the enrolled operator key and the original CA, issue a
+new operator leaf from the original public request. Keep the CA key offline
+and leave the deployment and original leaf unchanged:
+
+```sh
+tidefsctl cluster volume-credentials issue /secure/operator-reissue \
+  --ca /secure/offline-ca --request /secure/operator.request.der \
+  --role operator --days 90
+```
+
+Copy only the new public `leaf.der` to the operator host. Pass it with the
+original private key:
+
+```sh
+tidefsctl cluster volume-maintenance --deployment /secure/deployment.toml \
+  --private-key /secure/operator.key \
+  --operator-certificate /secure/operator-reissue.der status
+```
+
+If a fresh quorum confirms the expected hold, use the same credentials
+with `resume --hold HOLD`, replacing `HOLD` with that exact hold ID. The
+option is also available on `volume-status --operator` and the operator
+subcommands of `volume-learner` (after the subcommand name). All voters that
+may serve operator requests must run a build that accepts the reissue.
+
+This renews the certificate, not the key. It requires the same public key,
+subject, issuer, and a current client certificate signed directly by the
+original CA. It does not invalidate an older certificate that is still
+current. Do not reissue for a lost or compromised key. There is no operator
+key rotation, holder renewal, voter renewal, or CA replacement procedure here.
+
+### Recover after a voter credential expires
 
 If an original voter reports an expired consensus or holder-service
 certificate, keep its row and keys. That slot cannot start with the expired

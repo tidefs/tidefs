@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLO
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
+    matches_block_operator_leaf, public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -112,11 +112,20 @@ pub struct MaintenanceArgs {
     /// Shared public TOML deployment used by the voters
     #[arg(long)]
     deployment: PathBuf,
-    /// Owner-only PKCS#8 private key for the enrolled operator leaf
-    #[arg(long)]
-    private_key: PathBuf,
+    #[command(flatten)]
+    identity: OperatorIdentityArgs,
     #[command(subcommand)]
     operation: MaintenanceCommand,
+}
+
+#[derive(clap::Args, Debug)]
+struct OperatorIdentityArgs {
+    /// Owner-only PKCS#8 key matching the enrolled operator public key
+    #[arg(long)]
+    private_key: PathBuf,
+    /// Current DER reissue for the same operator key and CA; does not change the roster
+    #[arg(long)]
+    operator_certificate: Option<PathBuf>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -150,9 +159,8 @@ enum LearnerCommand {
     Admit {
         #[command(flatten)]
         candidate: CandidateArgs,
-        /// Owner-only PKCS#8 key for the enrolled operator
-        #[arg(long)]
-        private_key: PathBuf,
+        #[command(flatten)]
+        identity: OperatorIdentityArgs,
     },
     /// Serve the seeded candidate; the holder service stays disabled until promotion commits
     Serve {
@@ -194,24 +202,21 @@ enum LearnerCommand {
         applied: NonZeroU64,
         #[arg(long)]
         root: blake3::Hash,
-        /// Owner-only PKCS#8 key for the enrolled operator
-        #[arg(long)]
-        private_key: PathBuf,
+        #[command(flatten)]
+        identity: OperatorIdentityArgs,
     },
     /// Save a published successor route beside this deployment (Linux)
     #[cfg(target_os = "linux")]
     SaveRoute {
-        /// Owner-only PKCS#8 key for the enrolled operator
-        #[arg(long)]
-        private_key: PathBuf,
+        #[command(flatten)]
+        identity: OperatorIdentityArgs,
     },
     /// Check that the learner has applied the quorum's exact held frontier
     Confirm {
         #[arg(long)]
         hold: NonZeroU64,
-        /// Owner-only PKCS#8 key for the enrolled operator
-        #[arg(long)]
-        private_key: PathBuf,
+        #[command(flatten)]
+        identity: OperatorIdentityArgs,
     },
 }
 
@@ -261,6 +266,9 @@ pub struct StatusArgs {
     /// Use the enrolled operator credential instead of a writer
     #[arg(long)]
     operator: bool,
+    /// Current DER reissue for the same operator key and CA
+    #[arg(long, requires = "operator")]
+    operator_certificate: Option<PathBuf>,
     /// Owner-only PKCS#8 private key (DER) for the selected credential
     #[arg(long)]
     private_key: PathBuf,
@@ -893,7 +901,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
     let dataset = canonical_hex(deploy.domain.dataset);
     let roster = deploy.block_roster()?.seal();
     let (client, writer) = if args.operator {
-        (deploy.operator_client(&args.private_key)?, None)
+        (deploy.operator_client(&args.private_key, args.operator_certificate.as_deref())?, None)
     } else {
         let holder = args.holder.as_deref()
             .ok_or_else(|| bad("select an enrolled writer or --operator"))?;
@@ -1120,11 +1128,18 @@ impl Validated {
         Ok((candidate, cert))
     }
 
-    fn operator_client(&self, private_key: &Path) -> io::Result<Client> {
-        let operator = self.operator.as_ref().ok_or_else(|| bad("no operator enrolled in this deployment"))?;
-        self.clients.verify_client_cert(operator, &[], UnixTime::now())
+    fn operator_client(&self, private_key: &Path, reissued: Option<&Path>) -> io::Result<Client> {
+        let enrolled = self.operator.as_ref().ok_or_else(|| bad("no operator enrolled in this deployment"))?;
+        let selected = match reissued {
+            Some(path) => leaf(path)?,
+            None => enrolled.clone(),
+        };
+        self.clients.verify_client_cert(&selected, &[], UnixTime::now())
             .map_err(|e| configuration_error("selected operator certificate", e))?;
-        self.client(vec![operator.clone()], key(private_key)?)
+        if !matches_block_operator_leaf(enrolled, &selected) {
+            return Err(bad("selected operator certificate does not match the enrolled operator identity"));
+        }
+        self.client(vec![selected], key(private_key)?)
             .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))
     }
 }
@@ -1139,8 +1154,8 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
     let seal = roster.seal();
     match args.operation {
         #[cfg(target_os = "linux")]
-        LearnerCommand::SaveRoute { private_key } => {
-            let client = deploy.operator_client(&private_key)?;
+        LearnerCommand::SaveRoute { identity } => {
+            let client = deploy.operator_client(&identity.private_key, identity.operator_certificate.as_deref())?;
             let route = tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(client.export_block_route(seal))?;
             route.validate(&roster)?;
@@ -1149,9 +1164,9 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             println!("saved successor route {}; live quorum still required", path.display());
             Ok(0)
         }
-        LearnerCommand::Admit { candidate, private_key } => {
+        LearnerCommand::Admit { candidate, identity } => {
             let (candidate, cert) = deploy.learner(&candidate, &roster)?;
-            let client = deploy.operator_client(&private_key)?;
+            let client = deploy.operator_client(&identity.private_key, identity.operator_certificate.as_deref())?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(route(&client, 1, async |slot| client.admit_block_learner(slot, seal, &candidate, &cert).await));
             Ok(match result {
@@ -1169,8 +1184,8 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
             })
         }
-        LearnerCommand::Confirm { hold, private_key } => {
-            let client = deploy.operator_client(&private_key)?;
+        LearnerCommand::Confirm { hold, identity } => {
+            let client = deploy.operator_client(&identity.private_key, identity.operator_certificate.as_deref())?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(route(&client, 1, async |slot| client.confirm_block_learner(slot, seal, hold).await));
             Ok(match result {
@@ -1189,14 +1204,14 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
             })
         }
-        LearnerCommand::Replace { candidate, service, retire_slot, hold, admission, term, applied, root, private_key } => {
+        LearnerCommand::Replace { candidate, service, retire_slot, hold, admission, term, applied, root, identity } => {
             check_address(candidate.address)?;
             let cert = leaf(&candidate.certificate)?;
             let candidate = BlockLearner::new(candidate.address, candidate.name, *blake3::hash(cert.as_ref()).as_bytes())?;
             let ready = LearnerFrontier { admission, hold, term, index: applied, root: *root.as_bytes() };
             let plan = Replacement::request(retire_slot, ready, service.service_address, service.service_name,
                 leaf(&service.service_certificate)?, candidate)?;
-            let client = deploy.operator_client(&private_key)?;
+            let client = deploy.operator_client(&identity.private_key, identity.operator_certificate.as_deref())?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(route(&client, 1, async |slot| client.replace_block_voter(slot, seal, &plan).await));
             Ok(match result {
@@ -1272,7 +1287,7 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
     let _local = require_local_only("cluster volume-maintenance");
     let deploy = validate(&args.deployment)?;
     let seal = deploy.block_roster()?.seal();
-    let client = deploy.operator_client(&args.private_key)?;
+    let client = deploy.operator_client(&args.identity.private_key, args.identity.operator_certificate.as_deref())?;
     let op = match args.operation {
         MaintenanceCommand::Status => MaintenanceOp::Status,
         MaintenanceCommand::Enter { revision } => MaintenanceOp::Enter(revision),

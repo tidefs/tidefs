@@ -60,7 +60,8 @@ set -- "$@" unattempted_reader_can_return_after_cache_disposal \
 set -- "$@" verified_expiry_preserves_holder_pin expiry_does_not_enroll_or_authenticate \
   live_holder_still_requires_exact_current_credential
 set -- "$@" expired_operator_remains_pinned_but_cannot_manage \
-  operator_management_requires_exact_current_credential
+  reissued_operator_needs_exact_key_and_direct_live_chain \
+  operator_reissue_without_quorum_cannot_manage operator_reissue_cannot_add_enrollment
 set -- "$@" expired_endpoint_keeps_pin_without_counting
 set -- "$@" preflight_expiry_after_last_valid_second
 set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe

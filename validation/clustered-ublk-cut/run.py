@@ -215,6 +215,16 @@ def stage(opts, report, tmp):
                                          learners=2 if learner else 0, replacement=opts.block_replace,
                                          expiring_leaf=expiring_leaf)
 
+    if opts.operator_expiry:
+        offline = certs / 'offline'
+        for name, request, role in (('operator-current', 'o1', 'operator'),
+                                    ('operator-other-key', 'w1', 'operator'),
+                                    ('operator-other-role', 'o1', 'holder')):
+            quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / name,
+                  '--ca', offline / 'ca', '--request', offline / f'{request}.request.der',
+                  '--role', role, '--days', '4')
+            shutil.copyfile(offline / name / 'leaf.der', certs / f'{name}.der')
+
     def stage_key(name, destination):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
@@ -269,6 +279,9 @@ def stage(opts, report, tmp):
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
         if operator and (slot == 4 or (opts.operator_expiry and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
+            if slot == 6:
+                for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
+                    shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
         if learner and slot in (4, 6):
             for i in (1, 2):
                 shutil.copyfile(certs / f'l{i}.der', role / 'cert' / f'l{i}.der')
@@ -466,7 +479,7 @@ class Lab:
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
-                'write-zeroout')
+                'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
             serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
@@ -1729,6 +1742,13 @@ def credential_expiry(lab, votes, leader, expiry_window):
             lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and lab.has(4, 'CUT-HOLDER-DONE write'),
             'no acknowledged initial data and grant return before expiry')
 
+    if operator:
+        lab.spawn(6, 'operator-hold')
+        lab.wait('operator holds acquisition before the cut', lambda: 6 not in lab.vm, 90, holders=(6,))
+        holds = [line.split()[1] for line in lab.lines[6] if line.startswith('CUT-OPERATOR-HOLD ')]
+        require(len(holds) == 1 and holds[0].isdigit(), 'missing exact committed hold')
+        hold = holds[0]
+
     for slot in votes:
         lab.take_down(slot, cut=True)
         lab.lines[slot] = []
@@ -1760,6 +1780,28 @@ def credential_expiry(lab, votes, leader, expiry_window):
         lab.spawn(6, f'probe-expired-{role}')
         lab.wait(f'expired {role} refused', lambda: 6 not in lab.vm, 90, holders=(6,))
         require(lab.has(6, f'CUT-EXPIRED-{role.upper()}-REFUSED'), 'missing exact expiry refusal')
+    if operator:
+        live = leader()
+        for slot in votes:
+            if slot != live:
+                lab.take_down(slot, cut=True)
+
+        def probe(mode, marker):
+            lab.spawn(6, mode)
+            lab.wait('operator awaits exact hold', lambda: lab.has(6, 'CUT-OPERATOR-NEED-HOLD'), 45, holders=(6,))
+            lab.vm[6].stdin.write(f'{hold}\n'.encode())
+            lab.vm[6].stdin.flush()
+            lab.wait(mode, lambda: 6 not in lab.vm, 120, holders=(6,))
+            require(lab.has(6, marker), f'{mode} did not confirm the expected outcome')
+
+        probe('operator-reissued-minority', 'CUT-OPERATOR-REISSUE-MINORITY')
+        lab.take_down(live, cut=True)
+        for slot in votes:
+            lab.spawn(slot, 'reopen', log_label='reopen-operator-majority')
+        lab.wait('fresh majority restored for operator reissue',
+                 lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+        probe('operator-reissued-majority', 'CUT-OPERATOR-REISSUE-RESUMED')
+
     lab.spawn(5, 'write-after-recovery')
     lab.wait('healthy holder returned after exact successor I/O', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
@@ -2873,7 +2915,7 @@ def main():
     parser.add_argument('--holder-expiry', action='store_true',
                         help='restart all voters with an unused holder expired and verify exact successor I/O')
     parser.add_argument('--operator-expiry', action='store_true',
-                        help='restart all voters with the operator expired and verify maintenance refusal and exact I/O')
+                        help='recover a sealed maintenance hold with a same-key operator reissue after expiry')
     parser.add_argument('--consensus-expiry', action='store_true',
                         help='recover with the original majority after the third consensus certificate expires')
     parser.add_argument('--live-consensus-expiry', action='store_true',
