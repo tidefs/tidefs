@@ -1700,6 +1700,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, refuse self-backed named packs at live admission.**
+Check a pack directory on ext4 mounted from the original ublk attachment.
+Require a definite refusal before the backing probe and verify that the
+same attachment can still complete normal I/O and configure local packs.
+
 **Live coalescing can skip an unchanged sole candidate.**
 When no pair fits, a complete pack no longer prevents a shrinkable pack
 in the same four-source window from being cleaned. The
