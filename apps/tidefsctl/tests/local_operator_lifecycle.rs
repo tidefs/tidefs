@@ -4739,6 +4739,35 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             .arg("--mountpoint").arg(&pool.mount);
         command
     };
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let fingerprint = |path: &Path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    };
+    // The mounted owner may write to its own members. Only the detached
+    // request inputs must remain byte-identical while the owner is running.
+    let fingerprints = || copied.each_ref().map(|path| fingerprint(path));
+    let commit_group_error = "committed transaction group";
+    let stale_group_report = format!(
+        "stale committed root: recovered epoch {} is below min epoch {}",
+        original.commit_group,
+        original.commit_group + 1,
+    );
+    write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
+    let before = fingerprints();
+    for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
+        let output = import(paths).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(commit_group_error) && error.contains(&stale_group_report), "{report}");
+        assert!(!claim.exists() && !pool.mount.exists());
+        assert_eq!(fingerprints(), before);
+    }
+
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(members));
     let witness = pool.mount.join("witness");
@@ -4768,20 +4797,8 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let get_workers = |paths: &[&Path]| json(&mut inspect("get", workers, paths));
     success(inspect("set", Some("perf.write-workers=2"), &members).output().unwrap());
     assert_eq!(get_workers(&[])["value"], 2);
-    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    assert_eq!(owner["pool_uuid"], uuid);
     let held = fs::read(&claim).unwrap();
-    let fingerprint = |path: &Path| {
-        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
-    };
-    // The mounted owner may write to its own members. Only the detached
-    // request inputs must remain byte-identical while the owner is running.
-    let fingerprints = || copied.each_ref().map(|path| fingerprint(path));
-    let commit_group_error = "committed transaction group";
-    let stale_group_report = format!(
-        "stale committed root: recovered epoch {} is below min epoch {}",
-        original.commit_group,
-        original.commit_group + 1,
-    );
     let refuse_snapshot = |expected: &str| {
         let before = fingerprints();
         for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
@@ -4847,7 +4864,6 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         assert_eq!(fingerprints(), before);
         assert_eq!(fs::read(&claim).unwrap(), held);
     };
-    write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
     refuse(commit_group_error);
     refuse_snapshot(commit_group_error);
     assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
