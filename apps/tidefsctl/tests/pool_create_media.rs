@@ -97,6 +97,83 @@ fn ordinary_create_preserves_exact_pool_names() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ordinary_create_reports_root_key_refusals_in_json() {
+    use tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let mount = dir.path().join("mount");
+    let envelope = dir.path().join("pool.envelope");
+    let _member = member(&path);
+    let before = digest(&path);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let pool = "create-root-key";
+    let malformed = "not-a-hex-key";
+    let run = |options: &[&str], target: Option<&Path>, key: Option<&str>, json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command
+            .args(["pool", "create", pool, "--zero", "--file-devices"])
+            .args(options);
+        if let Some(target) = target {
+            command.arg(target);
+        }
+        if let Some(key) = key {
+            command.env(ROOT_AUTHENTICATION_ENV_VAR, key);
+        } else {
+            command.env_remove(ROOT_AUTHENTICATION_ENV_VAR);
+        }
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").arg(&path).output().unwrap()
+    };
+
+    for (options, target) in [
+        (&["--mountpoint"][..], &mount),
+        (
+            &[
+                "--no-mount",
+                "--feature-flags",
+                "encryption",
+                "--encryption-envelope",
+            ][..],
+            &envelope,
+        ),
+    ] {
+        for key in [None, Some(malformed)] {
+            let output = run(options, Some(target), key, true);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                    panic!("expected a JSON root-key refusal ({error}): {output:?}")
+                });
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let error = report["error"].as_str().expect("root-key refusal reason");
+            assert!(error.contains(ROOT_AUTHENTICATION_ENV_VAR), "{report}");
+            assert!(!error.contains(malformed), "{report}");
+            assert_eq!(
+                report,
+                serde_json::json!({"ok": false, "created": false, "pool_name": pool, "error": error})
+            );
+
+            let text = run(options, Some(target), key, false);
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+            assert!(text.stdout.is_empty(), "{text:?}");
+            assert_eq!(String::from_utf8_lossy(&text.stderr), format!("{error}\n"));
+            assert_eq!(digest(&path), before);
+            assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+            assert!(!envelope.exists() && !mount.exists());
+        }
+    }
+
+    let output = run(&["--no-mount"], None, None, true);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "EXPORTED", "{report}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn ordinary_create_preflight_reports_json_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");
