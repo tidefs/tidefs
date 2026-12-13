@@ -692,6 +692,38 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
     }
     drop(file);
 
+    let before = blake3::hash(&fs::read(&device).unwrap());
+    let wrong_name = format!("{pool_name}-other");
+    for zero in [false, true] {
+        for json in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "destroy", &wrong_name, "--confirm-uuid", pool_uuid]);
+            if zero {
+                command.arg("--zero-superblock");
+            }
+            if json {
+                command.arg("--json");
+            }
+            let refused = command.arg("--devices").arg(&device).output().unwrap();
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            let error = if json {
+                assert!(refused.stderr.is_empty(), "{refused:?}");
+                let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["operation"], "destroy", "{report}");
+                assert_eq!(report["pool_name"], wrong_name, "{report}");
+                assert_eq!(report["zero_superblock"], zero, "{report}");
+                assert!(report.get("redundant_label_areas_zeroed").is_none(), "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(refused.stdout.is_empty(), "{refused:?}");
+                String::from_utf8(refused.stderr).unwrap()
+            };
+            assert!(error.contains(&format!("devices belong to pool '{pool_name}', not '{wrong_name}'")), "{error}");
+            assert_eq!(blake3::hash(&fs::read(&device).unwrap()), before);
+        }
+    }
+
     let destroy = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args([
             "pool",
