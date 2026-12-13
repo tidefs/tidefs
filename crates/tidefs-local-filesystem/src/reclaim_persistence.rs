@@ -161,14 +161,17 @@ pub(super) fn pending_combined_checkpoint(
 ) -> Result<Option<PendingQueue>> {
     #[cfg(feature = "reclaim-ticket-trial")]
     {
-        let mut credit = ReplacementReadCredit { reads: 16, bytes: 32 << 10 };
+        let mut credit = ReplacementReadCredit { reads: 99, bytes: 256 << 10 };
         let trace = std::env::var_os("TIDEFS_TRACE_RECLAIM_TICKET").is_some();
         let source = runtime.pool().replacement_read_source()?;
         if trace {
-            eprintln!("combined checkpoint ticket probe source={} selected_index={} queue={}B", source.is_some(), runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()).is_some(), queue.encoded_len());
+            let index_len = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id())
+                .and_then(|(key, _)| runtime.pool().quote_raw_dependency_read(key, 1 << 20))
+                .map(|quote| quote.payload_len());
+            eprintln!("combined checkpoint ticket probe source={} index_bytes={index_len:?} queue={}B", source.is_some(), queue.encoded_len());
         }
         if let Some(source) = source {
-            if let Some((ticket, work)) = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096)? {
+            if let Some((ticket, work)) = prepare_bounded_pages(runtime, keyspace, &mut credit, 32, 4096)? {
                 let result = work.finish(&source);
                 if let CheckedQueue::Current(pending) = ticket.collect(result, runtime, queue)? {
                     if std::env::var_os("TIDEFS_TRACE_RECLAIM_TICKET").is_some() {
