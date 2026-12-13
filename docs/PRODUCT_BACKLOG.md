@@ -40811,6 +40811,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify the deepest mounted two-path mirror FLUSH outside the Pool lock (snajpagent).**
+Use the mounted ten-descendant limit only for two paths. Hold the second
+bottom read while FUSE syncs. Keep three-path and standalone limits,
+preparation credits, both live identity checks, and publication unchanged.
+
 **Mounted mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
 On Linux, an unrelated FUSE file synced while a named volume's second bottom
 map read was held on a two-member mirror. The baseline waited; neither FLUSH
