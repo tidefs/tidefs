@@ -8582,6 +8582,14 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Taken — session b851, check bounded native move accounting at the shared manifest boundary.**
+Prove local source removal and vacant-destination insertion refine the same
+full namespace move, with exact parent-count deltas and unchanged global
+file link multiplicities. Model refusal for stale source and occupied
+location. Do not select a shared page format, implement native wire changes,
+or claim a mounted speedup from the model.
+
+
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
 runs of unchanged `generic/001`, each on a fresh 2 GiB member under the
