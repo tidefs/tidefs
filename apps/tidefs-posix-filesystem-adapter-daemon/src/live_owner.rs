@@ -3039,7 +3039,7 @@ fn standalone_block_admin_request(
                     Err(error) => return live_admin_typed_error(error),
                 }
             };
-            let rows = match tidefs_local_filesystem::operator_properties::volume_properties(&runtime, path, selector) {
+            let rows = match tidefs_local_filesystem::operator_properties::volume_properties(&runtime, path, selector, true) {
                 Ok(rows) => rows,
                 Err(error) => return LivePoolAdminResponse::error(1, error),
             };

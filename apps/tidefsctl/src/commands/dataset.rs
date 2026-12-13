@@ -843,43 +843,38 @@ fn read_dataset_properties(
 ) -> tidefs_local_filesystem::operator_properties::PropertyRows {
     let pool = &target.pool;
     let surface = object_type.command(operation);
-    let read = |mut fs: LocalFileSystem| {
-        require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
-        fs.operator_dataset_properties(&target.dataset, selector, false)
-    };
-    if object_type == DatasetTypeArg::Volume {
-        return read(open_filesystem_with_live_args(
-            pool,
-            devices,
-            operation,
-            surface,
-            RecoveryPolicy::ReadOnly,
-            json,
-            live_args,
-        ))
-        .unwrap_or_else(|error| exit_dataset_error(surface, error, json));
-    }
-
     let (devs, config) =
         route_dataset_devices(pool, devices, operation, surface, json, live_args.clone());
     let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-    let root_auth_key = super::root_authentication_key_or_exit(surface);
     let options = StoreOptions::default();
-    match tidefs_pool_import::with_exported_read_only_pool(
-        devs,
-        Path::new("/run/tidefs/import"),
-        config.pool_uuid,
-        &metadata_dir,
-        &options,
-        |read_only| {
-            if &read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
-            }
-            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            read(fs)
-        },
-    ) {
+    let lock_dir = Path::new("/run/tidefs/import");
+    let inspected = if object_type == DatasetTypeArg::Volume {
+        tidefs_pool_import::with_exported_pool(
+            devs, lock_dir, config.pool_uuid, &metadata_dir, &options, |read_only| {
+                if &read_only.config().name != pool || read_only.topology_status().missing_members != 0 {
+                    return Err("offline volume properties require the complete requested Pool".into());
+                }
+                let runtime = PoolRuntime::open(read_only).map_err(|error| error.to_string())?;
+                tidefs_local_filesystem::operator_properties::volume_properties(
+                    &runtime, &target.dataset, selector, false,
+                )
+            },
+        )
+    } else {
+        let root_auth_key = super::root_authentication_key_or_exit(surface);
+        tidefs_pool_import::with_exported_read_only_pool(
+            devs, lock_dir, config.pool_uuid, &metadata_dir, &options, |read_only| {
+                if &read_only.config().name != pool {
+                    return Err("opened member name no longer matches the requested Pool".into());
+                }
+                let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
+                    .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+                require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+                fs.operator_dataset_properties(&target.dataset, selector, false)
+            },
+        )
+    };
+    match inspected {
         Ok(Ok(rows)) => rows,
         Ok(Err(error)) => exit_dataset_error(surface, error, json),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {

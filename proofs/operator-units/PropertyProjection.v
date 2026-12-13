@@ -39,3 +39,25 @@ Theorem absent_member_never_has_observations : forall guid rows,
   for_member guid false rows = None.
 Proof. reflexivity. Qed.
 End member.
+
+Section OfflineVolume.
+Context {Geometry : Type}.
+
+(* Admission and committed geometry are observations, not claims about the
+   filesystem or the decoder. A volume property lookup needs neither a live
+   owner nor a filesystem root when it can read the claimed exported Pool. *)
+Definition offline_geometry
+    (claimed exported exact_roster read_only : bool)
+    (selected_volume : option Geometry) :=
+  if claimed && exported && exact_roster && read_only
+  then selected_volume else None.
+
+Theorem offline_geometry_requires_the_claimed_selection c e r ro selected geometry :
+  offline_geometry c e r ro selected = Some geometry ->
+  c = true /\ e = true /\ r = true /\ ro = true /\ selected = Some geometry.
+Proof. destruct c, e, r, ro; simpl; intuition discriminate. Qed.
+
+Theorem selected_volume_geometry_is_available_without_a_filesystem selected :
+  offline_geometry true true true true selected = selected.
+Proof. reflexivity. Qed.
+End OfflineVolume.

@@ -237,11 +237,12 @@ fn dataset_metadata(
     Ok((rows, id, kind))
 }
 
-pub fn volume_properties(runtime: &tidefs_pool_runtime::PoolRuntime, path: &str, selector: &str) -> Result<PropertyRows, String> {
+pub fn volume_properties(runtime: &tidefs_pool_runtime::PoolRuntime, path: &str, selector: &str, live: bool) -> Result<PropertyRows, String> {
     if runtime.dataset_catalog().dataset_type(path).map_err(|error| error.to_string())? != DatasetType::Volume {
         return Err(format!("'{path}' is not a volume"));
     }
-    dataset_metadata(runtime, path, selector, "live-owner").map(|(rows, _, _)| rows)
+    let source = if live { "live-owner" } else { "offline-root" };
+    dataset_metadata(runtime, path, selector, source).map(|(rows, _, _)| rows)
 }
 
 /// Read Pool properties on the retained offline roster. Only a selected
