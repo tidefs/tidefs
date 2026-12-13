@@ -3533,6 +3533,10 @@ received a live owner receipt. Both device orders now return a JSON refusal
 without changing either copy or the live claim. The actual mirror still
 reuses the same owner and reads its synced data.
 
+**Taken — snajpagent bb61, Pool lifecycle agreement before background import reuse.**
+Refuse explicit members whose selected lifecycle records disagree. Check
+conflicting records on copies from a live mirror without changing its devices.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
