@@ -42957,6 +42957,13 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach clean mirrored FUSE append admission within the old tail (snajpagent).**
+For bounded ordinary `O_APPEND` at an unaligned committed EOF, verify the
+complete mirror's manifest off-lock only if the new bytes stop within the
+existing tail chunk. Keep live EOF, space admission, and writeback guarded.
+Hold the peer manifest on Linux; check unrelated sync and exact old tail
+and suffix after reopen, with a crossing-tail control that still waits.
+
 **A clean aligned mirrored FUSE append verifies its manifest off-lock.**
 On primary and attached mounts, an unrelated file synced while the append
 held its peer manifest read; the matched attached baseline waited. A
