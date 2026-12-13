@@ -1603,6 +1603,8 @@ struct OpenInodeRefs {
     count: u64,
     // The last link went away while a handle could still read the inode.
     unlinked: bool,
+    // Close alone cannot supersede an explicit atime set during this open lifetime.
+    explicit_atime: bool,
 }
 
 #[derive(Debug)]
@@ -1636,6 +1638,12 @@ impl AdapterFileHandleTable {
         let refs = self.open_ref_counts.entry(inode).or_default();
         refs.count = refs.count.saturating_add(1);
         refs
+    }
+
+    fn remember_explicit_atime(&mut self, inode: u64) {
+        if let Some(refs) = self.open_ref_counts.get_mut(&inode) {
+            refs.explicit_atime = true;
+        }
     }
 
     // Mark an open inode for invalidation on last close. Without an open
@@ -5268,6 +5276,14 @@ impl FuseVfsAdapter {
         if mutation_requested {
             self.check_not_read_only()?;
         }
+        let protect_explicit_atime = cfg!(target_os = "linux")
+            && !self.guest_transport
+            && self.writeback_cache_enabled
+            && self.timestamp_policy == TimestampPolicy::StrictAtime
+            && attr.valid & (FATTR_ATIME | FATTR_ATIME_NOW) != 0;
+        // RELEASE holds this same gate through close-time reconciliation.
+        let atime_close_guard =
+            protect_explicit_atime.then(|| self.write_cache_reconciliation.lock(ino));
         let engine_fh = fh
             .map(|fh| self.resolve_file_handle(ino, fh, 0))
             .and_then(|x| x.ok());
@@ -5358,6 +5374,10 @@ impl FuseVfsAdapter {
         // CapacityAuthority during truncate dispatch (check_enospc for growth,
         // record_free for shrinkage).
         drop(e);
+        if protect_explicit_atime {
+            self.file_handles.lock().unwrap().remember_explicit_atime(ino);
+        }
+        drop(atime_close_guard);
         if let Some((offset, length)) = data_invalidation_range {
             // This path runs inside the kernel's FUSE SETATTR request.  For a
             // mapped truncate the kernel still owns the affected page-cache
@@ -8535,15 +8555,19 @@ impl FuseVfsAdapter {
         // An unknown writeback handle may trigger reconciliation, but it
         // must not consume a registered reference or a pending unlink.
         let removed_registered_handle = efh.is_some();
-        let (is_last_close, last_unlinked) = {
+        let (is_last_close, last_unlinked, explicit_atime) = {
             let mut fht = self.file_handles.lock().unwrap();
             if removed_registered_handle {
                 match fht.dec_open_ref(ino) {
-                    Some(OpenInodeRefs { count: 0, unlinked }) => (true, unlinked),
-                    _ => (false, false),
+                    Some(refs) => (
+                        refs.count == 0,
+                        refs.count == 0 && refs.unlinked,
+                        refs.explicit_atime,
+                    ),
+                    None => (false, false, false),
                 }
             } else {
-                (fht.open_ref_count(ino) == 0, false)
+                (fht.open_ref_count(ino) == 0, false, false)
             }
         };
         if !keep_cache && !last_unlinked {
@@ -8610,7 +8634,7 @@ impl FuseVfsAdapter {
                 }
             }
         }
-        if let Some(open_flags) = release_read_open_flags {
+        if let Some(open_flags) = release_read_open_flags.filter(|_| !explicit_atime) {
             // Kernel writeback-cache reads can be satisfied without a daemon
             // READ. Reconcile automatic read atime again after close so cache
             // invalidation is ordered after the kernel-served access.

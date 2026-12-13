@@ -67,3 +67,19 @@ Proof. reflexivity. Qed.
 Theorem read_only_atime_notification_stays_suppressed linux guest noatime :
   dispatch_as_read true linux guest noatime true = true.
 Proof. destruct linux; reflexivity. Qed.
+
+(* The adapter serializes setters and RELEASE for one inode. Only a
+   successful setter during that open lifetime guards subsequent closes. *)
+Definition remember_atime (opened setter_succeeded already_protected : bool) :=
+  if opened then orb setter_succeeded already_protected else false.
+
+Definition release_atime (protected : bool) (atime close_time : nat) :=
+  if protected then atime else close_time.
+
+Theorem close_preserves_successful_explicit_atime protected atime close_time :
+  release_atime (remember_atime true true protected) atime close_time = atime.
+Proof. reflexivity. Qed.
+
+Theorem failed_setter_does_not_change_release_policy protected :
+  remember_atime true false protected = protected.
+Proof. reflexivity. Qed.
