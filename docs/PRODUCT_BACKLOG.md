@@ -30150,10 +30150,15 @@ before fold and check the whole volume and a previously synced file.
 Charge drain, log reuse and cold replay. Do not elide a selector wait
 based on loop counters or require a second writer to make progress.
 
-**Taken — session six:** specify and model when the shared dataset log
-can distinguish a torn last append from damage after a durable reply.
-Cover single-writer sync and reopen in `transaction-writeback.md` and
-`proofs/local-root`. No runtime or carrier trial.
+**Single-writer log recovery:** test [the last overwrite](design/transaction-writeback.md#can-one-wait-protect-the-last-overwrite)
+with no later record. Cut a named FLUSH before the wait and after success.
+Lose either copy, then both with a surviving required-position marker.
+Require exact replay or explicit refusal as specified. Reject admission
+if a promised loss can hide both images and the marker. Cut again during
+repair, check read-only and writable imports, then reverse file and volume
+roles when file metadata fits. Compare the 24-slot control through drain
+against the installed publisher and matched zvol. The checked decision
+does not establish that the mounted owner supplies its inputs.
 
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the

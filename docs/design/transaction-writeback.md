@@ -361,6 +361,69 @@ equivalent roster and failure evidence before adoption.
    separately so a full log does not have to allocate from the waiting
    transaction or overwrite a live record.
 
+### Can one wait protect the last overwrite?
+
+**Trial for a raw singleton, not a change to the acknowledgement rule.**
+At `47f11c544` the [mounted owner](../../crates/tidefs-local-filesystem/src/lib.rs)
+routes `flush_mounted_volume` through [Pool Runtime](../../crates/tidefs-pool-runtime/src/lib.rs)
+to checkpoint publication. Even the shortest mean sync in the [serial
+comparison](../../validation/standalone-zvol-read/README.md#repeat-with-two-barriers)
+exceeded the longest mean zvol write plus sync. There is no second ready
+writer to batch. Test a different unit of publication: one complete inline
+record acts as its own log boundary. Do not remove a wait from an ordinary
+checkpoint or publish a pointer alongside data it needs to be durable first.
+
+Use the [canonical pair](../../crates/tidefs-canonical-frame/src/intent_wire.rs)
+as the control. `Pair::publish` stores two full images, stabilizes once
+and reads both back exactly. `scan` can stage one intact image after a cut.
+That codec admits a single volume in the window. It does not encode file
+dependencies or authorize a shared-owner reply. The Pool must bind the full
+transaction above, including the dataset incarnation, base and position.
+Admit only an overwrite whose retrieval metadata and ordered dependencies
+are inline or already protected. Otherwise use the ordered path. Fence on
+uncertain completion. Never issue different bytes for the same binding.
+
+**The last slot is special.** A verified later record or an independent
+durable lower bound can prove a position is required. Neither is guaranteed
+for the last acknowledgement. Suppose a crash left two incomplete images
+and no evidence of a required append. Now suppose both copies of a successful
+append silently lost their checksums. If the scanner sees the same empty
+slot in both cases, no deterministic rule can both open the former at its
+predecessor and prevent silent rollback in the latter.
+
+For each loss the dataset promises to handle, include shared dependencies
+and the storage behind both offsets. To **serve**, an entire exact record
+must survive. To **detect loss and refuse**, an independent surviving fact
+that the position is required suffices. Two offsets on one disk do not
+survive loss of that disk. If any admitted fault can hide both records and
+the obligation, reject this design for that layout before accepting work.
+An extra checksum in the same failure domain does not help. An unknown
+roster or failure model is not a reason to narrow the dataset's promise.
+
+| Cold observation for this binding | Pool decision |
+| --- | --- |
+| No current image in two successful reads | End only if the position is optional and the rest of the scan proves no gap. Otherwise refuse. |
+| One exact image, other absent or a localized media error | Stage once, even if the reply was lost. Finish validation before any repair. Preserve the source until protection is restored and verified. |
+| Two identical exact images | Stage once. Check coverage against the selected checkpoint before replay. |
+| Conflicting current images, invalid binding, ordinary I/O error or media error without an exact mate | Refuse. Do not treat an error as absence. |
+
+[IntentWindow.Tail.boundary_exact](../../proofs/local-root/IntentWindow.v)
+proves the visibility condition necessary and sufficient for this decision
+under silent erasures of otherwise exact copies. `stage_exact` and
+`finish_exact` check the local choices. They assume correct classification
+and a trustworthy required-position bit. They do not prove the codec,
+hardware fault bounds, prefix discovery or authority after a second cut.
+
+**Price the control before copying it.** For a 4 KiB update the pair writes
+16 KiB. [The live append](../../crates/tidefs-local-member/src/volume_intent.rs)
+also confirms all prior pairs. Filling 24 slots from empty reads back
+`16 KiB × (1 + … + 24)` or 200 KiB per update on average, before folding.
+Scanning both banks reads 768 KiB. These are requested bytes, not measured
+device traffic. Bound active windows by Pool memory, device service and
+restart budgets, not by the number of datasets. Keep the existing publisher
+if the trial cannot fund those checks and still win through drain and replay.
+Do not extend this local rule to a mirror or a remote quorum.
+
 ### Make one mirrored overwrite durable without a root per sync
 
 **Proposal, not a measured improvement.** The serial [mirror comparison](../../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases)

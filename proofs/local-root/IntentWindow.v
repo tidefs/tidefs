@@ -109,6 +109,71 @@ Theorem repair_requires_exact_mate recover a b image :
   ((a = MediaError /\ b = Current image) \/ (a = Current image /\ b = MediaError)).
 Proof. destruct recover, a, b; simpl; intuition congruence. Qed.
 
+(* Proposed shared-log rule for the first uncovered position after a verified
+   prefix. Current denotes an entire bound record. Stage is not authority to
+   serve: the rest of the scan, any repair and replay must still succeed. *)
+Module Tail.
+Inductive decision := Finish | Stage (image : nat) | Refuse.
+
+Definition decide (required : bool) (a b : observation) :=
+  match a, b with
+  | Missing, Missing => if required then Refuse else Finish
+  | Current x, Current y => if Nat.eqb x y then Stage x else Refuse
+  | Current x, (Missing | MediaError) | (Missing | MediaError), Current x => Stage x
+  | _, _ => Refuse
+  end.
+
+Theorem finish_exact required a b : decide required a b = Finish <->
+  required = false /\ a = Missing /\ b = Missing.
+Proof.
+  destruct required, a, b; simpl; try destruct (Nat.eqb _ _); intuition congruence.
+Qed.
+
+Theorem stage_exact required a b image : decide required a b = Stage image <->
+  (a = Current image \/ b = Current image) /\
+  (a = Missing \/ a = MediaError \/ a = Current image) /\
+  (b = Missing \/ b = MediaError \/ b = Current image).
+Proof.
+  destruct a as [|x| |], b as [|y| |]; simpl; try destruct required;
+    try (destruct (Nat.eqb_spec x y)); intuition congruence.
+Qed.
+
+(* After acknowledgement, silent loss can turn an exact copy into the same
+   observation as an unused slot. A surviving floor proves the position is
+   required but does not restore its payload. Faults may be correlated. *)
+Record cut := Cut { left_lost : bool; right_lost : bool; floor : bool }.
+Definition after_loss (lost : bool) image := if lost then Missing else Current image.
+Definition visible c := negb (left_lost c && right_lost c) || floor c.
+
+Definition protects (choose : bool -> observation -> observation -> decision) cuts :=
+  choose false Missing Missing = Finish /\
+  forall c image, In c cuts ->
+    choose (floor c) (after_loss (left_lost c) image) (after_loss (right_lost c) image) =
+      if left_lost c && right_lost c then Refuse else Stage image.
+
+(* Necessity holds even for an arbitrary deterministic scanner with these
+   inputs. Sufficiency uses the concrete rule above. *)
+Theorem boundary_exact cuts :
+  (exists choose, protects choose cuts) <-> forallb visible cuts = true.
+Proof.
+  rewrite forallb_forall. split.
+  - intros [choose [empty keep]] [l r f] admitted.
+    specialize (keep (Cut l r f) 0 admitted).
+    unfold visible. destruct l, r, f; simpl in *; congruence.
+  - intro covered. exists decide. split; [reflexivity|].
+    intros [l r f] image admitted. specialize (covered _ admitted).
+    unfold visible in covered. destruct l, r, f; simpl in *;
+      try discriminate; now rewrite ?Nat.eqb_refl.
+Qed.
+
+Corollary hidden_ack_impossible cuts : In (Cut true true false) cuts ->
+  ~ exists choose, protects choose cuts.
+Proof.
+  intros hide safe. rewrite boundary_exact, forallb_forall in safe.
+  specialize (safe _ hide). discriminate.
+Qed.
+End Tail.
+
 (* During repair only the unreadable copy can be written. Its progress
    confers no authority to fold until stability and exact readback. The
    verified source is still available at each modeled cut. *)
