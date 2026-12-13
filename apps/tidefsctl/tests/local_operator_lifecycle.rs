@@ -9695,7 +9695,7 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        DeviceLayoutV1Bytes, POOL_LABEL_SIZE,
+        features, DeviceLayoutV1Bytes, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -9743,6 +9743,11 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     unsupported.features_incompat |= 1 << 63;
     write_label(unsupported, &layout);
     refuse("unsupported feature flags");
+    let mut encrypted = label.clone();
+    encrypted.features_incompat |= features::ENCRYPTION_INCOMPAT;
+    let encryption_error = "ordinary block attach does not support device-level encryption";
+    write_label(encrypted.clone(), &layout);
+    refuse(encryption_error);
     let mut corrupt = layout;
     corrupt[corrupt.len() - 1] ^= 1;
     write_label(label.clone(), &corrupt);
@@ -9761,6 +9766,8 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     assert!(String::from_utf8_lossy(&exact.stderr).contains("live owner for imported pool"), "{exact:?}");
     pool.export();
     refuse("DeviceLayoutV1 device size mismatch");
+    write_label(encrypted, &layout);
+    refuse(encryption_error);
     assert!(!claim.exists());
     assert!(!disk.exists());
 }
