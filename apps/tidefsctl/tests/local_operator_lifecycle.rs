@@ -5052,6 +5052,56 @@ fn rm_alias_preserves_live_volume_removal_and_refusals() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[cfg(feature = "cluster")]
+fn cluster_status_distinguishes_an_unsupported_request_from_no_owner() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "cluster-status");
+    let status = |json: bool| {
+        let output = ctl().args(["cluster", "status", &pool.name])
+            .args(json.then_some("--json")).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        output
+    };
+    let machine_refusal = |output: Output| {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "cluster", "{report}");
+        assert_eq!(report["operation"], "status", "{report}");
+        assert_eq!(report["pool_name"], pool.name, "{report}");
+        assert!(report.get("health").is_none() && report.get("members").is_none(), "{report}");
+        report
+    };
+    let absent = machine_refusal(status(true));
+    assert_eq!(absent["source:status"], "source:unavailable-live-owner", "{absent}");
+
+    let owner = json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let live = json(ctl().args(["device", "status", &pool.name]));
+    assert!(!live["members"].as_array().unwrap().is_empty(), "{live}");
+    let held = Path::new("/run/tidefs/import")
+        .join(owner["pool_guid"].as_str().unwrap().replace('-', ""));
+    let before = fs::read(&held).unwrap();
+    let machine = status(true);
+    let human = status(false);
+    assert_eq!(fs::read(&held).unwrap(), before);
+    assert_eq!(json(ctl().args(["device", "status", &pool.name]))["members"], live["members"]);
+    pool.export();
+    assert_eq!(machine_refusal(status(true)), absent);
+
+    let report = machine_refusal(machine);
+    assert_eq!(report["kind"], "unsupported_command", "{report}");
+    assert_eq!(report["source:status"], "source:unsupported-or-offline", "{report}");
+    assert_eq!(report["source_classification"], report["source:status"], "{report}");
+    assert!(report["error"].as_str().unwrap().contains("this CLI cannot request live cluster status"), "{report}");
+    assert!(report.get("recovery").is_none(), "{report}");
+    assert!(human.stdout.is_empty(), "{human:?}");
+    let diagnostic = String::from_utf8_lossy(&human.stderr);
+    assert!(diagnostic.contains("this CLI cannot request live cluster status"), "{diagnostic}");
+    assert!(!diagnostic.contains("refused request"), "{diagnostic}");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_device_commands_refuse_two_owners_with_the_same_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "device-first");
