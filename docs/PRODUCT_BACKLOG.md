@@ -3703,6 +3703,11 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
+**Taken — snajpagent deeb, recovery after uncertain offline dataset creation.**
+Release the exact stopped import claim when writable recovery or create
+publication cannot confirm an outcome. Verify a mirrored write failure
+without claiming a clean export.
+
 **A failed final export after offline dataset creation releases the claim.**
 On a Linux mirror, both `filesystem create` and `volume create` reported that
 creation committed but label export failed. The claim was removed and both
