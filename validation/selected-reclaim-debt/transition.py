@@ -68,20 +68,23 @@ def run(args, area):
     cold(appended, read_only=True)
     print(cold(appended, read_only=False,
                refusal=('selected reclaim debt format requires read-only open',)), flush=True)
-    offset = int((area / 'batch-offset').read_text())
-    with appended.open('r+b', buffering=0) as disk:
-        original = os.pread(disk.fileno(), 1, offset)
-        assert len(original) == 1
-        try:
-            assert os.pwrite(disk.fileno(), bytes([original[0] ^ 1]), offset) == 1
-            os.fsync(disk.fileno())
-            print(cold(appended, read_only=True, refusal=(
-                'checksum mismatch', 'strict read could not read every replicated placement target',)), flush=True)
-        finally:
-            assert os.pwrite(disk.fileno(), original, offset) == 1
-            os.fsync(disk.fileno())
-    cold(appended, read_only=True)
-    print('restored active batch mounts read-only', flush=True)
+    for name, offset_file in [('appended', 'batch-offset'), ('frozen', 'frozen-offset')]:
+        member = area / name
+        cold(member, read_only=True)
+        offset = int((area / offset_file).read_text())
+        with member.open('r+b', buffering=0) as disk:
+            original = os.pread(disk.fileno(), 1, offset)
+            assert len(original) == 1
+            try:
+                assert os.pwrite(disk.fileno(), bytes([original[0] ^ 1]), offset) == 1
+                os.fsync(disk.fileno())
+                print(cold(member, read_only=True, refusal=(
+                    'checksum mismatch', 'strict read could not read every replicated placement target',)), flush=True)
+            finally:
+                assert os.pwrite(disk.fileno(), original, offset) == 1
+                os.fsync(disk.fileno())
+        cold(member, read_only=True)
+        print(f'restored {name} batch mounts read-only', flush=True)
 
 
 def main():
