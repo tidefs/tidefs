@@ -1150,6 +1150,14 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
+**Taken — session 926a, retire one unreachable named local pack.**
+Use the original ordinary standalone ublk owner and its private local
+backing directory. Refuse when any selected root or held reader names the
+pack, the exact selected raw receipt cannot be verified, or the graph
+exceeds the turn budget. Verify both custody and any staging alias before
+unlinking. Test backing-space reuse on the original descriptor and cold
+live and snapshot bytes. Excludes coalescing and auxiliary pack banks.
+
 **Named local pack moves check raw space before allocating the pack.**
 On a plain raw singleton, a rejected root append no longer creates a
 staging or selected pack entry. The [Linux ublk fixture](../validation/pack-power/README.md#refuse-an-unfunded-pack-move-without-allocating-backing-bytes)
