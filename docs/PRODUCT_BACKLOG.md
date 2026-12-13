@@ -23295,6 +23295,13 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
+**Taken — session b851, guest handback on the M2 and M3 package.**
+Use the unchanged signed `tidefs/tidefs@67e854024` install to run the ordinary
+named virtiofs and vhost-user-blk handbacks and the held-request reset rows.
+Check the exact bytes on host reopen and distinguish named virtiofs VMM loss
+from the pinned virtiofs in-flight reset. This does not claim board driver
+validation or take over mirror recovery.
+
 The default Nix profile from `tidefs/tidefs@f3c6eecae` exercised these
 histories without a development binary or worker:
 
