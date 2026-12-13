@@ -35966,6 +35966,14 @@ This does not change stock serial retirement or the native wire.
 Failure fixture and logs:
 `3fe154aee3f7c5a0a55047d42a51f55d1cf7fbd49a5a03fa5573e0d91f84866d`.
 
+**Taken — session three, shared native read admission for the detached placement candidate.**
+Use the same authenticated locator, page, and selected body identity for
+native and userspace. Verify an existing mounted candidate on a real
+member and refuse damaged selected input; do not adopt witness-only
+placements, add a fallback decoder, or change the recovery reserve.
+The broader native VFS rename, ordinary span admission, and mirror work
+remain with their existing owners.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
