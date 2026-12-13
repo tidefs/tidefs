@@ -130,7 +130,10 @@ def actor(label, path, length, offset, mode):
                 print("synced", flush=True)
                 return
             assert os.preadv(fd, [buf], offset) == length
-            if not mode.startswith('pending-'):
+            if mode == 'cross-leaf-read':
+                assert length == 2 * BLOCK
+                expected = payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]
+            elif not mode.startswith('pending-'):
                 expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
         print("verified", flush=True)
@@ -238,11 +241,8 @@ def allocation_positions(image, data):
         return at, receipt
 
 
-def check_range_fallback(member, disk, allocation, receipt, blocks, staged=False):
-    length = blocks * BLOCK
-    expected = payload('primary')[OFFSET:OFFSET + length]
-    if staged:
-        expected = payload('primary-overwrite')[:BLOCK] + expected[BLOCK:]
+def check_range_fallback(member, disk, allocation, receipt, offset, expected, damage_at):
+    length = len(expected)
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, length) as page:
@@ -251,29 +251,30 @@ def check_range_fallback(member, disk, allocation, receipt, blocks, staged=False
                 os.fsync(backing.fileno())
 
             original_receipt = os.pread(backing.fileno(), 1, receipt)
-            original_data = os.pread(backing.fileno(), 1, allocation)
-            assert original_receipt == b'T' and original_data == payload('primary')[:1]
+            damage = allocation + damage_at
+            original_data = os.pread(backing.fileno(), 1, damage)
+            assert original_receipt == b'T' and len(original_data) == 1
             try:
                 set_byte(receipt, b'!')
                 # The guarded range path can still verify the whole allocation
                 # against the authenticated leaf when the receipt is unreadable.
-                assert os.preadv(fd, [page], OFFSET) == length and page[:] == expected
+                assert os.preadv(fd, [page], offset) == length and page[:] == expected
                 print('unreadable receipt: guarded range exact', flush=True)
                 # Damage a byte outside the requested slice of that allocation.
-                set_byte(allocation, bytes([original_data[0] ^ 1]))
+                set_byte(damage, bytes([original_data[0] ^ 1]))
                 sentinel = b'\xa7' * length
                 page[:] = sentinel
                 try:
-                    os.preadv(fd, [page], OFFSET)
+                    os.preadv(fd, [page], offset)
                 except OSError as error:
                     assert error.errno in (errno.EIO, errno.EINVAL), error
                     assert page[:] == sentinel
                 else:
                     raise AssertionError('damaged allocation returned a range')
             finally:
-                set_byte(allocation, original_data)
+                set_byte(damage, original_data)
                 set_byte(receipt, original_receipt)
-            assert os.preadv(fd, [page], OFFSET) == length and page[:] == expected
+            assert os.preadv(fd, [page], offset) == length and page[:] == expected
     finally:
         os.close(fd)
     print('damaged allocation refused without a reply; restored range exact', flush=True)
@@ -347,7 +348,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -1054,6 +1055,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if staged_receipt:
             primary_mode = 'pending-receipt'
+        if cross_leaf_receipt:
+            primary_mode = 'cross-leaf-read'
         if edit_primary:
             primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
         if hold_edit_decode:
@@ -1319,7 +1322,15 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
         if check_receipt:
-            check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks, staged_receipt)
+            if cross_leaf_receipt:
+                expected = payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]
+                damage_at = ALLOCATION - 1
+            else:
+                expected = payload('primary')[offset:offset + primary_blocks * BLOCK]
+                if staged_receipt:
+                    expected = payload('primary-overwrite')[:BLOCK] + expected[BLOCK:]
+                damage_at = 0
+            check_range_fallback(member, devices['primary'], allocation, receipt, offset, expected, damage_at)
         if staged_receipt:
             first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
             start(first)
@@ -1419,6 +1430,8 @@ if __name__ == "__main__":
                             help="hold the first read of the primary allocation's exact receipt")
         hold.add_argument('--hold-edit-copy', action='store_true',
                           help='hold private staging on a build instrumented with the copy gate')
+        parser.add_argument('--cross-leaf-receipt', action='store_true',
+                            help='hold the second allocation receipt of a read across a leaf boundary')
         parser.add_argument('--staged-receipt', action='store_true',
                             help='stage a leading overwrite before holding its committed allocation receipt')
         parser.add_argument("--check-range-fallback", action="store_true",
@@ -1622,6 +1635,13 @@ if __name__ == "__main__":
                                     or args.flush_primary or args.flush_pair or args.edit_primary
                                     or args.pending_read or args.exhaust_while_pinned):
             parser.error('--staged-receipt needs the 8-block receipt hold without other probes')
+        if args.cross_leaf_receipt:
+            if (not args.hold_allocation_receipt or args.primary_blocks != 1 or pair_boundary
+                    or args.staged_receipt or args.pending_read or args.absent_leaf or args.mapped_hole
+                    or args.flush_primary or args.flush_pair or args.edit_primary
+                    or args.exhaust_while_pinned):
+                parser.error('--cross-leaf-receipt needs the receipt hold without other probes')
+            pair_boundary = ABSENT_LEAF
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
@@ -1637,4 +1657,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt)
