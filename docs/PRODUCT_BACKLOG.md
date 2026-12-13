@@ -22620,6 +22620,10 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** check whether a replacement majority reports
+the same experimental peer RAM charge after the promoted voter reopens its
+journal. Use the existing drained replacement and live ublk reader.
+
 The drained voter replacement test found that pair lookup rejected the
 promoted service slot before the reader could serve its device, even
 though the successor quorum had already granted the read. The fix admits
