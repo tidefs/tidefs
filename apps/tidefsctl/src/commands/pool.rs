@@ -716,7 +716,9 @@ pub fn handle_pool(cmd: PoolCommand) {
 }
 
 fn handle_pool_scrub(pool: String, json: bool) -> ! {
-    super::live_owner::route_with_format("pool", "scrub", &pool, json)
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "pool", "scrub", &pool, json, LivePoolAdminArgs::default(),
+    )
 }
 
 fn repair_canonical_roots(
@@ -1431,7 +1433,9 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
     let device_paths = match devices {
         Some(d) if !d.is_empty() => d,
         _ => {
-            super::live_owner::route_with_format("pool", "status", &pool_name, json);
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "pool", "status", &pool_name, json, LivePoolAdminArgs::default(),
+            );
         }
     };
 
