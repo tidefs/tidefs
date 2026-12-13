@@ -32,15 +32,23 @@ def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
+def pending_bytes(label, length, partial):
+    staged = length - BLOCK if partial else length
+    overwrite = payload('primary-overwrite') + payload('primary-wide-overwrite')
+    return overwrite[:staged - BLOCK] + bytes(BLOCK) + payload(label + '-tail')[:length - staged]
+
+
 def actor(label, path, length, offset, mode):
     access = os.O_RDONLY if mode == 'read' else os.O_RDWR
     fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, length) as buf:
-            if mode in ('pending-full', 'pending-partial'):
-                staged = length - BLOCK if mode == 'pending-partial' else length
-                expected = (payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
-                            + payload(label)[offset + staged:offset + length])
+            if mode.startswith('pending-'):
+                partial = mode.endswith('partial')
+                staged = length - BLOCK if partial else length
+                expected = pending_bytes(label, length, partial)
+                if partial and length < ALLOCATION:
+                    expected = expected[:-BLOCK] + payload(label)[offset + staged:offset + length]
                 buf[:] = expected
                 with memoryview(buf)[:staged] as write:
                     assert os.pwritev(fd, [write], offset) == staged
@@ -97,7 +105,7 @@ def actor(label, path, length, offset, mode):
                 print("synced", flush=True)
                 return
             assert os.preadv(fd, [buf], offset) == length
-            if mode not in ('pending-full', 'pending-partial'):
+            if not mode.startswith('pending-'):
                 expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
         print("verified", flush=True)
@@ -502,6 +510,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices[volume], payload(volume))
         if pair_map_split:
             direct_write(devices['primary'], payload('primary-right')[:BLOCK], pair_map_split)
+        wide_pending = pending_read and pending_read.startswith('wide-')
+        if wide_pending:
+            direct_write(devices['primary'], payload('primary-tail') + payload('primary-tail'), ALLOCATION)
         stop(devices)
 
         probed_env = dict(
@@ -517,7 +528,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if pending_read:
             del probed_env['TIDEFS_TEST_STALL_READ']
             devices = attach(probed_env, 'probe')
-            first = start_actor('primary', devices['primary'], 8, mode='pending-' + pending_read)
+            if wide_pending:
+                max_kb = Path('/sys/class/block') / devices['primary'].name / 'queue/max_sectors_kb'
+                assert int(max_kb.read_text()) >= 128, 'carrier cannot submit a 128 KiB read'
+            blocks, at = (32, BLOCK) if wide_pending else (8, OFFSET)
+            first = start_actor('primary', devices['primary'], blocks, at, 'pending-' + pending_read)
             blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
             arm.touch(exist_ok=False)
             start(blocker)
@@ -541,9 +556,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             synced(first)
             stop(devices)
             devices = attach(env, 'reopen')
-            staged = (8 if pending_read == 'full' else 7) * BLOCK
+            partial = pending_read.endswith('partial')
+            staged = (blocks - int(partial)) * BLOCK
             expected = bytearray(payload('primary'))
-            expected[OFFSET:OFFSET + staged] = payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
+            if wide_pending:
+                expected += payload('primary-tail') + payload('primary-tail')
+            expected[at:at + staged] = pending_bytes('primary', blocks * BLOCK, partial)[:staged]
             direct_check(devices['primary'], expected)
             direct_check(devices['sibling'], payload('sibling'))
             stop(devices)
@@ -1380,7 +1398,7 @@ if __name__ == "__main__":
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
-        parser.add_argument('--pending-read', choices=('full', 'partial'),
+        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial'),
                             help='read staged primary blocks while holding a sibling member sync')
         parser.add_argument('--unseeded-primary', action='store_true',
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
