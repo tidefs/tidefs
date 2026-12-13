@@ -1951,13 +1951,24 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
         eprintln!("tidefsctl pool export: every supplied device must be a selected Pool member");
         process::exit(1);
     }
-    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "pool",
         "export",
         &pool_name,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
-        pool_export_live_args(force),
+        false,
+        || {
+            // The live owner does not open the requester's paths. Check the
+            // same physical-range rule that offline export applies itself.
+            #[cfg(target_os = "linux")]
+            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+                .unwrap_or_else(|error| {
+                    eprintln!("tidefsctl pool export: {error}");
+                    process::exit(1);
+                });
+            pool_export_live_args(force)
+        },
     );
 
     let lock_dir = PathBuf::from("/run/tidefs/import");

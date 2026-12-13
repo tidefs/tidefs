@@ -83,9 +83,9 @@ def test(row):
         typ, opts = sp.check_output(['findmnt','-n','-o','FSTYPE,OPTIONS','-M',mnt],text=True,timeout=6).split()
         assert typ == 'fuse' and ('ro' if '--read-only' in flags else 'rw') in opts.split(',')
 
-    def export():
+    def export(*args):
         nonlocal owner
-        ctl('pool', 'export', pool)
+        ctl('pool', 'export', pool, *args)
         assert owner.wait(timeout=12) == 0 and not os.path.ismount(mnt)
         owner = None
 
@@ -210,7 +210,22 @@ def test(row):
         assert not accepted, ('live inspection accepted overlapping explicit paths', accepted)
         assert path.read_bytes() == payload and (digest(separate), digest(shared)) == originals
         print('LIVE-INSPECTION-OVERLAP-REFUSED-UNCHANGED', flush=True)
-        export()
+        held_inode = claim.stat().st_ino
+        for flags, paths in (((), (first, second)), (('--force',), (second, first))):
+            proc = sp.run([cli, 'pool', 'export', pool, *flags, '--devices', *paths],
+                          env=env, text=True, capture_output=True, timeout=30)
+            print('LIVE-EXPORT-OVERLAP', flags, proc.returncode, proc.stdout.strip(),
+                  proc.stderr.strip(), 'mounted=', os.path.ismount(mnt), flush=True)
+            assert proc.returncode == 1 and not proc.stdout, proc
+            assert 'overlapping Pool member media ranges' in proc.stderr, proc
+            assert all(p in proc.stderr for p in paths), proc
+            assert owner.poll() is None and os.path.ismount(mnt)
+            assert claim.stat().st_ino == held_inode and claim.read_bytes() == held
+            assert path.read_bytes() == payload
+            assert (digest(separate), digest(shared), digest(merged)) == (*originals, before)
+        export('--devices', old, survivor)
+        assert not claim.exists(), claim
+        print('LIVE-EXPORT-OVERLAP-REFUSED-UNCHANGED', flush=True)
         detach(survivor)
         detach(old)
 

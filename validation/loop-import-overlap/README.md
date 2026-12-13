@@ -20,6 +20,9 @@ Explicit `pool status` and `pool integrity-check` also refuse the overlapping
 paths in either order, without reporting the owner's health, PID, or verifier
 result. Both commands still work by name or with the original disjoint paths.
 The recorded claim, file contents, and all three backing images stay unchanged.
+Explicit normal and forced `pool export` refuse the overlapping paths too,
+leaving the owner, mount, claim inode and contents, and all backing bytes
+unchanged. Export using the original disjoint paths stops the owner normally.
 A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original

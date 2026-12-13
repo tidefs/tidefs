@@ -41,18 +41,26 @@ Proof.
 Qed.
 
 (* The launcher may route explicit export only if discovery selected every
-   supplied path. Offline export still checks the held roster separately. *)
-Definition route_explicit_export (claim : owner) (supplied selected : nat) :=
-  match claim with Mounted => Nat.eqb supplied selected | _ => false end.
+   supplied path and the member ranges are disjoint. Force does not affect
+   this decision. Offline export checks the held roster separately. *)
+Definition route_explicit_export (claim : owner) (supplied selected : nat)
+    (disjoint : bool) :=
+  match claim with Mounted => Nat.eqb supplied selected && disjoint | _ => false end.
 
-Theorem live_export_refuses_an_unused_input claim supplied selected :
-  selected < supplied -> route_explicit_export claim supplied selected = false.
+Theorem live_export_refuses_an_unused_input claim supplied selected disjoint :
+  selected < supplied -> route_explicit_export claim supplied selected disjoint = false.
 Proof.
-  destruct claim; simpl; try reflexivity.
-  intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
+  intro H. assert (supplied <> selected) as Different by
+    (intros ->; now apply Nat.lt_irrefl in H).
+  apply Nat.eqb_neq in Different. now destruct claim; simpl; try rewrite Different.
 Qed.
 
+Theorem live_export_refuses_overlapping_ranges claim supplied selected :
+  route_explicit_export claim supplied selected false = false.
+Proof. destruct claim; simpl; try reflexivity; apply andb_false_r. Qed.
+
 Print Assumptions live_export_refuses_an_unused_input.
+Print Assumptions live_export_refuses_overlapping_ranges.
 
 (* Offline catalog inspection borrows authority only for an exported Pool.
    A live owner is routed separately and never observed by reopening members. *)
