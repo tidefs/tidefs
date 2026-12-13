@@ -208,8 +208,41 @@ mirror. Refused quotes left both member images unchanged.
 The PoolRuntime suite passed 163 tests, with two ignored. The Store
 headroom test passed; the broader Store runs shared four failures. These
 checks ran on Linux `7.0.0-44-generic`. They cover physical credit and
-synchronous settlement only. The next test must acquire the real
-successor's claim and dirty-write permit while an earlier seal waits,
-retain that seal's funded closure, and verify both orders and failure
-without a refund-and-reacquire of either claim. No mounted or matched
-performance result follows from this control.
+synchronous settlement only.
+
+## Retain both claims until the member barrier settles
+
+A singleton Pool held the combined checkpoint's append debit and one file
+slot. The test stopped the publisher after it wrote the prepared records,
+just before the single-attempt member sync. While the publisher waited, a
+second thread took the precharged slot without accessing the Pool. The
+ledger showed no change in either debit. The slot could become a normal
+payload claim only after this checkpoint installed; it did not need a new
+admission check or a refund and reacquire.
+
+Three runs per row used fresh disposable file members:
+
+| Prepare outcome | Live owner | Read-only and writable reopen |
+| --- | --- | --- |
+| Release to the real member sync | Installed the new root and transferred the original claim | Exact successor root and transaction dependency |
+| Inject `EIO` before sync submission | Kept the checkpoint debit fenced and refused the slot handoff | Exact predecessor root |
+
+A separate test injected failure after the Store had verified selection
+but before the owner installed it. The live owner fenced the debit, and
+reopen selected the successor. Another test canceled before submission;
+that path released the checkpoint debit and invalidated the slot without
+changing the member frontier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `a5d53c8b956e09926372c05388ae76bc97480c11` |
+| Linux test executable | `ebe82ac1e3bf2adf651239b04f6b81bed36234423f5f20348ec8b5f188955759` |
+| Gated runs and PoolRuntime library suite | `60b013c9ef2a866ae1498b04db7d833162cae361aaf52ae7fcd61ec8a23fd747` |
+
+The library suite passed 169 tests, with three ignored. The test uses
+Linux `7.0.0-44-generic` and the `root-sync-fault` build. The gate holds
+submission; it does not simulate a device completing an issued request or
+losing power. No mounted write, performance change, or new reply contract
+follows from this fixture. The mounted check must take both the ordinary
+file's dirty-write permit and its append credit while the earlier seal
+waits, then exercise both completion orders, cancellation, and recovery.

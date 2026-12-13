@@ -179,6 +179,14 @@ checkpoint and exact-fit claim both survived settlement. This test does
 not keep the checkpoint's own credit across a parked media operation or
 admit a new write through FUSE.
 
+A [gated member test](../../validation/mounted-successor-ingress/README.md#retain-both-claims-until-the-member-barrier-settles)
+held the checkpoint debit and transferred one precharged successor slot
+before submitting the member sync. The original slot became a normal
+payload claim only after the Pool installed the exact checkpoint. A failed
+prepare left the owner fenced; reopen selected the predecessor. This
+internal test did not acquire the filesystem's dirty-write permit or run a
+FUSE request.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
