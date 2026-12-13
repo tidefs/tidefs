@@ -1976,6 +1976,81 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
         source.pool
     );
 }
+fn list_exported_feature_flags(
+    target: &DatasetTarget,
+    devices: Option<&[PathBuf]>,
+    object_type: DatasetTypeArg,
+    command: &str,
+    live_args: LivePoolAdminArgs,
+) -> String {
+    let pool = &target.pool;
+    let (devices, config) = route_dataset_devices(
+        pool,
+        devices,
+        "set-strategy",
+        command,
+        false,
+        live_args.clone(),
+    );
+    let metadata_dir =
+        super::offline_pool::metadata_dir("dataset", "set-strategy", &config.pool_uuid);
+    let options = StoreOptions::default();
+    let result = tidefs_pool_import::with_exported_pool(
+        devices,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        &metadata_dir,
+        &options,
+        |read_only| -> Result<String, String> {
+            if &read_only.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            let key = super::required_root_authentication_key(command)?;
+            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+            let target_id =
+                require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+            if *target_id.as_bytes() != fs.mounted_dataset_id() {
+                return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to report root filesystem flags".into());
+            }
+            let flags = fs.feature_flags();
+            if flags.is_empty() {
+                return Ok(format!(
+                    "filesystem '{}' has no feature flags enabled",
+                    target.dataset
+                ));
+            }
+            let mut rows = vec![format!("filesystem '{}' feature flags:", target.dataset)];
+            rows.extend(
+                flags
+                    .all_features()
+                    .into_iter()
+                    .map(|(class, name, value)| format!("  {class}  {name}  ({})", value.to_u8())),
+            );
+            Ok(rows.join("\n"))
+        },
+    );
+    match result {
+        Ok(Ok(report)) => report,
+        Ok(Err(error)) => exit_dataset_error(command, error, false),
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "dataset",
+                "set-strategy",
+                pool,
+                pool_uuid,
+                false,
+                live_args,
+            )
+        }
+        Err(error) => exit_dataset_error(
+            command,
+            format!("offline Pool inspection refused: {error}"),
+            false,
+        ),
+    }
+}
+
 fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg) {
     let mutates = !args.enable.is_empty() || !args.disable.is_empty();
     let command = object_type.command("set-strategy");
@@ -1983,6 +2058,44 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     let _guard = super::authz::require_local_only_when_mutating(command, mutates);
 
     let devices_ref = args.devices.as_deref();
+    let live_args = super::live_owner::live_admin_args([
+        ("name", LivePoolAdminArg::String(target.dataset.clone())),
+        (
+            "type",
+            LivePoolAdminArg::String(object_type.label().to_string()),
+        ),
+        (
+            "enable",
+            LivePoolAdminArg::Array(
+                args.enable
+                    .iter()
+                    .cloned()
+                    .map(LivePoolAdminArg::String)
+                    .collect(),
+            ),
+        ),
+        (
+            "disable",
+            LivePoolAdminArg::Array(
+                args.disable
+                    .iter()
+                    .cloned()
+                    .map(LivePoolAdminArg::String)
+                    .collect(),
+            ),
+        ),
+        ("list", LivePoolAdminArg::Bool(args.list)),
+        (
+            "class",
+            super::live_owner::live_admin_optional_string(Some(args.class.clone())),
+        ),
+    ]);
+    if args.list {
+        let report =
+            list_exported_feature_flags(&target, devices_ref, object_type, command, live_args);
+        println!("{report}");
+        return;
+    }
     let mut fs = open_filesystem_with_live_args(
         &target.pool,
         devices_ref,
@@ -1990,38 +2103,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         command,
         RecoveryPolicy::default(),
         false,
-        super::live_owner::live_admin_args([
-            ("name", LivePoolAdminArg::String(target.dataset.clone())),
-            (
-                "type",
-                LivePoolAdminArg::String(object_type.label().to_string()),
-            ),
-            (
-                "enable",
-                LivePoolAdminArg::Array(
-                    args.enable
-                        .iter()
-                        .cloned()
-                        .map(LivePoolAdminArg::String)
-                        .collect(),
-                ),
-            ),
-            (
-                "disable",
-                LivePoolAdminArg::Array(
-                    args.disable
-                        .iter()
-                        .cloned()
-                        .map(LivePoolAdminArg::String)
-                        .collect(),
-                ),
-            ),
-            ("list", LivePoolAdminArg::Bool(args.list)),
-            (
-                "class",
-                super::live_owner::live_admin_optional_string(Some(args.class.clone())),
-            ),
-        ]),
+        live_args,
     );
 
     require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
@@ -2040,23 +2122,6 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
             "tidefsctl {command}: named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem"
         );
         process::exit(1);
-    }
-
-    // Handle --list
-    if args.list {
-        let ff = fs.feature_flags();
-        if ff.is_empty() {
-            println!(
-                "filesystem '{}' has no feature flags enabled",
-                target.dataset
-            );
-        } else {
-            println!("filesystem '{}' feature flags:", target.dataset);
-            for (class, name, value) in ff.all_features() {
-                println!("  {class}  {name}  ({})", value.to_u8());
-            }
-        }
-        return;
     }
 
     // Resolve feature class: explicit --class overrides, otherwise the
@@ -2210,6 +2275,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         }
     }
 }
+
 /// Enable all supported features that are not yet enabled on the filesystem.
 ///
 /// Uses [`tidefs_dataset_feature_flags::FeatureFlags::supported_features`]
