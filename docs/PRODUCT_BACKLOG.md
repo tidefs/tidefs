@@ -22791,6 +22791,10 @@ In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an
 the second reader hit the cache after unlink. Closing it released all
 65,724 bytes, including the tables. The old owner kept the full charge.
 
+**Taken — session 1550, show losses from whole-file history collisions.**
+Count displaced inode identities in Pool and active dataset status.
+Distinguish these losses from exhausted credit and file evictions.
+
 **A managed mount can retain up to 1,024 returning files.**
 In the [1,024-file rotation](../validation/mounted-ram-admission/README.md#reread-1024-small-files),
 the first pass kept 256 files. The second pass used spare Pool credit
