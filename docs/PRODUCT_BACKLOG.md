@@ -44680,6 +44680,11 @@ is not an equivalent OpenZFS comparison or physical power-loss evidence.
 | Trace attribution | `66cfa2752cf172c832e3d02f321ed4fb244a46050ef34c7753b4b2ff8057d040` |
 | Traced syscalls | `9caf9a06da8150d8a177e0ae2bd5453bf79acae9159bc01ae25068e6aa904140` |
 
+**Taken — session 6952, clustered FUSE edit stream after a delayed reply.**
+Check the next mounted write when the previous reply arrives after the
+voter's idle limit. Fix stale reuse in `write_rpc/filesystem_rename.rs`
+if reproduced. Keep existing timeouts, admission and exact retry rules.
+
 Clustered filesystem edits reuse a bounded authenticated TLS stream per
 voter. Each frame has a fresh round and still goes through the voter majority
 check and existing grant and edit admission. An incomplete or mismatched
