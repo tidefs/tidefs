@@ -911,3 +911,25 @@ Proof.
   destruct owner, pins; try discriminate.
   intros H. apply Nat.ltb_lt in H. auto.
 Qed.
+
+(* The export fixes the staged patch. Apply it only to an accepted slice
+   of the same freshly verified allocation. *)
+Definition deferred_staged_range fixed single published pinned receipt digest payload
+    start count body (patch : list nat -> list nat) :=
+  option_map patch (deferred_volume_range
+    fixed single published pinned receipt digest payload start count body).
+
+Theorem deferred_staged_range_verifies_before_overlay
+    fixed single published pinned receipt digest payload start count body patch result :
+  deferred_staged_range fixed single published pinned receipt digest payload start count body patch = Some result ->
+  fixed = true /\ single = true /\ published = true /\ pinned = true /\
+  receipt = true /\ digest = true /\ payload = true /\
+  result = patch (firstn count (skipn start body)).
+Proof.
+  unfold deferred_staged_range.
+  destruct (deferred_volume_range fixed single published pinned receipt digest payload start count body)
+    as [bytes|] eqn:H; [|discriminate].
+  intros R. injection R as <-.
+  apply deferred_range_requires_a_whole_verified_allocation in H.
+  destruct H as (A & B & C & D & E & F & G & ->). now repeat split.
+Qed.

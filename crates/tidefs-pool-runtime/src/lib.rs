@@ -5097,8 +5097,8 @@ impl PoolVolume {
         self.prepare_export_range(runtime, start_block, block_count, false)
     }
 
-    /// Also allow a clean standalone range within one allocation to defer
-    /// its receipt read. The caller must retry under the owner on refusal.
+    /// Also allow a standalone range within one allocation to defer its
+    /// receipt read. The caller must retry under the owner on refusal.
     pub fn prepare_standalone_export_range(
         &self,
         runtime: &PoolRuntime,
@@ -5145,11 +5145,21 @@ impl PoolVolume {
                             second: second.map(replacement), third: third.map(replacement),
                         }, within, len)
                     };
-                    let read = Self::prepare_read_spans(
-                        &dirty.base, start, read_len, false, |keys| runtime.pool().prepare_member_reads_by_digest(keys),
-                    )?;
+                    let mut deferred_range_receipt = false;
+                    let pool = runtime.pool();
+                    let read = Self::prepare_read_spans(&dirty.base, start, read_len, false, |keys| {
+                        if defer_receipt {
+                            if let &[(key, digest, len)] = keys {
+                                if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                                    deferred_range_receipt = true;
+                                    return Ok(Some(plan));
+                                }
+                            }
+                        }
+                        pool.prepare_member_reads_by_digest(keys)
+                    })?;
                     return Ok(read.map(|read| PreparedLocalVolumeRead {
-                        _volume: self, deferred_range_receipt: false, edit: Some(edit), read,
+                        _volume: self, deferred_range_receipt, edit: Some(edit), read,
                     }));
                 }
             }
