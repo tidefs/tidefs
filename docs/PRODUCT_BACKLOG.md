@@ -2823,6 +2823,11 @@ partial inventory. The `with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
+**Taken — snajpagent 065d, offline named filesystem snapshot inventory.**
+Make ordinary `snapshot list --devices` account for snapshots on named
+filesystems even when no root filesystem exists. Keep the held read-only
+roster and authentication checks; leave live and raw-member listing alone.
+
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
 import claim. The Linux mirror test checked the named and complete report,
