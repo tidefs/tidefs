@@ -2381,6 +2381,7 @@ impl PreparedMemberNodeWalk {
     /// Interior slots for the mounted edit walk.
     pub const MAX_PATH_INTERIOR: usize = 6;
     pub const MAX_FLUSH_DESCENDANTS: usize = 8;
+    pub const MAX_TWO_PATH_FLUSH_DESCENDANTS: usize = 2 * Self::MAX_PATH_LEVEL as usize;
     /// A clean standalone read can follow two disjoint interior paths.
     pub const MAX_READ_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
     /// The detached edit path retains its existing bound.
@@ -2436,19 +2437,20 @@ impl PreparedMemberNodeWalk {
     pub fn read_map_descendants(
         self,
         level: u8,
+        budget: usize,
         mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
             -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_FLUSH_DESCENDANTS]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_FLUSH_DESCENDANTS])> {
-        if level > Self::MAX_PATH_LEVEL { return None; }
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
+        if level > Self::MAX_PATH_LEVEL || budget > Self::MAX_TWO_PATH_FLUSH_DESCENDANTS { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let mut pending = Vec::with_capacity(Self::MAX_FLUSH_DESCENDANTS);
-        let mut observations: [Option<ObservedMemberNode>; Self::MAX_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
+        let mut pending = Vec::with_capacity(budget);
+        let mut observations: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
         let mut count = 0;
         let mut children = select(&bytes, level, 0, (self.root.payload.key, self.digest))?;
         let mut depth = level;
         loop {
             for edge in children.into_iter().rev().flatten() {
-                if depth == 0 || count + pending.len() == observations.len() { return None; }
+                if depth == 0 || count + pending.len() == budget { return None; }
                 pending.push((depth - 1, edge));
             }
             let Some((child_level, (prefix, key, digest))) = pending.pop() else {

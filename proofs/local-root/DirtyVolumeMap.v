@@ -1289,3 +1289,29 @@ Proof.
   intros Hused [[[Hbudget Howner] Hroot] Hbirths].
   destruct standalone; simpl in Hbudget; try lia. auto.
 Qed.
+
+(* Only a standalone FLUSH touching at most two bottom paths can spend
+   more than eight descendant slots. The dirty leaf and publication bounds
+   are separate and do not grow with this read allowance. *)
+Definition two_path_flush_budget standalone paths :=
+  if standalone && (paths <=? 2) then 10 else flush_walk_budget standalone.
+
+Theorem deepest_standalone_flush_fits depth split :
+  split <= depth -> depth <= 5 -> depth + split <= two_path_flush_budget true 2.
+Proof. change (split <= depth -> depth <= 5 -> depth + split <= 10). lia. Qed.
+
+Theorem wider_two_path_flush_requires_current_nodes standalone paths used owner root births :
+  8 < used ->
+  (used <=? two_path_flush_budget standalone paths) && owner && root &&
+    forallb (fun live => live) births = true ->
+  standalone = true /\ paths <= 2 /\ used <= 10 /\ owner = true /\ root = true /\
+  (forall birth, In birth births -> birth = true).
+Proof.
+  rewrite !andb_true_iff, Nat.leb_le, forallb_forall.
+  intros Hused [[[Hbudget Howner] Hroot] Hbirths].
+  destruct standalone.
+  - change (used <= if paths <=? 2 then 10 else 8) in Hbudget.
+    destruct (paths <=? 2) eqn:E; [|lia].
+    apply Nat.leb_le in E. repeat split; assumption || reflexivity.
+  - change (used <= 4) in Hbudget. lia.
+Qed.

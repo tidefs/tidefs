@@ -4873,6 +4873,7 @@ pub struct PinnedLocalFlushMap {
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
     level: u8,
+    budget: usize,
     paths: [Option<u64>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
 }
 
@@ -4888,7 +4889,7 @@ struct PinnedFlushPredecessor {
     root: DatasetRootRef,
     key: ObjectKey,
     node: ObservedMemberNode,
-    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
+    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS],
 }
 
 impl PinnedFlushPredecessor {
@@ -4905,7 +4906,7 @@ impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
         let mut node = None;
         let mut children = Vec::new();
-        let (root, observations) = self.read.read_map_descendants(self.level,
+        let (root, observations) = self.read.read_map_descendants(self.level, self.budget,
             |bytes, level, prefix, (object_key, digest)| {
                 let map = decode_volume_map_at_level(bytes, level).ok()?;
                 let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
@@ -6362,16 +6363,18 @@ impl PoolVolume {
         self.pin_flush_map(runtime, false)
     }
 
-    /// Standalone can observe all descendants allowed by bounded capture.
+    /// Standalone serial FLUSH can observe both bottom paths at any supported depth.
     pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         self.pin_flush_map(runtime, true)
     }
 
     fn pin_flush_map(&self, runtime: &PoolRuntime, standalone: bool) -> Result<Option<PinnedLocalFlushMap>> {
-        if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
+        if !self.can_prepare_local_flush() || (!standalone && !self.can_capture_local_flush_map()) {
             return Ok(None);
         }
+        let Some(map) = self.root.map_root else { return Ok(None); };
         let level = self.root.geometry.map_level();
+        let mut budget = 0;
         let mut paths = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
         if level != 0 {
             if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || (!standalone && level > 4) {
@@ -6388,18 +6391,21 @@ impl PoolVolume {
                     last = Some(prefix);
                 }
             }
-            let budget = if standalone { PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS } else { 4 };
+            budget = match (standalone, paths[2].is_some()) {
+                (true, false) => PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS,
+                (true, true) => PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS,
+                (false, _) => 4,
+            };
             if !self.local_flush_map_fits_budget(level, budget) {
                 return Ok(None);
             }
         }
         self.check_flush_predecessor(runtime, false)?;
-        let map = self.root.map_root.expect("committed volume map");
         let Some(read) = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)
             .ok().flatten() else { return Ok(None); };
         Ok(Some(PinnedLocalFlushMap {
             owner: Arc::clone(&runtime.pending_payload), root: self.committed_reference,
-            key: map.object_key, read, level, paths,
+            key: map.object_key, read, level, budget, paths,
         }))
     }
 
@@ -12909,7 +12915,7 @@ mod tests {
 
     #[test]
     fn prepared_committed_standalone_flush_uses_the_full_walk_budget() {
-        for (level, split) in [(3, 2), (4, 1), (4, 2), (5, 2), (5, 3)] {
+        for (level, split) in [(3, 2), (4, 1), (4, 2), (5, 2), (5, 3), (5, 4), (5, 5)] {
             check_flush_after_bottom_replacement(level, split, true);
         }
     }
@@ -13015,6 +13021,9 @@ mod tests {
         assert_eq!(volume.dirty_ranges.len(), 1);
         volume.write_blocks(&owner, 256 * 256 * 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
         assert!(!volume.can_capture_local_flush_map());
+        assert!(!volume.can_offer_standalone_flush_pair());
+        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_some());
+        volume.write_blocks(&owner, 256 * u64::from(BLOCKS), &[4; BLOCK]).unwrap();
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 
