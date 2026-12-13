@@ -56,6 +56,26 @@ Section MemberRead.
   Proof. destruct held; simpl; intros H; [eexists; eauto|discriminate]. Qed.
 End MemberRead.
 
+(* Offline inspection consumes the selected opened roster, but does not
+   have the serving carrier's authority to read a split receipt ceiling. *)
+Section ExportedRosterRead.
+  Context {Handle Path Root : Type}.
+  Variable read_root : list Handle -> option Root.
+
+  Definition inspect_roster (exported exact split : bool) (held : list Handle)
+      (_ : Path -> option Handle) :=
+    if exported && exact && negb split then read_root held else None.
+
+  Theorem offline_split_refuses exported exact held paths :
+    inspect_roster exported exact true held paths = None.
+  Proof. destruct exported, exact; reflexivity. Qed.
+
+  Theorem offline_roster_read_ignores_path_replacement exported exact split held before after :
+    inspect_roster exported exact split held before =
+    inspect_roster exported exact split held after.
+  Proof. reflexivity. Qed.
+End ExportedRosterRead.
+
 (* One local writer keeps the admitted roster until all serving stops.
    Path lookup is allowed before admission but provides no write authority
    after it. Failure to close or verify the export retains the Pool claim. *)

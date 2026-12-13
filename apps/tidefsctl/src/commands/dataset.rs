@@ -929,38 +929,14 @@ fn inspect_offline_catalog(
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
-    let read_catalog = |runtime: Result<PoolRuntime, _>| -> Result<DatasetCatalog, String> {
-        let runtime = runtime.map_err(|err| format!("read-only Pool open failed: {err}"))?;
-        if runtime.pool().pool_guid() != config.pool_uuid {
-            return Err("opened devices no longer identify the claimed Pool".into());
-        }
-        Ok(runtime.dataset_catalog().clone())
-    };
-    let result = if let [member] = devices {
-        tidefs_pool_import::with_exported_singleton_pool(
-            member,
-            lock_dir,
-            config.pool_uuid,
-            &metadata_dir,
-            &options,
-            |admitted| read_catalog(PoolRuntime::open(admitted)),
-        )
-    } else {
-        tidefs_pool_import::with_exported_pool_inspection(
-            devices,
-            lock_dir,
-            config.pool_uuid,
-            |admitted| {
-                read_catalog(PoolRuntime::open_block_devices_read_only(
-                    &metadata_dir,
-                    devices,
-                    &admitted.pool_name,
-                    PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
-                    &options,
-                ))
-            },
-        )
-    };
+    let result = tidefs_pool_import::with_exported_pool(
+        devices, lock_dir, config.pool_uuid, &metadata_dir, &options,
+        |admitted| {
+            PoolRuntime::open(admitted)
+                .map(|runtime| runtime.dataset_catalog().clone())
+                .map_err(|err| format!("read-only Pool open failed: {err}"))
+        },
+    );
     match result {
         Ok(Ok(catalog)) => catalog,
         Ok(Err(error)) => exit_dataset_error(surface, error, json),

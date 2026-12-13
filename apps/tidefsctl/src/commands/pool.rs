@@ -1552,39 +1552,16 @@ fn handle_pool_integrity_check(
     let metadata_dir =
         super::offline_pool::metadata_dir("pool", "integrity-check", &config.pool_uuid);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
-    let report = if let [member] = device_paths.as_slice() {
-        tidefs_pool_import::with_exported_singleton_pool(
-            member, lock_dir, config.pool_uuid, &metadata_dir, &StoreOptions::default(),
-            |pool| {
-                let mut filesystem = LocalFileSystem::inspect_read_only_pool(
-                    pool, StoreOptions::default(), root_authentication_key,
-                ).map_err(|error| format!("read-only Pool open failed: {error}"))?;
-                OfflinePoolIntegrityReport::collect(&mut filesystem)
-            },
-        )
-    } else {
-        tidefs_pool_import::with_exported_pool_inspection(
-            &device_paths,
-            lock_dir,
-            config.pool_uuid,
-            |admitted| {
-                let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-                    &metadata_dir,
-                    &device_paths,
-                    &admitted.pool_name,
-                    PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
-                    StoreOptions::default(),
-                    root_authentication_key,
-                    RecoveryPolicy::ReadOnly,
-                )
-                .map_err(|error| format!("read-only Pool open failed: {error}"))?;
-                if filesystem.pool_runtime().pool().pool_guid() != admitted.pool_uuid {
-                    return Err("opened devices no longer identify the claimed Pool".into());
-                }
-                OfflinePoolIntegrityReport::collect(&mut filesystem)
-            },
-        )
-    };
+    let options = StoreOptions::default();
+    let report = tidefs_pool_import::with_exported_pool(
+        &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
+        |admitted| {
+            let mut filesystem = LocalFileSystem::inspect_read_only_pool(
+                admitted, options.clone(), root_authentication_key,
+            ).map_err(|error| format!("read-only Pool open failed: {error}"))?;
+            OfflinePoolIntegrityReport::collect(&mut filesystem)
+        },
+    );
     let report = match report {
         Ok(Ok(report)) => report,
         Ok(Err(error)) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),

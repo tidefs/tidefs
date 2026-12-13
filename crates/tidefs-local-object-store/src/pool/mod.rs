@@ -2004,6 +2004,7 @@ enum PoolOpenMode {
     Writable,
     OfflineRebake,
     ReadOnlyExisting,
+    OfflineInspection,
     MountAccessProbe,
     StandaloneVolumeProbe,
     MissingMemberRebuild,
@@ -2018,6 +2019,8 @@ pub enum AdmittedPoolOpen {
     MountAccessProbe,
     /// Serve a read-only Pool without repair.
     ReadOnly,
+    /// Inspect an exported Pool without the serving carrier's split-receipt view.
+    OfflineInspection,
     /// Recover and serve an admitted writable Pool.
     Writable,
     /// Open an exported raw singleton without startup writeback.
@@ -4830,6 +4833,7 @@ impl Pool {
             AdmittedPoolOpen::MountAccessProbe => PoolOpenMode::MountAccessProbe,
             AdmittedPoolOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
             AdmittedPoolOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+            AdmittedPoolOpen::OfflineInspection => PoolOpenMode::OfflineInspection,
             AdmittedPoolOpen::Writable => PoolOpenMode::Writable,
             AdmittedPoolOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
         };
@@ -5160,6 +5164,11 @@ impl Pool {
             if mode == PoolOpenMode::OfflineRebake && label.pool_state != PoolState::Exported {
                 return Err(StoreError::InvalidOptions { reason: "offline rebake requires an exported Pool" });
             }
+            if mode == PoolOpenMode::OfflineInspection && label.pool_state != PoolState::Exported {
+                return Err(StoreError::InvalidOptions {
+                    reason: "offline inspection requires an exported Pool",
+                });
+            }
             if !label.pool_state.is_importable() {
                 return Err(StoreError::InvalidOptions {
                     reason: "pool state is not importable",
@@ -5358,7 +5367,10 @@ impl Pool {
                     reason: "mount access probe requires the complete predecessor topology for pending removal",
                 });
             }
-        } else if matches!(mode, PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountAccessProbe) {
+        } else if matches!(
+            mode,
+            PoolOpenMode::ReadOnlyExisting | PoolOpenMode::OfflineInspection | PoolOpenMode::MountAccessProbe
+        ) {
             validate_read_only_lifecycle_state(
                 &durable_device_guids,
                 selected_topology_generation,
@@ -5472,6 +5484,7 @@ impl Pool {
                 open_devices_existing(&config, options, &identities, &mut held)?
             }
             PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe => {
                 open_devices_read_only_existing(&config, options, &identities, admitted_files)?
@@ -5511,6 +5524,7 @@ impl Pool {
             PoolOpenMode::Writable
             | PoolOpenMode::OfflineRebake
             | PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe
             | PoolOpenMode::MissingMemberRebuild => 0,

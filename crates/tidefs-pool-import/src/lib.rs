@@ -1185,9 +1185,26 @@ pub fn with_exported_singleton_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
+    with_exported_pool(&[path.to_path_buf()], lock_dir, expected_pool, metadata_dir, options, inspect)
+}
+
+/// Inspect the selected exported roster on the exact read-only handles used
+/// to select its labels. Finish all member I/O within the inspection callback.
+pub fn with_exported_pool<T>(
+    paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> T,
+) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let (config, member) = admit_exported_singleton(path, expected_pool, false)?;
-        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedPoolOpen::ReadOnly)?;
+        let members = paths.iter().map(|path| DeviceHandle::open_ro(path, 0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (config, members) = admit_exported_members(members, expected_pool)?;
+        let pool = open_retained_pool(
+            &config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineInspection,
+        )?;
         Ok(inspect(pool))
     })
 }
@@ -1214,8 +1231,9 @@ pub fn with_exported_singleton_rebake<T>(
     let claim_path = lock_dir.join(hex_uuid(&expected_pool));
     let claim = acquire_import_lock(&claim_path, expected_pool, ImportClaim::Ordinary)?;
     let result = (|| {
-        let (config, member) = admit_exported_singleton(path, expected_pool, true)?;
-        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedPoolOpen::OfflineRebake)?;
+        let member = DeviceHandle::open_rw(path, 0)?;
+        let (config, members) = admit_exported_members(vec![member], expected_pool)?;
+        let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedPoolOpen::OfflineRebake)?;
         Ok(operate(pool))
     })();
     let release = (|| {
@@ -1242,29 +1260,48 @@ pub fn with_exported_singleton_rebake<T>(
     }
 }
 
-fn admit_exported_singleton(path: &Path, expected_pool: [u8; 16], writable: bool) -> Result<(PoolConfig, DeviceHandle), ImportError> {
-    let mut member = if writable { DeviceHandle::open_rw(path, 0)? } else { DeviceHandle::open_ro(path, 0)? };
-    let selected = tidefs_pool_scan::scan_open_labels_with_offsets([(path, &mut member.file)])
-        .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+fn admit_exported_members(
+    mut opened: Vec<DeviceHandle>,
+    expected_pool: [u8; 16],
+) -> Result<(PoolConfig, Vec<DeviceHandle>), ImportError> {
+    let selected = tidefs_pool_scan::scan_open_labels_with_offsets(
+        opened.iter_mut().map(|member| (member.device_path.as_path(), &mut member.file)),
+    ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
     let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
         .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
     require_pool_identity(&config, expected_pool)?;
-    if config.device_count != 1 || !config.missing_indices.is_empty() {
+    if opened.len() == 1 && (config.device_count != 1 || !config.missing_indices.is_empty()) {
         return Err(ImportError::Assembly { msg: "offline open requires one complete Pool member".into() });
     }
     if config.state != tidefs_types_pool_label_core::PoolState::Exported {
         return Err(ImportError::BadPoolState { state: config.state.to_string() });
     }
-    member.label_offset = *selected.offsets.get(path).ok_or_else(|| ImportError::Assembly {
-        msg: "offline open requires a selected member label".into(),
-    })?;
-    let report = build_label_agreement_report_for_devices(std::slice::from_mut(&mut member), true)?;
+    let mut by_path = BTreeMap::new();
+    for member in opened {
+        let path = member.device_path.clone();
+        if by_path.insert(path, member).is_some() {
+            return Err(ImportError::Assembly { msg: "duplicate offline member path".into() });
+        }
+    }
+    let mut members = collect_leaves(&config.device_tree).into_iter().map(|leaf| {
+        let mut member = by_path.remove(&leaf.device_path).ok_or_else(|| ImportError::Assembly {
+            msg: "offline roster member has no opened handle".into(),
+        })?;
+        member.device_index = leaf.device_index;
+        member.label_offset = *selected.offsets.get(&leaf.device_path).ok_or_else(|| ImportError::Assembly {
+            msg: "offline open requires a selected member label".into(),
+        })?;
+        Ok(member)
+    }).collect::<Result<Vec<_>, ImportError>>()?;
+    #[cfg(target_os = "linux")]
+    verify_disjoint_member_ranges(&mut members)?;
+    let report = build_label_agreement_report_for_devices(&mut members, true)?;
     verify_label_agreement(&report)?;
     verify_opened_roster(&config, &report)?;
     if report.members[0].pool_state != config.state {
         return Err(ImportError::BadPoolState { state: report.members[0].pool_state.to_string() });
     }
-    Ok((config, member))
+    Ok((config, members))
 }
 
 fn with_offline_pool_claim<T>(
