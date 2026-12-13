@@ -8176,6 +8176,12 @@ Combined gate log SHA-256:
 Control console SHA-256:
 `66e6a27b373963e99bc914971ee28a87c51bbf30003091f52a2ff87abbcb0659`.
 
+**Taken — snajpagent 841f, typed offline snapshot scrub reports.**
+In JSON, retain the selected filesystem or volume scope when verification
+fails after catalog lookup. Do not assign scope before a source is selected
+or report verified counters on failure. Leave live scrub, repair, and the
+other sessions’ erasure and degraded-mirror verification rules unchanged.
+
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
 `--volume-scrub-mirror` and `--volume-scrub` through standalone ublk and
