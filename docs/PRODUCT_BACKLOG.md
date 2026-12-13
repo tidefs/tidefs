@@ -8877,6 +8877,13 @@ with admission, publication, rotation, and teardown included.
 Guest b851 `m3-signed-pending-alias-cpu.xiPrK0` accounting manifest:
 `5333df60084b780c2cfb3f60200c460afdadae8c24a5776852f1dff0efe0e5a7`.
 
+**Taken — session b851, measure native rename cost with unrelated inodes.**
+On the signed native mount, keep the same two parent directories, file,
+and rename sequence while adding files in an unrelated directory. Measure
+foreground member reads, writes, flushes, and caller CPU. Reopen through
+host FUSE and check exact data and names. This is the before measurement
+for the bounded manifest edit, not a new layout or a release timing row.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
