@@ -45,6 +45,106 @@ fn offline_volume_rollback_restores_an_exported_mirror() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-vol-snap",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(32 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+    let options = StoreOptions::default();
+    let open =
+        || PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    let mut runtime = open();
+    runtime
+        .create_volume(
+            "data",
+            DatasetId::from_bytes([13; 16]),
+            4 << 20,
+            Vec::new(),
+            DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &[0x51; 4096]).unwrap();
+    data.flush(&mut runtime).unwrap();
+    drop(data);
+    drop(runtime);
+
+    let command = |op, dataset| {
+        let target = format!("{pool}/{dataset}");
+        ctl()
+            .args(["snapshot", op, &target, "--devices"])
+            .args(&members)
+            .output()
+            .unwrap()
+    };
+    success(command("create", "data@saved"));
+    success(command("create", "data@disposable"));
+    let mut runtime = open();
+    runtime.create_volume_clone("clone", "data@saved").unwrap();
+    drop(runtime);
+    let refuse = |output: Output, diagnostic: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+    };
+    assert_no_member_writes(&members, || {
+        refuse(command("create", "data@saved"), "already exists");
+        refuse(command("destroy", "data@missing"), "not found");
+        refuse(
+            command("destroy", "data@saved"),
+            "retained by published clone",
+        );
+    });
+    success(command("destroy", "data@disposable"));
+    let closed = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    assert!(
+        closed["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|member| member["pool_state"] == "EXPORTED")
+    );
+    let reopened =
+        PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
+            .unwrap();
+    let snapshots = reopened.list_volume_snapshots().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].path, "data@saved");
+    for name in ["data", "clone"] {
+        assert_eq!(
+            reopened
+                .open_volume(name)
+                .unwrap()
+                .read_blocks(&reopened, 0, 1)
+                .unwrap(),
+            [0x51; 4096]
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn offline_filesystem_rollback_authenticates_the_saved_root_before_writes() {
     use tidefs_local_filesystem::{
         LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey,
