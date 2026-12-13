@@ -87,6 +87,12 @@ during the sibling sync. Add `--require-overlap` for the candidate. Use
 `--pending-read mapped-hole` to read the same zero range from a populated
 volume; that read must wait for the Pool owner.
 
+Use `--pending-read empty-overlay` to stage one block on each side of a
+leaf boundary before the first map is published. Add `--require-overlap`
+for the candidate. The read checks both staged blocks and the intervening
+zeros during the held sibling sync. A clean reopen checks the same range
+after the first FLUSH.
+
 ## Hold the private copy after write admission
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in

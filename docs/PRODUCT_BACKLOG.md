@@ -36369,10 +36369,11 @@ zero-range operation still retried after pin release and returned `ENOSPC`
 when the pin stayed held. Reopen verified exact bytes in both cases.
 Clustered staging and publication order are unchanged.
 
-**Taken — read staged edits and holes on a map-less standalone export without the Pool lock (snajpagent).**
-Check a nonzero-offset read across two leaves during an actual sibling
-member sync. Verify exact staged bytes, intervening zeros, and clean reopen.
-A partially staged read with a committed map keeps its existing path.
+**A mapless standalone export serves staged blocks and holes without the Pool lock.**
+On Linux, a read across two leaves returned both staged blocks and the
+intervening zeros during a held sibling member sync; the baseline waited.
+Both volumes reopened byte-for-byte. Reads that need the committed map
+still take the guarded path.
 
 **A clean empty standalone ublk export serves bounded reads without the Pool lock.**
 On Linux, a nonzero-offset read returned exact zeros during a held sibling
