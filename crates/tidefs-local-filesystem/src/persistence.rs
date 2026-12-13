@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use tidefs_dataset_lifecycle::DatasetId;
 use tidefs_local_object_store::{
@@ -601,36 +601,45 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
 ) -> Result<FilesystemStatePublication> {
-    match publish_or_capture_filesystem_checkpoint(
+    match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
         mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
-        #[cfg(all(test, target_os = "linux"))]
-        FilesystemCheckpointOutcome::Captured(_) => unreachable!("synchronous publication must select"),
+        FilesystemCheckpointOutcome::Staged { checkpoint, mut queue, keyspace } => {
+            let pending = crate::reclaim_persistence::pending_checkpoint(
+                runtime, keyspace, &checkpoint.candidate,
+            )?;
+            checkpoint.select(runtime, &mut queue, pending)
+        }
     }
 }
 
-enum FilesystemCheckpointOutcome {
+enum FilesystemCheckpointOutcome<'q> {
     Published(FilesystemStatePublication),
-    #[cfg(all(test, target_os = "linux"))]
-    Captured(CombinedFilesystemCheckpoint),
+    Staged {
+        checkpoint: CombinedFilesystemCheckpoint,
+        // Synchronous callers retain the same queue exclusion through
+        // readback and selection. It is not part of the owned candidate.
+        queue: MutexGuard<'q, BPlusTreeReclaimQueue>,
+        keyspace: FilesystemObjectKeyspace,
+    },
 }
 
-fn publish_or_capture_filesystem_checkpoint(
+fn stage_filesystem_checkpoint<'q>(
     runtime: &mut PoolRuntime,
     state: &FileSystemState,
     identity: TransactionIdentity,
     root_authentication_key: RootAuthenticationKey,
     expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
-    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    mounted_reclaim_queue: Option<&'q Mutex<BPlusTreeReclaimQueue>>,
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
-) -> Result<FilesystemCheckpointOutcome> {
+) -> Result<FilesystemCheckpointOutcome<'q>> {
     let source_dataset_id = state.dataset_id();
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
@@ -783,15 +792,7 @@ fn publish_or_capture_filesystem_checkpoint(
                     entries,
                     candidate,
                 };
-                #[cfg(all(test, target_os = "linux"))]
-                if capture_combined {
-                    return Ok(FilesystemCheckpointOutcome::Captured(checkpoint));
-                }
-                let pending = crate::reclaim_persistence::pending_checkpoint(
-                    runtime, keyspace, &checkpoint.candidate,
-                )?;
-                return checkpoint.select(runtime, &mut queue, pending)
-                    .map(FilesystemCheckpointOutcome::Published);
+                return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
             }
             #[cfg(all(test, target_os = "linux"))]
             if capture_combined {

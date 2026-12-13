@@ -151,7 +151,7 @@ fn capture(
         &mut fs.filesystem.state.space_accounting,
         &mut checkpoint.accounting,
     );
-    let result = publish_or_capture_filesystem_checkpoint(
+    let result = stage_filesystem_checkpoint(
         &mut fs.store,
         &fs.filesystem.state,
         TransactionIdentity::VacantRingSuccessor(checkpoint.transaction_id),
@@ -168,7 +168,7 @@ fn capture(
         &mut checkpoint.accounting,
     );
     match result? {
-        FilesystemCheckpointOutcome::Captured(checkpoint) => Ok(checkpoint),
+        FilesystemCheckpointOutcome::Staged { checkpoint, .. } => Ok(checkpoint),
         FilesystemCheckpointOutcome::Published(_) => unreachable!("capture must not select"),
     }
 }
