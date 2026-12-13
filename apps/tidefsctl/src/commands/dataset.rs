@@ -915,6 +915,74 @@ fn scan_device_pool_config(
     config
 }
 
+fn resize_exported_volume(
+    target: &DatasetTarget,
+    devices: &[PathBuf],
+    size: u64,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+) -> Result<tidefs_pool_runtime::VolumeResizeResult, String> {
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let pool = &target.pool;
+    let (devices, config) = route_dataset_devices(
+        pool, Some(devices), "resize", "volume resize", json, live_args.clone(),
+    );
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devices, Path::new("/run/tidefs/import"), config.pool_uuid,
+    ) {
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "dataset", "resize", pool, pool_uuid, json, live_args,
+            )
+        }
+        Err(error) => return Err(format!("offline Pool import refused: {error}")),
+    };
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", "resize", &config.pool_uuid);
+    let options = StoreOptions::default();
+    let mut needs_reopen = false;
+    let resized = (|| {
+        let admitted = &owner.imported().config;
+        if &admitted.pool_name != pool || admitted.state != PoolState::Exported || !admitted.missing_indices.is_empty() {
+            return Err("offline volume resize requires the complete requested exported Pool".into());
+        }
+        let source_id = {
+            let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+                .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+            let runtime = PoolRuntime::open(probe).map_err(|error| error.to_string())?;
+            let source_id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)?;
+            runtime.open_volume(&target.dataset).map_err(|error| error.to_string())?;
+            source_id
+        };
+
+        needs_reopen = true;
+        let writable = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+            .map_err(|error| format!("writable Pool open failed: {error}"))?;
+        let mut runtime = PoolRuntime::open(writable).map_err(|error| error.to_string())?;
+        if require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)? != source_id {
+            return Err("volume identity changed during writable recovery".into());
+        }
+        owner.activate_admitted_labels().map_err(|error| format!("activate Pool labels: {error}"))?;
+        let resized = runtime.resize_volume(&target.dataset, size).map_err(|error| error.to_string());
+        needs_reopen = runtime.publication_requires_reopen();
+        resized
+    })();
+    if needs_reopen {
+        let error = resized.err().unwrap_or_else(|| "resize outcome is uncertain".into());
+        return Err(match owner.release_for_recovery() {
+            Ok(()) => format!("{error}; Pool not cleanly exported; reopen to establish the outcome"),
+            Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
+        });
+    }
+    match (resized, owner.export()) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(format!("resize committed but Pool export failed: {error}")),
+        (Err(resize), Err(error)) => Err(format!("{resize}; Pool export also failed: {error}")),
+    }
+}
+
 fn with_offline_pool_runtime<T>(
     pool: &str,
     devices: &[PathBuf],
@@ -1794,24 +1862,8 @@ fn handle_resize(args: DatasetResizeArgs) {
         .as_deref()
         .filter(|devices| !devices.is_empty())
     {
-        with_offline_pool_runtime(
-            &target.pool,
-            devices,
-            "resize",
-            command,
-            args.json,
-            &live_args,
-            |runtime| {
-                require_catalog_object_type(
-                    runtime.dataset_catalog(),
-                    &target.dataset,
-                    DatasetTypeArg::Volume,
-                )?;
-                runtime
-                    .resize_volume(&target.dataset, size)
-                    .map_err(|err| err.to_string())
-            },
-        )
+        resize_exported_volume(&target, devices, size, args.json, live_args)
+            .unwrap_or_else(|error| exit_dataset_error(command, error, args.json))
     } else {
         super::live_owner::route_with_format_and_args(
             "dataset",

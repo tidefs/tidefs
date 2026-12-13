@@ -276,3 +276,36 @@ Proof. simpl. intros H S. apply Nat.ltb_lt in S. lia. Qed.
 Print Assumptions protected_tail_cannot_append.
 Print Assumptions protected_tail_keeps_predecessor.
 Print Assumptions admitted_shrink_keeps_all_mappings.
+
+(* Offline target admission precedes writable open and label activation.
+   A selected catalog and its corresponding root are inspected under the
+   same claim on the same roster that would serve the writable open. *)
+Inductive resize_target := Missing | OtherKind | InvalidVolumeRoot | SelectedVolume.
+
+Definition offline_resize_writer (claimed exact_exported_roster : bool) target : bool :=
+  match target with
+  | SelectedVolume => claimed && exact_exported_roster
+  | _ => false
+  end.
+
+Lemma offline_resize_requires_claimed_volume claim roster target :
+  offline_resize_writer claim roster target = true <->
+  claim = true /\ roster = true /\ target = SelectedVolume.
+Proof. destruct target, claim, roster; simpl; intuition discriminate. Qed.
+
+Lemma offline_invalid_target_leaves_labels_and_root claim roster target (labels capacity : nat) :
+  target <> SelectedVolume ->
+  (if offline_resize_writer claim roster target then None else Some (labels, capacity)) =
+  Some (labels, capacity).
+Proof. intros H. destruct target; simpl; try reflexivity. contradiction. Qed.
+
+Definition offline_resize_activate claim roster target (probed recovered : nat) :=
+  offline_resize_writer claim roster target && (probed =? recovered).
+
+Lemma offline_resize_activation_keeps_target_identity claim roster target probed recovered :
+  offline_resize_activate claim roster target probed recovered = true -> probed = recovered.
+Proof. unfold offline_resize_activate. now rewrite andb_true_iff, Nat.eqb_eq; intros []. Qed.
+
+Print Assumptions offline_resize_requires_claimed_volume.
+Print Assumptions offline_invalid_target_leaves_labels_and_root.
+Print Assumptions offline_resize_activation_keeps_target_identity.
