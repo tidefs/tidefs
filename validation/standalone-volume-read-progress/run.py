@@ -130,9 +130,10 @@ def actor(label, path, length, offset, mode):
                 print("synced", flush=True)
                 return
             assert os.preadv(fd, [buf], offset) == length
-            if mode == 'cross-leaf-read':
-                assert length == 2 * BLOCK
-                expected = payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]
+            if mode in ('cross-leaf-read', 'same-leaf-read'):
+                hole = BLOCK if mode == 'same-leaf-read' else 0
+                assert length == 2 * BLOCK + hole
+                expected = payload('primary')[-BLOCK:] + bytes(hole) + payload('primary-right')[:BLOCK]
             elif not mode.startswith('pending-'):
                 expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
@@ -348,7 +349,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -523,10 +524,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
         primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
         if pair_boundary:
-            # Use two distinct allocations and hold the latter's span leaf.
+            # Seed two distinct allocations, with one intervening hole in the same-leaf case.
+            hole = BLOCK if same_leaf_receipt else 0
             direct_write(devices['primary'], primary_seed, primary_seed_at)
-            direct_write(devices['primary'], payload('primary-right'), pair_boundary)
-            primary_seed += payload('primary-right')
+            direct_write(devices['primary'], payload('primary-right'), pair_boundary + hole)
+            primary_seed += bytes(hole) + payload('primary-right')
         for volume in volumes:
             if (volume == 'primary' and (unseeded_primary or pending_read in ('empty', 'empty-overlay'))) or (first_pair and volume != 'guard'):
                 direct_check(devices[volume], bytes(ALLOCATION))
@@ -1055,8 +1057,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if staged_receipt:
             primary_mode = 'pending-receipt'
-        if cross_leaf_receipt:
-            primary_mode = 'cross-leaf-read'
+        if cross_leaf_receipt or same_leaf_receipt:
+            primary_mode = 'same-leaf-read' if same_leaf_receipt else 'cross-leaf-read'
         if edit_primary:
             primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
         if hold_edit_decode:
@@ -1322,8 +1324,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
         if check_receipt:
-            if cross_leaf_receipt:
-                expected = payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]
+            if cross_leaf_receipt or same_leaf_receipt:
+                expected = payload('primary')[-BLOCK:] + bytes(hole) + payload('primary-right')[:BLOCK]
                 damage_at = ALLOCATION - 1
             else:
                 expected = payload('primary')[offset:offset + primary_blocks * BLOCK]
@@ -1350,8 +1352,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         direct_check(devices['primary'], expected, primary_seed_at)
         check_wide(devices['primary'])
         if pair_boundary:
-            direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
-            direct_check(devices['primary'], bytes(BLOCK), pair_boundary + ALLOCATION)
+            if primary_seed_at:
+                direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
+            direct_check(devices['primary'], bytes(BLOCK), pair_boundary + hole + ALLOCATION)
         direct_check(devices['sibling'], payload('sibling'))
         if write_sibling:
             direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
@@ -1430,8 +1433,11 @@ if __name__ == "__main__":
                             help="hold the first read of the primary allocation's exact receipt")
         hold.add_argument('--hold-edit-copy', action='store_true',
                           help='hold private staging on a build instrumented with the copy gate')
-        parser.add_argument('--cross-leaf-receipt', action='store_true',
+        receipt_pair = parser.add_mutually_exclusive_group()
+        receipt_pair.add_argument('--cross-leaf-receipt', action='store_true',
                             help='hold the second allocation receipt of a read across a leaf boundary')
+        receipt_pair.add_argument('--same-leaf-receipt', action='store_true',
+                                  help='hold the second receipt of a read across one hole within a leaf')
         parser.add_argument('--staged-receipt', action='store_true',
                             help='stage a leading overwrite before holding its committed allocation receipt')
         parser.add_argument("--check-range-fallback", action="store_true",
@@ -1635,20 +1641,20 @@ if __name__ == "__main__":
                                     or args.flush_primary or args.flush_pair or args.edit_primary
                                     or args.pending_read or args.exhaust_while_pinned):
             parser.error('--staged-receipt needs the 8-block receipt hold without other probes')
-        if args.cross_leaf_receipt:
+        if args.cross_leaf_receipt or args.same_leaf_receipt:
             if (not args.hold_allocation_receipt or args.primary_blocks != 1 or pair_boundary
                     or args.staged_receipt or args.pending_read or args.absent_leaf or args.mapped_hole
                     or args.flush_primary or args.flush_pair or args.edit_primary
                     or args.exhaust_while_pinned):
-                parser.error('--cross-leaf-receipt needs the receipt hold without other probes')
-            pair_boundary = ABSENT_LEAF
+                parser.error('the two-allocation probe needs the receipt hold without other probes')
+            pair_boundary = ALLOCATION if args.same_leaf_receipt else ABSENT_LEAF
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         if pair_boundary:
             offset = pair_boundary - BLOCK
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
+            args.require_overlap, 3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
@@ -1657,4 +1663,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt)
