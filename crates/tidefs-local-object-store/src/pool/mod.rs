@@ -21893,6 +21893,54 @@ mod tests {
     }
 
     #[test]
+    fn missing_member_rebuild_restores_the_selected_root_behind_a_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = Pool::canonical_root_key();
+        let old = b"selected predecessor";
+        let staged = b"durable but not selected";
+        pool.put(IoClass::Data, key, old).unwrap();
+        let missing = pool.device_guids[1];
+        let mut prepare = pool.plan_pool_wide_placement(IoClass::Data, key, staged.len(), &[0, 1]).unwrap();
+        prepare.generation = pool.allocate_placement_receipt_generation().unwrap();
+        prepare.payload_digest = digest32(staged);
+        for target in &mut prepare.targets { target.stored_digest = prepare.payload_digest; }
+        let encoded = prepare.encode().unwrap();
+        for device in &mut pool.devices {
+            device.put_pool_internal(key, staged).unwrap();
+            device.store_mut().stage_raw_canonical_receipt(&encoded).unwrap();
+            device.sync_strict_pool_authority().unwrap();
+        }
+        drop(pool);
+        std::fs::remove_file(config.devices.remove(1).path).unwrap();
+
+        let mut recovery = Pool::open_missing_member_rebuild_existing(config, properties.clone(), &options).unwrap();
+        assert_eq!(recovery.devices[0].get(key).unwrap().as_deref(), Some(&staged[..]));
+        assert_eq!(recovery.read_canonical_root_for_open().unwrap().0.as_deref(), Some(&old[..]));
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
+        let replacement = regular_file_device_config(dir.path().join("replacement.img"));
+        let rebuilt = recovery.rebuild_missing_member(missing, replacement, &options).unwrap();
+        assert_eq!(rebuilt.objects_failed, 0);
+        assert_eq!(rebuilt.verified_receipt_count, rebuilt.objects_total);
+        recovery.finish_missing_member_rebuild(missing).unwrap();
+        recovery.end_missing_member_rebuild_mutation();
+        let config = recovery.config().clone();
+        drop(recovery);
+
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        for device in &reopened.devices {
+            assert_eq!(device.get(key).unwrap().as_deref(), Some(&old[..]));
+        }
+        assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(&old[..]));
+    }
+
+    #[test]
     fn missing_member_rebuild_grows_the_survivor_window_across_live_data() {
         check_mirror_window_growth(true);
     }
