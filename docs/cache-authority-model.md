@@ -520,6 +520,29 @@ sample has unknown activity. Compare the quiet child and busy root before
 and after a hit, child detach and remount. Reject the change if the
 child's hit appears under the root or disappears from the Pool total.
 
+At `tidefs/tidefs@08c1c8f26`, the ninth distinct 4 KiB miss reset a
+64-bit sample. Even when a Pool had room, a reader looping through an
+aligned 256 KiB region could keep fetching every page from the engine.
+Use all the positions in the existing word. Record only interior page
+starts from the same region and generation. Preserve the separate header
+rule. Changing regions starts a new sample. An isolated scan still buys
+no payload.
+
+Keep the sorted, packed entry. The owner needs a repeated miss, fresh
+verified bytes and both Pool and dataset credit for each extra page.
+Don't preallocate the whole region on a sparse repeat. The tradeoff is
+copying during growth: at most 63 old pages on one fill and under 8 MiB
+of old payload over a full expansion. Hits still use the same bitmap
+rank. A full region holds 256 KiB plus eight bytes and leaves as one
+entry. This can tie up more credit behind a single frequently used page.
+
+Compare both passes and subsequent reads on the same mounted file with
+unchanged TideFS and OpenZFS. Check exact replies, a scan of other
+regions, overwrite and reimport. Reject the change if the scan displaces
+the loop, the owner exceeds its credit or growth costs more than the
+engine work saved on repeated reads. This addresses misses, not the
+transport cost of an owner hit.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

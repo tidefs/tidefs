@@ -806,6 +806,38 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### A full region of 64 pages
+
+The owner served 3,072 warm reads from one entry. At
+`tidefs/tidefs@08c1c8f26`, it missed all 3,072. Median throughput rose
+from 1,581.5 to 11,979.5 reads/s. The first two passes took slightly
+longer with the new build. Including those passes, the two trials took
+436 ms in read batches instead of 2,146 ms. OpenZFS took 41 ms alongside
+the new build.
+
+Use the [eight-page setup](#eight-pages-from-a-cold-start) with
+`warm-reads.py --cycle region-before` for the previous release build
+and `--cycle region` for the new build. Repeat in reverse order. Each
+pass visits pages 64 through 127 in steps of 23, wrapping within the
+region. Both builds miss on the first two passes. The first pass fills
+nothing. On the second pass the new owner retains 256 KiB of payload
+plus an eight-byte bitmap. After the four warm batches per trial, the
+reader scans pages 128 through 319 once. It checks for no new fills or
+displacements, then rereads the original region. The script checks
+invalidation after overwriting part of page 87 and verifies the file
+after reimport.
+
+Total time sums the two 64-read passes and four 384-read batches in each
+trial. It excludes status checks and the post-test scan. Throughput and
+p95 below cover the eight warm batches.
+
+| Build | Filesystem | Total ms | First and second pass ms, trials 1 and 2 | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2145.819 | 40.601, 40.244, 41.294, 41.515 | 1581.5 | 684.2385 | 243.497, 244.380, 278.054, 249.735, 242.163, 241.649, 241.548, 241.139 | 1577, 1571, 1381, 1538, 1586, 1589, 1590, 1592 | 709.071, 704.072, 1334.532, 730.339, 664.405, 662.964, 662.064, 659.017 |
+| Before | OpenZFS | 42.998 | 3.662, 0.678, 3.392, 1.311 | 93238.5 | 18.3525 | 4.290, 4.101, 4.742, 4.049, 4.435, 4.103, 4.133, 4.104 | 89521, 93646, 80984, 94839, 86581, 93596, 92920, 93557 | 19.269, 18.073, 18.632, 18.911, 19.800, 15.455, 12.712, 14.570 |
+| After | TideFS FUSE | 435.831 | 41.732, 42.554, 42.483, 42.876 | 11979.5 | 87.5500 | 31.719, 32.397, 30.904, 31.694, 32.981, 32.979, 42.290, 31.222 | 12106, 11853, 12426, 12116, 11643, 11644, 9080, 12299 | 85.208, 89.562, 85.184, 85.538, 90.175, 90.578, 232.985, 83.131 |
+| After | OpenZFS | 41.403 | 3.189, 0.870, 3.364, 0.772 | 94414.5 | 19.3010 | 4.103, 3.954, 4.032, 3.966, 4.532, 4.124, 4.483, 4.015 | 93595, 97122, 95234, 96832, 84740, 93114, 85665, 95646 | 19.571, 17.538, 19.035, 18.922, 19.841, 19.567, 19.705, 16.125 |
+
 ### One completion time for a cache hit
 
 For hits without access-time work, the owner now uses the time it

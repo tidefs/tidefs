@@ -851,7 +851,7 @@ Proof.
 Qed.
 Definition clustered_charge n unit := n * unit + (if n <=? 3 then 0 else 8).
 Theorem cluster_growth_charged n unit pool dataset :
-  3 <= n -> n < 8 ->
+  3 <= n -> n < 64 ->
   unit + (if n =? 3 then 8 else 0) <= Nat.min pool dataset ->
   let delta := clustered_charge (S n) unit - clustered_charge n unit in
   delta = unit + (if n =? 3 then 8 else 0) /\ delta <= pool /\ delta <= dataset.
@@ -868,12 +868,11 @@ Print Assumptions packed_run_exact.
 Print Assumptions packed_page_insertion.
 Print Assumptions cluster_growth_charged.
 
-(* The cold miss bitmap remembers at most eight starts. A change of
-   region starts a new sample. A hit here is demand, not cached bytes. *)
+(* The cold miss bitmap remembers distinct slots in one region. A hit
+   here is demand, not cached bytes. A new region resets the sample. *)
 Definition cold_probe (same : bool) (page : nat) (seen : list nat) :=
   if same then
-    if in_dec Nat.eq_dec page seen then (true, seen)
-    else (false, if length seen <? 8 then page :: seen else [page])
+    if in_dec Nat.eq_dec page seen then (true, seen) else (false, page :: seen)
   else (false, [page]).
 Theorem cold_hit_requires_prior_miss same page seen :
   fst (cold_probe same page seen) = true <-> same = true /\ In page seen.
@@ -882,18 +881,28 @@ Proof.
     simpl; intuition congruence.
 Qed.
 Theorem cold_probe_bounded same page seen :
-  length seen <= 8 -> length (snd (cold_probe same page seen)) <= 8.
+  page < 64 -> NoDup seen -> incl seen (seq 0 64) ->
+  let after := snd (cold_probe same page seen) in
+  NoDup after /\ incl after (seq 0 64) /\ length after <= 64.
 Proof.
-  intro H. unfold cold_probe. destruct same; [|simpl; lia].
-  destruct (in_dec Nat.eq_dec page seen); [exact H|].
-  destruct (length seen <? 8) eqn:E; [apply Nat.ltb_lt in E|]; simpl; lia.
+  intros H Distinct Slots after.
+  assert (Fits : In page (seq 0 64)) by (apply in_seq; lia).
+  assert (D : NoDup after).
+  { unfold after, cold_probe. destruct same.
+    - destruct (in_dec Nat.eq_dec page seen); cbn; auto using NoDup_cons.
+    - cbn. repeat constructor. auto. }
+  assert (I : incl after (seq 0 64)).
+  { unfold after, cold_probe. destruct same.
+    - destruct (in_dec Nat.eq_dec page seen); cbn [snd]; auto using incl_cons.
+    - apply incl_cons; [exact Fits|]. intros x Hx. inversion Hx. }
+  split; [exact D|]. split; [exact I|].
+  pose proof (NoDup_incl_length D I) as Bound. now rewrite seq_length in Bound.
 Qed.
 Theorem cold_scan_no_invented_start same page seen q :
   In q (snd (cold_probe same page seen)) -> q = page \/ (same = true /\ In q seen).
 Proof.
   unfold cold_probe. destruct same; [|simpl; intuition].
-  destruct (in_dec Nat.eq_dec page seen); [simpl; intuition|].
-  destruct (length seen <? 8); simpl; intuition.
+  destruct (in_dec Nat.eq_dec page seen); simpl; intuition.
 Qed.
 Print Assumptions cold_hit_requires_prior_miss.
 Print Assumptions cold_probe_bounded.

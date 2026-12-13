@@ -127,10 +127,14 @@ def compare(pool, other, non_root):
 
 
 def compare_cycle(pool, other, mode):
-    wide = mode in ('cold', 'loop', 'probe')
-    expect_hits = mode in ('cache', 'loop', 'probe')
+    region = mode in ('region-before', 'region')
+    wide = region or mode in ('cold', 'loop', 'probe')
+    expect_hits = mode in ('cache', 'loop', 'probe', 'region')
     offsets = (*OFFSETS, 61 * PAGE)
-    if wide:
+    if region:
+        # An odd stride visits each bitmap position once, out of file order.
+        offsets = tuple((64 + (23 * i) % 64) * PAGE for i in range(64))
+    elif wide:
         offsets += tuple(p * PAGE for p in (12, 31, 57, 14, 33))
     expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in offsets)
     width = len(offsets)
@@ -139,12 +143,14 @@ def compare_cycle(pool, other, mode):
         for _, fd in readers:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
         for turn in range(2):
-            for _, fd in readers:
+            for name, fd in readers:
                 with reader_identity(True):
-                    read_batch(fd, True, width, offsets, expected)
+                    sample = read_batch(fd, True, width, offsets, expected)
+                if region:
+                    print(json.dumps(dict(pass_number=turn + 1, fs=name, **sample)), flush=True)
             windows = width if turn and expect_hits else 0
             pool.activity(window_fills=windows, window_hits=0, misses=width * (turn + 1))
-            if mode == 'probe':
+            if mode == 'probe' or region:
                 times = pool.activity(hit_probe_ns=0)
                 assert times['miss_probe_ns'] > 0, times
             now = pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
@@ -161,9 +167,11 @@ def compare_cycle(pool, other, mode):
                 if name == 'fuse':
                     assert after['window_hits'] - before['window_hits'] == (384 if expect_hits else 0)
                     assert after['misses'] - before['misses'] == (0 if expect_hits else 384)
-                    if mode == 'probe':
-                        assert after['miss_probe_ns'] == before['miss_probe_ns']
-                        assert 0 < after['hit_probe_ns'] - before['hit_probe_ns'] <= result['pread_ns']
+                    if mode == 'probe' or region:
+                        measured = 'hit_probe_ns' if expect_hits else 'miss_probe_ns'
+                        other_time = 'miss_probe_ns' if expect_hits else 'hit_probe_ns'
+                        assert after[other_time] == before[other_time]
+                        assert 0 < after[measured] - before[measured] <= result['pread_ns']
                     assert after['fills'] == windows
                 else:
                     assert after['demand_data_misses'] == before['demand_data_misses']
@@ -172,14 +180,15 @@ def compare_cycle(pool, other, mode):
                 print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
         if wide:
             # Scan different pages once. None should displace the loop.
-            scan = tuple(p * PAGE for p in range(64, 256))
+            start = 128 if region else 64
+            scan = tuple(p * PAGE for p in range(start, start + 192))
             data = tuple(PAYLOAD[pos:pos + PAGE] for pos in scan)
             before = pool.activity()
             with reader_identity(True):
                 read_batch(tide.fileno(), True, len(scan), scan, data)
             pool.activity(misses=before['misses'] + len(scan), fills=windows,
                           window_displacements=0, window_history_misses=0)
-            if mode == 'probe':
+            if mode == 'probe' or region:
                 scan_times = pool.activity(hit_probe_ns=before['hit_probe_ns'])
                 assert scan_times['miss_probe_ns'] > before['miss_probe_ns']
             pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
@@ -375,8 +384,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
-    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe'),
-                      help='check three (engine/cache) or eight (cold/loop/probe) pages as UID/GID 65534')
+    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region'),
+                      help='loop over three, eight or 64 interior pages as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

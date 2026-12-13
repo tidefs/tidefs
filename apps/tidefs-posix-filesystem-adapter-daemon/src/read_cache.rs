@@ -24,7 +24,6 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 const WINDOW_UNIT: u64 = 4096;
 
 const DISPLACED_PAGES: usize = 8;
-const CLUSTER_LIMIT: u32 = 8;
 const BITMAP_BYTES: usize = size_of::<u64>();
 const PAGE_BYTES: usize = WINDOW_UNIT as usize;
 
@@ -56,8 +55,6 @@ impl WindowMiss {
             self.seen = bit;
         } else if self.seen & bit != 0 {
             return true;
-        } else if self.seen.count_ones() == CLUSTER_LIMIT {
-            self.seen = bit;
         } else {
             self.seen |= bit;
         }
@@ -497,7 +494,8 @@ impl ReadCacheEntry {
         let base = page & !63;
         let bit = 1_u64 << (page - base);
         let (mask, preferred, old) = self.cluster_parts(base)?;
-        if mask & bit != 0 || mask.count_ones() >= CLUSTER_LIMIT {
+        // A missing bit in this region implies at most 63 resident pages.
+        if mask & bit != 0 {
             return None;
         }
         let total = BITMAP_BYTES + old.len() + PAGE_BYTES;
@@ -1770,11 +1768,11 @@ mod tests {
         assert_eq!(cache.used_bytes(), 0);
         for reset in 0..6 {
             cache.clear();
-            for page in 1..=8 {
+            for page in 1..=63 {
                 assert_eq!(cache.repeated_window(1, page * WINDOW_UNIT, 4096, 1), None);
             }
             match reset {
-                0 => assert_eq!(cache.repeated_window(1, 9 * WINDOW_UNIT, 4096, 1), None),
+                0 => assert_eq!(cache.repeated_window(1, 64 * WINDOW_UNIT, 4096, 1), None),
                 1 => assert_eq!(cache.repeated_window(1, 65 * WINDOW_UNIT, 4096, 1), None),
                 2 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 8192, 1), None),
                 3 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 2), None),
@@ -1782,6 +1780,52 @@ mod tests {
                 _ => cache.clear(),
             }
             assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 1), None);
+        }
+    }
+
+    #[test]
+    fn full_region_packs_out_of_order_pages_and_obeys_the_last_byte_of_credit() {
+        use tidefs_cache_core::GovernorConfig;
+        let table = ReadCache::new(1).prepare_tables(1).unwrap().bytes as u64;
+        let charge = table + BITMAP_BYTES as u64 + 64 * WINDOW_UNIT;
+        for limit in [charge - 1, charge] {
+            let governor = Governor::new(GovernorConfig {
+                total_budget_bytes: 2 * limit,
+                data_cache_fraction: 1.0,
+                meta_cache_fraction: 0.0,
+                dirty_bytes_fraction: 0.0,
+                inode_state_fraction: 0.0,
+                cluster_queues_fraction: 0.0,
+                misc_fraction: 0.0,
+                auto_tune: false,
+            }).unwrap();
+            let mut cache = ReadCache::new(1);
+            assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+            for pass in 0..2 {
+                for n in 0..64_u32 {
+                    let page = 64 + (n * 23) % 64;
+                    let pos = u64::from(page) * WINDOW_UNIT;
+                    let demand = cache.repeated_window(1, pos, 4096, 9);
+                    assert_eq!(demand, (pass == 1).then_some(page));
+                    if demand.is_some() {
+                        cache.fill(1, demand, &[page as u8; PAGE_BYTES], 9);
+                    }
+                    assert!(governor.total_used() <= limit);
+                }
+                if pass == 0 {
+                    assert_eq!(governor.total_used(), 0);
+                }
+            }
+            let full = limit == charge;
+            assert_eq!(cache.sample().residency.windows, if full { 64 } else { 63 });
+            assert_eq!(governor.total_used(), if full { charge } else { charge - WINDOW_UNIT });
+            let start = 64 * WINDOW_UNIT;
+            let size = 64 * PAGE_BYTES as u32;
+            let expected = (64..128_u8).flat_map(|p| [p; PAGE_BYTES]).collect::<Vec<_>>();
+            assert_eq!(cache.get_through_eof(1, start, size, 9), full.then_some(expected));
+            assert_eq!(cache.get_through_eof(1, start, size + 1, 9), None);
+            cache.invalidate(1);
+            assert_eq!(governor.total_used(), 0);
         }
     }
 
@@ -1809,6 +1853,8 @@ mod tests {
         assert_eq!(cache.get_range(1, pos(65), 1, 9), None);
         let joined = [vec![72; 4096], vec![73; 4096], vec![74; 4096]].concat();
         assert_eq!(cache.get_through_eof(1, pos(72), 12288, 9), Some(joined));
+        // A tight byte limit forces in-place turnover even with spare slots.
+        cache.max_bytes = cache.used_bytes();
         let ptr = cache.data[&1].bytes.as_ptr();
         for page in [69, 64, 90, 66] {
             for anchor in [72, 127] {

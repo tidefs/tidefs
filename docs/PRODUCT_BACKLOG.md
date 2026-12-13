@@ -20109,10 +20109,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, admit repeated pages across a bitmap region.**
-Use all 64 positions for cold demand and paid growth. Check a one-pass
-scan, byte and credit limits, and full-region loops on mounted TideFS and
-OpenZFS. Include the cost of the first two passes.
+**The owner can retain all 64 pages in a bitmap region.** Including
+warmup, [two mounted trials](../validation/mounted-ram-admission/README.md#a-full-region-of-64-pages)
+took 436 ms in read batches instead of 2,146 ms. A one-pass scan of 192
+other pages left the entry intact. OpenZFS took 41 ms alongside TideFS.
 
 **Pool status shows read cache activity by dataset.** The mounted
 sibling test attributed 171 misses and one eviction to the root and a
