@@ -229,7 +229,7 @@ impl AttachedVolume {
     pub fn install_pack_copy(&mut self, copy: PackedVolume) -> Result<(), Error> {
         copy.cut.check(self)?;
         #[cfg(target_os = "linux")]
-        copy.store.check_directory_quota()?;
+        copy.store.check_placement_quota(copy.rows.values())?;
         self.packed = Some(copy);
         Ok(())
     }

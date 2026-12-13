@@ -396,12 +396,32 @@ impl PackDirectory {
             // A receipt covers one pack. Check the charged inode through
             // its existing pin, not the name or the directory's inheritance.
             let first = places.first().ok_or(Error::InvalidPack)?;
-            if !self.owns_pin(&first.pin) {
-                return Err(Error::WriterFenced);
-            }
-            expected.check(first.pin.file(), false)?;
+            self.check_pinned_charge(expected, first)?;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn check_placement_quota<'a>(
+        &self, rows: impl Iterator<Item = &'a PackedFrame>,
+    ) -> Result<(), Error> {
+        self.check_directory_quota()?;
+        if let Some(expected) = self.quota {
+            // Only complete receipts enter the plan. Their first rows pin
+            // every inode, including packs reused from the preceding cut.
+            for first in rows.filter(|row| row.slot() == 0) {
+                self.check_pinned_charge(expected, first)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_pinned_charge(&self, expected: PackQuotaIdentity, row: &PackedFrame) -> Result<(), Error> {
+        if !self.owns_pin(&row.pin) {
+            return Err(Error::WriterFenced);
+        }
+        expected.check(row.pin.file(), false)
     }
 
     #[cfg(target_os = "linux")]
