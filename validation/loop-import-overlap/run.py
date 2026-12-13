@@ -292,6 +292,34 @@ def test(row):
             refuse_block_attach_overlap()
             assert not claim.exists(), claim
             print('OFFLINE-BLOCK-ATTACH-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
+        mount('live-snapshot-overlap-control', (old, survivor))
+        ctl('snapshot', 'create', pool + '@retained')
+        assert "snapshot 'retained'" in ctl('snapshot', 'list', pool,
+                                            '--devices', old, survivor).stdout
+        assert 'holds=0' in ctl('snapshot', 'holds', pool, 'retained').stdout
+        held = claim.read_bytes()
+        held_inode = claim.stat().st_ino
+        originals = (digest(separate), digest(shared))
+        for paths in ((first, second), (second, first)):
+            for command, args in (('list', ()), ('hold', ('retained',))):
+                proc = sp.run([cli, 'snapshot', command, pool, *args, '--devices', *paths],
+                              env=env, text=True, capture_output=True, timeout=30)
+                assert proc.returncode == 1 and not proc.stdout, (command, proc)
+                assert 'overlapping Pool member media ranges' in proc.stderr, proc
+                assert all(p in proc.stderr for p in paths), proc
+        assert owner.poll() is None and os.path.ismount(mnt)
+        assert claim.stat().st_ino == held_inode and claim.read_bytes() == held
+        assert path.read_bytes() == payload
+        assert (digest(separate), digest(shared), digest(merged)) == (*originals, before)
+        assert 'holds=0' in ctl('snapshot', 'holds', pool, 'retained').stdout
+        assert 'holds=1' in ctl('snapshot', 'hold', pool, 'retained',
+                                '--devices', old, survivor).stdout
+        export('--devices', old, survivor)
+        assert 'holds=1' in ctl('snapshot', 'holds', pool, 'retained',
+                                '--devices', old, survivor).stdout
+        assert not claim.exists(), claim
+        print('LIVE-SNAPSHOT-OVERLAP-REFUSED-UNCHANGED', flush=True)
         detach(survivor)
         detach(old)
 
@@ -369,6 +397,7 @@ def test(row):
         assert catalog['ok'] is True, catalog
         assert [(r['name'], r['type'], r['mountpoint']) for r in catalog['items']] == [
             (pool, 'filesystem', None),
+            (pool + '/root@retained', 'snapshot', None),
         ], catalog
         assert not claim.exists() and digest(merged) == before_inspection
         check = json.loads(ctl('pool', 'integrity-check', pool, '--json',
