@@ -674,6 +674,34 @@ pub(crate) fn merge_allocation_entries(
     }
 }
 
+/// Sum the union of two sorted, unique allocation streams without copying
+/// either input. A shared key owns the larger of the two record widths.
+pub(crate) fn allocation_union_bytes<'a>(
+    current: impl Iterator<Item = (&'a ObjectKey, &'a u64)>,
+    retained: impl Iterator<Item = (&'a ObjectKey, &'a u64)>,
+) -> Result<u64> {
+    use std::cmp::Ordering;
+
+    let mut current = current.peekable();
+    let mut retained = retained.peekable();
+    let mut bytes = 0_u64;
+    loop {
+        let next = match (current.peek().copied(), retained.peek().copied()) {
+            (Some((a, x)), Some((b, y))) => match a.cmp(b) {
+                Ordering::Less => { current.next(); *x }
+                Ordering::Greater => { retained.next(); *y }
+                Ordering::Equal => { current.next(); retained.next(); *x.max(y) }
+            },
+            (Some((_, x)), None) => { current.next(); *x }
+            (None, Some((_, y))) => { retained.next(); *y }
+            (None, None) => return Ok(bytes),
+        };
+        bytes = bytes.checked_add(next).ok_or(FileSystemError::SizeOverflow {
+            requested: u64::MAX,
+        })?;
+    }
+}
+
 pub(crate) fn allocation_bytes(entries: &BTreeMap<ObjectKey, u64>) -> Result<u64> {
     entries.values().try_fold(0_u64, |sum, bytes| {
         sum.checked_add(*bytes)
@@ -1346,6 +1374,30 @@ mod tests {
             subtree_rev: 0,
             rdev: 0,
         }
+    }
+
+    #[test]
+    fn sorted_union_matches_the_materialized_max_union() {
+        let keys: Vec<_> = (0_u8..5).map(|id| ObjectKey::from_name(&[id])).collect();
+        for left in 0_u8..32 {
+            let current: BTreeMap<_, _> = keys.iter().copied().enumerate()
+                .filter(|(index, _)| left & (1 << index) != 0)
+                .map(|(index, key)| (key, index as u64 * 8)).collect();
+            for right in 0_u8..32 {
+                let mut retained: BTreeMap<_, _> = keys.iter().copied().enumerate()
+                    .filter(|(index, _)| right & (1 << index) != 0)
+                    .map(|(index, key)| (key, (5 - index) as u64 * 8)).collect();
+                let boxed: Box<[_]> = retained.iter().map(|(&key, &bytes)| (key, bytes)).collect();
+                let scanned = allocation_union_bytes(current.iter(), boxed.iter().map(|(key, bytes)| (key, bytes))).unwrap();
+                merge_allocation_entries(&mut retained, current.clone());
+                assert_eq!(scanned, allocation_bytes(&retained).unwrap());
+            }
+        }
+        let max = BTreeMap::from([(keys[0], u64::MAX)]);
+        let shared = BTreeMap::from([(keys[0], 1)]);
+        let distinct = BTreeMap::from([(keys[1], 1)]);
+        assert_eq!(allocation_union_bytes(max.iter(), shared.iter()).unwrap(), u64::MAX);
+        assert!(matches!(allocation_union_bytes(max.iter(), distinct.iter()), Err(FileSystemError::SizeOverflow { .. })));
     }
 
     #[test]

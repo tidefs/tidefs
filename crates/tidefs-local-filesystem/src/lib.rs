@@ -19373,12 +19373,14 @@ impl PoolDatasetOwner {
         current_entries: BTreeMap<ObjectKey, u64>,
     ) -> Result<()> {
         let retained_roots = snapshot_retained_roots(&self.filesystem.state);
-        let mut reserved_entries = match self
+        let allocated = match self
             .filesystem
             .authenticated_content_allocation_cache
             .retained_entries(&retained_roots)
         {
-            Some(entries) => entries.iter().copied().collect(),
+            Some(entries) => allocation_union_bytes(
+                current_entries.iter(), entries.iter().map(|(key, bytes)| (key, bytes)),
+            )?,
             None => {
                 let entries = protected_committed_content_entries_pool(
                     self.store.pool_mut(),
@@ -19388,11 +19390,9 @@ impl PoolDatasetOwner {
                 self.filesystem
                     .authenticated_content_allocation_cache
                     .record_retained_entries(retained_roots, &entries);
-                entries
+                allocation_union_bytes(current_entries.iter(), entries.iter())?
             }
         };
-        merge_allocation_entries(&mut reserved_entries, current_entries);
-        let allocated = allocation_bytes(&reserved_entries)?;
         if allocated > self.filesystem.allocator_policy.content_capacity_bytes {
             return Err(FileSystemError::NoSpace {
                 resource: LocalStorageResource::ContentBytes,
