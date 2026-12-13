@@ -270,7 +270,8 @@ On a writable single raw member, the original standalone ublk attachment
 can select a directory and move raw allocations to a sealed local pack
 without closing the block device. Use an existing, absolute directory that
 only the Pool owner can write, on a filesystem that supports fs-verity.
-Keep the directory mounted at that path for future imports.
+Use a dedicated directory and let only TideFS change its contents. Keep the
+directory mounted at that path for future imports.
 
 ```sh
 tidefsctl block local-packs tank/data --json status
@@ -283,9 +284,16 @@ Set `instance` to the value from `status`. The move considers one logical
 On a busy reply, retry explicitly. If a reply is lost, check status first.
 If `publication_requires_reopen` is true, the owner has fenced publication;
 recover the Pool before issuing another mutation. `moved: false` means no
-eligible raw allocation remained in that chunk. The Pool cannot yet change
-the selected directory or coalesce and retire packs to reclaim backing space.
-This command does not apply to FUSE, native, mirror, S3, or cluster owners.
+eligible raw allocation remained in that chunk.
+
+To free backing space, pass the pack's 64-digit hexadecimal custody filename
+to `tidefsctl block local-packs tank/data retire "$key" --instance "$instance"`.
+The Pool refuses while any volume, snapshot, or open reader can name the pack,
+or if the graph is too large to check in one turn. Retry the same key after
+releasing references. `retired: false` means no custody entry remained. Do not
+remove files by hand. The Pool cannot yet change the selected directory,
+coalesce partially live packs, or find retirement candidates automatically.
+These commands do not apply to FUSE, native, mirror, S3, or cluster owners.
 
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host.

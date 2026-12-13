@@ -202,6 +202,37 @@ Cold console SHA-256: `e1802386c0c575484b3abe8fd8118b1cb78e13f567320ca873e7320a2
 The same source passed 43 live-owner unit tests. Rocq checked the narrow
 instance gate and its emitted Rust predicate, not the queue wait or kernel I/O.
 
+## Retire a named pack and use the freed backing space on ublk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL retirement`
+with the same isolated Linux/KVM prerequisites. The fixture creates a snapshot
+of a packed range before the tested attachment opens. It refuses to delete
+that pack even after the live volume overwrites its range, and it also refuses
+to retire the selected live pack. After overwriting the latter range, the
+fixture fills the fs-verity backing filesystem until a new 64 KiB pack cannot
+be allocated. The installed `retire` command removes both the staging and
+custody links of the now-unreachable pack. The identical failed move succeeds
+without removing the filler or changing the open ublk descriptor. The fixture
+checks the returned filesystem capacity, uses the original descriptor for
+more I/O, kills the guest, and compares whole 64 MiB live and snapshot images
+in a separate boot.
+
+`staging-cut` and `custody-cut` run on fresh images. The fixture interposes
+`fsync`, lets the real syscall succeed, checks the exact victim names, and
+stops the guest before the owner can acknowledge. The first cold retry must
+finish retirement from custody alone. The second must report that custody is
+already absent. Both cold runs check the live and snapshot images and reject
+the old instance. These are guest kills at directory sync boundaries, not
+physical power cuts. This does not test coalescing or sustained churn.
+
+The runtime test `detached_pack_reader_blocks_retirement_until_its_last_pin_closes`
+uses a real fs-verity mount via `TIDEFS_TEST_NAMED_PACK_MOUNT`. A reader that
+alone still names the old pack prevents retirement and reads the old bytes
+until its pin closes. The same test refuses a preexisting substitute at the
+staging name, then retires successfully after restoring the exact alias. The
+private, locked directory still requires cooperative namespace ownership;
+prechecking an inode does not make `unlinkat` atomic against external writers.
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
