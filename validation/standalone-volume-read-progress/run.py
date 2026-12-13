@@ -62,6 +62,10 @@ def full_captured_bytes(partial):
     return payload('primary-overwrite')[:BLOCK] + bytes(ABSENT_LEAF - 3 * BLOCK) + right
 
 
+def mapped_padding_bytes(length):
+    return bytes(BLOCK) + payload('primary')[:MAPPED_PADDING_DATA] + bytes(length - BLOCK - MAPPED_PADDING_DATA)
+
+
 def actor(label, path, length, offset, mode):
     access = os.O_RDONLY if mode == 'read' else os.O_RDWR
     fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
@@ -177,8 +181,7 @@ def actor(label, path, length, offset, mode):
                 assert length == 2 * BLOCK + hole
                 expected = payload('primary')[-BLOCK:] + bytes(hole) + payload('primary-right')[:BLOCK]
             elif mode == 'mapped-padding-read':
-                assert length == MAPPED_PADDING_DATA + 2 * BLOCK
-                expected = bytes(BLOCK) + payload('primary')[:MAPPED_PADDING_DATA] + bytes(BLOCK)
+                expected = mapped_padding_bytes(length)
             elif mode in ('absent-left-read', 'absent-right-read'):
                 assert length == 2 * BLOCK
                 expected = absent_neighbor_bytes(mode)
@@ -604,7 +607,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         for at in wide_offsets:
             direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
-        primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else BLOCK if mapped_padding else 0
+        if mapped_padding:
+            primary_seed_at = offset + BLOCK
+        else:
+            primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
         if pair_boundary:
             # Seed two distinct allocations, with one intervening hole in the same-leaf case.
             hole = BLOCK if same_leaf_receipt else 0
@@ -626,7 +632,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if volume == 'primary' and mapped_padding:
                 primary_seed = primary_seed[:MAPPED_PADDING_DATA]
                 direct_write(devices[volume], primary_seed, primary_seed_at)
-                direct_check(devices[volume], bytes(BLOCK) + primary_seed + bytes(BLOCK))
+                direct_check(devices[volume], mapped_padding_bytes(primary_blocks * BLOCK), offset)
                 continue
             if volume == 'primary' and pair_boundary:
                 direct_check(devices[volume], primary_seed, primary_seed_at)
@@ -1183,6 +1189,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else:
                 assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
             dev = trace_requests(devices['primary'])
+        if mapped_padding == 'full':
+            queue = Path('/sys/class/block') / devices['primary'].name / 'queue'
+            assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
+            dev = trace_requests(devices['primary'])
         if expired_turn:
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
@@ -1470,9 +1480,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert second.stdout.readline() == verified
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
+        if mapped_padding == 'full':
+            reads = [(at, size) for op, at, size in issued_requests(dev) if op.startswith('R')]
+            assert reads == [(offset, primary_blocks * BLOCK)], reads
+            print(f'ublk read offset and size: {reads}', flush=True)
         if check_receipt:
             if mapped_padding:
-                expected = bytes(BLOCK) + payload('primary')[:MAPPED_PADDING_DATA] + bytes(BLOCK)
+                expected = mapped_padding_bytes(primary_blocks * BLOCK)
                 damage_at = 0
             elif absent_neighbor:
                 expected = absent_neighbor_bytes(f'absent-{absent_neighbor}-read')
@@ -1504,7 +1518,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if staged_receipt:
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
-            direct_check(devices['primary'], bytes(BLOCK) + expected + bytes(BLOCK))
+            direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK), offset)
         else:
             direct_check(devices['primary'], expected, primary_seed_at)
         check_wide(devices['primary'])
@@ -1613,8 +1627,10 @@ if __name__ == "__main__":
                             help='hold the second allocation receipt of a read across a leaf boundary')
         receipt_pair.add_argument('--same-leaf-receipt', action='store_true',
                                   help='hold the second receipt of a read across one hole within a leaf')
-        receipt_pair.add_argument('--mapped-padding', action='store_true',
+        receipt_pair.add_argument('--mapped-padding', action='store_const', const='small',
                                   help='hold one allocation between two holes within its leaf')
+        receipt_pair.add_argument('--full-mapped-padding', action='store_const', const='full', dest='mapped_padding',
+                                  help='hold one allocation in a 1 MiB read at a nonzero offset')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1874,8 +1890,9 @@ if __name__ == "__main__":
         if pair_boundary:
             offset = pair_boundary - BLOCK
         if args.mapped_padding:
-            offset = 0
-        primary_blocks = (MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
+            offset = ABSENT_LEAF if args.mapped_padding == 'full' else 0
+        primary_blocks = (ABSENT_LEAF // BLOCK if args.mapped_padding == 'full' else
+                          MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
                           3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks)
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, primary_blocks, args.hold_allocation_receipt,
