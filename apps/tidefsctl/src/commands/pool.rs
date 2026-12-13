@@ -1893,7 +1893,8 @@ fn handle_pool_destroy(
         let config = tidefs_pool_scan::PoolAssembler::assemble_for_destroy(&entries);
         let active = match config {
             Ok(config) => {
-                ensure_device_pool_name(&pool_name, "destroy", &config);
+                check_device_pool_name(&pool_name, &config)
+                    .map_err(|msg| tidefs_pool_import::ImportError::Assembly { msg })?;
                 if config.pool_uuid != uuid {
                     return Err(confirmation_error());
                 }
