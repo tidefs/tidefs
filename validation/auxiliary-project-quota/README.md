@@ -360,6 +360,21 @@ keeps a sibling pack live and reopens both volumes. This observes current
 ext4 quota limits; it does not
 make administrative changes atomic with pack publication.
 
+Append `receipt-quota-charge` to move the linked pack’s 12 KiB charge to
+another group after directory sync without changing the quota directory or
+limits. The worker must refuse the receipt, serve exact member bytes, and
+leave the sibling pack in use. The moved charge persists until detach
+retires the exact inode. Both members reopen with exact bytes. For the
+unfixed control only, set `TIDEFS_TEST_RECEIPT_CHARGE_CONTROL=1` to expect
+the worker to use the pack despite the changed charge.
+
+| Linked-charge check on Linux `7.0.0-44-generic` | SHA-256 |
+| --- | --- |
+| Control CLI, `tidefs/tidefs@9a9e12e67` | `ea452f950cc002e4d98113e8dfb32d635efba26e620c7bbc1d13a6f518bb58bc` |
+| Fixed CLI, `tidefs/tidefs@bfaed5c57` | `444ab3397603e418a5403f757cdce6588315727b8a1c8e283f34c6066217e8c0` |
+| Control log | `8f4a2b7e766c05549807f86f6c0008d1d74c8a38d916565856ed58bbf29ece17` |
+| Fixed log | `eb2cd6296ab525856d1d8d38876f2d45e92b627ba4dfbb7bb7a9e232da507264` |
+
 Append `retire-quota-owner` to change the marker while a verified pack is
 in use. The worker must stop retirement on detach without unlinking or
 crediting the pack. The test checks the inode, bytes, and quota charge,

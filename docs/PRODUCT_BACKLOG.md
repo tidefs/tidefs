@@ -20473,10 +20473,14 @@ device read exact bytes and committed a synced write on its virtio member.
 A fresh boot without NVMe reopened the exact root read-only. No runtime
 changed. This does not qualify physical flash performance or power loss.
 
-**Taken — Pool cache delivery:** check that a linked auxiliary pack still
-belongs to the admitted project and group before accepting its receipt.
-Use Linux ublk with an unchanged directory and a changed pack inode.
-Keep member reads, sibling placement, and normal retirement intact.
+**Shipped — check the linked auxiliary pack’s charge before accepting its receipt.**
+On Linux ublk with ext4 quotas, moving the linked pack’s 12 KiB charge
+to another group left its directory settings unchanged. The old build
+used the pack; the fixed build refused its receipt and served exact
+member bytes. The sibling kept using its own pack, and detach released
+the moved charge. Both members reopened with exact bytes. This check
+uses the pinned inode. It does not fence later administrative changes
+or change the read path.
 
 **Shipped — recheck auxiliary hard quotas before accepting receipts and installing placements.**
 On Linux ublk with ext4 quotas, raising the project hard limit from 20 to
