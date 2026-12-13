@@ -475,12 +475,18 @@ def journal_edits(journal, expected_count, *, committed_only, candidate=False):
 
 
 def filesystem_decisions(journal, *, committed_only, candidate=False):
+    tags = (b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1', b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')
+    return tuple((index, payload) for _, index, payload in
+                 journal_commands(journal, committed_only=committed_only, candidate=candidate)
+                 if payload.startswith(tags))
+
+
+def journal_commands(journal, *, committed_only, candidate=False):
     image = (journal / ('image.next' if candidate else 'image')).read_bytes()
     require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
     bound = json.loads(image[40:])
     entries = (journal / 'entries').read_bytes()
     at = 0
-    edits = []
     while at < bound['end']:
         length = int.from_bytes(entries[at:at+4], 'little')
         record = entries[at+36:at+36+length]
@@ -489,12 +495,9 @@ def filesystem_decisions(journal, *, committed_only, candidate=False):
         if record[16] == 2 and (not committed_only or index <= bound['committed']['index']):
             payload = record[21:]
             require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-            if payload.startswith((b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1',
-                                   b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')):
-                edits.append((index, payload))
+            yield int.from_bytes(record[:8], 'little'), index, payload
         at += (36 + length + 4095) // 4096 * 4096
     require(at == bound['end'], f'{journal}: record crossed the journal boundary')
-    return tuple(edits)
 
 
 def cold_journal(opts, slot, name):

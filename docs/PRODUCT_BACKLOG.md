@@ -40613,10 +40613,12 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. The controlled leader loss below reproduces an early barrier
 failure, but does not establish the cause of the failure at write 61.
 
-**Taken — session 6952, clustered FUSE return replies.** In
-`validation/clustered-filesystem`, stop the leader after committed
-recall and separately after committed release, before the writer gets
-the reply. Check custody, committed history and a second mount.
+**Lost clustered FUSE return replies.** The [mounted return tests](../validation/clustered-filesystem/README.md#lose-the-recall-or-release-reply)
+now distinguish two cases. After a lost recall reply, the surviving pair
+committed a new recall and one release. After a lost release reply, the
+pair confirmed the original release without appending another. A second
+writer mounted and read the synced bytes in both cases. The original
+holder stayed alive to finish the return.
 
 **Clustered FUSE grant return during an election.** An idle writer now
 [retries its exact return](../openspec/changes/design-verified-tidefs/cluster-protocol.md#return-a-filesystem-grant-during-an-election)

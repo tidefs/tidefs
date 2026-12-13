@@ -19,8 +19,9 @@ import time
 from threading import Event
 
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
-                     committed_edits, filesystem_decisions, journal_edits, root_generation, root_slots, windows)
-from reply_cut import ObservationStreams, relays
+                     committed_edits, filesystem_decisions, journal_commands, journal_edits,
+                     root_generation, root_slots, windows)
+from reply_cut import RETURN_REPLIES, ObservationStreams, ReturnReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -118,8 +119,8 @@ def main():
                           help='require sync EIO with one voter, then confirm on the original descriptor')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite an open file immediately after leader loss')
-    election.add_argument('--return-cut', choices=('leader', 'minority'),
-                          help='unmount a synced writer immediately after losing one or two voters')
+    election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
+                          help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--lose-slot-one', action='store_true',
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
@@ -443,6 +444,46 @@ def main():
         print(f'both survivors recorded a newer commit by {time.monotonic() - started:.3f}s',
               flush=True)
 
+    def return_history(slot, after):
+        # The first holder owns grant 1. Before its successor starts, the
+        # only possible normal commands after the writes are recall/release.
+        rows = []
+        for term, index, payload in journal_commands(journal(slot), committed_only=True):
+            if index <= after:
+                continue
+            require(len(payload) >= 80 and payload[:5] == b'TDLG\x01' and payload[5] in (5, 6)
+                    and payload[8:40] == bytes.fromhex(POOL + FS)
+                    and payload[48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
+                    f'voter {slot}: unexpected command or grant at {index}')
+            rows.append((term, index, payload))
+        return rows
+
+    def check_return_reply(leader, term, pair, after):
+        original = return_history(leader, after)
+        recall = args.return_cut == 'recall'
+        require([p[5] for _, _, p in original] == ([5] if recall else [5, 6])
+                and all(t == term for t, _, _ in original), 'wrong return boundary on stopped leader')
+        # Wait for the second member of the pair to publish the commit.
+        complete = []
+        def settled():
+            a, b = (return_history(s, after) for s in pair)
+            if a and a == b and a[-1][2][5] == 6:
+                complete.extend(a)
+                return True
+            return False
+        wait_for(settled, 'survivors did not agree on the release')
+        require(complete[:len(original)] == original and
+                [p[5] for _, _, p in complete] == ([5, 5, 6] if recall else [5, 6]),
+                'lost or duplicated return commands')
+        t, index, _ = complete[-2]
+        released, slot, payload = complete[-1]
+        # Configuration 1 never changes in this fixed three-voter trial.
+        require((t > term) == recall and released == t and slot > index
+                and payload[80:104] == struct.pack('<QQQ', t, 1, index)
+                and payload[104:] == certificate('w1.der').read_bytes(),
+                'release did not name the current recall and writer')
+        print(f'lost {args.return_cut} reply: recall {index} term {t}, one release at {slot}', flush=True)
+
     def after_sync_eio(fd, leader, pair):
         # The leader already acknowledged the overwrite. A fresh barrier
         # must neither submit an edit nor publish the same root again.
@@ -528,7 +569,10 @@ def main():
     cutting = Event()
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
-    port = 17670 if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None else 17660
+    hold = ReturnReply(args.return_cut) if args.return_cut in RETURN_REPLIES else None
+    relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
+             or streams is not None or hold is not None)
+    port = 17670 if relay else 17660
     def fail_with(err, action, failure):
         try:
             action()
@@ -592,8 +636,10 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
-        if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
-            stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
+        if relay:
+            stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
+            if hold:
+                stack.callback(hold.resume.set)
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         if args.reclaim_follower or args.small_follower or args.cold_takeover:
             for i in (1, 3):
@@ -1494,10 +1540,26 @@ def main():
                              'not all voters applied the synced writes')
                     before = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
                     require(current_leader() == (leader, term), 'leader changed before unmount')
+                    detach = ['umount', '-c', mount]
+                    if hold:
+                        cutting.set()
+                        detaching = time.monotonic()
+                        sp.run(detach, timeout=10, check=True)
+                        slot, size = dropped.get(timeout=6)
+                        require(slot == leader and size > 68 and client.poll() is None,
+                                f'no protected return reply from leader {leader}: {slot}, {size} bytes')
+                        print(f'withheld {size} bytes from voter {slot}', flush=True)
                     with trace_election(leader, term) as (pair, started):
-                        # Do not let path canonicalization issue another inode
-                        # observation between killing the leader and detach.
-                        sp.run(['umount', '-c', mount], timeout=10, check=True)
+                        if hold:
+                            # Stay inside the three-second per-RPC bound. A
+                            # slow test cannot claim it cut the first reply.
+                            require(started - detaching < 3 and client.poll() is None,
+                                    'holder may have retried before leader loss')
+                            cutting.clear()
+                            hold.resume.set()
+                        else:
+                            # No path canonicalization between leader loss and detach.
+                            sp.run(detach, timeout=10, check=True)
                         status = client.wait(timeout=32)
                         print(f'unmounted after losing voter {leader}: holder exit {status} '
                               f'in {time.monotonic() - started:.3f}s: {log.read_text().strip()}', flush=True)
@@ -1506,6 +1568,8 @@ def main():
                                 'isolated holder did not report an unconfirmed return')
                         start('restore', pair[1])
                     wait_for(lambda: ready(term, pair), 'pair did not commit a new term after unmount')
+                    if hold:
+                        check_return_reply(leader, term, pair, edits[-1][0])
                     if args.return_cut == 'minority':
                         target, argv = mount_cmd(2)
                         refused = lab.run(*argv, check=False)

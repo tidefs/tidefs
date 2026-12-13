@@ -652,6 +652,31 @@ Wait for `filesystem-mount` to exit successfully before treating the
 return as confirmed. Linux can detach the mount before the voters respond.
 A timeout is not proof that the grant is still held or that it was freed.
 
+#### Lose the recall or release reply
+
+In the unmount test above, replace `--return-cut leader` with one of
+these options. The relay withholds the encrypted reply. The fixture
+stops the leader before the relay closes the connection to the holder.
+The stopped leader’s journal must show the intended commit. Both survivors
+must agree on the exact commands before a second holder tries to mount.
+
+- `--return-cut recall`: The old leader recorded a recall but no release.
+  The surviving pair must renew the recall in a newer term and commit one
+  release for that new round.
+- `--return-cut release`: The old leader recorded both commands. The
+  holder must confirm that release without another recall or release.
+
+The fixture checks the grant, holder, term, configuration, recall index and
+writer certificate in the release record. The relay never terminates TLS.
+A lost reply alone does not establish which command committed.
+
+With the CLI built from `tidefs/tidefs@c82224dfb`, losing the recall reply
+left all three journals with one recall and no release. With the return
+fix in `tidefs/tidefs@e6b82cce6`, both cases passed twice on a single Linux
+VM. Each successor read the synced bytes while the old leader was down.
+These tests keep the original holder alive. They do not test recovery
+after losing the holder process or evicting the receipt.
+
 ### Sync during a leader election
 
 ```sh

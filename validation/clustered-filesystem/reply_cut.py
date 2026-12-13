@@ -9,6 +9,13 @@ from time import monotonic
 
 EDIT = b'tidefs-filesystem-edit/1'
 OBSERVE = b'tidefs-filesystem-observe/2'
+RETURN_REPLIES = {'recall': b'tidefs-self-close/1', 'release': b'tidefs-return/1'}
+
+
+class ReturnReply:
+    def __init__(self, step):
+        self.protocol = RETURN_REPLIES[step]
+        self.resume = Event()
 
 
 class ObservationStreams:
@@ -83,12 +90,13 @@ class Relay(ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, slot, offers_alpn, cutting, result, streams):
+    def __init__(self, slot, offers_alpn, cutting, result, streams, hold):
         self.slot = slot
         self.offers_alpn = offers_alpn
         self.cutting = cutting
         self.result = result
         self.streams = streams
+        self.hold = hold
         super().__init__(('127.0.0.1', 17670 + slot), Exchange)
 
 
@@ -105,7 +113,8 @@ class Exchange(BaseRequestHandler):
                 stream = relay.streams
                 if not stream.accept(relay.slot, client):
                     return
-            edit = relay.offers_alpn(hello, EDIT)
+            protocol = relay.hold.protocol if relay.hold else EDIT
+            selected = relay.offers_alpn(hello, protocol)
             with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
                 server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                 server.sendall(hello)
@@ -123,10 +132,16 @@ class Exchange(BaseRequestHandler):
                 def download():
                     dropped = 0
                     while data := server.recv(16384):
-                        if edit and protected.is_set() and relay.cutting.is_set():
+                        if selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:
                             client.sendall(data)
+                    if dropped and relay.hold:
+                        # The voter finished its reply. Let the test stop it
+                        # before the holder sees EOF and tries the next route.
+                        relay.result.put((relay.slot, dropped))
+                        relay.hold.resume.wait(timeout=6)
+                        dropped = 0
                     client.shutdown(SHUT_WR)
                     return dropped
 
@@ -146,11 +161,11 @@ class Exchange(BaseRequestHandler):
 
 
 @contextmanager
-def relays(slots, offers_alpn, cutting, result, streams=None):
+def relays(slots, offers_alpn, cutting, result, streams=None, hold=None):
     live = []
     try:
         for slot in slots:
-            relay = Relay(slot, offers_alpn, cutting, result, streams)
+            relay = Relay(slot, offers_alpn, cutting, result, streams, hold)
             thread = Thread(target=relay.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
             live.append((relay, thread))
             thread.start()
