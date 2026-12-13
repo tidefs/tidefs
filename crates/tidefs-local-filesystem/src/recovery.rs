@@ -6473,119 +6473,74 @@ mod candidate_history_tests {
 mod mounted_pool_audit_retention_tests {
     use super::*;
     use crate::LocalFileSystem;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use tidefs_local_object_store::{DeviceIoClass, StoreOptions};
-
-    fn temp_root(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("tidefs-pool-recovery-{label}-{nonce}"))
-    }
-
-    fn options() -> StoreOptions {
-        StoreOptions::test_fast()
-    }
-
-    fn cleanup(paths: &[&PathBuf]) {
-        for path in paths {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
 
     #[test]
-    fn pool_retention_preserves_older_mountable_root_after_newer_content_loses_authority() {
-        let primary = temp_root("older-retained");
-        cleanup(&[&primary]);
-        let root_authentication_key = RootAuthenticationKey::demo_key();
-        let store_options = options();
-        let old_payload = b"older Pool-authorized payload";
-
-        let (older_root, newer_root, older_content_key, newer_content_key) = {
-            let mut fs = LocalFileSystem::open_with_root_authentication_key(
-                &primary,
-                store_options.clone(),
-                root_authentication_key,
+    fn pool_reopen_refuses_lost_current_content_without_selecting_retained_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0]).unwrap().set_len(16 << 20).unwrap();
+        let metadata = dir.path().join("metadata");
+        let key = RootAuthenticationKey::demo_key();
+        let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let options = StoreOptions::test_fast();
+        let open = |policy| {
+            LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &metadata, &devices, "retention", PoolRedundancyPolicy::default(),
+                options.clone(), key, policy,
             )
-            .expect("open filesystem");
-            fs.set_auto_commit(false)
-                .expect("test setup mutation must be admitted");
-            fs.create_file("/data", 0o644).expect("create file");
-            fs.replace_file("/data", old_payload)
-                .expect("write older payload");
-            fs.sync_all().expect("commit older payload");
-
-            for index in 0..FILESYSTEM_ROOT_SLOT_COUNT.saturating_add(1) {
-                fs.create_dir(format!("/stable-{index}"), 0o755)
-                    .expect("advance stable root ring");
-                fs.sync_all().expect("commit stable root");
-            }
-            fs.create_snapshot("retain-older-root")
-                .expect("pin older content authority");
-            fs.sync_all().expect("commit snapshot pin");
-            let inode_id = fs.lookup("/data").expect("lookup data file");
-            let older_record = fs.state.inodes.get(&inode_id).expect("older inode");
-            let older_content_key =
-                content_object_key_for_version(inode_id, older_record.data_version);
-            let older_root = fs
-                .selected_current_root_summary()
-                .expect("capture older root");
-
-            fs.replace_file("/data", b"newer payload without retained authority")
-                .expect("write newer payload");
-            fs.sync_all().expect("commit newer root");
-            let newer_record = fs.state.inodes.get(&inode_id).expect("newer inode");
-            let newer_content_key =
-                content_object_key_for_version(inode_id, newer_record.data_version);
-            let newer_root = fs
-                .selected_current_root_summary()
-                .expect("capture newer root");
-            assert_ne!(older_content_key, newer_content_key);
-            (older_root, newer_root, older_content_key, newer_content_key)
+        };
+        let old_payload = b"older Pool-authorized payload";
+        let (snapshot, snapshot_id, old_content, selected, new_content) = {
+            let mut fs = open(RecoveryPolicy::default()).expect("open filesystem");
+            fs.create_file("/data", 0o644).unwrap();
+            fs.replace_file("/data", old_payload).unwrap();
+            fs.sync_all().unwrap();
+            let inode = fs.stat("/data").unwrap();
+            let old_content = content_object_key_for_version(inode.inode_id, inode.data_version);
+            let summary = fs.create_snapshot("retain-older-root").unwrap();
+            fs.replace_file("/data", b"newer payload without retained authority").unwrap();
+            fs.sync_all().unwrap();
+            let inode = fs.stat("/data").unwrap();
+            let new_content = content_object_key_for_version(inode.inode_id, inode.data_version);
+            assert_ne!(old_content, new_content);
+            assert_eq!(fs.extract_snapshot_file_from_open_pool("retain-older-root", "/data").unwrap(), old_payload);
+            let plan = fs.safe_root_retention_plan().expect("plan before content loss");
+            assert!(plan.protected_committed_roots.contains(&summary.source_root));
+            assert!(plan.protected_object_keys.contains(&old_content));
+            let runtime = fs.pool_runtime();
+            let snapshot_id = runtime.dataset_catalog().lookup("root@retain-older-root").unwrap();
+            let snapshot = runtime.load_snapshot_root(snapshot_id).unwrap().source_reference;
+            let selected = *runtime.dataset_root(dataset_id).unwrap();
+            assert_ne!(snapshot, selected);
+            (snapshot, snapshot_id, old_content, selected, new_content)
         };
 
-        {
-            let mut pool =
-                LocalFileSystem::default_development_pool(&primary, &store_options, None, None)
-                    .expect("open pool for authority loss");
-            assert!(pool
-                .delete(DeviceIoClass::Data, newer_content_key)
-                .expect("remove newer payload and receipt"));
-            pool.sync_all().expect("sync newer authority loss");
+        let before = {
+            let mut pool = LocalFileSystem::block_device_pool_with_recovery_policy(
+                &metadata, &devices, "retention", PoolRedundancyPolicy::default(),
+                None, None, &options, RecoveryPolicy::default(),
+            ).expect("open Pool to remove the current content receipt");
+            assert!(pool.delete(DeviceIoClass::Data, new_content).unwrap());
+            pool.sync_all().unwrap();
+            std::fs::read(&devices[0]).unwrap()
+        };
+        for policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
+            let error = open(policy).expect_err("the selected filesystem requires its own content");
+            assert!(matches!(error, FileSystemError::ReceiptAuthorityMissing { object_key, .. }
+                if object_key == new_content), "{error:?}");
+            assert!(std::fs::read(&devices[0]).unwrap() == before,
+                "refused open must not write or reclaim member bytes");
         }
 
-        let mut fs = LocalFileSystem::open_with_root_authentication_key(
-            &primary,
-            store_options,
-            root_authentication_key,
-        )
-        .expect("reopen through older mountable root");
-        let plan = fs
-            .safe_root_retention_plan()
-            .expect("plan Pool-backed root retention");
-        assert_eq!(plan.audit.selected_root, Some(older_root.clone()));
-        assert_ne!(plan.audit.selected_root, Some(newer_root));
-        assert!(plan.protected_committed_roots.contains(&older_root));
-        assert!(plan.protected_object_keys.contains(&older_content_key));
-        assert!(plan.retention_policy_satisfied());
-
-        fs.safe_reclaim_unprotected_objects()
-            .expect("compact while preserving the older mountable root");
-        assert_eq!(
-            fs.read_file("/data").expect("read retained older payload"),
-            old_payload
-        );
-        assert_eq!(
-            fs.recovery_audit()
-                .expect("audit after retention compaction")
-                .selected_root,
-            Some(older_root)
-        );
-        drop(fs);
-
-        cleanup(&[&primary]);
+        let pool = LocalFileSystem::block_device_pool_with_recovery_policy(
+            &metadata, &devices, "retention", PoolRedundancyPolicy::default(),
+            None, None, &options, RecoveryPolicy::ReadOnly,
+        ).expect("inspect the original Pool selection after refusal");
+        let runtime = PoolRuntime::open(pool).unwrap();
+        assert_eq!(runtime.dataset_root(dataset_id), Some(&selected));
+        assert_eq!(runtime.load_snapshot_root(snapshot_id).unwrap().source_reference, snapshot);
+        assert!(runtime.pool().get_with_current_receipt(DeviceIoClass::Data, old_content).unwrap().is_some());
     }
 }
 
