@@ -696,6 +696,10 @@ evidence that it used combined file preparation.
      in a two-copy payload receipt. Where inspection is safe, require the
      original width and no claim of two available copies of that payload.
      Unsupported carriers must refuse before creating anything.
+     **Taken — session six:** check the installed CLI's handling of an
+     explicit `layout.placement` on filesystem and volume creation, both
+     offline and with a live local owner. Baseline for the cutover only,
+     not property implementation or catalog traversal work.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
