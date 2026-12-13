@@ -37406,11 +37406,14 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
-**Taken — pin the committed leaf for 1 MiB standalone ublk zero and discard (snajpagent).**
-Hold the old leaf during one full-sized request. Check damage refusal and
-exact reopen, including preserved zeroout mappings and discarded holes.
-Keep the existing map and reservation budgets, and leave mounted and
-clustered admission unchanged.
+**Standalone ublk zeroout and discard can verify committed leaves outside the Pool lock up to 1 MiB.**
+On Linux, a sibling write synced during the held leaf read for each single
+1 MiB request; the baseline waited. A damaged leaf returned `EIO` without
+changing the old data. After restoration, the same descriptor retried and
+both volumes reopened byte-for-byte. Resize verified that zeroout retained
+mapped blocks without filling holes, while discard removed the mapped tail.
+The map and reservation budgets, publication checks, and mounted and
+clustered admission are unchanged.
 
 **Standalone ublk writes can verify fresh leaves outside the Pool lock up to the 1 MiB request limit.**
 On Linux, a sibling write synced while the committed leaf read for a

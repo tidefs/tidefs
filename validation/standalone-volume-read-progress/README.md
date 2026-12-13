@@ -644,6 +644,12 @@ default offset. The Linux block issue trace verifies one data request per
 attempt. The 1 MiB probe also checks zero blocks throughout the request.
 Use the deep `--edit-pair-boundary outer` case below for the guarded control.
 
+With `--primary-blocks 256` on the default map, use `--edit-primary zero`
+or `--edit-primary discard` to check a single 1 MiB `BLKZEROOUT` or
+`BLKDISCARD`. Use `zero-fault` or `discard-fault` to check refusal on
+damage and retry on the same descriptor. After reopen, the resize checks
+distinguish mapped zeroes from discarded blocks and untouched holes.
+
 Add `--edit-map-level 5` to exercise a six-level primary map. Run the
 baseline without `--require-overlap`, then require overlap for both the
 write and fault cases on the candidate. Use `--edit-map-level 1` or `2`
