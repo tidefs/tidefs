@@ -162,10 +162,21 @@ restored bytes and the on-disk intent remains. Retrying `fsync` selects
 both writes, retires the intent, and returns exact bytes on both cold
 reopens. The test passed twice.
 
-The fixture still does not expose a provisional inode through FUSE.
-Adapter cache visibility, dirty-range cleanup, export while held, and
-untraced performance need separate checks. Production dispatch stays
-synchronous.
+The fixture does not expose a provisional inode through FUSE. Adapter
+cache visibility, dirty-range cleanup, and untraced performance need
+separate checks. Production dispatch stays synchronous.
+
+### Hold Pool custody until the owner collects
+
+The mount uses an owned Pool import and one bounded preparation lane.
+After the kernel interrupt, the exact import record refuses a separate
+exclusive lock while the read runs and again after the result is ready
+but uncollected. Both the import-record lock and the worker credit become
+available after collection. Offline export and re-import still refuse
+while the mount owns the Pool. After the retry and unmount, the owner
+exports and removes the import record. Fresh writable and read-only
+imports verify the selected root, file bytes, and exact reclaim queue.
+The two mounted tests cover this sequence with and without intent replay.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -183,6 +194,9 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
 
 Mounted damage, interruption, and retry run log SHA-256:
 `f2b9c694910f6b14832b4a6b64097e64448333db98784d9a477211093bd9048e`.
+
+Integrated mounted custody and replay-cache run log SHA-256:
+`636ec941b9be059d0e26bed2301f44754c181ea563a08976a745f2110adb6252`.
 
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and

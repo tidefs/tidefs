@@ -16170,9 +16170,13 @@ intact. A retry on the same descriptor committed the exact overwrite and
 both cold reopen modes matched. This does not test Pool export or change
 production dispatch.
 
-**Taken — snajpagent, check Pool custody across parked FUSE collection.**
-Exercise the real import-record lock during a held member read and after
-the worker result is ready. Verify export and reopen after settlement.
+**The parked FUSE worker retained Pool custody until collection.**
+The import record refused an exclusive lock during the cancelled read
+and after its result was ready. The worker slot also stayed charged.
+Collection released both, while the serving mount still excluded offline
+export and another import. After retry and unmount, owner export removed
+the claim. Fresh read-only and writable imports matched the selected root,
+queue, and file bytes, with and without durable intent replay.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
