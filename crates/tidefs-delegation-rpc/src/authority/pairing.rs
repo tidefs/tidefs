@@ -112,8 +112,9 @@ impl Lookup {
         };
         Ok(b)
     }
-    /// `pin` is the provisioned voter service leaf, never learned from a reply.
-    /// The caller sets its deadline, verifies the server name and limits calls.
+    /// `pin` is the service leaf independently authenticated against the
+    /// provisioned route, never learned from a reply. The caller sets its
+    /// deadline, verifies the server name and limits calls.
     pub async fn fetch(
         self,
         s: &mut client::TlsStream<TcpStream>,

@@ -880,7 +880,31 @@ it directly under the original CA, and the presented leaf must match the
 key, issuer and subject of the sealed row and permit client, not server,
 authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
-operands. Voter endpoints and ordinary holder requests still use exact leaves.
+operands. Consensus, promoted service endpoints and ordinary holder
+requests still use exact leaves.
+
+An original holder service can restart with a current direct server-only
+leaf from the deployment's original CA for the same key and subject. TLS
+still verifies the configured server name and possession of the key on
+each connection. The holder keeps the sealed original leaf as its reference;
+it accepts the reissue only for that original slot, not for the promoted
+route. Filesystem RPC and consensus use their existing pins. Static preflight
+checks the supplied local credential; new enrollment cannot override a
+leaf. The original journal, slot, incarnation, roster seal, majority
+barriers and grant checks are unchanged. Reissuing only the service does
+not recover a missing voter or replace a compromised key.
+
+Roll one stopped original voter at a time; update clients before switching
+its service leaf. Editing the shared deployment instead would change journal
+admission and break clients using the old seal. A new roster update protocol
+would add replicated state for a credential that is proving possession of the
+same enrolled key, not changing membership. The normal exact-leaf path adds
+no certificate parsing, and a reissue adds at most two bounded leaf parses per
+new holder connection; no network round, disk write or quorum member is
+added. Check on Linux with the third voter cut: the old leaf and wrong key,
+subject, role or CA must not restore the holder endpoint; a holder reaching
+only the renewed service must verify old ublk data, sync new data and return
+its grant. A lone renewed voter must still refuse authority.
 
 An original voter's optional colocated source does not own voter restart.
 An otherwise valid route whose source or sink leaf verifies historically

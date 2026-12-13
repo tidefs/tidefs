@@ -167,7 +167,44 @@ leader that holders can reach. This neither removes the stopped voter from
 membership nor returns any grant. If a local frame source cannot confirm
 its return through the surviving quorum, treat that grant as unresolved.
 If only one voter is available, restore a majority; do not reinitialize or
-replace a pin in the manifest. This is not a certificate renewal procedure.
+replace a pin in the manifest. For an original holder-service leaf, use
+[the renewal procedure below](#renew-an-original-block-holder-service-certificate).
+It does not renew the consensus certificate.
+
+### Renew an original block holder-service certificate
+
+Update voters, holders and frame-source hosts to a TideFS build that supports
+service reissue before switching a leaf. Older clients accept only the
+original DER. Retain the original deployment and its certificate files;
+clients use the original service row to check key, issuer, subject and server
+name. Do not copy the new leaf over the original roster leaf.
+
+1. On the offline issuer, issue from the original CA using the original
+   service CSR and exact original service name:
+
+   ```sh
+   tidefsctl cluster volume-credentials issue /offline/slot1-service-next \
+     --ca /offline/volume-ca --request /offline/slot1-service.request.der \
+     --role service --name voter1-service.example.internal --days 30
+   ```
+
+2. Copy only the output `leaf.der` to the voter. Add
+   `--holder-service-certificate /etc/tidefs/slot1-service-next.der` to its
+   usual `cluster volume-voter` command. Use the same `--holder-service-key`,
+   original deployment, local slot, journal directory and devices. Run
+   `volume-voter --check` first with the deployment, slot, both local keys and
+   new leaf (omit the journal and devices). It shows the original and supplied
+   service expiry dates and tests local credentials; it does not check quorum.
+3. While the other two voters can confirm quorum, stop this voter normally
+   and restart it with that option. Confirm live `volume-status` and normal
+   I/O before taking another voter down. After an expiry outage, the same
+   option can reopen the original journal if the consensus credential is
+   still current. Recovering a second live voter is still required for quorum.
+
+This is a restart, not a live reload. It preserves the same private key;
+use membership replacement, not reissue, for a compromised key. It is not
+supported for new enrollment, a promoted successor service, consensus
+credentials or CA replacement.
 
 ### Reopen a voter with an expired optional frame route
 

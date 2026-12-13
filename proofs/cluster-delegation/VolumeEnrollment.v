@@ -523,3 +523,21 @@ Proof. destruct source, sink; simpl; intuition congruence. Qed.
 Theorem optional_source_cannot_bypass_voter_admission strict route source sink :
   source_start strict false route source sink = RefuseVoter.
 Proof. reflexivity. Qed.
+
+(* Certificate presentation changes a route, not its sealed admission record.
+   Current TLS includes direct trust and the sealed server name for reissue. *)
+Definition accepts_service original exact live direct key identity server_only :=
+  live && (exact || (original && direct && key && identity && server_only)).
+
+Theorem other_service_routes_still_require_the_exact_leaf exact live direct key identity role :
+  accepts_service false exact live direct key identity role = (live && exact).
+Proof. now destruct exact. Qed.
+
+Theorem reissued_original_service_requires_current_matching_identity original live direct key identity role :
+  accepts_service original false live direct key identity role = true ->
+  original = true /\ live = true /\ direct = true /\ key = true /\ identity = true /\ role = true.
+Proof. unfold accepts_service. simpl. rewrite !andb_true_iff. intuition. Qed.
+
+Theorem renewed_service_alone_cannot_authorize original exact live direct key identity role :
+  original_majority (accepts_service original exact live direct key identity role) false false = false.
+Proof. unfold original_majority. now destruct (accepts_service original exact live direct key identity role). Qed.

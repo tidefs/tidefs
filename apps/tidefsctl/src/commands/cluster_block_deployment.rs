@@ -67,6 +67,9 @@ pub struct Args {
     /// Local holder service PKCS#8 private key (DER, owner-only)
     #[arg(long)]
     holder_service_key: PathBuf,
+    /// Current server-only DER reissue for the original service name and key; never changes the roster
+    #[arg(long, conflicts_with_all = ["create", "rebuild_member"])]
+    holder_service_certificate: Option<PathBuf>,
     /// Owner-only JSON route for a colocated read-only RDMA frame source
     #[arg(long)]
     frame_source_config: Option<PathBuf>,
@@ -669,7 +672,7 @@ fn validate_for(path: &Path, validation: Validation) -> io::Result<Validated> {
 }
 
 impl Validated {
-    fn credential_dates(&self, now: time::OffsetDateTime) -> io::Result<String> {
+    fn credential_dates(&self, now: time::OffsetDateTime, service_reissue: Option<(u64, &CertificateDer<'_>)>) -> io::Result<String> {
         use std::fmt::Write as _;
         use time::format_description::well_known::Rfc3339;
         use x509_parser::prelude::{FromDer, X509Certificate};
@@ -696,6 +699,9 @@ impl Validated {
             date(&format!("slot {} consensus", i + 1), &peer.leaf)?;
             date(&format!("slot {} holder service", i + 1), &service.leaf)?;
         }
+        if let Some((slot, leaf)) = service_reissue {
+            date(&format!("slot {slot} local holder service reissue"), leaf)?;
+        }
         for row in &self.holders {
             date(&format!("holder {}", canonical_hex(row.holder.scope.holder)), &row.holder.leaf)?;
         }
@@ -712,16 +718,16 @@ impl Validated {
         )
     }
 
-    fn prepare(self, args: &Args) -> io::Result<Prepared> {
+    fn prepare(self, args: &Args, service_reissue: Option<CertificateDer<'static>>) -> io::Result<Prepared> {
         let local = (args.slot - 1) as usize;
         let now = UnixTime::now();
-        for (peer, label) in [
-            (&self.peers[local], "local consensus certificate"),
-            (&self.services[local], "local holder service certificate"),
-        ] {
-            self.servers
-                .verify_server_cert(&peer.leaf, &[], &peer.name, &[], now)
-                .map_err(|e| configuration_error(label, e))?;
+        let peer = &self.peers[local];
+        self.servers.verify_server_cert(&peer.leaf, &[], &peer.name, &[], now)
+            .map_err(|e| configuration_error("local consensus certificate", e))?;
+        let service = &self.services[local];
+        if service_reissue.as_ref().is_none_or(|leaf| leaf == &service.leaf) {
+            self.servers.verify_server_cert(&service.leaf, &[], &service.name, &[], now)
+                .map_err(|e| configuration_error("local holder service certificate", e))?;
         }
         self.clients
             .verify_client_cert(&self.peers[local].leaf, &[], now)
@@ -755,7 +761,7 @@ impl Validated {
             net.clone(),
             args.slot,
             roots,
-            vec![service.leaf.clone()],
+            vec![service_reissue.unwrap_or_else(|| service.leaf.clone())],
             key(&args.holder_service_key)?,
         )
         .map_err(|e| configuration_error("local holder service identity", e))?;
@@ -1436,7 +1442,10 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         Validation::ExistingDeployment
     };
     let deployment = validate_for(&args.deployment, validation)?;
-    let dates = args.check.then(|| deployment.credential_dates(time::OffsetDateTime::now_utc())).transpose()?;
+    let service_reissue = args.holder_service_certificate.as_deref().map(leaf).transpose()?;
+    let dates = args.check.then(|| deployment.credential_dates(
+        time::OffsetDateTime::now_utc(), service_reissue.as_ref().map(|leaf| (args.slot, leaf)),
+    )).transpose()?;
     let Prepared {
         domain,
         volume,
@@ -1445,7 +1454,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         peer_addr,
         service_addr,
         source,
-    } = deployment.prepare(&args)?;
+    } = deployment.prepare(&args, service_reissue)?;
     if let Some(dates) = dates {
         println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
             args.slot, canonical_hex(domain.pool), canonical_hex(domain.dataset), domain.volume_bytes);

@@ -210,11 +210,27 @@ def stage(opts, report, tmp):
                      'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
-                     's1' if opts.live_service_expiry or opts.client_service_expiry else
+                     's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
                      'ls1' if opts.replacement_expiry else None)
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
                                          expiring_leaf=expiring_leaf)
+
+    if opts.service_reissue:
+        offline = certs / 'offline'
+        other_ca = offline / 'other-ca'
+        quiet(opts.cli, 'cluster', 'volume-credentials', 'init-ca', other_ca,
+              '--name', 'TideFS isolated block cut', '--days', '7')
+        for name, request, role, dns, ca in (
+            ('current', 's1', 'service', 's1', offline / 'ca'),
+            ('other-key', 's2', 'service', 's1', offline / 'ca'),
+            ('other-name', 's1', 'service', 's7', offline / 'ca'),
+            ('other-role', 's1', 'consensus', 's1', offline / 'ca'),
+            ('other-ca', 's1', 'service', 's1', other_ca),
+        ):
+            quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'service-{name}',
+                  '--ca', ca, '--request', offline / f'{request}.request.der',
+                  '--role', role, '--name', dns, '--days', '4')
 
     if opts.operator_expiry:
         offline = certs / 'offline'
@@ -287,6 +303,11 @@ def stage(opts, report, tmp):
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
                 stage_key(k, role / 'cert' / dest)
+            if opts.service_reissue and slot == 1:
+                for name in ('current', 'other-key', 'other-name', 'other-role', 'other-ca'):
+                    shutil.copyfile(certs / 'offline' / f'service-{name}' / 'leaf.der',
+                                    role / 'cert' / f'service-{name}.der')
+                shutil.copyfile(certs / 's1.der', role / 'cert/service-original.der')
             if opts.roster_drift and slot == 2:
                 original = deployment.read_text()
                 prefix, *holders = original.split('[[holders]]')
@@ -334,6 +355,7 @@ def stage(opts, report, tmp):
                                       f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
                                       f'live_service_expiry={int(opts.live_service_expiry)}\n'
+                                      f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
@@ -481,6 +503,7 @@ class Lab:
         self.block_original_campaigns = None
         self.isolated_voters = set()
         self.split_raft_source = None
+        self.renewed_service_only = False
         self.source_raft_drops = 0
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
@@ -641,7 +664,7 @@ class Lab:
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                          self.opts.consensus_expiry or self.opts.service_expiry or self.opts.source_route_expiry or
+                          self.opts.consensus_expiry or self.opts.service_expiry or self.opts.service_reissue or self.opts.source_route_expiry or
                           self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                           self.opts.live_consensus_leader_expiry or
                           self.opts.client_service_expiry or
@@ -763,6 +786,13 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
+                        if self.renewed_service_only and segment:
+                            # Slot 2 can follow slot 1, but cannot campaign or
+                            # serve holders. Only the renewed route is usable.
+                            if (slot, dest) == (2, 1) and segment[1] == 19201:
+                                continue
+                            if (dest == 2 and segment[1] == 19202) or (slot == 2 and segment[0] == 19202):
+                                continue
                         # Leave holder RPC and the frame source reachable. Only
                         # voter-to-voter TCP on the Raft port crosses this cut.
                         if (self.split_raft_source in (slot, dest) and slot <= 3 and dest <= 3
@@ -866,7 +896,7 @@ class Lab:
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                                self.opts.consensus_expiry or self.opts.service_expiry or self.opts.source_route_expiry or
+                                self.opts.consensus_expiry or self.opts.service_expiry or self.opts.service_reissue or self.opts.source_route_expiry or
                                 self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                                 self.opts.live_consensus_leader_expiry or self.opts.client_service_expiry or
                                 self.opts.member_rebuild or
@@ -2222,6 +2252,67 @@ def client_service_expiry(lab, expiry_window):
     print('PASS: a fresh holder skipped an expired TLS service route and the current majority served exact I/O', flush=True)
 
 
+def recover_service_reissue(lab, expiry_window):
+    lab.spawn(4, 'write')
+    lab.wait('initial writer returned with the original service credentials',
+             lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and lab.has(4, 'CUT-HOLDER-DONE write'),
+            'missing initial durable ublk data and return')
+    journals = {slot: next(line for line in lab.lines[slot] if 'journal ID ' in line)
+                for slot in (1, 2)}
+    for slot in (1, 2, 3):
+        lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+    lab.guest_expiry_window = expiry_window
+    lab.renewed_service_only = True
+    lab.spawn(1, 'reopen-service-reissue')
+    lab.wait('post-expiry service preflight and original journal reopen',
+             lambda: lab.has(1, 'holder service on'), 90)
+    require(lab.has(1, 'CUT-SERVICE-REISSUE-PREFLIGHT'), 'no refusal and reissue checks before reopen')
+    lab.spawn(5, 'probe', log_label='renewed-service-minority')
+    lab.wait('one renewed voter cannot serve a writer or confirm status', lambda: 5 not in lab.vm,
+             90, holders=(5,))
+    require(lab.has(5, 'CUT-LONE-REFUSED'), 'one renewed voter reported authority')
+    lab.spawn(2, 'source' if lab.opts.rxe_root else 'reopen')
+    lab.wait('renewed service on the elected original voter',
+             lambda: lab.has(1, 'confirmed a fresh majority') and lab.has(2, 'holder service on'), 90)
+    require(all(line in lab.lines[slot] for slot, line in journals.items()), 'a voter changed journal identity')
+    if lab.opts.rxe_root:
+        lab.wait('source grant through the renewed holder service',
+                 lambda: lab.has(2, 'cluster frame source: grant '), 90)
+        lab.spawn(6, 'read-source-drain', 2)
+        lab.wait('cold reader pairs through the renewed service and reads direct RXE data',
+                 lambda: lab.has(6, 'CUT-SOURCE-DRAIN-SINK-READY'), 90)
+        require(lab.has(6, 'CUT-EXACT direct-sweep 2') and lab.roce[2, 6] and lab.roce[6, 2],
+                'no exact cold RXE data after pairing through the renewed service')
+        with lab.vm[6].stdin as commands:
+            commands.write(b'STOP-READER\n')
+        lab.wait('reader independently drains and returns', lambda: 6 not in lab.vm, 90, holders=(6,))
+        require(lab.has(6, 'CUT-SINK-DONE'), 'no confirmed sink return through the renewed service')
+        # Stop just the source worker by asking its colocated voter to drain.
+        # Quorum is still live while that return commits. Reopen that same
+        # voter's journal without the optional source before the next attach.
+        with lab.vm[2].stdin as commands:
+            commands.write(b'STOP-SOURCE\n')
+        lab.wait('source independently drains and returns', lambda: 2 not in lab.vm, 90, holders=(2,))
+        require(lab.has(2, 'CUT-SOURCE-DONE'), 'no confirmed source return through the renewed service')
+        lab.lines[2] = []
+        lab.spawn(2, 'reopen', log_label='reopen-after-source-return')
+        lab.wait('source voter listening again without the optional worker',
+                 lambda: lab.has(2, 'holder service on'), 90)
+        require(journals[2] in lab.lines[2], 'source stop changed the voter journal identity')
+    lab.lines[5] = []
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('exact successor I/O and return through the renewed service',
+             lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(lab.has(5, 'CUT-RENEWED-SERVICE-CONFIRMED') and
+            {dst for dst, _ in lab.successor_write_calls} == {1}, 'writer escaped the renewed route')
+    require(len(lab.boot_ids) == (10 if lab.opts.rxe_root else 8),
+            'missing distinct guest boots across the original journal restart')
+    print('PASS: renewed the original service after expiry without changing its seal or quorum; exact ublk I/O used only the renewed route', flush=True)
+
+
 def run(opts, tmp, expiry_window):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -2250,6 +2341,9 @@ def run(opts, tmp, expiry_window):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.service_reissue:
+            recover_service_reissue(lab, expiry_window)
+            return
         if opts.live_consensus_expiry:
             live_consensus_expiry(lab, original_leader, expiry_window)
             return
@@ -3285,6 +3379,8 @@ def main():
                         help="expire the active block leader's holder service without restarting its peers")
     parser.add_argument('--client-service-expiry', action='store_true',
                         help='expire one voter service certificate only on a fresh holder clock')
+    parser.add_argument('--service-reissue', action='store_true',
+                        help='restart an original voter with a same-key service reissue, then serve exact ublk data')
     parser.add_argument('--service-expiry', action='store_true',
                         help='recover with the original majority after the third holder-service certificate expires')
     parser.add_argument('--credential-preflight', action='store_true',
@@ -3562,7 +3658,7 @@ def main():
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
-                                            'consensus_expiry', 'service_expiry', 'live_consensus_expiry', 'live_consensus_leader_expiry',
+                                            'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
                           if getattr(opts, name)), None)
@@ -3573,7 +3669,7 @@ def main():
                    'live_block_promotion'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
-        require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and
+        require(opts.blocks == 2 and not conflicting and (opts.service_reissue or bool(opts.rxe_root) == opts.replacement_reader) and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 and RXE only with --replacement-reader')
     if opts.replacement_reader:
@@ -3597,7 +3693,7 @@ def main():
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
     opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
-                   6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.live_consensus_expiry else
+                   6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')

@@ -308,6 +308,7 @@ impl Client {
     }
     async fn connect(
         &self,
+        id: u64,
         p: &Peer,
         connector: &TlsConnector,
         alpn: &[u8],
@@ -325,9 +326,14 @@ impl Client {
         };
         let s = connector.connect(p.name.clone(), tcp).await.map_err(route_error)?;
         let conn = s.get_ref().1;
-        if conn.alpn_protocol() != Some(alpn)
-            || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
-        {
+        let pinned = match conn.peer_certificates() {
+            Some([leaf, ..]) if leaf == &p.leaf => true,
+            Some([leaf]) if self.domain.canonical_volume() => index(id).is_ok_and(|slot| {
+                p.leaf == self.peers[slot].leaf && tls::matches_service_reissue(&p.leaf, leaf)
+            }),
+            _ => false,
+        };
+        if conn.alpn_protocol() != Some(alpn) || !pinned {
             return Err(if self.domain.canonical_volume() {
                 io::Error::new(io::ErrorKind::NotConnected,
                     "voter TLS identity or protocol did not match the configured route")
@@ -354,8 +360,12 @@ impl Client {
         let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let mut s = self.connect(p, &self.pair_tls, pairing::ALPN).await?;
-            q.fetch(&mut s, &p.leaf, &self.leaf, id, p.incarnation, round)
+            let mut s = self.connect(id, p, &self.pair_tls, pairing::ALPN).await?;
+            // The connection has already authenticated the sealed route. Its
+            // actual leaf need not be the original DER after a service reissue.
+            let authenticated_service = s.get_ref().1.peer_certificates()
+                .and_then(|chain| chain.first()).ok_or_else(denied)?.clone();
+            q.fetch(&mut s, &authenticated_service, &self.leaf, id, p.incarnation, round)
                 .await
         })
         .await
@@ -403,7 +413,7 @@ impl Client {
         let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let mut s = self.connect(p, &self.tls, ALPN).await?;
+            let mut s = self.connect(id, p, &self.tls, ALPN).await?;
             let size = wire::send_call(&mut s, &self.domain, req, id, p.incarnation, round).await?;
             wire::recv_reply(
                 &mut s,
@@ -463,7 +473,7 @@ impl Server {
         self.replacement_identity.as_ref()
     }
 
-    /// End of the pinned canonical block service identity, in Unix seconds.
+    /// End of the active canonical block service certificate, in Unix seconds.
     /// Filesystem services are not part of this block voter lifecycle.
     pub fn block_service_not_after(&self) -> io::Result<Option<u64>> {
         self.domain.canonical_volume().then(|| tls::not_after(&self.service_leaf)).transpose()
@@ -493,10 +503,25 @@ impl Server {
     ) -> io::Result<Self> {
         use crate::transport::CanonicalNetwork;
         let service = &roster.services()[index(id)?];
-        if chain.first() != Some(&service.leaf) || net.roster_for(roster.domain(), id)? != roster.seal() {
+        if net.roster_for(roster.domain(), id)? != roster.seal() {
             return Err(denied());
         }
         let trust = Arc::new(roots.clone());
+        if chain.first() != Some(&service.leaf) {
+            use tokio_rustls::rustls::{
+                client::{danger::ServerCertVerifier, WebPkiServerVerifier}, crypto::ring,
+                pki_types::UnixTime,
+            };
+            let [leaf] = chain.as_slice() else { return Err(denied()) };
+            if !tls::matches_service_reissue(&service.leaf, leaf) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "expected the original service key and subject with server-only authentication"));
+            }
+            WebPkiServerVerifier::builder_with_provider(trust.clone(), Arc::new(ring::default_provider()))
+                .build().map_err(io::Error::other)?
+                .verify_server_cert(leaf, &[], &service.name, &[], UnixTime::now())
+                .map_err(io::Error::other)?;
+        }
         let mut server = Self::configure(roster.domain().clone(), id, service.incarnation, roots, chain, key)?;
         server.enrollment = roster.holders().to_vec();
         server.operator = roster.operator().cloned();

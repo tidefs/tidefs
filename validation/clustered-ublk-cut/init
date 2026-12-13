@@ -222,7 +222,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -341,6 +341,39 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-service-reissue)
+        [ "$slot" = 1 ] || fail 'wrong service reissue slot'
+        check_service() { tidefsctl cluster volume-voter --check "$@" --slot "$slot" \
+            --deployment "$deployment" --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+        if check_service >/refusal 2>&1 || ! grep -qi 'expired' /refusal; then
+            cat /refusal; fail 'old service did not refuse preflight'
+        fi
+        cat /refusal
+        for name in original other-key other-name other-role other-ca; do
+            if check_service --holder-service-certificate "/cert/service-$name.der" >/refusal 2>&1; then
+                cat /refusal; fail "accepted invalid service leaf: $name"
+            fi
+            case "$name" in
+                original) grep -qi 'expired' /refusal || { cat /refusal; fail 'old DER override bypassed expiry'; }; ;;
+                other-ca) grep -Eq 'UnknownIssuer|BadSignature' /refusal || { cat /refusal; fail 'missing direct CA refusal'; }; ;;
+                *) grep -Fq 'expected the original service key and subject with server-only authentication' /refusal || {
+                    cat /refusal; fail "missing service identity refusal: $name";
+                }; ;;
+            esac
+            printf 'CUT-SERVICE-REFUSED %s ' "$name"; cat /refusal
+        done
+        check_service --holder-service-certificate /cert/service-current.der >/checked 2>&1 || {
+            cat /checked; fail 'valid same-key reissue refused';
+        }
+        cat /checked
+        grep -Eq 'slot 1 holder service: expires .+ \(expired\)$' /checked &&
+            grep -q 'slot 1 local holder service reissue: expires ' /checked || fail 'missing original and active dates'
+        rc=0
+        (voter --create --holder-service-certificate /cert/service-current.der) >/refusal 2>&1 || rc=$?
+        [ "$rc" = 2 ] && grep -q 'cannot be used with' /refusal || { cat /refusal; fail 'create accepted override'; }
+        echo 'CUT-SERVICE-REISSUE-PREFLIGHT'
+        set -- --holder-service-certificate /cert/service-current.der
+        ;;
     reopen-expired-source-route)
         rc=0
         check_source >/strict.log 2>&1 || rc=$?
@@ -706,6 +739,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
     socket=/state/private/block.sock
+    if [ "$service_reissue" = 1 ] && [ "$mode" = probe ]; then
+        writer_state=/state/private/lone-probe
+        mkdir -m 0700 "$writer_state" || fail 'fresh minority probe state'
+    fi
     if [ "$saved_successor_route" = 1 ] && [ "$mode" = write-after-recovery ]; then
         echo CUT-NEED-SUCCESSOR-ROUTE
         IFS= read -r saved </dev/ttyS0 || fail 'missing saved successor route'
@@ -831,6 +868,18 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         fi
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
+    fi
+    if [ "$service_reissue" = 1 ] && [ "$mode" = write-after-recovery ]; then
+        attempts=0
+        until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 &&
+            grep -Fq '"status":"confirmed"' /status.log && grep -Fq '"voter_slot":1' /status.log; do
+            attempts=$((attempts+1))
+            [ "$attempts" -lt 8 ] || { cat /status.log; fail 'no fresh majority through renewed service'; }
+            sleep 0.25
+        done
+        cat /status.log
+        echo CUT-RENEWED-SERVICE-CONFIRMED
     fi
     if [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ] ||
         { [ "$client_service_expiry" = 1 ] && [ "$mode" = write-after-recovery ]; }; then

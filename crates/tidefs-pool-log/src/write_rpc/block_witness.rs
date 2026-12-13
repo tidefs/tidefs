@@ -140,7 +140,7 @@ impl Client {
             return Err(denied());
         }
         timeout(LIMIT, async {
-            let mut s = self.connect(p, &self.read_tls, READ_ALPN).await?;
+            let mut s = self.connect(id, p, &self.read_tls, READ_ALPN).await?;
             let mut b = offer.scope.dataset.to_vec();
             for num in [
                 id,

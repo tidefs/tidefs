@@ -387,7 +387,7 @@ impl Client {
             let round = self.next_round()?;
             let started = tokio::time::Instant::now();
             let mut stream = ObservationStream {
-                tls: self.connect(peer, &self.read_tls, ALPN).await?,
+                tls: self.connect(id, peer, &self.read_tls, ALPN).await?,
                 started,
                 returned: started,
                 used: 0,

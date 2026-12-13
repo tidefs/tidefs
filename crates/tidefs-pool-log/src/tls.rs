@@ -25,6 +25,34 @@ pub(super) fn not_after(leaf: &CertificateDer<'_>) -> io::Result<u64> {
     cert.validity().not_after.timestamp().try_into().map_err(|_| denied())
 }
 
+/// Compare with the sealed original service leaf, not a mutable route.
+/// A caller must separately authenticate a current direct server chain and
+/// the configured DNS name. This is not a general TLS verifier.
+pub(super) fn matches_service_reissue(enrolled: &CertificateDer<'_>, presented: &CertificateDer<'_>) -> bool {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+
+    if presented.len() > 16 * 1024 {
+        return false;
+    }
+    let (Ok(([], enrolled)), Ok(([], presented))) = (
+        X509Certificate::from_der(enrolled.as_ref()),
+        X509Certificate::from_der(presented.as_ref()),
+    ) else {
+        return false;
+    };
+    enrolled.public_key().raw == presented.public_key().raw
+        && enrolled.issuer().as_raw() == presented.issuer().as_raw()
+        && enrolled.subject().as_raw() == presented.subject().as_raw()
+        && presented.extended_key_usage().is_ok_and(|usage| {
+            usage.is_some_and(|usage| {
+                let usage = usage.value;
+                usage.server_auth && !usage.any && !usage.client_auth && !usage.code_signing
+                    && !usage.email_protection && !usage.time_stamping && !usage.ocsp_signing
+                    && usage.other.is_empty()
+            })
+        })
+}
+
 pub(super) fn server(
     alpn: &[&[u8]],
     roots: RootCertStore,

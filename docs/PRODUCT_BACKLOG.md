@@ -662,13 +662,17 @@ returned; the successor verified the original data and a new synced block.
 This does not renew live frame serving or recover an undrained grant. See
 [operator recovery](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
 
-**Taken — session nine, restart an original block holder service with a same-key reissue:**
-Reopen the original voter journal and admit a current direct server-only
-leaf for the original service name and key without editing the sealed
-roster. Use the installed two-voter carrier with the original service leaf
-expired, and check wrong identity and exact ublk I/O. Consensus credentials,
-Raft transport, promoted service pins, holder reissues and fencing are not
-part of this slice.
+**Delivered — session nine, renew an original block holder-service certificate:**
+The installed Linux fixture restored the original voter journal after its
+service leaf expired. Wrong key, name, role and CA were refused. The
+renewed voter alone could not grant a writer or confirm status. With a
+second voter back and only the renewed service reachable, a successor
+verified the old ublk blocks, synced and verified a third, and returned its
+grant. A second run also paired a fresh reader, read exact cold data over
+software RXE and returned both reader grants. See the
+[renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-an-original-block-holder-service-certificate).
+Consensus, promoted services and CA replacement still require separate
+work. No live reload or physical RDMA qualification.
 
 ### Shared storage implementation
 

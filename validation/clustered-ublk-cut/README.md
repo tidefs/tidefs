@@ -142,6 +142,16 @@ leader, verify both committed blocks, sync and verify a third, and return
 its grant. The live expiry tests record the observed guest clocks against
 the issued certificates' expiry window.
 
+Run `--service-reissue --blocks 2 --member-mib 112` to restart an original
+holder service after its certificate expires. The fixture tests preflight
+with the expired leaf and reissues for the wrong key, name, role and CA. It
+keeps the third voter offline and blocks holder traffic to the surviving
+follower, so the successor must use the renewed service to read old blocks,
+sync new data and return its grant. Before the follower joins, the lone
+renewed voter must refuse both attach and confirmed status. Add `--rxe-root`
+to test the source and reader pairing through that same renewed service,
+exact cold software RXE reads, and independent returns before the successor.
+
 Run `--live-service-expiry --blocks 2 --member-mib 192` to expire the
 running leader's holder-service certificate while its consensus certificate
 is still current. The voter must stop, and the two peers must elect a leader

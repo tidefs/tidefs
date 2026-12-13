@@ -274,7 +274,7 @@ impl Client {
             } else {
                 let started = tokio::time::Instant::now();
                 EditStream {
-                    tls: self.connect(peer, &self.tls, ALPN).await?,
+                    tls: self.connect(id, peer, &self.tls, ALPN).await?,
                     started,
                     last_send: started,
                     used: 0,

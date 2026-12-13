@@ -146,7 +146,7 @@ impl WriterReadRound<'_> {
                 .map_err(|_| denied())?;
             timeout(LIMIT, async {
                 phase = "connect and authenticate";
-                let mut s = client.connect(p, &client.writer_read_tls, WRITER_READ_ALPN).await?;
+                let mut s = client.connect(id, p, &client.writer_read_tls, WRITER_READ_ALPN).await?;
                 let mut b = scope.dataset.to_vec();
                 for num in [id, p.incarnation.get(), grant.get()] {
                     b.extend(num.to_le_bytes())
