@@ -35672,6 +35672,13 @@ and the guard. Read-only import did not change the member; later rollback
 verified the snapshot. This does not qualify whole-device power loss,
 near-full FUSE file replacement, or the OpenZFS performance baseline.
 
+**Taken — session three, guest-loss recovery after sustained named refill.**
+Cut a disposable Linux guest after a later replacement reuses physical
+space on a 16 MiB singleton. Recover the acknowledged surviving ublk
+volume, replacement, FUSE grant and retained snapshot through fresh
+operator imports. Compare Strict and Writeback; keep the mixed file-copy
+workload, performance, and physical-device power bench out of scope.
+
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private
 `f2f0c6a4c` acknowledged a 4 KiB overwrite after one pair barrier while
