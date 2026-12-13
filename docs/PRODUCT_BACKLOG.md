@@ -20513,6 +20513,10 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
+**Taken — Pool cache delivery:** check whether a joined root FUSE carrier
+returns its derived inode cache credit while sibling filesystems keep the
+Pool owner alive. Keep the host slot and the root's publication rules.
+
 **Local FUSE root remount preserves the import's coherency profile.**
 On Linux, the old build retained 64 KiB of payload after remounting a
 strict root. The fixed build retained none. Both ran on the same Pool
