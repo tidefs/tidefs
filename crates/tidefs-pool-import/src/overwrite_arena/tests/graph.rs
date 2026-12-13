@@ -88,8 +88,8 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     let locks = dir.path().join("locks");
     let mut ro = admit(&path, &locks, ID, true).unwrap();
     let verified = ro.inspect_metadata(&KEY).unwrap();
-    assert_eq!(verified.occupied_pages.len(), 9);
-    assert_eq!(verified.retired_grains, 1);
+    assert_eq!(verified.state.pages.len(), 9);
+    assert_eq!(verified.state.retired.len(), 1);
     assert_eq!(verified.selection.repair_mask, 2);
     assert!(ro.begin_writable_epoch(&KEY).is_err());
     ro.export().unwrap();
@@ -104,8 +104,8 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
         assert_eq!(epoch.choice.root.epoch, old.root.epoch + 1);
         assert_eq!(epoch.choice.root.sequence, 0);
         assert_eq!(epoch.choice.root.slot, 0);
-        assert_eq!(epoch.retired_grains, 1);
-        assert!(!epoch.occupied_pages.contains(&old.root));
+        assert_eq!(epoch.state.retired.len(), 1);
+        assert!(!epoch.state.pages.contains(&old.root));
         epoch.choice
     };
     rw.export().unwrap();
@@ -113,8 +113,8 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     let verified = reopened.inspect_metadata(&KEY).unwrap();
     assert_eq!(verified.selection.winner.choice(), next);
     assert_eq!(verified.selection.repair_mask, 0);
-    assert_eq!(verified.root, root);
-    assert_eq!(verified.retired_grains, 1);
+    assert_eq!(verified.state.root, root);
+    assert_eq!(verified.state.retired.len(), 1);
     reopened.export().unwrap();
 
     let mut later = admit(&path, &locks, ID, false).unwrap();
@@ -124,16 +124,16 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
         assert_eq!(epoch.choice.root.epoch, next.root.epoch + 1);
         assert_eq!(epoch.choice.root.slot, old.root.slot);
         assert_ne!(epoch.choice.root, old.root);
-        assert!(!epoch.occupied_pages.contains(&next.root));
+        assert!(!epoch.state.pages.contains(&next.root));
         epoch.choice
     };
     later.export().unwrap();
     let reopened = admit(&path, &locks, ID, true).unwrap();
     let after_reuse = reopened.inspect_metadata(&KEY).unwrap();
     assert_eq!(after_reuse.selection.winner.choice(), reused);
-    assert_eq!(after_reuse.root, root);
-    assert_eq!(after_reuse.retired_grains, 1);
-    assert_eq!(after_reuse.occupied_pages.len(), 9);
+    assert_eq!(after_reuse.state.root, root);
+    assert_eq!(after_reuse.state.retired.len(), 1);
+    assert_eq!(after_reuse.state.pages.len(), 9);
     reopened.export().unwrap();
 }
 
