@@ -401,6 +401,8 @@ pub struct CompletionReady {
     pub read: bool,
     /// The write completion source is readable or has reached a terminal event.
     pub write: bool,
+    /// A data-only write preparation finished or disconnected.
+    pub prepare: bool,
 }
 
 /// Descriptors which notify the owning session of parked work.
@@ -411,6 +413,8 @@ pub struct CompletionSources<'a> {
     pub read: Option<std::os::fd::BorrowedFd<'a>>,
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Write preparation on the same host service, independent of append.
+    pub prepare: Option<std::os::fd::BorrowedFd<'a>>,
 }
 
 /// Filesystem trait.

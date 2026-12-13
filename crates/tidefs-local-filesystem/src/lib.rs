@@ -2640,6 +2640,8 @@ impl PendingHostedFileRead {
 pub struct PendingHostedClose {
     mount: u64,
     file: PreparedSmallFile,
+    /// Hash of the single exact segment when prepared by the WRITE service.
+    checksum: Option<[u8; 32]>,
     base: InodeRecord,
     manifest: ContentManifestObject,
     pending: tidefs_local_object_store::pool::PendingFileSeal,
@@ -2648,6 +2650,8 @@ pub struct PendingHostedClose {
 #[cfg(target_os = "linux")]
 impl PendingHostedClose {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.pending.readiness() }
+    /// Whether this exact dirty image used the previously prepared checksum.
+    pub fn uses_prepared_checksum(&self) -> bool { self.checksum.is_some() }
 }
 
 const ATTACHED_READ_VIEWS: usize = 3;
@@ -3143,14 +3147,16 @@ impl SharedPoolDatasetOwner {
 
     /// Reserve a plain new file's ordinary leaf and manifest together.
     #[cfg(target_os = "linux")]
-    pub fn post_hosted_close(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File)
+    pub fn post_hosted_close(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File,
+        prepared: Option<(&[u8], tidefs_local_object_store::host_file_read::PlainWriteFacts)>)
         -> std::result::Result<Option<PendingHostedClose>, tidefs_types_vfs_core::Errno>
     {
-        self.post_hosted_close_inner(inode, directory, fence).map_err(|error| vfs_engine_impl::map_errno(&error))
+        self.post_hosted_close_inner(inode, directory, fence, prepared).map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 
     #[cfg(target_os = "linux")]
-    fn post_hosted_close_inner(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File)
+    fn post_hosted_close_inner(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File,
+        prepared: Option<(&[u8], tidefs_local_object_store::host_file_read::PlainWriteFacts)>)
         -> Result<Option<PendingHostedClose>>
     {
         if self.attached || self.dataset != ROOT_DATASET_ID || cfg!(feature = "policy-observation") { return Ok(None); }
@@ -3172,13 +3178,16 @@ impl SharedPoolDatasetOwner {
         if !matches!(old.layout(), ContentLayout::Chunked(manifest) if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size()) {
             return Ok(None);
         }
-        let file = PreparedSmallFile::new(record.clone(), data, &fs.content_compression_policy)?;
+        let (file, checksum) = match prepared.filter(|(bytes, facts)| facts.nonzero && *bytes == data) {
+            Some((_, facts)) => (PreparedSmallFile::from_plain_facts(record.clone(), data, &fs.content_compression_policy)?, Some(facts.checksum)),
+            None => (PreparedSmallFile::new(record.clone(), data, &fs.content_compression_policy)?, None),
+        };
         let base = base.clone();
         drop(segments);
         let space = owner.object_keyspace();
         let mount = owner.dataset_mount_id();
         let pending = file.post_seal(owner.store.pool_mut(), space, directory, fence)?;
-        Ok(pending.map(|(pending, manifest)| PendingHostedClose { mount, file, base, manifest, pending }))
+        Ok(pending.map(|(pending, manifest)| PendingHostedClose { mount, file, checksum, base, manifest, pending }))
     }
 
     /// Only the Pool owner may attach a verified seal to the dirty inode.
@@ -3187,7 +3196,7 @@ impl SharedPoolDatasetOwner {
         -> std::result::Result<Option<PendingHostedClose>, tidefs_types_vfs_core::Errno>
     {
         use tidefs_types_vfs_core::Errno;
-        let PendingHostedClose { mount, file, base, manifest, pending } = close;
+        let PendingHostedClose { mount, file, checksum, base, manifest, pending } = close;
         let inode = file.record.inode_id;
         let mut owner = self.lock_selected();
         if owner.dataset_mount_id() != mount || owner.mutation_requires_reopen()
@@ -3197,7 +3206,7 @@ impl SharedPoolDatasetOwner {
         let pending = match owner.store.pool_mut().collect_private_file_seal(pending)
             .map_err(|error| vfs_engine_impl::map_errno(&error.into()))?
         {
-            Err(pending) => return Ok(Some(PendingHostedClose { mount, file, base, manifest, pending })),
+            Err(pending) => return Ok(Some(PendingHostedClose { mount, file, checksum, base, manifest, pending })),
             Ok(receipt) => PreparedSmallFile::sealed_outcome(manifest, receipt),
         };
         self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
@@ -3211,7 +3220,7 @@ impl SharedPoolDatasetOwner {
             if let Some(entries) = entries { owner.filesystem.authenticated_content_allocation_cache.record_live_entries(&file.record, entries); }
             owner.apply_rewrite_trim_plan(trim);
             let buffer = owner.filesystem.write_buffers.remove(&inode).ok_or(FileSystemError::CorruptState { reason: "hosted close lost its buffer" })?;
-            owner.finalize_write_buffer(inode, &buffer);
+            owner.finalize_write_buffer_with_single_checksum(inode, &buffer, checksum);
             owner.commit_mutation(())
         }).map_err(|error| vfs_engine_impl::map_errno(&error))?;
         Ok(None)
@@ -12329,17 +12338,24 @@ impl PoolDatasetOwner {
     }
 
     fn finalize_write_buffer(&mut self, inode_id: InodeId, buffer: &WriteBuffer) {
+        self.finalize_write_buffer_with_single_checksum(inode_id, buffer, None);
+    }
+
+    fn finalize_write_buffer_with_single_checksum(&mut self, inode_id: InodeId, buffer: &WriteBuffer,
+        checksum: Option<[u8; 32]>,
+    ) {
+        debug_assert!(checksum.is_none() || buffer.segments().len() == 1);
         for (offset, data) in buffer.segments() {
             // Finalize PendingData extents with the real BLAKE3 content
             // checksum and current commit-group provenance.
             let data_len = data.len() as u64;
-            let blake3_hash = blake3::hash(&data);
+            let checksum = checksum.unwrap_or_else(|| *blake3::hash(data).as_bytes());
             let birth_txg = self.filesystem.commit_group.current_commit_group().0;
             let _ = self.filesystem.extent_allocator.finalize_data_extent(
                 inode_id.0,
                 offset,
                 data_len,
-                *blake3_hash.as_bytes(),
+                checksum,
                 birth_txg,
             );
             // Clear the dirty range only after the authoritative data path

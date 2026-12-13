@@ -326,7 +326,7 @@ impl<FS: Filesystem> Session<FS> {
             #[cfg(target_os = "linux")]
             if self.dispatch.destroy_result.is_none() {
                 let sources = self.dispatch.filesystem.completion_sources();
-                if sources.read.is_some() || sources.write.is_some() {
+                if sources.read.is_some() || sources.write.is_some() || sources.prepare.is_some() {
                     match self.ch.wait_for_event(sources, prefer_kernel, self.dispatch.filesystem.completion_deadline())? {
                         SessionEvent::Kernel => prefer_kernel = false,
                         SessionEvent::Completion(ready) => {

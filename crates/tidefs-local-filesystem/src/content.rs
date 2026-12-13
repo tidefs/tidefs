@@ -3924,6 +3924,13 @@ impl PreparedSmallFile {
         Ok(Self { record, chunk })
     }
 
+    /// Bind the already prepared non-sparse plain image to owner identity.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_plain_facts(record: InodeRecord, bytes: &[u8], policy: &ContentCompressionPolicy) -> Result<Self> {
+        let chunk = Some(prepare_encoded_chunk(&record, 0, bytes, policy)?);
+        Ok(Self { record, chunk })
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn post_seal(&self, pool: &mut Pool, space: FilesystemObjectKeyspace,
         directory: &std::path::Path, fence: &std::fs::File,

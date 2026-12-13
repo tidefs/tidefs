@@ -3354,6 +3354,7 @@ struct HostedCloseLane {
     directory: std::path::PathBuf,
     fence: std::fs::File,
     successor: Option<DeferredCloseWrite>,
+    prepared: Option<AcceptedPlainWrite>,
     pending: Option<HostedCloseReply>,
 }
 
@@ -3376,11 +3377,22 @@ struct DeferredCloseWrite {
     handle: EngineFileHandle,
     generation: u64,
     bytes: Box<[u8; 4096]>,
+    preparation: Option<tidefs_local_object_store::host_file_read::PendingPlainWrite>,
+    facts: Option<tidefs_local_object_store::host_file_read::PlainWriteFacts>,
     request: RequestCtx,
     flags: WriteDispatchFlags,
     reply: ReplyWrite,
     abort: AbortHandle,
     started: std::time::Instant,
+}
+
+// Retain at most one exact image until its inode flushes. A changed image
+// cannot use it, and an unavailable provider leaves the stock path intact.
+#[cfg(target_os = "linux")]
+struct AcceptedPlainWrite {
+    inode: u64,
+    bytes: Box<[u8; 4096]>,
+    facts: tidefs_local_object_store::host_file_read::PlainWriteFacts,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -4027,8 +4039,24 @@ impl FuseVfsAdapter {
     pub(crate) fn with_hosted_file_close(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File,
     ) -> Self {
-        self.hosted_close = Some(HostedCloseLane { owner, directory, fence, pending: None, successor: None });
+        self.hosted_close = Some(HostedCloseLane { owner, directory, fence, pending: None, successor: None, prepared: None });
         self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn collect_plain_preparation(&mut self) {
+        let Some(row) = self.hosted_close.as_mut().and_then(|lane| lane.successor.as_mut()) else { return; };
+        let Some(mut pending) = row.preparation.take() else { return; };
+        match pending.poll() {
+            Ok(None) => row.preparation = Some(pending),
+            Ok(Some(facts)) => {
+                row.facts = Some(facts);
+                if fuse_op_diagnostics_enabled() {
+                    eprintln!("tidefs-diagnostic: hosted write prepared ino={}", row.ino);
+                }
+            }
+            Err(_) => {} // Pure work: no member or import custody to fence.
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -4089,8 +4117,8 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn settle_deferred_close_write(&self, row: DeferredCloseWrite, predecessor: Result<(), Errno>) {
-        let DeferredCloseWrite { ino, fh, handle, generation, bytes, request, flags, reply, abort, started } = row;
+    fn settle_deferred_close_write(&mut self, row: DeferredCloseWrite, predecessor: Result<(), Errno>) {
+        let DeferredCloseWrite { ino, fh, handle, generation, bytes, facts, request, flags, reply, abort, started, .. } = row;
         let result = if abort.is_aborted() { Err(Errno::EINTR) } else {
             predecessor.and_then(|()| {
                 if self.resolve_file_handle(ino, fh, 0).as_ref() != Ok(&handle)
@@ -4104,7 +4132,13 @@ impl FuseVfsAdapter {
         };
         crate::observability::HIST_WRITE.record(started.elapsed());
         match result {
-            Ok(size) => reply.written(size),
+            Ok(size) => {
+                if let Some(facts) = facts.filter(|facts| facts.nonzero && size as usize == bytes.len()) {
+                    self.hosted_close.as_mut().expect("accepted successor has a close lane").prepared =
+                        Some(AcceptedPlainWrite { inode: ino, bytes, facts });
+                }
+                reply.written(size);
+            }
             Err(error) => reply.reply_errno(error),
         }
     }
@@ -10149,6 +10183,8 @@ impl Filesystem for FuseVfsAdapter {
         fuser::CompletionSources {
             read: self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref()).map(|read| read.io.readiness()),
             write: self.hosted_close.as_ref().and_then(|lane| lane.pending.as_ref()).map(|close| close.io.readiness()),
+            prepare: self.hosted_close.as_ref().and_then(|lane| lane.successor.as_ref())
+                .and_then(|row| row.preparation.as_ref()).map(|io| io.readiness()),
         }
     }
 
@@ -10162,6 +10198,7 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        if ready.prepare { self.collect_plain_preparation(); }
         self.complete_hosted_close(ready.write);
         let Some(mut pending) = self.hosted_read.as_mut().and_then(|lane| lane.pending.take())
             else { return Ok(()); };
@@ -10720,9 +10757,12 @@ impl Filesystem for FuseVfsAdapter {
                 Ok(Some((handle, generation))) => {
                     let bytes = Box::<[u8; 4096]>::try_from(Box::<[u8]>::from(data))
                         .expect("successor range was checked before copying");
-                    self.hosted_close.as_mut().expect("successor has a predecessor lane").successor =
-                        Some(DeferredCloseWrite { ino, fh, handle, generation, bytes, request: ctx,
-                            flags, reply, abort, started: _start });
+                    let lane = self.hosted_close.as_mut().expect("successor has a predecessor lane");
+                    let preparation = tidefs_local_object_store::host_file_read::post_plain_write(
+                        &lane.directory, bytes.as_slice(),
+                    ).ok();
+                    lane.successor = Some(DeferredCloseWrite { ino, fh, handle, generation, bytes,
+                        preparation, facts: None, request: ctx, flags, reply, abort, started: _start });
                     return;
                 }
                 Ok(None) => {}
@@ -10769,8 +10809,15 @@ impl Filesystem for FuseVfsAdapter {
         }) {
             let lane = self.hosted_close.as_mut().expect("configured hosted close");
             if lane.pending.is_some() { reply.reply_errno(Errno::EAGAIN); return; }
-            match lane.owner.post_hosted_close(InodeId::new(ino), &lane.directory, &lane.fence) {
+            let prepared = if lane.prepared.as_ref().is_some_and(|image| image.inode == ino) {
+                lane.prepared.take()
+            } else { None };
+            let facts = prepared.as_ref().map(|image| (image.bytes.as_slice(), image.facts));
+            match lane.owner.post_hosted_close(InodeId::new(ino), &lane.directory, &lane.fence, facts) {
                 Ok(Some(io)) => {
+                    if io.uses_prepared_checksum() && fuse_op_diagnostics_enabled() {
+                        eprintln!("tidefs-diagnostic: hosted close bound prepared checksum ino={ino}");
+                    }
                     lane.pending = Some(HostedCloseReply { io, reply, ino, lock_owner, request: ctx, started: _start });
                     return;
                 }

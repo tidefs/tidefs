@@ -21,6 +21,7 @@ const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
 const FILE_MAGIC: [u8; 4] = *b"TFR1";
 const READ_LANE: &str = "file-read";
 const WRITE_LANE: &str = "append-write";
+const PREPARE_MAGIC: [u8; 4] = *b"TPW1";
 const APPEND_MAGIC: [u8; 4] = *b"TAW2";
 const APPEND_REQUEST_BYTES: usize = 16;
 pub(crate) const MAX_APPEND: usize = 512 * 1024;
@@ -186,7 +187,7 @@ fn copy_frames(member: &File, output: &File, ranges: [(u64, usize); 2]) -> io::R
     Ok(())
 }
 
-fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u8; SIZE], [File; 3])> {
+fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u8; SIZE], Option<[File; 3]>)> {
     let mut request = [0; SIZE];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
@@ -195,8 +196,12 @@ fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u
         RecvAncillaryMessage::ScmRights(files) => Some(files),
         _ => None,
     }).flatten().map(File::from);
-    let mut next = || files.next().ok_or_else(|| invalid("missing host I/O descriptor"));
-    let rights = [next()?, next()?, next()?];
+    let rights = if let Some(first) = files.next() {
+        let mut next = || files.next().ok_or_else(|| invalid("missing host I/O descriptor"));
+        Some([first, next()?, next()?])
+    } else {
+        None
+    };
     if files.next().is_some() || rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return Err(invalid("truncated host I/O request"));
     }
@@ -205,7 +210,8 @@ fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u
 }
 
 fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
-    let (request, [member, _fence, output]) = receive_request::<REQUEST_BYTES>(stream)?;
+    let (request, rights) = receive_request::<REQUEST_BYTES>(stream)?;
+    let [member, _fence, output] = rights.ok_or_else(|| invalid("missing host read descriptors"))?;
     let kind = match request[..4].try_into().unwrap() {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
@@ -230,12 +236,15 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, READ_LANE, workers, serve_request)
+    run_lane(directory, READ_LANE, workers, |stream| {
+        serve_request(stream)?;
+        Ok(None)
+    })
 }
 
 /// Run a separate WRITE service for exact reserved member prefixes.
 pub fn run_write(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, WRITE_LANE, workers, serve_append)
+    run_lane(directory, WRITE_LANE, workers, serve_write)
 }
 
 /// One submitted prefix. A complete success status follows the member
@@ -271,7 +280,7 @@ pub(crate) fn post_append(directory: &Path, member: &File, fence: &File, offset:
 }
 
 fn run_lane(directory: &Path, lane: &str, workers: usize,
-            serve: fn(&mut UnixStream) -> io::Result<()>) -> io::Result<()> {
+            serve: fn(&mut UnixStream) -> io::Result<Option<[u8; PLAIN_FACTS_BYTES]>>) -> io::Result<()> {
     private_directory(directory)?;
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "host I/O needs root and 1..=16 workers"));
@@ -295,11 +304,13 @@ fn run_lane(directory: &Path, lane: &str, workers: usize,
                         continue;
                     }
                     // The lane's handler drops all received descriptors before its reply.
-                    let status = match serve(&mut stream) {
-                        Ok(()) => 0,
-                        Err(error) => error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()),
+                    let (status, facts) = match serve(&mut stream) {
+                        Ok(facts) => (0, facts),
+                        Err(error) => (error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()), None),
                     };
-                    let _ = stream.write_all(&status.to_le_bytes());
+                    if stream.write_all(&status.to_le_bytes()).is_ok() {
+                        if let Some(facts) = facts { let _ = stream.write_all(&facts); }
+                    }
                 }
             }));
         }
@@ -327,13 +338,91 @@ fn send_request(stream: &UnixStream, request: &[u8], files: [BorrowedFd<'_>; 3])
     Ok(sendmsg(stream, &[IoSlice::new(request)], &mut ancillary, SendFlags::NOSIGNAL)?)
 }
 
-fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
-    let (request, [member, _fence, input]) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
+/// Maximum payload per one-shot plain preparation request.
+pub const PLAIN_WRITE_MAX: usize = 128 * 1024;
+const PLAIN_FACTS_BYTES: usize = 33;
+
+/// Data-only preparation from the trusted local WRITE service. This does not
+/// have an inode, receipt, member, or Pool generation.
+#[derive(Clone, Copy)]
+pub struct PlainWriteFacts {
+    /// Whether a new file needs a physical leaf for these bytes.
+    pub nonzero: bool,
+    /// BLAKE3 of the exact request bytes, for its finalized extent.
+    pub checksum: [u8; 32],
+}
+
+/// Pending identity-free preparation; the caller retains the original bytes.
+pub struct PendingPlainWrite {
+    status: HostStatus,
+    facts: [u8; PLAIN_FACTS_BYTES],
+    received: usize,
+}
+
+impl PendingPlainWrite {
+    /// Reply readiness, not media durability.
+    pub fn readiness(&self) -> BorrowedFd<'_> { self.status.stream.as_fd() }
+
+    /// Consume an exact result without waiting on the socket.
+    pub fn poll(&mut self) -> io::Result<Option<PlainWriteFacts>> {
+        if self.status.poll()?.is_none() { return Ok(None); }
+        while self.received < self.facts.len() {
+            match self.status.stream.read(&mut self.facts[self.received..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(count) => self.received += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        if self.facts[0] > 1 { return Err(invalid("unknown prepared plain write flags")); }
+        Ok(Some(PlainWriteFacts { nonzero: self.facts[0] != 0, checksum: self.facts[1..].try_into().unwrap() }))
+    }
+}
+
+/// Send only bytes to the same worker pool that handles member writes. The
+/// nonblocking send must copy the complete bounded request or it is discarded.
+pub fn post_plain_write(directory: &Path, bytes: &[u8]) -> io::Result<PendingPlainWrite> {
+    if !(1..=PLAIN_WRITE_MAX).contains(&bytes.len()) { return Err(invalid("invalid plain preparation bounds")); }
+    let stream = connect_lane(directory, WRITE_LANE)?;
+    let mut header = [0; APPEND_REQUEST_BYTES];
+    header[..4].copy_from_slice(&PREPARE_MAGIC);
+    header[12..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    let mut no_rights = SendAncillaryBuffer::default();
+    let len = sendmsg(&stream, &[IoSlice::new(&header), IoSlice::new(bytes)], &mut no_rights, SendFlags::NOSIGNAL)?;
+    if len != header.len() + bytes.len() { return Err(invalid("partial host prepare request")); }
+    Ok(PendingPlainWrite { status: HostStatus::new(stream), facts: [0; PLAIN_FACTS_BYTES], received: 0 })
+}
+
+fn serve_write(stream: &mut UnixStream) -> io::Result<Option<[u8; PLAIN_FACTS_BYTES]>> {
+    let (request, rights) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
+    match (request[..4].try_into().unwrap(), rights) {
+        (APPEND_MAGIC, Some(files)) => {
+            serve_append(request, files)?;
+            Ok(None)
+        }
+        (PREPARE_MAGIC, None) => {
+            let len = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
+            if !(1..=PLAIN_WRITE_MAX).contains(&len) || request[4..12] != [0; 8] {
+                return Err(invalid("invalid plain prepare request"));
+            }
+            let mut input = vec![0; len];
+            stream.read_exact(&mut input)?;
+            let mut facts = [0; PLAIN_FACTS_BYTES];
+            facts[0] = u8::from(input.iter().any(|byte| *byte != 0));
+            facts[1..].copy_from_slice(blake3::hash(&input).as_bytes());
+            Ok(Some(facts))
+        }
+        _ => Err(invalid("unknown host write request or descriptor rights")),
+    }
+}
+
+fn serve_append(request: [u8; APPEND_REQUEST_BYTES], [member, _fence, input]: [File; 3]) -> io::Result<()> {
     let mut offset = u64::from_le_bytes(request[4..12].try_into().unwrap());
     let mut remaining = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
     let meta = member.metadata()?;
     let flags = fcntl_getfl(&member)?;
-    if request[..4] != APPEND_MAGIC || !(1..=MAX_APPEND).contains(&remaining)
+    if !(1..=MAX_APPEND).contains(&remaining)
         || !meta.is_file() || offset.checked_add(remaining as u64).is_none_or(|end| end > meta.len())
         || !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
         || flags.intersects(OFlags::APPEND | OFlags::PATH | OFlags::DIRECT)

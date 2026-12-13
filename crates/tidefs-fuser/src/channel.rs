@@ -60,13 +60,14 @@ impl Channel {
             fd(self.0.as_raw_fd()),
             fd(sources.read.map_or(-1, |read| read.as_raw_fd())),
             fd(sources.write.map_or(-1, |write| write.as_raw_fd())),
+            fd(sources.prepare.map_or(-1, |prepare| prepare.as_raw_fd())),
         ];
         loop {
             let timeout = deadline.map_or(-1, |deadline| {
                 deadline.saturating_duration_since(std::time::Instant::now())
                     .as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
             });
-            // SAFETY: the three borrowed descriptors outlive this call, and
+            // SAFETY: the borrowed descriptors outlive this call, and
             // poll writes only within the stack array.
             let events = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
             if events < 0 {
@@ -81,13 +82,14 @@ impl Channel {
                 return Ok(SessionEvent::Kernel);
             }
             if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                return Ok(SessionEvent::Completion(CompletionReady { read: false, write: false }));
+                return Ok(SessionEvent::Completion(CompletionReady { read: false, write: false, prepare: false }));
             }
             let ready = CompletionReady {
                 read: fds[1].revents != 0,
                 write: fds[2].revents != 0,
+                prepare: fds[3].revents != 0,
             };
-            if (ready.read || ready.write) && !(prefer_kernel && fds[0].revents != 0) {
+            if (ready.read || ready.write || ready.prepare) && !(prefer_kernel && fds[0].revents != 0) {
                 return Ok(SessionEvent::Completion(ready));
             }
             if fds[0].revents != 0 {
@@ -142,19 +144,22 @@ mod tests {
         let (device, mut kernel) = UnixStream::pair().unwrap();
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
+        let (prepare, mut prepare_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
         let sources = || CompletionSources {
             read: Some(read.as_fd()),
             write: Some(write.as_fd()),
+            prepare: Some(prepare.as_fd()),
         };
         kernel.write_all(b"request").unwrap();
         read_worker.write_all(b"completion").unwrap();
         drop(write_worker);
+        prepare_worker.write_all(b"prepared").unwrap();
 
         // The write worker's disconnect is terminal readiness, not absence.
         assert!(matches!(
             channel.wait_for_event(sources(), false, None).unwrap(),
-            SessionEvent::Completion(CompletionReady { read: true, write: true })
+            SessionEvent::Completion(CompletionReady { read: true, write: true, prepare: true })
         ));
         assert!(matches!(channel.wait_for_event(sources(), true, None).unwrap(), SessionEvent::Kernel));
 
