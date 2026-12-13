@@ -19487,6 +19487,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, resolve mounted read cache policy with its handle.**
+Use one file-handle lookup for the engine handle and the FUSE direct-I/O
+flags. Check release, invalid handles, writeback page fills and the warm
+read workload. No change to cache limits or direct-I/O eligibility.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
