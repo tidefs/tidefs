@@ -686,6 +686,10 @@ evidence that it used combined file preparation.
   Count copies, transform scratch, memory and oldest wait through export.
   Repeat under constrained memory and many queues. No leaked pin, unbounded
   waiters or cache gain at the expense of the writer.
+- **Taken — session six:** specify and check a host admission rule for a
+  large ready sync competing with small requests for memory and slots.
+  Scope: `adaptive-storage.md` and `WorkerCredit.v`, not the hosted trial,
+  worker implementation or publication order.
 - **Bound unused worker memory.** Compare [central and local credit](design/adaptive-storage.md#bound-unused-memory-across-workers)
   during [mixed FUSE and named ublk reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
   Hold a completion, switch the hot dataset, then shrink idle allowances
