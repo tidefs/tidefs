@@ -767,6 +767,9 @@ evidence that it used combined file preparation.
      source and clone kept their distinct writes and IDs after promotion,
      snapshot deletion and clean reopen. Physical sharing, mixed
      protection and repair remain unchecked by this test.
+     **Taken — session six:** specify and check a one-pass comparison
+     of single-domain loss cases for shared data in the placement
+     contract and `CloneProtection` model. Not a planner implementation.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
