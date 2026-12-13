@@ -4303,6 +4303,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, selected transaction group agreement before dataset owner routing.**
+Refuse disagreeing selected mirror labels before explicit-device dataset
+inventory or mutation can reach the live owner. Pool import, inspection,
+and snapshot commands are separate.
+
 **Explicit-device dataset commands validate the selected device layouts.**
 On Linux, `dataset list` previously returned live inventory despite a corrupt
 layout checksum on the supplied member. Both list and volume creation now
