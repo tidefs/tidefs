@@ -3504,6 +3504,62 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_volume_resize_rejects_invalid_targets_before_writing() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "resize-admission");
+    let peer = work.path().join("resize-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer];
+    assert_eq!(json(pool.create().arg(&members[1]).args([
+        "--redundancy", "replicated=2", "--no-mount",
+    ]))["state"], "EXPORTED");
+    pool.mount_again_on(&[], &[&members[1]]);
+    let filesystem = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &filesystem, "--no-mount"]));
+    pool.export();
+
+    let volume = format!("{}/data", pool.name);
+    let missing = format!("{}/missing", pool.name);
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members).env_remove(KEY);
+        command
+    };
+    json(&mut offline(&["volume", "create", &volume, "--size", "8MiB"]));
+    let digest = || members.iter().map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    }).collect::<Vec<_>>();
+    let before = digest();
+    for (target, detail) in [(&missing, "does not exist"), (&filesystem, "not a volume")] {
+        // The old command could activate and then restore the same label
+        // bytes. Catch those writes even if the final digest is unchanged.
+        let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        for member in &members {
+            inotify::add_watch(&watch, member, WatchFlags::MODIFY).unwrap();
+        }
+        let output = offline(&["volume", "resize", target, "--size", "16MiB", "--json"])
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false);
+        assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+        let mut events = inotify::Reader::new(&watch, &mut buffer);
+        assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)),
+            "resize refusal wrote to the Pool: {target}");
+        assert_eq!(digest(), before, "resize refusal wrote to the Pool: {target}");
+    }
+    assert_eq!(json(&mut offline(&["volume", "get", &volume, "space.capacity"]))["value"], 8 << 20);
+    let resized = json(&mut offline(&["volume", "resize", &volume, "--size", "16MiB"]));
+    assert_eq!(resized["size"], 16 << 20);
+    assert_eq!(json(&mut offline(&["volume", "get", &volume, "space.capacity"]))["value"], 16 << 20);
+    assert_eq!(json(&mut offline(&["pool", "status", &pool.name]))["state"], "EXPORTED");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "clone-selector");
