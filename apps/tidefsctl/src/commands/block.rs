@@ -762,10 +762,9 @@ fn handle_attach(
             .and_then(|()| tidefs_pool_import::verify_selected_pool_states(selected))
             .and_then(|()| tidefs_pool_import::verify_selected_pool_lifecycle(selected))
             .map_err(|error| error.to_string())?;
-        // Live routing and standalone recovery both precede the importer's
-        // final geometry check on the handles it will use for I/O.
-        #[cfg(target_os = "linux")]
-        tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+        // The live owner uses its own handles. Check the requester's ranges
+        // and capacities here, before routing or starting standalone recovery.
+        tidefs_pool_import::verify_live_import_members(&config.device_tree)
             .map_err(|error| error.to_string())?;
         Ok(())
     };
