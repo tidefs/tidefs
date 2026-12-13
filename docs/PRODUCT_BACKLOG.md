@@ -932,7 +932,7 @@ qualification programs. Extend the linked fixtures where a case is missing.
   On success pause after endpoint retirement but before the label write.
   A competing import must not acquire the Pool. Lose the export reply,
   then verify the labels, fresh ownership, endpoint and synced bytes.
-  For a shared-path speedup, extend the mixed consumer and matched zvol
+  For a shared-path speedup, use the mixed consumer and matched zvol
   guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
   Check each writer's throughput and p95. Run the pre-readback guest cut
   and clean export separately. Neither ending can substitute for the other.
@@ -942,17 +942,26 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest loss before final readback.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
-    649 ms on ublk and 626 ms on FUSE in one run. Repeat with matched
-    OpenZFS guests and identical geometry. Compare each writer alone and
-    together before attributing the gaps to shared publication or reuse.
+    649 ms on ublk and 626 ms on FUSE in one run.
+  - **Mixed performance failed on `0c2830283`.** All [three matched pairs](../validation/sustained-mirror-zvol/README.md#three-matched-mixed-trials-on-0c2830283)
+    passed clean recovery and rollback. Median throughput through export
+    was 32.062 writes/s against 394.411 on OpenZFS. Even the shortest
+    interval from last file sync to last volume sync was 243.852 s.
+    **Pool publisher:** count remaining volume operations at the last
+    file reply. Separate outstanding file work, ordinary publication and
+    reuse waits on both sides of that reply. Compare each writer alone
+    and together with the same owner, saved views and mirror geometry.
+    Test the [serial overwrite design](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+    against both streams, drain and cold access. Sharing only simultaneous
+    syncs cannot qualify a design that leaves that interval unchanged.
   - **Restore timely cold access after mixed writes.** The first
     [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
     Separate label import, shared owner recovery, FUSE readiness and both
     attachments. Measure bytes read and work repeated per member and per
     dataset before changing the recovery path. Preserve validation of the
-    selected state. Require the original readiness checks after export and
-    rollback, then finish three clean trials per arm. A retry from `ACTIVE`
-    is not a substitute for opening `EXPORTED` media.
+    selected state. Keep the original readiness checks after export and
+    rollback. A retry from `ACTIVE` is not a substitute for opening
+    `EXPORTED` media.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.
@@ -993,13 +1002,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [Four cold boots on 47f11c544](../validation/sustained-mirror-zvol/README.md#cold-readiness-on-the-installed-47f11c544-build)
     passed the original waits after export and rollback. First verified
     reads took 14.683 and 22.549 s at 1 GiB versus 9.411 and 9.732 s at
-    2 GiB. All four started from the same export. Run independent matched
-    trials. On a timeout check the guest's phase, failed wait and volume
-    before attributing the delay to Store recovery.
-    **Taken — session six:** run the installed `0c2830283` mixed profile
-    in `validation/sustained-mirror-zvol` against OpenZFS on fresh mirrors.
-    Check both writers, cold access and rollback with the original limits.
-    Keep the first failure if the runner stops. No standalone volume work.
+    2 GiB. All four started from the same export. The three fresh pairs
+    on `0c2830283` above reached first verified access in a median 17.084 s
+    against 0.316 s on OpenZFS. No timeout recurred, but TideFS timings
+    varied by up to 47.50% from the median. On timeout check the guest's
+    phase, failed wait and volume before attributing delay to recovery.
     **Store:** keep exact reads on the [measured mirror](../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).
     Focus on memory and repeated passes. Test a corrupt slot on the
     second member with the saved maximum unchanged. Only compare

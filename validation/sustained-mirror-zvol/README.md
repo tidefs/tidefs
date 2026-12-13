@@ -79,6 +79,62 @@ bound, capped at 5%. A faster writer cannot compensate for a slower one.
 Keep the 16 MiB space-reuse control separate. This larger geometry does
 not by itself establish that either implementation reached reuse.
 
+### Three matched mixed trials on 0c2830283
+
+**Clean recovery passed. Performance failed.** All six fresh mirrors
+reopened with exact live data, saved views and rollback. TideFS passed
+the original readiness checks on both mounts. The `--profile mixed`
+command above exited 1 after the last export: every median missed the
+target, and five TideFS metrics exceeded 5% variation.
+
+The default offline Nix install and runner came from
+`0c2830283efd52e0237658fe47d61e8f50f6d1a7`. Both arms used QEMU 8.2.2
+with KVM, two vCPUs, 1 GiB RAM, Linux `7.0.0-44-generic`, `cache=none`
+and the same guest image. OpenZFS tools reported `2.4.1-1` and the
+module `2.4.1-1ubuntu5.1`. The outer VM reported 0.101% aggregate CPU
+steal over the run. That does not rule out short stalls.
+
+Rows follow execution order. Each writer's rate runs from the common
+start to its last sync. Joint rate includes export. Drain starts at the
+last sync of either writer. Import ends at the first verified file read.
+
+| Trial | System | File writes/s | File p95 ms | Volume writes/s | Volume p95 ms | Joint writes/s | Drain ms | Import ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | OpenZFS | 318.112 | 3.458 | 351.656 | 3.243 | 394.411 | 106.218 | 323.476 |
+| 1 | TideFS | 8.844 | 147.279 | 28.549 | 122.421 | 32.062 | 733.416 | 17084.146 |
+| 2 | TideFS | 8.016 | 171.883 | 27.421 | 132.570 | 30.795 | 778.310 | 11113.366 |
+| 2 | OpenZFS | 320.101 | 3.415 | 348.487 | 3.224 | 390.834 | 109.184 | 315.604 |
+| 3 | OpenZFS | 323.817 | 3.356 | 351.992 | 3.204 | 394.781 | 106.661 | 313.414 |
+| 3 | TideFS | 8.787 | 153.191 | 29.354 | 123.457 | 32.956 | 843.256 | 25198.879 |
+
+Ratios use unrounded medians. Variation is the largest absolute deviation
+from that system's median, divided by the median.
+
+| Metric | TideFS | OpenZFS | TideFS / OpenZFS | TideFS variation | OpenZFS variation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| File writes/s | 8.787 | 320.101 | 0.02745 | 8.77% | 1.16% |
+| File p95 ms | 153.191 | 3.415 | 44.853 | 12.20% | 1.73% |
+| Volume writes/s | 28.549 | 351.656 | 0.08118 | 3.95% | 0.90% |
+| Volume p95 ms | 123.457 | 3.224 | 38.298 | 7.38% | 0.61% |
+| Joint writes/s through export | 32.062 | 394.411 | 0.08129 | 3.95% | 0.91% |
+| Drain ms | 778.310 | 106.661 | 7.297 | 8.34% | 2.37% |
+| Import ms | 17084.146 | 315.604 | 54.132 | 47.50% | 2.49% |
+
+**Work after the file writer finishes matters.** The file counter advanced
+during 1,076, 1,146 and 1,086 TideFS volume overwrites. Yet the last volume
+sync returned **256.781, 256.556 and 243.852 seconds** after the last file
+sync. The slowest entire OpenZFS run through export took 35.373 seconds.
+Even 95% of that run's throughput would require finishing in 37.235 seconds.
+Eliminating all time before the last file sync cannot suffice if the
+remaining interval stays unchanged. These timestamps do not say how many
+writes remained or distinguish deferred work from per-write cost.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `129974bb2b16dbd9bd5aca571f0c064accffae063e15467f67f0be7030c23f28` |
+| Shared consumer | `02c9ab63308afd4765cde675482b62067dd2099fc5efec3171aebf1eba6b456f` |
+| Runner output | `8d44c9b065f33a96950cd12779381156d020bb1ff0975239e7403a5b4d8298df` |
+
 ### Cold readiness on the installed 47f11c544 build
 
 All four boots of **one clean export** passed. The installed default Nix
