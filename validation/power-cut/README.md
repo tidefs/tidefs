@@ -635,9 +635,11 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --o
 This test starts both overwrites from the same exported seed image. The hook
 identifies the prepared receipt before the first normal selector write. One
 boot stops there; the other continues until FUSE `fsync` and client readback
-succeed. After killing each VM, the runner checks the raw selector sectors
-for the expected predecessor or successor. It then changes and verifies the
-same byte of the receipt body while leaving the framing intact.
+succeed. After killing the acknowledged writer, a fresh read-only mount of
+an untouched copy must read the exact overwrite and guard file. On the two
+fault images, the runner checks the raw selector sectors for the expected
+predecessor or successor, then changes and verifies the same byte of the
+receipt body while leaving the framing intact.
 
 The disconnected Linux 7.3.8 install from `tidefs/tidefs@3e0834899` recovered
 the exact predecessor and guard after damage to the unselected receipt. It

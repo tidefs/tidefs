@@ -91,8 +91,9 @@ static void ordinary_file_case(const char *point, const char *phase)
         CHECK(fd == -1 && errno == EIO);
     } else {
         int cut = strcmp(phase, "fuse-cut") == 0;
+        int successor = strcmp(phase, "fuse-receipt-successor") == 0;
         int fd = openat(dir, "live", cut ? O_RDWR : O_RDONLY);
-        content(fd, original);
+        content(fd, successor ? replacement : original);
         if (cut) {
             CHECK(pwrite(fd, replacement, sizeof(replacement)-1, 0) == sizeof(replacement)-1);
             CHECK(fsync(fd) == 0);
@@ -111,7 +112,7 @@ static void ordinary_file_case(const char *point, const char *phase)
             content(fd, next);
             CHECK(close(fd) == 0);
         } else {
-            CHECK(cut || strcmp(phase, "fuse-first-readonly") == 0);
+            CHECK(cut || successor || strcmp(phase, "fuse-first-readonly") == 0);
         }
     }
     CHECK(close(dir) == 0);

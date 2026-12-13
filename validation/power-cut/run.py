@@ -612,6 +612,13 @@ def ordinary_receipt_damage(opts):
             raise RuntimeError('client acknowledged before the observed receipt')
         receipt = dict(field.split('=') for field in line.removeprefix(receipt_marker).split())
         offset, generation = int(receipt['offset']), int(receipt['generation'])
+        if phase == 'ack':
+            # The refusal arm must differ from a readable successor only by
+            # the injected fault. Never let the control boot touch its image.
+            control = dst / 'receipt-ack-control.raw'
+            shutil.copyfile(disk, control)
+            boot(opts, 'fuse-receipt-successor', control,
+                 expect=('M2:fuse-receipt-successor-exact',))
         with disk.open('r+b') as image:
             if not 96 <= offset < seed.stat().st_size - 112:
                 raise RuntimeError(f'{phase}: invalid receipt offset {offset}')

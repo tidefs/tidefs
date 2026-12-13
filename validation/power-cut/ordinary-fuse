@@ -128,6 +128,11 @@ fuse-cut|fuse-receipt-cut|fuse-receipt-ack)
     fi
     echo 'M2:fuse-unexpected-ack'
     exit 1;;
+fuse-receipt-successor)
+    mount_pool --read-only
+    m2-consumer "$1" /mnt
+    export_pool
+    echo 'M2:fuse-receipt-successor-exact';;
 fuse-receipt-probe:*)
     args=${1#*:}; offset=${args%:*}
     tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda > /mount.log 2>&1 &
