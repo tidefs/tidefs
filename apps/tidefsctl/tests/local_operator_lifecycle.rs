@@ -9072,7 +9072,7 @@ fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn live_snapshot_extract_refuses_two_owners_with_the_same_name() {
+fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
 
@@ -9100,14 +9100,16 @@ fn live_snapshot_extract_refuses_two_owners_with_the_same_name() {
     let second_uuid = prepare(&second, second_bytes);
     assert_ne!(first_uuid, second_uuid);
     let mount = |pool: &mut Pool<'_>, uuid: &str, witness: &[u8]| {
-        pool.mount_again(&["--read-only"]);
+        // Live send syncs the selected filesystem before encoding.
+        let options: &[&str] = if cfg!(feature = "replication-io") { &[] } else { &["--read-only"] };
+        pool.mount_again(options);
         // Name-only status may observe the first owner during the second
         // import. Wait for this owner to publish and serve its own file.
         let manifest = Path::new("/run/tidefs/pools").join(uuid).join("owner.json");
         let deadline = Instant::now() + Duration::from_secs(8);
         while !manifest.exists() || !fs::read(pool.mount.join("file")).is_ok_and(|bytes| bytes == witness) {
             assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
-                "read-only mount {} did not serve its witness: {}", pool.mount.display(),
+                "mount {} did not serve its witness: {}", pool.mount.display(),
                 fs::read_to_string(work.path().join("remount.log")).unwrap());
             thread::sleep(Duration::from_millis(25));
         }
@@ -9125,21 +9127,55 @@ fn live_snapshot_extract_refuses_two_owners_with_the_same_name() {
     mount(&mut first, &first_uuid, first_bytes);
     assert_eq!(success(extract().output().unwrap()), first_bytes);
     mount(&mut second, &second_uuid, second_bytes);
+    let assert_ambiguous = |result: Output| {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
+        assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+    };
     let destination = work.path().join("ambiguous-output");
     for path in [None, Some(destination.as_path())] {
         let mut command = extract();
         if let Some(path) = path {
             command.arg("--output").arg(path);
         }
-        let result = command.output().unwrap();
-        assert_eq!(result.status.code(), Some(1), "{result:?}");
-        assert!(result.stdout.is_empty() && !destination.exists(), "{result:?}");
-        let diagnostic = String::from_utf8_lossy(&result.stderr);
-        assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
-        assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+        assert_ambiguous(command.output().unwrap());
+        assert!(!destination.exists());
+    }
+    #[cfg(feature = "replication-io")]
+    let pool_name = first.name.clone();
+    #[cfg(feature = "replication-io")]
+    let send = |destination: &Path| {
+        let mut command = ctl();
+        command.args(["snapshot", "send", &pool_name, "--output"]).arg(destination);
+        command
+    };
+    #[cfg(feature = "replication-io")]
+    let verify_stream = |path: &Path, expected: &[u8], other: &[u8]| {
+        let bytes = fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"VFSSEND1"));
+        assert!(bytes.windows(expected.len()).any(|window| window == expected));
+        assert!(!bytes.windows(other.len()).any(|window| window == other));
+    };
+    #[cfg(feature = "replication-io")]
+    {
+        let ambiguous = work.path().join("ambiguous-stream");
+        assert_ambiguous(send(&ambiguous).output().unwrap());
+        assert!(!ambiguous.exists());
+
+        let explicit = work.path().join("explicit-stream");
+        success(send(&explicit).arg("--devices").arg(&first.member).output().unwrap());
+        verify_stream(&explicit, first_bytes, second_bytes);
     }
     export(&mut first);
     assert_eq!(success(extract().output().unwrap()), second_bytes);
+    #[cfg(feature = "replication-io")]
+    {
+        let unique = work.path().join("unique-stream");
+        success(send(&unique).output().unwrap());
+        verify_stream(&unique, second_bytes, first_bytes);
+    }
     export(&mut second);
 }
 
