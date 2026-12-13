@@ -42146,6 +42146,12 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
+**Taken — Pool cache delivery: guard auxiliary node policy changes.**
+Try a local-only command that creates the node limit and resizes its same
+inode after following attachments drain. Guard missing-policy admission
+as well as configured admission and outstanding leases. Verify refusal,
+return, refill and cold recovery on independent Linux ublk owners.
+
 **Experimental — one Linux node limit for auxiliary pack custody.**
 The prototype at `tidefs/tidefs@bc069441d` reserves an exclusive page
 range before staging and holds it through verified placement and uncertain
