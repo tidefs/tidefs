@@ -266,26 +266,45 @@ pub fn inspect_offline_pool_properties(
         return Ok(pool_properties(&runtime, selector, false, std::iter::empty()));
     }
     let key = filesystem_key()?;
-    if has_filesystem && !runtime.dataset_catalog().contains("root") {
-        crate::require_no_raw_filesystem_root_slots(runtime.pool())
-            .map_err(|error| error.to_string())?;
-        for (path, id, kind, _, _, state) in catalog {
-            if kind != DatasetType::Filesystem {
-                continue;
-            }
-            if state.to_u8() != 0 {
-                return Err(format!("filesystem '{path}' is not active"));
-            }
-            crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
-                &mut runtime, id, key, crate::RecoveryPolicy::ReadOnly,
-            )
-            .map_err(|error| format!("read-only filesystem '{path}' open failed: {error}"))?;
-        }
+    if has_filesystem && authenticate_named_only_filesystems(&mut runtime, key)?.is_some() {
         return Ok(pool_properties(&runtime, selector, false, std::iter::empty()));
     }
     PoolDatasetOwner::inspect_read_only_pool(runtime.into_pool(), options, key)
         .map(|fs| fs.operator_pool_properties(selector, false))
         .map_err(|error| format!("read-only filesystem open failed: {error}"))
+}
+
+/// Verify every named filesystem on an exported read-only Pool before using
+/// one as the carrier for a Pool property operation. Return no carrier when
+/// the default root exists or the catalog has no filesystems.
+pub fn authenticate_named_only_filesystems(
+    runtime: &mut tidefs_pool_runtime::PoolRuntime,
+    key: crate::RootAuthenticationKey,
+) -> Result<Option<String>, String> {
+    if !runtime.pool().is_read_only() || runtime.pool().is_locked() {
+        return Err("filesystem preflight requires an unlocked read-only Pool".into());
+    }
+    if runtime.dataset_catalog().contains("root") {
+        return Ok(None);
+    }
+    let catalog = runtime.dataset_catalog().list_all();
+    let filesystems = catalog.into_iter().filter(|entry| entry.2 == DatasetType::Filesystem);
+    let mut carrier = None;
+    for (path, id, _, _, _, state) in filesystems {
+        if carrier.is_none() {
+            crate::require_no_raw_filesystem_root_slots(runtime.pool())
+                .map_err(|error| error.to_string())?;
+        }
+        if state.to_u8() != 0 {
+            return Err(format!("filesystem '{path}' is not active"));
+        }
+        crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
+            runtime, id, key, crate::RecoveryPolicy::ReadOnly,
+        )
+        .map_err(|error| format!("read-only filesystem '{path}' open failed: {error}"))?;
+        carrier.get_or_insert(path);
+    }
+    Ok(carrier)
 }
 
 pub fn pool_properties(

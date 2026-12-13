@@ -2122,18 +2122,23 @@ fn update_offline_pool_properties(
         if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
             return Err("opened member name or export state no longer matches the requested Pool".into());
         }
-        // Check the existing filesystem key without activating the claim.
-        // An unpublished root is allowed to bootstrap on the writable path.
+        // Check existing filesystem roots before activating the claim. An
+        // unpublished root may bootstrap only when there are no filesystems.
         let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
             .map_err(|error| format!("read-only Pool probe failed: {error}"))?;
-        let runtime = tidefs_pool_runtime::PoolRuntime::open(probe)
+        let mut runtime = tidefs_pool_runtime::PoolRuntime::open(probe)
             .map_err(|error| format!("read-only Pool probe failed: {error}"))?;
-        if runtime.dataset_catalog().contains("root") {
+        let named = tidefs_local_filesystem::operator_properties::authenticate_named_only_filesystems(
+            &mut runtime, key,
+        )?;
+        let filesystem_path = if runtime.dataset_catalog().contains("root") {
             LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
                 .map_err(|error| format!("read-only filesystem probe failed: {error}"))?;
+            "root".into()
         } else {
             drop(runtime);
-        }
+            named.unwrap_or_else(|| "root".into())
+        };
 
         needs_reopen = true;
         let writable = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
@@ -2141,7 +2146,7 @@ fn update_offline_pool_properties(
         owner.activate_admitted_labels()
             .map_err(|error| format!("activate Pool labels: {error}"))?;
         let mut fs = LocalFileSystem::open_mounted_on_pool(
-            writable, "root", options, Default::default(), key, RecoveryPolicy::default(),
+            writable, &filesystem_path, options, Default::default(), key, RecoveryPolicy::default(),
         ).map_err(|error| format!("writable filesystem open failed: {error}"))?;
         let changed = change(&mut fs);
         if fs.mutation_requires_reopen() {
