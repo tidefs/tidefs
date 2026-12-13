@@ -16139,6 +16139,10 @@ intact. A retry on the same descriptor committed the exact overwrite and
 both cold reopen modes matched. This does not test Pool export or change
 production dispatch.
 
+**Taken — snajpagent, check Pool custody across parked FUSE collection.**
+Exercise the real import-record lock during a held member read and after
+the worker result is ready. Verify export and reopen after settlement.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
