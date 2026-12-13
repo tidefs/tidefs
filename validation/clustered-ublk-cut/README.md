@@ -1185,6 +1185,32 @@ the rejoin boundary and only two of those passed. The same setup's passing
 | Cold rejoin `EIO` | `1aebade609ea60a6d115c1e70eed25efa1f8e841f31c76af18aa38fa447bcfe0` | `9e7039199cc425ec570f9ff4d558921b00fd79da8812d679b4a178329c282e98` |
 | Exact rejoin and handoff | `3749bd499bc2ce70314c4f14a1812cad791006a44229d4aa736544fa3ec504e7` | `b30fa4c39c077a12a08c338bfad2c72d6d48935af010492bbb300404fec5bfda` |
 
+The December 13 disconnected install of `tidefs/tidefs@ad988ec5` contains
+both holder and operator restart changes. Native mounted FUSE and block
+recovery passed, as did direct minority write refusal. In the matched
+RXE arms, the same open device refused minority reads and recovered the
+warm data. With the cut held through the first cold read, the switch
+recorded five more dropped Raft packets, the read was exact, and the next
+writer returned after syncing and verifying a new block. Restoring Raft
+after the warm read instead ended in `EIO` at sector 16400 on the cold
+read. The frame source reported a TLS EOF before it established the pair.
+There was no retry or grant handoff in that arm.
+
+The expiry arms of this run are invalid as expiry evidence. The holder
+probe timed out; the operator entered a hold. A separate boot of the
+same 7.3.8 kernel showed that Linux used December 13, 2026 despite the
+RTC request for December 15, 2026. A second boot set the time in Linux
+and read back the requested epoch. This calls for verified guest-clock
+setup, not a change to the credential policy.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed offline transfer manifest | `18d80d7375ed61667d3bc8d57024b9a4ca16fa34b83208cf39a72da5395296ee` |
+| Entire clustered run log | `812e3b1af308e5f664439705425b032e33d15fd00a3fb6b5c16e0285d583c4c6` |
+| Held-cut run / switch trace | `d8f23fe7abf228f300e08d780fa68219b460057449dc1e0058455ca513ff75d3` / `08b1ece6e3752fc9f973a918f46cb8ea1f712a3e96fd4a652bba1007432b3476` |
+| Rejoin run / switch trace | `1603f17fb5ea5c8a37549bcb271ca48aaa4a0a8c36804d5c4ad41bb4c2aeb1bc` / `109f79f6a7dd5289a023dac5418de9e07ba4712877300af8458a4ea542ca0a23` |
+| Two-boot Linux clock probe | `3d6135b39775142560821ac5e308cfadd89471cea8b7d8b1b862ac4b35d8f647` |
+
 The [startup model](../../proofs/host-device/ClusteredGateUblkStartup.v)
 was checked with Coq 8.18 before implementation. Its nine theorems have
 no added axiom. It assumes the runner's observations of the Linux link,

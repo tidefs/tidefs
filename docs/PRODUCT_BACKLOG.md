@@ -485,6 +485,13 @@ maintenance and a valid holder verified, wrote, and returned through ublk.
 The holder-expiry check passed on the same package. Existing holds are not
 lifted by expiry; credential renewal remains open.
 
+**Taken — session four: verify guest time on the installed expiry checks.**
+On the signed `tidefs/tidefs@ad988ec5` package, the packaged Linux guest did
+not use the requested QEMU RTC date. Neither the holder timeout nor the
+operator entering a hold is evidence about an expired credential. Verify
+Linux time between the issued certificate end dates, then rerun the
+holder, operator, both endpoint checks and offline preflight.
+
 **Clustered block restart survives expiry of one original voter endpoint.**
 The installed `--consensus-expiry` and `--service-expiry` checks reproduced
 the previous refusal on a healthy voter. With the fix, the healthy pair
@@ -3293,6 +3300,12 @@ performance are not qualified by this check.
 | Rocq check, four closed theorems | `a47189b7159886dfdfdba0ae48a8bace51bcdabb8ce920a6fa2fa0f6ba0b26bf` |
 
 ### Installed first cold read at the Raft rejoin boundary
+
+The [signed combined replay on `tidefs/tidefs@ad988ec5`](../validation/clustered-ublk-cut/README.md)
+again returned `EIO` at sector 16400 only when the source's Raft link was
+restored after the warm read. With the cut held through the cold read, the
+reader returned exact bytes over built-in RXE and the next writer synced,
+verified and returned. The first-read rejoin gate stays open.
 
 On stock Linux `7.0.0-44-generic`, five runs kept frame source voter 2 out
 of Raft while voter 1 reported a fresh majority. All five refused warm
