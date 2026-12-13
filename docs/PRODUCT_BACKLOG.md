@@ -1139,14 +1139,16 @@ carrier](../validation/pack-power/README.md#exercise-a-pool-selected-local-pack-
 also replaced the staging name during retirement without changing selected
 bytes or falling back to the retired raw copy.
 
-**Taken — session 926a, installed operator path for named local packs.**
-Add status, directory selection, and one bounded move on the original
-standalone ublk attachment via its existing live Pool endpoint. Require
-attachment identity for mutations; execute only on the serving export.
-The verified carrier currently drives the Pool through the daemon fixture. Pack coalescing, backing space
-reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
-jobs remain open. No change to the foreground sync contract, and no claim
-of OpenZFS throughput or p95 parity.
+**Installed ublk control for named local packs on a writable raw singleton.**
+`block local-packs` selects the local backing directory and moves a chunk
+through the original standalone attachment. Status reports the attachment
+instance and a publication fence; stale instances cannot mutate. The
+[release CLI test](../validation/pack-power/README.md#drive-a-named-pack-move-through-the-installed-ublk-cli)
+continued on its original descriptor and verified the live and snapshot
+images in a separate boot. This does not reclaim pack backing space. Pack
+coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
+to the foreground sync contract, and no claim of OpenZFS throughput or p95
+parity.
 
 **Named local pack moves check raw space before allocating the pack.**
 On a plain raw singleton, a rejected root append no longer creates a

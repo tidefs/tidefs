@@ -170,6 +170,28 @@ opens the exact committed root read-only and verifies both written blocks
 and a hole. This exercises the Linux carrier and device-loss fallback,
 not physical NVMe performance or power loss.
 
+## Drive a named pack move through the installed ublk CLI
+
+On disposable Linux with KVM, build `tidefsctl` with `--features block-volume`
+and run the following as root. The test uses a matching host `ublk_drv`
+module and kernel with built-in ext4 and virtio support. It creates two new
+images in `NEW_DIRECTORY`; it does not accept existing disks.
+
+```sh
+validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL
+```
+
+The fixture seeds a snapshot before starting the attachment under test. On
+that attachment, `block local-packs` must refuse a stale instance and an
+unserved volume, configure a private fs-verity directory, move a chunk, and
+return `moved: false` when asked again. The consumer reads the moved bytes
+and submits another synced write through its original descriptor. QEMU is
+killed with the descriptor open. A separate boot verifies the whole live
+image, rejects the retired instance, and verifies the whole snapshot image
+using rollback as a cold oracle only. This test covers local CLI admission and
+an acknowledged move, not selector-boundary cuts, physical backing-space
+reuse, native operation, or throughput.
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`

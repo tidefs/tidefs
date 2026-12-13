@@ -266,6 +266,27 @@ after owner loss in the same boot; attach the original volume first with its
 members, then attach the other volumes by name and reopen their new devices.
 An already-open descriptor on an old sibling disk does not follow the volume.
 
+On a writable single raw member, the original standalone ublk attachment
+can select a directory and move raw allocations to a sealed local pack
+without closing the block device. Use an existing, absolute directory that
+only the Pool owner can write, on a filesystem that supports fs-verity.
+Keep the directory mounted at that path for future imports.
+
+```sh
+tidefsctl block local-packs tank/data --json status
+tidefsctl block local-packs tank/data configure /srv/tidefs/tank-packs --instance "$instance"
+tidefsctl block local-packs tank/data move 2 --instance "$instance"
+```
+
+Set `instance` to the value from `status`. The move considers one logical
+1 MiB chunk (zero-based). It refuses if the volume has unflushed writes.
+On a busy reply, retry explicitly. If a reply is lost, check status first.
+If `publication_requires_reopen` is true, the owner has fenced publication;
+recover the Pool before issuing another mutation. `moved: false` means no
+eligible raw allocation remained in that chunk. The Pool cannot yet change
+the selected directory or coalesce and retire packs to reclaim backing space.
+This command does not apply to FUSE, native, mirror, S3, or cluster owners.
+
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host.
 `filesystem list` and `volume list` provide the corresponding typed views.
