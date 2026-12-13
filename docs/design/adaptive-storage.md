@@ -341,6 +341,58 @@ zero under pressure or if recall stalls outweigh the savings. With multiple
 hosts, each funds its own buffers. Returning sender credit does not imply
 that the receiving host released its copy.
 
+### Let smaller requests pass a waiting sync
+
+At `5ddbb7103` [mounted volume preparation](../../crates/tidefs-local-filesystem/src/lib.rs)
+uses tickets for equal permits. Keep that simple queue for equal costs.
+The [mixed preparation trial](../../validation/mounted-volume-preparation/POOL-WRITEBACK-CREDITS.md#mounted-control)
+showed that a file sync and a volume flush could occupy both permits. It
+did not test different memory demands or prove starvation. The proposed
+host budget must handle both bytes and execution slots. Always running
+whatever fits can spend every partial return before a large sync fits.
+Strict arrival order instead stalls work that could use spare capacity.
+
+For each independently funded budget, protect **one oldest ready request**.
+It must fit the configured limits and lack only credit. Resolve ordering,
+remote dependencies and conflicts [outside this queue](foreground-storage-redesign.md#wait-on-the-dependency-not-in-the-owner).
+Do not let a waiter hold a worker, a partial grant or the Pool lock. Keep
+the credit needed by existing holders to finish or fail separate. A sync
+covering work already accepted must have a funded route to completion.
+
+1. On contention, stop local refills, recall idle balances and serialize
+   admissions against the host ledger. Count only confirmed returns.
+   Include every overlapping limit in one decision. Two Pools sharing
+   host memory cannot protect separate heads against the same free bytes.
+2. Admit the head first when it fits. Until then, a later ready operation
+   may pass only if, for **every** resource, its charge is at most
+   `max(0, free − head demand)`. Debit all charges together or none.
+   Recheck the head on every return before releasing the admission lock.
+   This grants preparation credit, not permission to publish out of order.
+3. If the head loses its dependency or price assumptions, remove its
+   protection and revalidate outside admission. Cancel a waiter exactly
+   once. After issue, cancellation does not return credit. Resume local
+   refills only when no protected waiter remains.
+
+For example, a sync needs three pages and one slot. With two pages and two
+slots free, a job needing only a slot may run. A one-page job must wait,
+even if it usually finishes quickly. When the third page returns, grant
+the sync without waiting for the other slot.
+
+[WorkerCredit.ReadyHead.same_shortfall](../../proofs/local-root/WorkerCredit.v)
+checks that, for each fixed demand, the remaining shortage equals the
+initial shortage less actual returns, floored at zero. No larger immediate
+charge preserves that property. This bounds interference from new grants,
+not elapsed time. It assumes valid returns, atomic accounting and a stable
+head. A held device can still delay a return indefinitely.
+
+Start with FIFO and a bounded look ahead on contention. After checking
+the head, test at most `k` candidates against `d` limits each per turn.
+On a small host use `k = 0` if scanning costs more than the work it admits.
+On a busy host rotate the scan cursor across active queues without moving
+the head. Keep independent budgets local to their hosts. Do not trade a
+host queue for a global queue across sites. Fall back to FIFO if scanning
+hurts sync tails or drain. Never relax the head's credit check to save CPU.
+
 ## Switch without splitting authority
 
 **Disposable state.** Derive an index, read window or queue from a pinned

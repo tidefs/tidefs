@@ -686,10 +686,14 @@ evidence that it used combined file preparation.
   Count copies, transform scratch, memory and oldest wait through export.
   Repeat under constrained memory and many queues. No leaked pin, unbounded
   waiters or cache gain at the expense of the writer.
-- **Taken — session six:** specify and check a host admission rule for a
-  large ready sync competing with small requests for memory and slots.
-  Scope: `adaptive-storage.md` and `WorkerCredit.v`, not the hosted trial,
-  worker implementation or publication order.
+- **Protect the oldest ready sync.** Extend the [mixed preparation control](../validation/mounted-volume-preparation/POOL-WRITEBACK-CREDITS.md#mounted-control)
+  with [unequal memory and slot charges](design/adaptive-storage.md#let-smaller-requests-pass-a-waiting-sync).
+  Return credit in pieces under a stream of smaller requests. Check that
+  spare work runs and the sync gets the first sufficient balance. Reverse
+  FUSE and ublk, cancel before and after issue, then repeat across two
+  Pools sharing one host budget. Compare FIFO and bounded look ahead on
+  oldest wait, host CPU, p95 and throughput through drain and cold reopen.
+  Reject any missed grant, double return or reordered acknowledgement.
 - **Bound unused worker memory.** Compare [central and local credit](design/adaptive-storage.md#bound-unused-memory-across-workers)
   during [mixed FUSE and named ublk reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
   Hold a completion, switch the hot dataset, then shrink idle allowances

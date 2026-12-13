@@ -110,3 +110,56 @@ Definition serial_pack_route (owner permit : bool) : option bool :=
 Theorem serial_owner_cannot_bypass_held_permit owner :
   serial_pack_route owner (snd (try_early_serial true)) <> Some true.
 Proof. now destruct owner. Qed.
+
+(* One coordinate of a shared host budget, after idle recall. The head is
+   ready except for credit. Later work must pass every coordinate together.
+   Returns are actual releases, not timeouts or expected completions. *)
+Module ReadyHead.
+Definition spare (need free : nat) := free - need.
+
+(* The largest permissible charge preserves exactly the progress made
+   towards funding the head, including when that progress is zero. *)
+Theorem bypass_exact need free cost :
+  cost <= spare need free <->
+  cost <= free /\ need - (free - cost) = need - free.
+Proof. unfold spare. lia. Qed.
+
+(* Each step accounts for a return followed by one later admission. Either
+   can be zero. A head grant, repricing or cancellation ends this trace. *)
+Fixpoint run (need free : nat) (steps : list (nat * nat)) : option nat :=
+  match steps with
+  | [] => Some free
+  | (released, cost) :: rest =>
+      let available := free + released in
+      if cost <=? spare need available
+      then run need (available - cost) rest else None
+  end.
+
+Definition returned (steps : list (nat * nat)) := fold_right Nat.add 0 (map fst steps).
+
+Theorem same_shortfall need free steps final :
+  run need free steps = Some final ->
+  need - final = need - (free + returned steps).
+Proof.
+  revert free. induction steps as [|[released cost] rest IH]; intros free E.
+  - simpl in E. inversion E. unfold returned. simpl. lia.
+  - simpl in E. destruct (cost <=? spare need (free + released)) eqn:B;
+      [|discriminate].
+    apply Nat.leb_le, bypass_exact in B. apply IH in E.
+    unfold returned in *. simpl. lia.
+Qed.
+
+Corollary funded_exact need free steps final :
+  run need free steps = Some final ->
+  (need <= final <-> need <= free + returned steps).
+Proof. intro E. apply same_shortfall in E. lia. Qed.
+
+Example protect_a_partial_return : run 3 1 [(1, 1)] = None.
+Proof. reflexivity. Qed.
+Example spend_only_excess : run 3 1 [(1, 0); (2, 1)] = Some 3.
+Proof. reflexivity. Qed.
+End ReadyHead.
+
+Print Assumptions ReadyHead.bypass_exact.
+Print Assumptions ReadyHead.same_shortfall.
+Print Assumptions ReadyHead.funded_exact.
