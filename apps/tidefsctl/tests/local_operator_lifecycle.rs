@@ -5885,9 +5885,10 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn mounted_strictatime_writeback_close_preserves_explicit_atime() {
+fn mounted_strictatime_distinguishes_unread_handles_from_reads() {
     use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
-    use std::io::Read as _;
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::MetadataExt as _;
 
     let work = tempfile::tempdir().unwrap();
@@ -5896,7 +5897,7 @@ fn mounted_strictatime_writeback_close_preserves_explicit_atime() {
     pool.mount_again(&["--options", "strictatime", "--writeback-cache"]);
     let unread = pool.mount.join("unread");
     let accessed = pool.mount.join("accessed");
-    let payload = b"payload";
+    let payload = [0x5a; 4096];
     let times = Timestamps {
         last_access: Timespec { tv_sec: 1_200_000_000, tv_nsec: 5678 },
         last_modification: Timespec { tv_sec: 0, tv_nsec: UTIME_OMIT },
@@ -5908,20 +5909,30 @@ fn mounted_strictatime_writeback_close_preserves_explicit_atime() {
     };
 
     fs::write(&unread, payload).unwrap();
+    utimensat(CWD, &unread, &times, AtFlags::empty()).unwrap();
     let first = File::open(&unread).unwrap();
+    assert_eq!(atime(&unread), exact, "open alone advanced atime");
     let second = File::open(&unread).unwrap();
     futimens(&first, &times).unwrap();
     assert_eq!(atime(&unread), exact);
     drop(first);
     drop(second);
 
-    fs::write(&accessed, payload).unwrap();
+    let mut writer = File::create(&accessed).unwrap();
+    writer.write_all(&payload).unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
     let mut reader = File::open(&accessed).unwrap();
     utimensat(CWD, &accessed, &times, AtFlags::empty()).unwrap();
     let before = fs::metadata(&accessed).unwrap();
-    let mut bytes = [0; 7];
+    // The test requires an actual daemon READ, not a Linux page-cache hit.
+    assert_eq!(
+        unsafe { libc::posix_fadvise(reader.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) },
+        0
+    );
+    let mut bytes = [0; 4096];
     reader.read_exact(&mut bytes).unwrap();
-    assert_eq!(&bytes, payload);
+    assert_eq!(bytes, payload);
     drop(reader);
     let after = fs::metadata(&accessed).unwrap();
     assert!(atime(&accessed) > exact, "an actual read did not advance atime");
@@ -5935,6 +5946,7 @@ fn mounted_strictatime_writeback_close_preserves_explicit_atime() {
 
     pool.mount_again(&["--read-only"]);
     assert_eq!(atime(&unread), exact, "reopen lost the explicit atime");
+    assert_eq!(fs::read(&accessed).unwrap(), payload);
     assert!(atime(&accessed) > exact, "reopen lost the observed read atime");
     pool.export();
 }
