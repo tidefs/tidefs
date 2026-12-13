@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -1875,10 +1875,7 @@ struct DeviceHandle {
 impl DeviceHandle {
     /// Open a leaf device for read/write.
     fn open_rw(device_path: &Path, device_index: u32) -> Result<Self, ImportError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(device_path)
+        let file = tidefs_pool_scan::open_member_read_write(device_path)
             .map_err(|e| ImportError::DeviceOpen {
                 device_path: device_path.to_path_buf(),
                 msg: format!("{e}"),
@@ -3833,6 +3830,7 @@ fn replay_intent_log_data(data: &[u8], recovery_txg: u64) -> Result<u64, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use std::io::{Read, Seek, SeekFrom, Write};
     use tidefs_local_object_store::device_layout::{encode_device_layout_v1, DeviceLayoutPolicy};
     use tidefs_pool_scan::DeviceHealth;

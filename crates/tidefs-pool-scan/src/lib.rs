@@ -1781,20 +1781,30 @@ fn classify_member_metadata(meta: &fs::Metadata) -> Result<PoolDeviceBacking, st
 /// Open a block or development-file member and verify the opened descriptor.
 /// On Linux, opening an input replaced by a FIFO does not wait for a writer.
 pub fn open_member_read_only(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
+    open_member(path, false)
+}
+
+/// Open an existing member read/write with the same descriptor check as a scan.
+pub fn open_member_read_write(path: &Path) -> std::io::Result<fs::File> {
+    open_member(path, true).map(|(file, _, _)| file)
+}
+
+fn open_member(path: &Path, write: bool) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
     classify_pool_device_backing(path)?;
     // The path can change after classification. On Linux, do not wait
     // for a FIFO writer if a different object was substituted at open.
     #[cfg(target_os = "linux")]
     let file = {
         use rustix::fs::{open, Mode, OFlags};
+        let access = if write { OFlags::RDWR } else { OFlags::RDONLY };
         fs::File::from(open(
             path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            access | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?)
     };
     #[cfg(not(target_os = "linux"))]
-    let file = fs::File::open(path)?;
+    let file = fs::OpenOptions::new().read(true).write(write).open(path)?;
     let meta = file.metadata()?;
     let backing = classify_member_metadata(&meta)?;
     Ok((file, meta, backing))
