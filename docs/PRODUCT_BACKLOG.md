@@ -25569,6 +25569,10 @@ both stdout and file extraction to refuse without publishing output. With one
 owner reachable, extraction returned that Pool's saved bytes. Explicit exported
 members, send, and other owner routing are unchanged.
 
+**Taken — session e384, unique live owner for name-only snapshot holds.**
+Refuse `snapshot hold`, `release`, and `holds` when two reachable Pools
+share a name. Keep explicit-member and legacy backing paths unchanged.
+
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
 returned the exact saved bytes on stdout or in a new output file. Tests
