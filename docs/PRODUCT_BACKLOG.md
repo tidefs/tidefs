@@ -3076,9 +3076,10 @@ or encryption envelope it did not use. Linux checks now verify JSON refusal
 with and without explicit members, unchanged member bytes, and reuse of the
 same owner when the standard lock directory is specified.
 
-**Taken — snajpagent bb61, JSON for userspace Pool import with `--range-writes`.**
-Return the existing import error before discovery or owner reuse. The flag
-still requires the kernel owner.
+**Userspace Pool import reports `--range-writes` refusal as JSON.** The flag
+still requires the kernel owner. Linux checks with and without explicit
+members verified exit status 1, no owner receipt, and unchanged media and
+live owner. The plain-text diagnostic is unchanged.
 
 **Background Pool import refuses unused paths before owner reuse.** On
 Linux, a live member plus a blank image used to return `already_owned: true`.
