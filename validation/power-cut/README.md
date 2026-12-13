@@ -342,6 +342,30 @@ its barriers. See the [same signed receiver](../offline-transfer/README.md#same-
 | Refusal and cold rollback run | `d0cdc6cad688dca29f5833c6eb812d05c9859f67102714db8cf1ca1c510ea061` |
 | Rocq checks | `9032b448bfcc16e1b60fc7eee9c140a8f6238d3d94160e4b317328883b8221dc` |
 
+<a id="tight-mirror-after-detached-mirror-edits"></a>
+
+**After detached mirror edit reads, full pressure still fails.** On the
+[signed default install of `76cb3a726`](../offline-transfer/README.md#local-recovery-on-signed-76cb3a726),
+the unchanged full workload again hit file `pwrite` `ENOSPC` on two 64 MiB
+members before the cut marker. The singleton named-pack reuse change does
+not cover this mirror.
+
+The separate refusal arm reached 1,112 file and 647 volume syncs before
+file `pwrite` refused. Both copies on both members agreed at selector
+generation 8. The harness killed QEMU with both writers still open. A
+fresh guest verified both synced prefixes, the saved file and the clone,
+exported, rolled back the live volume offline, then verified the restored
+volume and unchanged clone and live file before the final clean export.
+The checked stale-plan and per-member charge models do not establish
+that reuse will fund the sustained workload.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Full workload writer console | `7174d0b902cd4bee49960f2001bc892fd4809ce35026806f5353ae7a8051ba75` |
+| Refusal and cold rollback run | `5ceeef78089ecc31538c0adf3b272248baddae1151c00d55bd30cae2edd33c86` |
+| Rocq checks for the mixed run | `adc3a0885060785fc27458b98c0a2044024edd4040974412319fe889f9f1095f` |
+| Independent mirror edit and named-pack model checks | `47c3c29e309fe47d28ed21564ad8d1a1199d1fce6455200bb56f7cde27cd1e52` |
+
 **Earlier runs on `0c2830283`: both recovered their last synced bytes;
 neither finished the workload.** Two fresh 64 MiB pairs used the
 [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).

@@ -1368,8 +1368,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     retirement. Mounted overwrite admission is unchanged.
     **Pool admission and reuse:** after the full-workload refusal on
     `ce405c21b`, each member had [40,558 bytes above reserve](../validation/power-cut/README.md#append-headroom-after-full-mirror-refusal)
-    and neither had selected a compact inventory. The first rejected
-    live charge and pending reclaim remain unknown. Preserve both synced
+    and neither had selected a compact inventory. [Signed `76cb3a726`](../validation/power-cut/README.md#tight-mirror-after-detached-mirror-edits)
+    still refused the full load; the separate refusal/cut recovered and
+    rolled back exactly. The first rejected live charge and pending
+    reclaim remain unknown. Preserve both synced
     prefixes on refusal. Require both writers, cold checks, rollback and
     export to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
