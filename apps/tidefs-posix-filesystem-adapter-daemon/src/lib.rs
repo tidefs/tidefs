@@ -107,7 +107,7 @@ mod canonical_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]
 mod canonical_cluster_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]
-pub use canonical_cluster_mount::run_quorum_mount;
+pub use canonical_cluster_mount::{run_quorum_mount, QuorumMountReport};
 #[cfg(all(target_os = "linux", feature = "cluster"))]
 mod quorum_wait_signal;
 #[cfg(all(target_os = "linux", feature = "cluster"))]

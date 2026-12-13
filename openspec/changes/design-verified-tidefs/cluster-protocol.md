@@ -283,6 +283,27 @@ ownership. Reject the change if the mounted journal cuts disagree with
 the recorded step, a later error masks it, or reporting changes errno,
 exact retry, grant return or the exit status.
 
+### Report a size fence at unmount
+
+A successful `fsync` can settle a resize without repairing the file size
+that Linux uses to place an append. A mount that still blocks mutations
+at shutdown needs a separate diagnostic. The first write error cannot
+supply it: a truncate need not involve a write call, and a later exact
+refusal can clear the fence.
+
+Read the existing fence and pending request after the FUSE session stops,
+before consuming the queue. If the fence remains and the request is still
+pending, report that the size change is unresolved and blocks grant
+return. Otherwise a remaining fence means that future writes need a new
+mount. Neither message establishes that another writer can acquire the
+grant. A committed refusal that cleared the fence needs no size warning.
+
+Keep the first write error separate. Emit both messages, when present,
+after the return attempt so a blocked log cannot hold up an edit, sync,
+or handoff. This needs no new operation, timer, or per-handle state.
+Reject the change if the diagnostic affects an errno or exit status,
+changes the grant decision, or survives a proven refusal of that edit.
+
 ### Reserve replay space for clustered filesystem edits
 
 **Fresh admission.** Each append-only voter offers a lifetime limit net

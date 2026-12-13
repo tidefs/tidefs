@@ -140,6 +140,21 @@ mutation because Linux can still have the old inode size. A clean remount
 obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
+Check the first holder’s standard error after unmount. If a size change
+still blocks writes, `filesystem-mount` reports it after attempting to
+return the grant. The size warning is separate from the first write error.
+
+- `--mounted --resize --reply-cut retry`: `fsync` resolves the resize,
+  but the kernel may still have the old size. The holder reports that
+  writes needed a remount. Wait for successful grant return before
+  mounting again.
+- `--mounted --resize --reply-cut abandon`: The size change remains
+  unresolved. The holder reports that it did not return the grant and
+  exits with an error. The next writer must remain blocked.
+- `--mounted --exhaust-overwrite --exhaust-reply-cut`: The voters confirm
+  that the attempted growth failed for lack of space. The holder reports
+  the first write error without a stale-size warning.
+
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
 serial six-byte overwrites followed by `fsync`. It excludes eight warmup
 pairs, reports pairs per second and p95, and verifies guarded bytes and

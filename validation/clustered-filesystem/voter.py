@@ -688,6 +688,12 @@ def main():
         target.mkdir(exist_ok=True)
         return target, ['cluster', 'filesystem-mount', target, *holder_options(number)]
 
+    def check_size_warning(log, expected=None):
+        warnings = [line for line in log.read_text().splitlines()
+                    if line.startswith('cluster filesystem-mount: ') and 'file size' in line]
+        want = [f'cluster filesystem-mount: {expected}'] if expected else []
+        require(warnings == want, f'expected size warnings {want}, got {warnings}')
+
     def start_mount(number, *additional):
         target, argv = mount_cmd(number)
         argv.extend(additional)
@@ -1361,6 +1367,7 @@ def main():
             require(marker not in log.read_text(), 'write diagnostic emitted before unmount')
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'full holder did not return: {log.read_text()}')
+            check_size_warning(log)
             reports = [line for line in log.read_text().splitlines() if marker in line]
             if args.journal_cut:
                 stage = 'edit; outcome pending at failure' if inject else 'inode check; edit not submitted'
@@ -1556,12 +1563,15 @@ def main():
                 require(all(fingerprint(seeded[i][1][0]) != seeded[i][1][1] for i in SLOTS),
                         'committed mutation was not published by all members')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                check_size_warning(log)
                 if args.reply_cut == 'abandon':
                     opened.close()
                     directory.close()
                     sp.run(['umount', mount], timeout=10, check=True)
                     require(client.wait(timeout=15) != 0 and 'operation would block' in log.read_text(),
                             f'unresolved mount returned its grant: {log.read_text()}')
+                    check_size_warning(log, 'file size change unresolved at unmount; writer grant not returned'
+                                       if args.resize else None)
                     require(all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
                             'unmount started a return while the write outcome was unknown')
                     stop()
@@ -1785,8 +1795,11 @@ def main():
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
+        check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        check_size_warning(log, 'kernel file size may be stale; writes were blocked until remount'
+                           if args.resize and args.reply_cut else None)
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
@@ -1797,6 +1810,7 @@ def main():
             print('cluster FUSE retained write and cold resize followed the inode after name reuse', flush=True)
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
+        check_size_warning(log2)
         if args.observe_window or (args.write_election and first_error is not None):
             require('first write EIO during inode check; edit not submitted' in log.read_text(),
                     'holder did not confirm preflight failure')

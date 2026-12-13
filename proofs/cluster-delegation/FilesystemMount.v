@@ -244,3 +244,30 @@ Theorem pending_no_space_clears_size_fence prior next :
   clear_size_fence Pending (snd (FilesystemApply.apply_space_decision
     true true FilesystemApply.RefuseEdit prior next)) = true.
 Proof. reflexivity. Qed.
+
+(* Snapshot the fence after serving and before consuming the queue. This
+   classifies the need for a new mount, not success of a grant return. *)
+Inductive size_notice := UnresolvedSize | NewMount.
+Definition size_report stopped fenced s :=
+  if stopped && fenced then
+    match s with
+    | Pending => Some UnresolvedSize
+    | Idle => Some NewMount
+    | Closed => None
+    end
+  else None.
+
+Theorem size_report_before_return stopped fenced s notice :
+  size_report stopped fenced s = Some notice <->
+  stopped = true /\ fenced = true /\
+  ((s = Pending /\ notice = UnresolvedSize /\ may_return s stopped = false) \/
+   (s = Idle /\ notice = NewMount /\ may_return s stopped = true)).
+Proof.
+  destruct stopped, fenced, s, notice; simpl; intuition discriminate.
+Qed.
+
+Theorem exact_refusal_silences_size_report prior next s :
+  let decision := snd (FilesystemApply.apply_space_decision
+    true true FilesystemApply.RefuseEdit prior next) in
+  size_report true (negb (clear_size_fence Pending decision)) s = None.
+Proof. reflexivity. Qed.

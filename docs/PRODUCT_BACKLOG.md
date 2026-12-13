@@ -40891,11 +40891,12 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
-**Taken — session 6952, clustered FUSE size recovery diagnostic.**
-Check what `filesystem-mount` reports after a size-changing reply is
-lost. Distinguish a stale kernel size from a proven refusal without
-logging in the kernel service loop. Scope: `canonical_cluster_mount.rs`,
-the CLI caller, `proofs/cluster-delegation`, and mounted validation.
+**Clustered FUSE size changes.** At shutdown, `filesystem-mount` now
+[reports why writes stayed blocked](../openspec/changes/design-verified-tidefs/cluster-protocol.md#report-a-size-fence-at-unmount).
+In the mounted test, `fsync` recovered a resize but Linux could still
+have the old size. A new mount read the committed bytes. An unresolved
+resize prevented grant return instead. A confirmed space refusal cleared
+the warning. A killed holder can still lose the diagnostic.
 
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode

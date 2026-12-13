@@ -28,17 +28,13 @@ fn file_inode(node: u64) -> Option<Nz> {
 
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
-    first_write_failure: &'q mut Option<String>,
+    report: &'q mut QuorumMountReport,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
     directories: BTreeMap<u64, Arc<DirectoryEntries>>,
     last: u64,
     atomic_trunc: bool,
-    // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
-    // FSYNC cannot publish a missed i_size change. Keep the fence unless
-    // exact retry proves the pending edit never changed the file.
-    writes_need_remount: bool,
 }
 
 // Reuse storage, not authority. The caller has already checked a fresh
@@ -95,7 +91,7 @@ impl Adapter<'_, '_> {
     // Only the first error survives. Neither file operands nor arbitrary
     // peer error messages belong in the mount summary.
     fn remember_write_failure(&mut self, step: &str) {
-        self.first_write_failure.get_or_insert_with(|| {
+        self.report.first_write_failure.get_or_insert_with(|| {
             let mut line = format!("first write EIO during {step}");
             if let Some((slot, kind)) = self.queue.first_failed_route() {
                 use std::fmt::Write;
@@ -106,7 +102,7 @@ impl Adapter<'_, '_> {
     }
 
     fn permit_mutation(&self) -> Result<(), i32> {
-        if self.writes_need_remount {
+        if self.report.writes_need_remount {
             Err(libc::EIO)
         } else {
             Ok(())
@@ -127,7 +123,7 @@ impl Adapter<'_, '_> {
             return Ok((file, false));
         }
         if let Err(e) = self.runtime.block_on(self.queue.resize(file.inode, size)) {
-            self.writes_need_remount |= self.queue.pending();
+            self.report.writes_need_remount |= self.queue.pending();
             return Err(mutation_errno(e));
         }
         file.size = size as u32;
@@ -219,7 +215,7 @@ impl Filesystem for Adapter<'_, '_> {
         }
         match self.resize_file(node, size) {
             Ok((file, changed)) => {
-                self.writes_need_remount |=
+                self.report.writes_need_remount |=
                     reply.try_attr(&TTL, &self.file_attr(file)).is_err() && changed;
             }
             Err(e) => reply.error(e),
@@ -255,7 +251,7 @@ impl Filesystem for Adapter<'_, '_> {
         if reply.try_opened(fh, fuser::consts::FOPEN_DIRECT_IO).is_ok() {
             self.handles.insert(fh, (node, mode));
         } else {
-            self.writes_need_remount |= changed;
+            self.report.writes_need_remount |= changed;
         }
     }
     fn read(
@@ -335,11 +331,12 @@ impl Filesystem for Adapter<'_, '_> {
         let grew = end > u64::from(size);
         match self.runtime.block_on(self.queue.overwrite(inode, at, data)) {
             Ok(()) => {
-                self.writes_need_remount |= reply.try_written(data.len() as u32).is_err() && grew
+                self.report.writes_need_remount |=
+                    reply.try_written(data.len() as u32).is_err() && grew
             }
             Err(e) => {
                 let pending = self.queue.pending();
-                self.writes_need_remount |= grew && pending;
+                self.report.writes_need_remount |= grew && pending;
                 let errno = mutation_errno(e);
                 if errno == libc::EIO {
                     self.remember_write_failure(if pending {
@@ -486,12 +483,22 @@ impl Adapter<'_, '_> {
     fn sync_queue(&mut self, reply: ReplyEmpty) {
         // A fenced mount cannot start another edit. A refusal here belongs
         // to that pending edit, never to a later request or a plain barrier.
-        let sync = self.queue.sync(|| self.writes_need_remount = false);
+        let sync = self.queue.sync(|| self.report.writes_need_remount = false);
         match self.runtime.block_on(sync) {
             Ok(()) => reply.ok(),
             Err(_) => reply.error(libc::EIO),
         }
     }
+}
+
+/// Diagnostics for the stopped session, not evidence of grant return.
+#[derive(Default)]
+pub struct QuorumMountReport {
+    pub first_write_failure: Option<String>,
+    // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
+    // FSYNC cannot publish a missed i_size change. Keep the fence unless
+    // exact retry proves the pending edit never changed the file.
+    pub writes_need_remount: bool,
 }
 
 /// The blocking FUSE session returns only after the mount has stopped.
@@ -500,8 +507,9 @@ pub fn run_quorum_mount(
     path: &Path,
     queue: &mut FilesystemQueue<'_>,
     runtime: &tokio::runtime::Runtime,
-    first_write_failure: &mut Option<String>,
+    report: &mut QuorumMountReport,
 ) -> io::Result<()> {
+    *report = QuorumMountReport::default();
     let path = path.canonicalize()?;
     if fs::read_dir(&path)?.next().is_some()
         || !fs::metadata("/dev/fuse")?.file_type().is_char_device()
@@ -512,7 +520,7 @@ pub fn run_quorum_mount(
     }
     let mut adapter = Adapter {
         queue,
-        first_write_failure,
+        report,
         runtime,
         owner: (
             rustix::process::geteuid().as_raw(),
@@ -522,7 +530,6 @@ pub fn run_quorum_mount(
         directories: BTreeMap::new(),
         last: 0,
         atomic_trunc: false,
-        writes_need_remount: false,
     };
     adapter.barrier().map_err(io::Error::from_raw_os_error)?;
     fuser::mount2(
