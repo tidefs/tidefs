@@ -22,6 +22,7 @@ import time
 
 BLOCK = 4096
 ALLOCATION = 64 << 10
+MAPPED_PADDING_DATA = 32 << 10
 OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
@@ -134,6 +135,9 @@ def actor(label, path, length, offset, mode):
                 hole = BLOCK if mode == 'same-leaf-read' else 0
                 assert length == 2 * BLOCK + hole
                 expected = payload('primary')[-BLOCK:] + bytes(hole) + payload('primary-right')[:BLOCK]
+            elif mode == 'mapped-padding-read':
+                assert length == MAPPED_PADDING_DATA + 2 * BLOCK
+                expected = bytes(BLOCK) + payload('primary')[:MAPPED_PADDING_DATA] + bytes(BLOCK)
             elif mode in ('absent-left-read', 'absent-right-read'):
                 assert length == 2 * BLOCK
                 expected = absent_neighbor_bytes(mode)
@@ -270,7 +274,7 @@ def check_range_fallback(member, disk, allocation, receipt, offset, expected, da
                 # against the authenticated leaf when the receipt is unreadable.
                 assert os.preadv(fd, [page], offset) == length and page[:] == expected
                 print('unreadable receipt: guarded range exact', flush=True)
-                # Damage a byte outside the requested slice of that allocation.
+                # Damage the named allocation; slice-only probes choose a byte outside their reply.
                 set_byte(damage, bytes([original_data[0] ^ 1]))
                 sentinel = b'\xa7' * length
                 page[:] = sentinel
@@ -362,7 +366,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -537,7 +541,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         for at in wide_offsets:
             direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
-        primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
+        primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else BLOCK if mapped_padding else 0
         if pair_boundary:
             # Seed two distinct allocations, with one intervening hole in the same-leaf case.
             hole = BLOCK if same_leaf_receipt else 0
@@ -552,6 +556,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         for volume in volumes:
             if (volume == 'primary' and (unseeded_primary or pending_read in ('empty', 'empty-overlay'))) or (first_pair and volume != 'guard'):
                 direct_check(devices[volume], bytes(ALLOCATION))
+                continue
+            if volume == 'primary' and mapped_padding:
+                primary_seed = primary_seed[:MAPPED_PADDING_DATA]
+                direct_write(devices[volume], primary_seed, primary_seed_at)
+                direct_check(devices[volume], bytes(BLOCK) + primary_seed + bytes(BLOCK))
                 continue
             if volume == 'primary' and pair_boundary:
                 direct_check(devices[volume], primary_seed, primary_seed_at)
@@ -1019,7 +1028,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             return
 
         if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map:
-            allocation, receipt = allocation_positions(image, payload('primary-right' if pair_boundary and absent_neighbor != 'right' else 'primary'))
+            seeded = payload('primary-right' if pair_boundary and absent_neighbor != 'right' else 'primary')
+            allocation, receipt = allocation_positions(image, seeded[:MAPPED_PADDING_DATA] if mapped_padding else seeded)
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
             receipt_offset.write_text(str(receipt))
@@ -1079,6 +1089,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             primary_mode = 'pending-receipt'
         if cross_leaf_receipt or same_leaf_receipt or cross_leaf_map:
             primary_mode = 'same-leaf-read' if same_leaf_receipt else 'cross-leaf-read'
+        if mapped_padding:
+            primary_mode = 'mapped-padding-read'
         if absent_neighbor:
             primary_mode = f'absent-{absent_neighbor}-read'
         if edit_primary:
@@ -1346,7 +1358,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
         if check_receipt:
-            if absent_neighbor:
+            if mapped_padding:
+                expected = bytes(BLOCK) + payload('primary')[:MAPPED_PADDING_DATA] + bytes(BLOCK)
+                damage_at = 0
+            elif absent_neighbor:
                 expected = absent_neighbor_bytes(f'absent-{absent_neighbor}-read')
                 damage_at = ALLOCATION - 1 if absent_neighbor == 'left' else 0
             elif cross_leaf_receipt or same_leaf_receipt:
@@ -1374,7 +1389,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expected[start:start + length] = payload('primary-overwrite')[:length]
         if staged_receipt:
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
-        direct_check(devices['primary'], expected, primary_seed_at)
+        if mapped_padding:
+            direct_check(devices['primary'], bytes(BLOCK) + expected + bytes(BLOCK))
+        else:
+            direct_check(devices['primary'], expected, primary_seed_at)
         check_wide(devices['primary'])
         if pair_boundary:
             if primary_seed_at:
@@ -1467,6 +1485,8 @@ if __name__ == "__main__":
                             help='hold the second allocation receipt of a read across a leaf boundary')
         receipt_pair.add_argument('--same-leaf-receipt', action='store_true',
                                   help='hold the second receipt of a read across one hole within a leaf')
+        receipt_pair.add_argument('--mapped-padding', action='store_true',
+                                  help='hold one allocation between two holes within its leaf')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1699,13 +1719,22 @@ if __name__ == "__main__":
                     or args.pending_read or args.exhaust_while_pinned):
                 parser.error('--absent-neighbor requires a clean receipt hold')
             pair_boundary = ABSENT_LEAF
+        if args.mapped_padding and (not args.hold_allocation_receipt or pair_boundary or args.primary_blocks != 1
+                                    or args.staged_receipt or args.absent_leaf or args.mapped_hole
+                                    or args.flush_primary or args.flush_pair or args.edit_primary
+                                    or args.pending_read or args.exhaust_while_pinned):
+            parser.error('--mapped-padding requires a clean receipt hold')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         if pair_boundary:
             offset = pair_boundary - BLOCK
+        if args.mapped_padding:
+            offset = 0
+        primary_blocks = (MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
+                          3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks)
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, 3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
+            args.require_overlap, primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
@@ -1714,4 +1743,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding)
