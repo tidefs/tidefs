@@ -1004,6 +1004,17 @@ equivalent durability, fencing, or physical networking. It does not
 qualify the cap. The TideFS CLI from `tidefs/tidefs@3c2ee569d` had SHA-256
 `9fa7175ab9df192291d604f3a301e4e8bf8c3f64fb42a1f338d156492167c5a2`.
 
+### Refuse initial host RAM policy while a reader retains data
+
+Run with `--rxe-root <rxe-root> --blocks 2 --member-mib 192
+--warm-minority-read --reader-host-ram initialize-guard`. The managed
+reader starts without a host policy. After a cold and warm sweep,
+initialization must refuse without creating a policy file. The same ublk
+device then serves an exact direct read with fresh voter traffic but no
+peer payload. The command can publish the complete roster after the
+reader drains and returns its grant. This is a node policy, not a
+quorum-enforced cache limit.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

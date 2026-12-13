@@ -36,9 +36,9 @@ Before starting participating mounts and attachments, run
 `tidefsctl pool cache-ram-slots COUNT --initialize` as root on Linux.
 The command creates `/run/tidefs/cache-ram` with all 32 slot files and
 sets the enabled count (`0..=32`). It refuses to replace an existing
-policy. Recreate the policy before mounting after a reboot if `/run` is
-volatile. Initializing a policy does not constrain attachments that
-started without one.
+policy. It also refuses while a participating mount or managed reader
+retains data without a policy. Stop older binaries first, since they may
+not hold this guard. Recreate the policy after reboot if `/run` is volatile.
 
 All participants must see the same policy and slot inodes. Managed
 readers need write access to the slot files for Linux range locks; they
@@ -85,8 +85,9 @@ are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
 
-Use `--initialize-slots` to race two initializers, check the exact slot
-roster, then exercise refusal, drain and count changes on FUSE.
+Use `--initialize-slots` to check refusal on a live unconfigured FUSE
+mount, race two initializers after export, and check the slot roster
+and count changes.
 
 Run as root in a disposable Linux guest with `/dev/fuse`, `findmnt`,
 `unshare`, and Python 3. The private tmpfs avoids touching the host's
