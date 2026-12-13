@@ -127,7 +127,7 @@ product-grade.
 | `volume get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read volume properties through owner authority or explicit devices |
 | `volume set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set volume properties through owner authority or explicit devices |
 | `volume list-props` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list volume property definitions and effective values |
-| `pool rotate-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rotate the Pool wrapping key through owner authority or explicit devices |
+| `pool rotate-key` | `public-operator` | `live-owner` | `local-only` | `visible` | rotate the wrapping key through the imported Pool owner; explicit devices only identify the owner |
 | `merge resolve` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | resolve receive conflicts into a local inventory document |
 | `merge validate` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | validate a resolved receive conflict inventory read-only |
 | `merge show` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | display a receive conflict inventory read-only |

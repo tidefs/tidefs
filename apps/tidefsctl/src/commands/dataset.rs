@@ -501,7 +501,7 @@ pub struct PoolRotateKeyArgs {
     /// Pool name (imported-pool identity; routed through the live owner)
     pub pool: String,
 
-    /// Block devices for offline/not-yet-imported key access
+    /// Identify the live Pool owner from its member devices
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
 
@@ -2924,151 +2924,33 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
 pub fn handle_pool_rotate_key(args: PoolRotateKeyArgs) {
     let _guard = super::authz::require_local_only("pool rotate-key");
 
-    use tidefs_encryption::key_hierarchy::PoolWrappingKey;
-    use tidefs_encryption::key_manager::{KeyRotation, KeyStore};
-    use tidefs_local_object_store::StoreOptions;
-
     let live_args = super::live_owner::live_admin_args([
         (
             "old_passphrase",
-            tidefs_vfs_engine::LivePoolAdminArg::String(args.old_passphrase.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(args.old_passphrase),
         ),
         (
             "old_salt",
-            tidefs_vfs_engine::LivePoolAdminArg::String(args.old_salt.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(args.old_salt),
         ),
         (
             "new_passphrase",
-            tidefs_vfs_engine::LivePoolAdminArg::String(args.new_passphrase.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(args.new_passphrase),
         ),
     ]);
-    let devices_ref = args.devices.as_deref();
-    let pool_path = resolve_pool_path_with_live_args(
+    route_dataset_devices(
         &args.pool,
-        devices_ref,
+        args.devices.as_deref(),
         "rotate-key",
         "pool rotate-key",
+        false,
         live_args,
     );
-
-    // Decode the old salt from hex.
-    let old_salt = match hex_to_salt(&args.old_salt) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("tidefsctl pool rotate-key: invalid --old-salt: {e}");
-            process::exit(1);
-        }
-    };
-
-    // Generate a fresh salt for the new wrapping key.
-    let new_salt = PoolWrappingKey::generate_salt();
-
-    let mut keystore =
-        match KeyStore::open_with_options(&pool_path, StoreOptions::default(), old_salt) {
-            Ok(ks) => ks,
-            Err(e) => {
-                eprintln!(
-                    "tidefsctl pool rotate-key: failed to open keystore at {}: {e}",
-                    pool_path.display()
-                );
-                process::exit(1);
-            }
-        };
-
-    // Verify there are datasets to rotate.
-    let datasets = match keystore.list_datasets() {
-        Ok(ds) => ds,
-        Err(e) => {
-            eprintln!("tidefsctl pool rotate-key: failed to list sealed object keys: {e}");
-            process::exit(1);
-        }
-    };
-
-    if datasets.is_empty() {
-        eprintln!(
-            "tidefsctl pool rotate-key: no objects with sealed DEKs in pool '{}'",
-            args.pool
-        );
-        process::exit(1);
-    }
-
-    let stats = match KeyRotation::rekey_wrapping_key(
-        &args.old_passphrase,
-        &args.new_passphrase,
-        &new_salt,
-        &mut keystore,
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("tidefsctl pool rotate-key: key rotation failed: {e}");
-            eprintln!(
-                "  (verify the old passphrase and salt match the original seal-key invocation)"
-            );
-            process::exit(1);
-        }
-    };
-
-    let new_salt_hex: String = new_salt.iter().map(|b| format!("{b:02x}")).collect();
-    println!(
-        "key rotation complete: {} object key(s) re-wrapped",
-        stats.keys_rotated
+    exit_dataset_error(
+        "pool rotate-key",
+        "offline key rotation is unavailable; use an imported Pool owner that supports key rotation",
+        false,
     );
-    println!("  new salt: {new_salt_hex}");
-    println!("  save this salt for future rotations");
-}
-
-// ── helpers ──────────────────────────────────────────────────────────
-
-/// Resolve explicit offline pool storage to a filesystem path suitable for opening a
-/// [`tidefs_encryption::key_manager::KeyStore`].
-///
-/// Pool-name-only key commands must use the imported-pool owner client, not
-/// reopen the path named by the pool identity.
-fn resolve_pool_path_with_live_args(
-    pool: &str,
-    devices: Option<&[PathBuf]>,
-    operation: &str,
-    surface: &str,
-    live_args: LivePoolAdminArgs,
-) -> PathBuf {
-    if let Some(devs) = devices.filter(|devs| !devs.is_empty()) {
-        let config = scan_device_pool_config(pool, devs, surface);
-        super::live_owner::route_or_refuse_active_for_uuid_with_args(
-            "dataset",
-            operation,
-            pool,
-            config.pool_uuid,
-            config.state == tidefs_types_pool_label_core::PoolState::Active,
-            live_args,
-        );
-
-        return super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-    }
-
-    super::live_owner::route_with_args("dataset", operation, pool, live_args)
-}
-/// Decode a hex-encoded 16-byte salt string into `[u8; SALT_LEN]`.
-fn hex_to_salt(hex: &str) -> Result<[u8; tidefs_encryption::key_hierarchy::SALT_LEN], String> {
-    let hex = hex.trim();
-    if hex.len() != 32 {
-        return Err(format!(
-            "expected 32 hex chars (16 bytes), got {}",
-            hex.len()
-        ));
-    }
-    let mut salt = [0u8; tidefs_encryption::key_hierarchy::SALT_LEN];
-    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
-        if chunk.len() != 2 {
-            return Err("odd number of hex characters".to_string());
-        }
-        let byte = u8::from_str_radix(
-            std::str::from_utf8(chunk).map_err(|_| "invalid UTF-8 in hex string".to_string())?,
-            16,
-        )
-        .map_err(|e| format!("invalid hex byte at position {}: {e}", i * 2))?;
-        salt[i] = byte;
-    }
-    Ok(salt)
 }
 
 #[cfg(test)]
@@ -3535,21 +3417,4 @@ mod key_rotation_tests {
         }
     }
 
-    /// hex_to_salt roundtrip.
-    #[test]
-    fn hex_to_salt_roundtrip() {
-        let salt = PoolWrappingKey::generate_salt();
-        let hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-        let decoded = hex_to_salt(&hex).unwrap();
-        assert_eq!(salt, decoded);
-    }
-
-    /// hex_to_salt rejects bad input.
-    #[test]
-    fn hex_to_salt_rejects_bad_input() {
-        assert!(hex_to_salt("too-short").is_err());
-        assert!(hex_to_salt("").is_err());
-        assert!(hex_to_salt(&"g".repeat(32)).is_err()); // non-hex chars
-        assert!(hex_to_salt(&"a".repeat(33)).is_err()); // wrong length
-    }
 }
