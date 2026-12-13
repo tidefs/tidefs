@@ -410,6 +410,23 @@ preceded corruption in the original run; they are not full replays.
 Original failing console SHA-256:
 `711c0af3b0d9f9e0864eb78308b3a9f356f6d71c9f0171f659183e1e4b11d3c0`.
 
+**Verify-to-corrupt replay.** On December 13, 2026, four alternating
+pairs replayed both original guest boots on separate copies of each
+signed build's post-cut image (`dad3def9` and `6c4eb1c3`). Each pair used
+the original software-emulated runner, the same packaged Linux `7.3.8`
+image, and each build's own initramfs. All eight arms verified the file
+and volume before corruption, returned `EIO` on both damaged reads,
+refused writable attach, and exited within the original time limit.
+The original timeout did not recur. These replays do not establish its
+cause or qualify shutdown reliability.
+
+| Paired replay evidence | SHA-256 |
+| --- | --- |
+| Fixture manifest | `3dd72b3c628bb251764b842c41a316b324ae64bd0bd1a2e1f125c5bce12838b5` |
+| Run log | `3bc41da379253166dc298cbc1fc7c512cf876c6661417ce9228bad35dc1c5cb5` |
+| Outcomes | `17c62c75fa81e37d6842da8ef08043e1f2b780cfd7495b68c5ae7101c162c196` |
+| Verify and corruption console manifest | `ee39d66b7a622d239841ec250a9452267a1aa07357da4eb97b4621d577b7d0f2` |
+
 <a id="offline-verified-5466ee2c"></a>
 
 The disconnected install of `tidefs/tidefs@5466ee2cb64c68a8c7df6599e58dcb0e0061ad57` on December 13, 2026
