@@ -637,6 +637,50 @@ same width and total bytes, the peak varied. This does not establish that
 the [installed mirror](../../validation/local-volume-snapshot-identity/README.md#spend-a-file-reservation-beside-a-named-volume)
 can return slots on that schedule.
 
+#### Spend equal grants after filling a named volume
+
+On the default Linux install of `67ef41f22`, the mounted filesystem still
+reported 168 KiB reserved after it refused a 4 KiB write inside that range.
+The same file on a copy of the same mirror accepted all 64 pages when the
+volume stayed idle. This happened on **equal** members. Capping mirror
+capacity at the space outside the largest member cannot fix it alone.
+
+1. Create a two-copy Pool on two 64 MiB files and a named 64 MiB volume.
+   Sync a sparse 4 MiB file through FUSE. Write and sync the first 64 KiB
+   of the volume through ublk. Export. Start each layout from that image pair.
+2. Make 64 `posix_fallocate` calls for 4 KiB each, from offset zero at
+   either 4 KiB or 64 KiB intervals. Sync and export. Restore byte-identical
+   copies for each pressure level. Check `space.reserved` = 262,144 bytes
+   on import and again before the first file write.
+3. Keep the volume attached. Either leave it idle, fill it to `ENOSPC`
+   with direct 64 KiB writes, or stop early. Sync at MiB boundaries and
+   at the end. Use distinct data on both carriers. Write the promised
+   pages in offset order with direct I/O, syncing each. Detach, export,
+   import and check the whole file, whole volume and remaining grant.
+
+| Trial | File stride | Synced volume bytes including seed | File pages synced | Reserved on reopen |
+| --- | ---: | ---: | ---: | ---: |
+| A | 4 KiB | 65,536 | 64 | 0 |
+| A | 4 KiB | 62,455,808 | 64 | 0 |
+| A | 64 KiB | 65,536 | 64 | 0 |
+| A | 64 KiB | 62,455,808 | 22 | 172,032 |
+| B | 64 KiB | 62,455,808 | 30 | 139,264 |
+| B | 64 KiB | 61,407,232 | 64 | 0 |
+| B | 64 KiB | 65,536 | 64 | 0 |
+| B | 4 KiB | 62,521,344 | 64 | Export failed, not checked |
+
+Both incomplete fills stopped at `pwrite` with `ENOSPC`. All seven
+reopened cases matched every synced byte and every zero gap. Trial B used
+a fresh Pool and reversed the order. Stopping the volume 1 MiB earlier
+allowed the scattered writes to finish. That difference is a control,
+not a sufficient reserve for other layouts or a measure of framing cost.
+
+The last row failed **after** the final file sync. FUSE teardown reported
+`ENOSPC` and the owner withheld label export. Preserve that refusal if
+drain fails. Fund the last close as well as the last write, and check
+recovery separately when export fails. These clean-reopen checks complement
+the [parent and child power cuts](../../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror).
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
