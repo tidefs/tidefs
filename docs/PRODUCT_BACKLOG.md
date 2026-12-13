@@ -13852,6 +13852,12 @@ file and member-alias refusal, stdout extraction, and local live and offline
 send still pass. This does not qualify directory durability after power loss
 or cleanup of staging files left by a killed process.
 
+**Taken — snajpagent, snapshot extraction onto the same FUSE mount.**
+Complete `snapshot extract -o` when its destination is served by the same
+Pool owner. Separate the retained snapshot read from output publication so
+host writes do not run under the FUSE engine lock. Check the exact file and
+no-clobber behavior; leave snapshot send and offline export separate.
+
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
 64 MiB source member to 1,068 bytes. Linux regression checks now reject the
