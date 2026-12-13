@@ -30791,6 +30791,27 @@ Evidence SHA-256 (on / off):
 `864858c6ca26478aa6b3652b5d992ae42cb0a570d1fbe2bca40ce6b1776a53f5` /
 `1dd78bb5a772f6184918623465c152c32211a21e944ecb797923c8d7cb335404`.
 
+The next trial checked the footprint again against the actual staged body
+plan. Once control turnover was active, it quoted the next filesystem and
+named publications as alternatives from the same selected view, not two
+concurrent reservations. The owner serializes selection, and each actual
+control publication still checks the exact resulting recovery floor before
+writing. A 67-page first-fill quote for every later turn had cut three
+complete files; moving those pages to the existing control lane did not
+restore them. The same CLI with alternative turns enabled kept all 61
+files in both profiles through five refills, an owner kill and a sixth
+refill with a fresh ublk attachment. The post-crash refill overlapped 154
+Strict and 161 Writeback synced block writes; a second owner kill recovered
+exact bytes and read-only import did not write the member. With only
+alternative turns disabled, every refill had 58 complete files, including
+after the first kill. Control runway eligibility still depends on a volatile
+retirement observation in this trial. Derive it from settled selection and
+checked geometry before exposing the layout to production; native admission
+and equal-durability performance have not qualified it.
+Evidence SHA-256 (on / off):
+`460b0bde8932711a35c87b4173d066c7596a7d3d9015fe5e648329e233560903` /
+`d39d2a90d309bc4cdd158b37d852c0da8fb3aad0dd1563b541e925f65fdda66b`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
