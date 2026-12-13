@@ -19424,6 +19424,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, serve reads across adjacent mounted windows.**
+Use both halves of a verified pair for a covered read only when the
+file offsets meet. Check holes, EOF, generation changes and the retained
+charge against the split-only owner.
+
 **A changing window can reuse its half of a mounted cache entry.**
 The [mounted turnover check](../validation/mounted-ram-admission/README.md)
 changed one range 32 times while returning to page 37. Compared with
