@@ -1123,3 +1123,30 @@ Theorem short_shared_read_requires_authority_and_binding standalone same_binding
   short_shared_read standalone same_binding = true ->
   standalone = true /\ same_binding = true.
 Proof. apply andb_true_iff. Qed.
+
+(* One verified allocation may supply any bounded collection of slices.
+   There is no reply without both the common binding and verified bytes. *)
+Definition shared_span_read {Block : Type} (zero : Block) bindings
+    (sections : list (nat * nat * nat)) tail verified :=
+  if forallb (fun binding => binding) bindings then
+    option_map (fun bytes =>
+      flat_map (fun '(gap, start, count) =>
+        repeat zero gap ++ firstn count (skipn start bytes)) sections ++ repeat zero tail) verified
+  else None.
+
+Theorem shared_span_read_requires_verified_allocation {Block : Type} (zero : Block)
+    bindings sections tail verified result :
+  shared_span_read zero bindings sections tail verified = Some result ->
+  Forall (fun binding => binding = true) bindings /\
+  exists bytes, verified = Some bytes /\
+    result = flat_map (fun '(gap, start, count) =>
+      repeat zero gap ++ firstn count (skipn start bytes)) sections ++ repeat zero tail.
+Proof.
+  unfold shared_span_read.
+  destruct (forallb (fun binding => binding) bindings) eqn:H; try discriminate.
+  destruct verified as [bytes|]; cbn [option_map]; try discriminate.
+  intros Hresult. inversion Hresult; subst.
+  split.
+  - apply Forall_forall. exact (proj1 (forallb_forall _ _) H).
+  - now exists bytes.
+Qed.
