@@ -99,6 +99,21 @@ pub(crate) struct RawPoolCheckpointProjection {
     pub(crate) older_replacements: BTreeMap<u64, DeadObjectReplacementReceipt>,
 }
 
+/// The exact current receipt range in one admitted Store. Keep the index
+/// stable while Pool merges the corresponding ranges on two members.
+pub(crate) struct RawReceiptSlots<'a>(std::sync::RwLockReadGuard<'a, BTreeMap<ObjectKey, ObjectLocation>>);
+
+impl RawReceiptSlots<'_> {
+    pub(crate) fn locations(&self) -> impl Iterator<Item = (ObjectKey, ObjectLocation)> + Clone + '_ {
+        let mut first = [0; 32];
+        first[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
+        self.0
+            .range(ObjectKey::from_bytes32(first)..)
+            .take_while(|(key, _)| crate::is_pool_placement_receipt_key(**key))
+            .map(|(&key, &location)| (key, location))
+    }
+}
+
 // A reclaim cursor may offer a different batch without any intervening
 // append. Bound those extra plans, without evicting misses at this frontier.
 const RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER: usize = 8;
@@ -8885,6 +8900,10 @@ impl LocalObjectStore {
             && self.options.replica_count() == 0
     }
 
+    pub(crate) fn single_raw_receipt_slots(&self) -> Option<RawReceiptSlots<'_>> {
+        self.supports_raw_retirement().then(|| RawReceiptSlots(self.index.read().unwrap()))
+    }
+
     /// Read each current placement receipt in receipt-key order from the
     /// sole slot. Do not retain decoded payloads or discover other keys.
     pub(crate) fn visit_single_raw_receipt_slots(
@@ -8896,13 +8915,8 @@ impl LocalObjectStore {
                 reason: "receipt slot traversal requires a standalone bound raw member",
             });
         }
-        let mut first = [0; 32];
-        first[..8].copy_from_slice(&crate::POOL_PLACEMENT_RECEIPT_KEY_PREFIX);
-        let index = self.index.read().unwrap();
-        let mut locations = index
-            .range(ObjectKey::from_bytes32(first)..)
-            .take_while(|(key, _)| crate::is_pool_placement_receipt_key(**key))
-            .map(|(&key, &location)| (key, location));
+        let slots = RawReceiptSlots(self.index.read().unwrap());
+        let mut locations = slots.locations();
         const WAVE: usize = 256;
         const MIN_INVENTORY: usize = 1024;
         let desired = *CHECKSUM_READBACK_THREADS;

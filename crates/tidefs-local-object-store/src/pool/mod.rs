@@ -3868,6 +3868,121 @@ impl OpenReceiptCeiling {
     }
 }
 
+/// Errors from the paired walk may be discovered out of member order.
+/// The general reader checks all frames on one member before semantics.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ReceiptCheck {
+    Frame,
+    Decode,
+    Generation,
+    Epoch,
+}
+
+type ReceiptFailure = ((usize, bool, usize, ReceiptCheck), StoreError);
+
+fn retain_first_receipt_failure(
+    first: &mut Option<ReceiptFailure>,
+    member: usize,
+    row: usize,
+    check: ReceiptCheck,
+    error: StoreError,
+) {
+    let rank = (member, check != ReceiptCheck::Frame, row, check);
+    if first.as_ref().is_none_or(|(old, _)| rank < *old) {
+        *first = Some((rank, error));
+    }
+}
+
+fn compact_mirror_receipt_max(stores: [&LocalObjectStore; 2]) -> Result<Option<u64>> {
+    // The Pool is still opening: no allocator, mutable owner or detached
+    // publisher can change these receipts. Exact frame errors still matter.
+    let [Some(left), Some(right)] = stores.map(LocalObjectStore::single_raw_receipt_slots) else {
+        return Ok(None);
+    };
+    let left_len = left.locations().count();
+    let Some(count) = left_len.checked_add(right.locations().count()) else {
+        return Ok(None);
+    };
+    let mut generations = Vec::new();
+    if generations.try_reserve_exact(count).is_err() {
+        return Ok(None);
+    }
+
+    let mut left = left.locations().enumerate().peekable();
+    let mut right = right.locations().enumerate().peekable();
+    let mut first = None;
+    let read = |first: &mut Option<ReceiptFailure>,
+                member: usize,
+                slot: Option<(usize, (ObjectKey, ObjectLocation))>| {
+        let (row, (key, location)) = slot?;
+        let raw = match stores[member].get_at_location(location) {
+            Ok(raw) => raw,
+            Err(e) => {
+                retain_first_receipt_failure(first, member, row, ReceiptCheck::Frame, e);
+                return None;
+            }
+        };
+        match decode_inventory_receipt(key, &raw) {
+            Ok(receipt) => Some((row, receipt)),
+            Err(e) => {
+                retain_first_receipt_failure(first, member, row, ReceiptCheck::Decode, e);
+                None
+            }
+        }
+    };
+    // Defer epoch errors alongside the frame/binding errors so the sorted
+    // generation check can still win at the same row.
+    loop {
+        let (a, b) = match (left.peek(), right.peek()) {
+            (None, None) => break,
+            (Some((_, (a, _))), Some((_, (b, _)))) => {
+                match a.cmp(b) {
+                    std::cmp::Ordering::Less => (left.next(), None),
+                    std::cmp::Ordering::Equal => (left.next(), right.next()),
+                    std::cmp::Ordering::Greater => (None, right.next()),
+                }
+            }
+            (Some(_), None) => (left.next(), None),
+            (None, Some(_)) => (None, right.next()),
+        };
+        let a = read(&mut first, 0, a);
+        let b = read(&mut first, 1, b);
+        if let Some((row, receipt)) = &a {
+            generations.push((receipt.generation, *row));
+        }
+        if let Some((row, receipt)) = b {
+            if let Some((_, prior)) = &a {
+                if prior == &receipt {
+                    continue;
+                }
+                if prior.object_key == receipt.object_key
+                    && prior.generation != receipt.generation
+                {
+                    if let Err(e) = receipt_supersedes(&receipt, prior) {
+                        retain_first_receipt_failure(&mut first, 1, row, ReceiptCheck::Epoch, e);
+                    }
+                }
+            }
+            generations.push((receipt.generation, left_len + row));
+        }
+    }
+    generations.sort_unstable();
+    for rows in generations.windows(2) {
+        if rows[0].0 == rows[1].0 {
+            let rank = rows[1].1;
+            let (member, row) = if rank < left_len { (0, rank) } else { (1, rank - left_len) };
+            retain_first_receipt_failure(&mut first, member, row, ReceiptCheck::Generation,
+                StoreError::InvalidOptions {
+                    reason: "physical placement receipts reuse one pool generation",
+                });
+        }
+    }
+    if let Some((_, error)) = first {
+        return Err(error);
+    }
+    Ok(Some(generations.last().map_or(0, |row| row.0)))
+}
+
 fn max_valid_placement_receipt_generation(devices: &[Device]) -> Result<u64> {
     let [device] = devices else {
         return Ok(discover_placement_receipt_inventory(devices)?.max_generation);
@@ -3898,7 +4013,27 @@ fn validate_receipts_within_generation_high_water(
     devices: &[Device],
     reserved_through: u64,
 ) -> Result<()> {
-    if max_valid_placement_receipt_generation(devices)? > reserved_through {
+    check_receipt_maximum(max_valid_placement_receipt_generation(devices)?, reserved_through)
+}
+
+fn validate_open_receipts_within_generation_high_water(
+    devices: &[Device],
+    reserved_through: u64,
+) -> Result<()> {
+    if let [left, right] = devices {
+        if let (Some(left), Some(right)) =
+            (left.single_raw_receipt_store(), right.single_raw_receipt_store())
+        {
+            if let Some(maximum) = compact_mirror_receipt_max([left, right])? {
+                return check_receipt_maximum(maximum, reserved_through);
+            }
+        }
+    }
+    validate_receipts_within_generation_high_water(devices, reserved_through)
+}
+
+fn check_receipt_maximum(maximum: u64, reserved_through: u64) -> Result<()> {
+    if maximum > reserved_through {
         return Err(StoreError::InvalidOptions {
             reason: "placement receipt generation exceeds durable high-water authority",
         });
@@ -5509,7 +5644,7 @@ impl Pool {
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
             let ceiling = OpenReceiptCeiling::observe(&preflight_devices, pg, allow_split)?;
             if !locked {
-                validate_receipts_within_generation_high_water(&preflight_devices, ceiling.receipt_limit())?;
+                validate_open_receipts_within_generation_high_water(&preflight_devices, ceiling.receipt_limit())?;
             }
             Some(ceiling)
         } else {
@@ -5540,7 +5675,7 @@ impl Pool {
         // semantic receipt validation is deferred to a key-bearing reopen.
         let receipt_limit = ceiling.receipt_limit();
         if !locked {
-            validate_receipts_within_generation_high_water(&devices, receipt_limit)?;
+            validate_open_receipts_within_generation_high_water(&devices, receipt_limit)?;
         }
         let (reserved_placement_receipt_generation_through, verified_deletions) = match ceiling {
             OpenReceiptCeiling::Interrupted { old, high } if mode == PoolOpenMode::Writable => {

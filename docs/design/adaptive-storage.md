@@ -842,6 +842,32 @@ unequal copies, missing rows, a conflict straddling a window and a frame
 failure after an earlier semantic error. Reject a smaller allocation that
 loses the gain to extra reads or delays first verified access.
 
+#### First implementation: one sorted array on the selected pair
+
+On two direct single-slot Store members, keep their current index guards
+for this check and merge the two receipt-key ranges. Read each present
+location with the existing Store decoder. Two copies of the same object
+meet at the same key; copies of different objects can also share a key.
+Only full receipt equality suppresses a duplicate generation row. Check
+epoch order only for copies of the same object.
+
+Reserve one fallible array of `(generation, original rank)` pairs before
+reading frames. If the bound cannot be reserved, keep the general reader;
+do not start a partial compact check. The compact path owns only the two
+current receipts besides the rank array. The rank ordering puts the first
+member before the second, frame errors before semantic errors on that
+member, and binding/decode before generation before epoch at one row.
+Return the earliest such error, even if the merge found another first.
+With no error, use the same validated maximum and the same ceiling check.
+This does not retain evidence across opens or change the durable format.
+
+[`MirrorReceiptErrorOrder.v`](../../proofs/local-root/MirrorReceiptErrorOrder.v)
+checks the error order and the equivalence of selecting its minimum under
+reordering. It assumes the same required slots and exact frame outcomes;
+it does not prove the Store read, rank array or cross-member merge. Check
+those against the general reader and the installed matched cold-open path.
+Keep the sorted array as the control before trying dense indexing.
+
 #### Avoid sorting a dense generation range
 
 For the [two-member check](#check-a-mirror-ceiling-without-two-maps-of-receipts)
