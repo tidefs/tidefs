@@ -20848,29 +20848,7 @@ fn validate_read_only_label_geometry(
         });
     }
 
-    let layout_system_end = layout
-        .system_area_offset
-        .checked_add(layout.system_area_len)
-        .ok_or(StoreError::InvalidOptions {
-            reason: "read-only pool DeviceLayoutV1 system area overflows",
-        })?;
-    let label_system_end = label
-        .system_area_pointer
-        .checked_add(label.system_area_size)
-        .ok_or(StoreError::InvalidOptions {
-            reason: "read-only pool label committed-root extent overflows",
-        })?;
-    if label.system_area_size == 0
-        || label.system_area_pointer < layout.system_area_offset
-        || label_system_end > layout_system_end
-    {
-        return Err(StoreError::InvalidOptions {
-            reason:
-                "read-only pool label committed-root extent lies outside DeviceLayoutV1 system area",
-        });
-    }
-
-    Ok(())
+    layout.validate_committed_root_extent(label.system_area_pointer, label.system_area_size)
 }
 
 #[cfg(test)]

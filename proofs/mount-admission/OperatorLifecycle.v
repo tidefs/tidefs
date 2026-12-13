@@ -300,15 +300,16 @@ Print Assumptions unsupported_selected_feature_denies_launch.
 Print Assumptions encrypted_selected_feature_denies_launch.
 
 (* A present layout must decode, describe the selected member capacity,
-   and match the layout produced by its declared policy.
+   match the layout produced by its declared policy, and contain the
+   selected label's nonempty committed-root extent in its system area.
    This does not add a layout requirement to labels without the extension. *)
-Definition may_reuse_selected_layout owner present decoded capacity_matches policy_matches : bool :=
-  owner && (negb present || (decoded && capacity_matches && policy_matches)).
+Definition may_reuse_selected_layout owner present decoded capacity_matches policy_matches root_in_system : bool :=
+  owner && (negb present || (decoded && capacity_matches && policy_matches && root_in_system)).
 
-Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches policy_matches :
-  decoded = false \/ capacity_matches = false \/ policy_matches = false ->
-  may_reuse_selected_layout owner true decoded capacity_matches policy_matches = false.
-Proof. destruct owner, decoded, capacity_matches, policy_matches; cbn; intuition discriminate. Qed.
+Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches policy_matches root_in_system :
+  decoded = false \/ capacity_matches = false \/ policy_matches = false \/ root_in_system = false ->
+  may_reuse_selected_layout owner true decoded capacity_matches policy_matches root_in_system = false.
+Proof. destruct owner, decoded, capacity_matches, policy_matches, root_in_system; cbn; intuition discriminate. Qed.
 
 Print Assumptions invalid_selected_layout_denies_reuse.
 

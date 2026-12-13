@@ -1347,7 +1347,21 @@ pub struct SelectedLabels {
     pub commit_group_bounds: Option<(u64, u64)>,
     conflicting_features: Option<[SelectedLabelFeatures; 2]>,
     conflicting_lifecycle: Option<[PathBuf; 2]>,
-    device_layouts: Vec<(PathBuf, u64, DeviceLayoutV1Bytes)>,
+    device_layouts: Vec<SelectedDeviceLayout>,
+}
+
+/// Layout evidence from one exact selected member label copy.
+pub struct SelectedDeviceLayout {
+    /// Member path.
+    pub path: PathBuf,
+    /// Capacity declared by the label.
+    pub capacity: u64,
+    /// Start of the label's committed-root extent.
+    pub root_offset: u64,
+    /// Length of the label's committed-root extent.
+    pub root_size: u64,
+    /// Encoded layout from the same label copy.
+    pub bytes: DeviceLayoutV1Bytes,
 }
 
 impl SelectedLabels {
@@ -1361,9 +1375,9 @@ impl SelectedLabels {
         self.conflicting_lifecycle.as_ref()
     }
 
-    /// Path, declared member capacity and bytes of each selected layout.
-    pub fn device_layouts(&self) -> impl Iterator<Item = (&Path, u64, &DeviceLayoutV1Bytes)> {
-        self.device_layouts.iter().map(|(path, capacity, bytes)| (path.as_path(), *capacity, bytes))
+    /// Layout evidence for each selected copy carrying the extension.
+    pub fn device_layouts(&self) -> &[SelectedDeviceLayout] {
+        &self.device_layouts
     }
 }
 
@@ -1493,8 +1507,14 @@ fn select_scanned_labels(
                 commit_group_bounds = Some(commit_group_bounds.map_or((group, group), |(oldest, newest)| {
                     (oldest.min(group), newest.max(group))
                 }));
-                if let Some(layout) = copy.device_layout {
-                    device_layouts.push((info.device_path.clone(), copy.label.device_capacity_bytes, layout));
+                if let Some(bytes) = copy.device_layout {
+                    device_layouts.push(SelectedDeviceLayout {
+                        path: info.device_path.clone(),
+                        capacity: copy.label.device_capacity_bytes,
+                        root_offset: copy.label.system_area_pointer,
+                        root_size: copy.label.system_area_size,
+                        bytes,
+                    });
                 }
                 // A complete family already agrees, and a matching tombstone
                 // preserves lifecycle authority. Fallback has no such check.

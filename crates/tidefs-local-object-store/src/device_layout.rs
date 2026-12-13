@@ -867,6 +867,23 @@ pub struct DeviceLayoutV1 {
 }
 
 impl DeviceLayoutV1 {
+    /// Require the label's nonempty committed-root extent to fit in the system area.
+    pub fn validate_committed_root_extent(&self, offset: u64, size: u64) -> crate::Result<()> {
+        let system_end = self.system_area_offset.checked_add(self.system_area_len)
+            .ok_or(crate::StoreError::InvalidOptions {
+                reason: "DeviceLayoutV1 system area overflows",
+            })?;
+        let extent_end = offset.checked_add(size).ok_or(crate::StoreError::InvalidOptions {
+            reason: "Pool label committed-root extent overflows",
+        })?;
+        if size == 0 || offset < self.system_area_offset || extent_end > system_end {
+            return Err(crate::StoreError::InvalidOptions {
+                reason: "Pool label committed-root extent lies outside DeviceLayoutV1 system area",
+            });
+        }
+        Ok(())
+    }
+
     /// Return the declared policy only when it reproduces the entire record.
     pub fn validated_policy(&self) -> crate::Result<DeviceLayoutPolicy> {
         let policy = match self.policy {

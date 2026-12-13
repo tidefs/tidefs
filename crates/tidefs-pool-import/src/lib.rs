@@ -18,7 +18,7 @@ use std::time::Instant;
 use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 
-use tidefs_local_object_store::device_layout::decode_device_layout_v1;
+use tidefs_local_object_store::device_layout::{decode_device_layout_v1, DeviceLayoutV1};
 use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass as StoreDeviceClass, DeviceConfig, DeviceKind, DeviceMediaClass,
@@ -3006,7 +3006,7 @@ fn ensure_device_layout_records_decode(report: &LabelAgreementReport) -> Result<
     Ok(())
 }
 
-fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
+fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<DeviceLayoutV1, String> {
     let layout = decode_device_layout_v1(bytes)
         .map_err(|error| format!("decode DeviceLayoutV1 from label: {error}"))?;
     if layout.device_size_bytes != capacity {
@@ -3016,7 +3016,7 @@ fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
         ));
     }
     layout.validated_policy().map_err(|error| error.to_string())?;
-    Ok(())
+    Ok(layout)
 }
 
 /// Verify layouts on exactly the copies selected by discovery, without
@@ -3024,11 +3024,14 @@ fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
 pub fn verify_selected_device_layouts(
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), ImportError> {
-    for (path, capacity, bytes) in selected.device_layouts() {
-        validate_label_layout(bytes, capacity).map_err(|msg| ImportError::Io {
-            device_path: Some(path.to_path_buf()),
+    for member in selected.device_layouts() {
+        let layout_error = |msg| ImportError::Io {
+            device_path: Some(member.path.clone()),
             msg,
-        })?;
+        };
+        let layout = validate_label_layout(&member.bytes, member.capacity).map_err(layout_error)?;
+        layout.validate_committed_root_extent(member.root_offset, member.root_size)
+            .map_err(|error| layout_error(error.to_string()))?;
     }
     Ok(())
 }
