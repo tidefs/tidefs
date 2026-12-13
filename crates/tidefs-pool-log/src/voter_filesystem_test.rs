@@ -216,6 +216,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
         (6, 0, successor, WriteStatus::NoSpace));
     assert_eq!(refused, repeated);
     assert_eq!(changed.status, WriteStatus::Conflict);
+    assert_eq!(m.suffix_charge(5).unwrap(), 0);
     assert_eq!(m.filesystem_cursor().count(), 1);
     assert_eq!(fs::read(&path).unwrap(), applied);
     drop(m);
@@ -228,6 +229,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(last)));
     assert_eq!(m.filesystem_cursor().count(), 2);
     assert_eq!(m.filesystem_cursor().root(), root);
+    assert_eq!(m.suffix_charge(5).unwrap(), 5);
     drop(m);
     drop(store);
     FilesystemEnrollment::verify(&path, id, &dir, dataset, root, 1).unwrap();
@@ -242,4 +244,5 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(last)));
     assert_eq!(m.filesystem_cursor().count(), 2);
     assert_eq!(m.filesystem_cursor().root(), root);
+    assert_eq!(m.suffix_charge(0).unwrap(), 10);
 }

@@ -746,6 +746,14 @@ def main():
                 if suffix:
                     source.rename(mount / 'renamed')
                     os.fsync(fd)
+                    # No more than one frame of the enrollment limit
+                    # remains. The refusal must commit but cost no frames.
+                    tip = max(boundary(s)['committed']['index'] for s in (1, 3))
+                    fail_with(errno.ENOSPC, lambda: os.pwrite(fd, b'extra', 7),
+                              'accepted a write beyond the replay limit')
+                    os.fsync(fd)
+                    require(max(boundary(s)['committed']['index'] for s in (1, 3)) > tip,
+                            'no committed entry for the refusal')
                 index = max(boundary(s)['committed']['index'] for s in (1, 3))
                 start('catchup', 2)
                 wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')

@@ -39850,17 +39850,16 @@ checks the three offers against one generation and the exact edit history.
 The lowest limit must cover missed edits before the leader can spend any
 additional space. The model rejects a stale prefix even at the same root.
 
-**Taken — session 6952, clustered FUSE cumulative replay charge.**
-Compute cold replay cost from successful edit charges in `tidefs-pool-log`.
-Verify a mixed replay with refusal through `validation/clustered-filesystem`.
-No journal changes or limit renewal.
+**Clustered FUSE cold replay.** Recovery now subtracts cumulative frame
+charges rather than remaining balances. On a [tight follower](../validation/clustered-filesystem/README.md#follower-replay-capacity),
+takeover, an overwrite, a rename and a refused write needed 12 frames.
+With 11 frames the follower refused startup without changing the member.
+Retries and refusals add no charge. No journal format changed.
 
-Limits remain fixed.
-Before allowing renewal, compute cold replay cost from cumulative charges,
-not remaining balances. Verify a cut across a mixed five- and six-frame
-suffix, including refusal and retry. Preserve the old and proposed
-reservations until the log settles the proposal. Existing journals retain
-their limits. Recheck the peak before any edit can grow the live graph.
+**Open — clustered FUSE follower replay capacity.** Limits remain fixed.
+Before renewing them, preserve both old and proposed reservations across
+crashes until the log settles the proposal. Existing journals retain their
+limits. Recheck the peak before any edit can grow the live graph.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
