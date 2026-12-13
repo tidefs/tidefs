@@ -601,6 +601,10 @@ evidence that it used combined file preparation.
     the proposed fault budget. A witness written during prepare does not
     add a third difference. Reject a faster layout if any required route
     sees identical evidence at both cuts.
+    **Taken — session six:** test the installed `0c2830283` mirror after
+    acknowledgement with either member missing and one normal receipt
+    selector erased on the survivor. Compare intact controls through
+    rebuild and reopen. Scope: `validation/power-cut` survivor evidence.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
