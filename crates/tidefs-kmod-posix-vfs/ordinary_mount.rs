@@ -191,63 +191,111 @@ enum Mutation<'a> {
     Unlink(&'a unlink::Unlink<'a>),
 }
 
-// Keep publication-only locals out of the cold repair frame.
+struct MutationPlan {
+    base: WriteBase,
+    graph: KVVec<ordinary::publish::NewObject>,
+    head: u64,
+}
+
+// Release the predecessor admission frame before the mutation rotates an
+// append span or verifies the selected successor. The caller still holds
+// the same member, exclusive owner and I/O lock throughout.
 #[inline(never)]
-fn publish_mutation(
+fn plan_mutation(
     member: &Member,
-    held: ordinary::receipt::VerifiedPoolRoot<'_>,
-    row: usize,
-    reference: ordinary::pool_root_wire::Dataset,
-    root: &wire::Commit,
-    state: envelope::Verified,
+    target: &str,
+    key: &[u8; 32],
     request: Mutation<'_>,
     started: &mut bool,
-    frontier: &mut Option<WriteBase>,
-    key: &[u8; 32],
-    head: u64,
-    resident: Option<&namespace::Namespace>,
-) -> Result<VerifiedMount> {
+    frontier: Option<WriteBase>,
+    resident: &namespace::Namespace,
+) -> Result<KBox<MutationPlan>> {
+    let (pool, name) = split_target(target)?;
+    let held = if let Some(base) = frontier {
+        base.recycle(member, pool).inspect_err(|_| *started = true)?
+    } else {
+        admit_filesystem_writer(member, pool)?
+    };
+    if held.prepared.is_some() {
+        return Err(ordinary::unsupported());
+    }
+    let (row, reference) = ordinary::catalog::resolve(
+        held.bytes.as_slice(),
+        name,
+        held.id.device_guid,
+        held.next,
+        TargetKind::Filesystem,
+        true,
+    )?;
+    let object = held
+        .objects()
+        .locate(reference.key, reference.digest, false)?;
+    let bytes = object.read(member, 192)?;
+    let root = authenticated_commit(&bytes, reference.generation, key)?;
+    let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
+    let objects = held.objects();
+    let head = write::read_head(&objects, reference.id)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident))?;
+    let ranges =
+        write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    if !ranges.is_empty() {
+        return Err(ordinary::unsupported());
+    }
     let (graph, placement) = match request {
         Mutation::Create(r) => (
-            create::plan(&held, reference, root, &state, r, key, None)?,
+            create::plan(&held, reference, &root, &state, r, key, None)?,
             None,
         ),
         Mutation::Grow(r) => {
-            let (graph, birth) = growth::plan(&held, reference, root, &state, r, key, None)?;
+            let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
             (graph, Some(birth))
         }
         Mutation::Rename(r) => (
-            rename::plan(&held, reference, root, &state, r, key, None)?,
+            rename::plan(&held, reference, &root, &state, r, key, None)?,
             None,
         ),
         Mutation::Unlink(r) => (
-            unlink::plan(&held, reference, root, &state, r, key, None)?,
+            unlink::plan(&held, reference, &root, &state, r, key, None)?,
             None,
         ),
     };
-    let mut base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
+    let base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
     if let Some(birth) = placement {
         if base.first_placement_generation()? != birth {
             return Err(ordinary::dirty());
         }
     }
-    drop(state);
+    Ok(KBox::new(MutationPlan { base, graph, head }, GFP_KERNEL)?)
+}
+
+#[inline(never)]
+fn mutate(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    request: Mutation<'_>,
+    started: &mut bool,
+    frontier: &mut Option<WriteBase>,
+    resident: &namespace::Namespace,
+) -> Result<(namespace::Namespace, write::Writer)> {
+    let mut plan = plan_mutation(member, target, key, request, started, frontier.take(), resident)?;
+    let MutationPlan { base, graph, head } = &mut *plan;
+    let head = *head;
     let previous_span = base.span;
     publish_graph(
         member,
-        &mut base,
-        &graph,
+        base,
+        graph,
         started,
         (head == 0).then_some(key),
     )?;
-    drop(graph);
-    let (namespace, writer) = verify_published(member, &base, key, head, resident)?;
+    let (namespace, writer) = verify_published(member, base, key, head, Some(resident))?;
     // Rebuild once after rotation; the inventory and append window have
     // changed. A subsequent confirmed non-rotating write can retain again.
     if base.span == previous_span {
-        *frontier = Some(base);
+        *frontier = Some(KBox::into_inner(plan).base);
     }
-    Ok((namespace, write::Ranges::default(), Some(writer)))
+    Ok((namespace, writer))
 }
 
 fn verify_root_once(
@@ -257,19 +305,9 @@ fn verify_root_once(
     writable: bool,
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
-    mutation: Option<(Mutation<'_>, &mut bool, &mut Option<WriteBase>)>,
-    resident: Option<&namespace::Namespace>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
-    let mut mutation = mutation;
-    let held = if let Some((_, started, Some(base))) = mutation
-        .as_mut()
-        .and_then(|(request, started, frontier)| Some((request, started, frontier.take())))
-    {
-        // A warm mismatch is an uncertain write boundary, not a miss.
-        base.recycle(member, pool)
-            .inspect_err(|_| **started = true)?
-    } else if writable {
+    let held = if writable {
         admit_filesystem_writer(member, pool)?
     } else {
         admit_pool_root(member, pool, false)?
@@ -293,14 +331,7 @@ fn verify_root_once(
     if head != 0 && !owned {
         return Err(ordinary::unsupported());
     }
-    // A prepared image is always verified from the member; resident data
-    // is purely a warm optimization under this single owner and I/O lock.
-    let resident = if held.prepared.is_none() {
-        resident
-    } else {
-        None
-    };
-    let state = envelope::verify(&objects, reference.id, &root, auth, resident)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, None)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     if held.prepared.is_some() {
@@ -327,15 +358,6 @@ fn verify_root_once(
             fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
         }
         return Ok(None);
-    }
-    if let Some((request, started, frontier)) = mutation {
-        if !owned || !writable || !ranges.is_empty() {
-            return Err(ordinary::unsupported());
-        }
-        return publish_mutation(
-            member, held, row, reference, &root, state, request, started, frontier,
-            key, head, resident,
-        ).map(Some);
     }
     if let Some((mode, started)) = fold {
         if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
@@ -386,15 +408,13 @@ fn verify_root(
         writable,
         owned,
         writable.then_some(fold),
-        None,
-        None,
     )? {
         return Ok(mount);
     }
     // Re-admit the selected image through the same receipt, object and
     // authentication checks used by cold native reads. The old head stays
     // in place until the first eligible overwrite reuses its slots.
-    verify_root_once(member, target, key, writable, owned, None, None, None)?
+    verify_root_once(member, target, key, writable, owned, None)?
         .ok_or_else(ordinary::dirty)
 }
 
@@ -739,19 +759,10 @@ unsafe extern "C" fn tidefs_ordinary_create(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    Some((Mutation::Create(&request), &mut started, &mut live.frontier)),
-                    Some(resident),
-                )?
-                .filter(|_| started)
-                .ok_or_else(ordinary::dirty)?;
-                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let (ns, writer) = mutate(
+                    member, target, &live.key, Mutation::Create(&request),
+                    &mut started, &mut live.frontier, resident,
+                )?;
                 let child = ns.lookup(parent, request.name)?;
                 let attr = ns.attr(child)?;
                 let parent_metadata = ns.attr(parent)?;
@@ -821,19 +832,10 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    Some((Mutation::Rename(&request), &mut started, &mut live.frontier)),
-                    Some(resident),
-                )?
-                .filter(|_| started)
-                .ok_or_else(ordinary::dirty)?;
-                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let (ns, writer) = mutate(
+                    member, target, &live.key, Mutation::Rename(&request),
+                    &mut started, &mut live.frontier, resident,
+                )?;
                 if ns.lookup(destination, request.to)? != child || ns.lookup(parent, request.from)? != 0
                 {
                     return Err(ordinary::dirty());
@@ -903,19 +905,10 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    Some((Mutation::Unlink(&request), &mut started, &mut live.frontier)),
-                    Some(resident),
-                )?
-                .filter(|_| started)
-                .ok_or_else(ordinary::dirty)?;
-                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let (ns, writer) = mutate(
+                    member, target, &live.key, Mutation::Unlink(&request),
+                    &mut started, &mut live.frontier, resident,
+                )?;
                 if ns.lookup(parent, request.name)? != 0 || ns.attr(child).is_ok() {
                     return Err(ordinary::dirty());
                 }
@@ -1141,19 +1134,10 @@ unsafe extern "C" fn tidefs_ordinary_grow(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    Some((Mutation::Grow(&request), &mut started, &mut live.frontier)),
-                    Some(resident),
-                )?
-                .filter(|_| started)
-                .ok_or_else(ordinary::dirty)?;
-                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let (ns, writer) = mutate(
+                    member, target, &live.key, Mutation::Grow(&request),
+                    &mut started, &mut live.frontier, resident,
+                )?;
                 *attr = ns.attr(inode)?;
                 live.current = Some(ns);
                 live.writer = writer;

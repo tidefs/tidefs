@@ -7143,23 +7143,19 @@ native and FUSE readback. The four `NativeDirSync` model checks closed.
 Evidence manifest: `31e9472863f2c63404db11f784bf8b53b389d3c26749fa1d639a51b319ef511d`.
 This does not cover `syncfs` or certify an installed release.
 
-**Taken — session b851, recover the native `generic/001` pass.** On
-Linux 7.3.8, the unmodified native VFS module from `tidefs/tidefs@4d558cf2e`
-failed during the second copy chain: `cp` returned `EUCLEAN` writing
-`sub/m00.0`. In the same fixture the module rebuilt from
-`tidefs/tidefs@a3cd4531b` passed in 118.44 s; ext4 passed in 19.57 s.
-Neither the failed run's 31.05 s nor the previous passing ratio qualifies
-the current revision. The test kept the CLI, kernel, `generic/001` and
-2 GiB member fixed. Failure evidence manifest SHA-256:
-`70189e3139bad793efabad7c70e19a5db401925b93b0a046e0ea979f20db47aa`.
-
-The reservation-reuse trial removed the second durable marker for two
-warm directory edits and skipped the old reservation on cold reopen. It
-also failed the mounted copy test, so it remains unmerged. Restore the
-ordinary copy path first. Isolate the warm publication and cold repair
-call paths introduced by `4d558cf2e`; verify any change against the
-unchanged copy test and the focused cross-directory selector cuts. Keep
-root, receipt, and corruption checks intact.
+**Native `generic/001` correctness restored after cross-directory rename.**
+The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
+second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
+predecessor `tidefs/tidefs@a3cd4531b` passed in the same fixture. Keep
+cold admission/recovery on its own path and let warm admission and
+planning return before publication runs under the same exclusive owner and
+I/O lock. The graph, signed checks, selector cuts, and fencing are unchanged.
+The repaired module passed all 59 focused growth, retained-frontier, and
+cross-directory recovery boots, including damaged prepared-state refusal.
+It passed the first matched `generic/001` pair in 118.80 s versus 19.77 s
+for ext4. That restores the pass, not the 1.25× performance gate and not
+physical power-cut acceptance. The separate placement-reservation trial
+remains unmerged.
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
