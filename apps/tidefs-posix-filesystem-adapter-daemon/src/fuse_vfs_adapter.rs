@@ -1604,8 +1604,6 @@ struct OpenInodeRefs {
     count: u64,
     // The last link went away while a handle could still read the inode.
     unlinked: bool,
-    // Close alone cannot supersede an explicit atime set during this open lifetime.
-    explicit_atime: bool,
 }
 
 #[derive(Debug)]
@@ -1639,12 +1637,6 @@ impl AdapterFileHandleTable {
         let refs = self.open_ref_counts.entry(inode).or_default();
         refs.count = refs.count.saturating_add(1);
         refs
-    }
-
-    fn remember_explicit_atime(&mut self, inode: u64) {
-        if let Some(refs) = self.open_ref_counts.get_mut(&inode) {
-            refs.explicit_atime = true;
-        }
     }
 
     // Mark an open inode for invalidation on last close. Without an open
@@ -5265,14 +5257,6 @@ impl FuseVfsAdapter {
         if mutation_requested {
             self.check_not_read_only()?;
         }
-        let protect_explicit_atime = cfg!(target_os = "linux")
-            && !self.guest_transport
-            && self.writeback_cache_enabled
-            && self.timestamp_policy == TimestampPolicy::StrictAtime
-            && attr.valid & (FATTR_ATIME | FATTR_ATIME_NOW) != 0;
-        // RELEASE holds this same gate through close-time reconciliation.
-        let atime_close_guard =
-            protect_explicit_atime.then(|| self.write_cache_reconciliation.lock(ino));
         let engine_fh = fh
             .map(|fh| self.resolve_file_handle(ino, fh, 0))
             .and_then(|x| x.ok());
@@ -5363,10 +5347,6 @@ impl FuseVfsAdapter {
         // CapacityAuthority during truncate dispatch (check_enospc for growth,
         // record_free for shrinkage).
         drop(e);
-        if protect_explicit_atime {
-            self.file_handles.lock().unwrap().remember_explicit_atime(ino);
-        }
-        drop(atime_close_guard);
         if let Some((offset, length)) = data_invalidation_range {
             // This path runs inside the kernel's FUSE SETATTR request.  For a
             // mapped truncate the kernel still owns the affected page-cache
@@ -8521,19 +8501,15 @@ impl FuseVfsAdapter {
         // An unknown writeback handle may trigger reconciliation, but it
         // must not consume a registered reference or a pending unlink.
         let removed_registered_handle = efh.is_some();
-        let (is_last_close, last_unlinked, explicit_atime) = {
+        let (is_last_close, last_unlinked) = {
             let mut fht = self.file_handles.lock().unwrap();
             if removed_registered_handle {
                 match fht.dec_open_ref(ino) {
-                    Some(refs) => (
-                        refs.count == 0,
-                        refs.count == 0 && refs.unlinked,
-                        refs.explicit_atime,
-                    ),
-                    None => (false, false, false),
+                    Some(OpenInodeRefs { count: 0, unlinked }) => (true, unlinked),
+                    _ => (false, false),
                 }
             } else {
-                (fht.open_ref_count(ino) == 0, false, false)
+                (fht.open_ref_count(ino) == 0, false)
             }
         };
         if !keep_cache && !last_unlinked {
@@ -8600,12 +8576,11 @@ impl FuseVfsAdapter {
                 }
             }
         }
-        if let Some(open_flags) = release_read_open_flags.filter(|_| !explicit_atime) {
-            // Kernel writeback-cache reads can be satisfied without a daemon
-            // READ. Reconcile automatic read atime again after close so cache
-            // invalidation is ordered after the kernel-served access.
-            let ctx = Self::system_request_ctx();
-            self.finish_successful_writeback_read_handle_atime(ino, open_flags, &ctx);
+        if self.writeback_cache_enabled {
+            if let Some(open_flags) = release_read_open_flags {
+                let ctx = Self::system_request_ctx();
+                self.maybe_update_atime_for_read_handle(ino, open_flags, &ctx);
+            }
         }
         self.reconcile_writeback_inode_cache(ino);
         if !self.inode_has_dirty_owners(ino) {
@@ -8739,23 +8714,17 @@ impl FuseVfsAdapter {
         self.maybe_update_atime(ino, ctx);
     }
 
-    fn finish_successful_read_open_atime(&self, ino: u64, open_flags: u32, ctx: &RequestCtx) {
-        if !open_flags_allow_read(open_flags).unwrap_or(false) {
+    fn maybe_update_atime_for_read_handle(&self, ino: u64, open_flags: u32, ctx: &RequestCtx) {
+        // Local Linux strictatime must not count an unread open or close
+        // as a read. The engine already handles reads it actually receives.
+        if cfg!(target_os = "linux") && !self.guest_transport
+            && self.timestamp_policy == TimestampPolicy::StrictAtime
+        {
             return;
         }
-        self.finish_successful_read_atime(ino, ctx);
-    }
-
-    fn finish_successful_writeback_read_handle_atime(
-        &self,
-        ino: u64,
-        open_flags: u32,
-        ctx: &RequestCtx,
-    ) {
-        if !self.writeback_cache_enabled {
-            return;
+        if open_flags_allow_read(open_flags).unwrap_or(false) {
+            self.maybe_update_atime(ino, ctx);
         }
-        self.finish_successful_read_open_atime(ino, open_flags, ctx);
     }
 
     fn invalidate_atime_caches_after_read(&self, ino: u64) {
@@ -9177,7 +9146,7 @@ impl FuseVfsAdapter {
         ));
         self.file_handles.lock().unwrap().inc_open_ref(ino);
         self.remember_writeback_inode(ino);
-        self.finish_successful_read_open_atime(ino, engine_open_flags, ctx);
+        self.maybe_update_atime_for_read_handle(ino, engine_open_flags, ctx);
         self.mmap_coherency.register(ino, 0);
         Ok(VfsOpenDispatch {
             adapter_fh,
@@ -13499,53 +13468,40 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn read_open_records_atime_without_ctime() {
-        let mut fixture = adapter_fixture();
-        fixture.adapter.timestamp_policy = TimestampPolicy::StrictAtime;
+    fn strictatime_records_reads_not_unread_opens_or_closes() {
         let ctx = root_ctx();
-        let (inode, _adapter_fh, _engine_fh) = create_adapter_file_handle(
-            &fixture.adapter,
-            &ctx,
-            b"open-read-atime.txt",
-            libc::O_RDWR as u32,
-        );
-
-        let mut stale_atime = SetAttr::new();
-        stale_atime.valid = FATTR_ATIME;
-        stale_atime.atime_ns = 1;
-        fixture
-            .adapter
-            .dispatch_setattr(&ctx, 1, inode.get(), &stale_atime, None)
-            .expect("force old atime");
-        let before = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine
-                .getattr(inode, None, &ctx)
-                .expect("getattr before read open")
-        };
-        assert_eq!(before.posix.atime_ns, 1);
-
-        std::thread::sleep(Duration::from_millis(1));
-        fixture
-            .adapter
-            .dispatch_open_entry(&ctx, inode.get(), libc::O_RDONLY as u32)
-            .expect("read-capable open");
-
-        let after = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine
-                .getattr(inode, None, &ctx)
-                .expect("getattr after read open")
-        };
-        assert!(
-            after.posix.atime_ns > before.posix.atime_ns,
-            "read-capable open must record read atime"
-        );
-        assert_eq!(
-            after.posix.ctime_ns, before.posix.ctime_ns,
-            "read-open atime must not advance ctime"
-        );
+        let payload = b"read through the adapter";
+        let mut fixture = adapter_fixture_with_writeback_cache_strict_atime();
+        for writeback in [false, true] {
+            fixture.adapter.writeback_cache_enabled = writeback;
+            let (inode, original) = create_file_with_data_and_open(
+                &fixture,
+                if writeback { b"writeback" } else { b"write-through" },
+                payload,
+                libc::O_RDONLY as u32,
+            );
+            let attr = |adapter: &FuseVfsAdapter| {
+                adapter.engine.lock().unwrap().getattr(inode, None, &ctx).unwrap().posix
+            };
+            let mut stale = SetAttr::new();
+            stale.valid = FATTR_ATIME;
+            stale.atime_ns = 1;
+            fixture.adapter.dispatch_setattr(&ctx, 1, inode.get(), &stale, None).unwrap();
+            let before = attr(&fixture.adapter);
+            let opened = fixture.adapter.dispatch_open_entry(&ctx, inode.get(), libc::O_RDONLY as u32)
+                .unwrap().adapter_fh;
+            assert_eq!(attr(&fixture.adapter).atime_ns, before.atime_ns);
+            fixture.adapter.dispatch_release(inode.get(), opened, 0, None, false).unwrap();
+            assert_eq!(attr(&fixture.adapter).atime_ns, before.atime_ns);
+            assert_eq!(fixture.adapter.dispatch_read(&ctx, inode.get(), original, 0, payload.len() as u32, None).unwrap(), payload);
+            let read = attr(&fixture.adapter);
+            assert!(read.atime_ns > before.atime_ns);
+            assert_eq!(read.ctime_ns, before.ctime_ns);
+            fixture.adapter.dispatch_release(inode.get(), original, 0, None, false).unwrap();
+            assert_eq!(attr(&fixture.adapter).atime_ns, read.atime_ns);
+        }
     }
 
     #[test]
@@ -13684,55 +13640,6 @@ mod tests {
             .adapter
             .dispatch_release(inode.get(), read_open.adapter_fh, 0, None, false)
             .expect("release read handle");
-    }
-
-    #[test]
-    fn writeback_read_release_records_atime_without_ctime() {
-        let mut fixture = adapter_fixture_with_writeback_cache();
-        fixture.adapter.timestamp_policy = TimestampPolicy::StrictAtime;
-        let ctx = root_ctx();
-        let (inode, adapter_fh) = create_file_with_data_and_open(
-            &fixture,
-            b"writeback-release-read-atime.txt",
-            b"release-side read atime",
-            libc::O_RDONLY as u32,
-        );
-
-        let mut stale_atime = SetAttr::new();
-        stale_atime.valid = FATTR_ATIME;
-        stale_atime.atime_ns = 1;
-        fixture
-            .adapter
-            .dispatch_setattr(&ctx, 1, inode.get(), &stale_atime, None)
-            .expect("force old atime");
-        let before = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine
-                .getattr(inode, None, &ctx)
-                .expect("getattr before release")
-        };
-        assert_eq!(before.posix.atime_ns, 1);
-
-        std::thread::sleep(Duration::from_millis(1));
-        fixture
-            .adapter
-            .dispatch_release(inode.get(), adapter_fh, 0, None, false)
-            .expect("release read handle");
-
-        let after = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine
-                .getattr(inode, None, &ctx)
-                .expect("getattr after release")
-        };
-        assert!(
-            after.posix.atime_ns > before.posix.atime_ns,
-            "writeback-cache read release must reconcile read atime"
-        );
-        assert_eq!(
-            after.posix.ctime_ns, before.posix.ctime_ns,
-            "release-side read atime must not advance ctime"
-        );
     }
 
     #[test]
@@ -42960,7 +42867,8 @@ mod tests {
         .expect("open local filesystem");
         let mut engine = VfsLocalFileSystem::new(local_fs);
         engine
-            .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime);
+            .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime)
+            .expect("configure strict atime in the engine");
         let mut adapter = FuseVfsAdapter::new(Box::new(engine))
             .expect("create adapter")
             .with_writeback_cache_enabled();

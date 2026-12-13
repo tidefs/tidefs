@@ -68,18 +68,31 @@ Theorem read_only_atime_notification_stays_suppressed linux guest noatime :
   dispatch_as_read true linux guest noatime true = true.
 Proof. destruct linux; reflexivity. Qed.
 
-(* The adapter serializes setters and RELEASE for one inode. Only a
-   successful setter during that open lifetime guards subsequent closes. *)
-Definition remember_atime (opened setter_succeeded already_protected : bool) :=
-  if opened then orb setter_succeeded already_protected else false.
+(* FUSE open and release do not establish that the caller accessed data.
+   Local Linux strictatime accepts only observed reads for this timestamp;
+   other mount policies retain their existing handling. The engine is
+   responsible for a successful read's ordinary timestamp update. *)
+Inductive file_event := Open | ObservedRead | Release.
 
-Definition release_atime (protected : bool) (atime close_time : nat) :=
-  if protected then atime else close_time.
+Definition may_record_atime (linux guest strict : bool) (event : file_event) :=
+  match event with
+  | ObservedRead => true
+  | Open | Release => negb (andb linux (andb (negb guest) strict))
+  end.
 
-Theorem close_preserves_successful_explicit_atime protected atime close_time :
-  release_atime (remember_atime true true protected) atime close_time = atime.
+Definition file_atime linux guest strict event (old now : nat) :=
+  if may_record_atime linux guest strict event then now else old.
+
+Theorem local_linux_strict_open_and_close_preserve_atime old opened closed :
+  file_atime true false true Release
+    (file_atime true false true Open old opened) closed = old.
 Proof. reflexivity. Qed.
 
-Theorem failed_setter_does_not_change_release_policy protected :
-  remember_atime true false protected = protected.
+Theorem local_linux_strict_observed_read_can_advance_atime old opened read closed :
+  file_atime true false true Release
+    (file_atime true false true ObservedRead
+      (file_atime true false true Open old opened) read) closed = read.
 Proof. reflexivity. Qed.
+
+Print Assumptions local_linux_strict_open_and_close_preserve_atime.
+Print Assumptions local_linux_strict_observed_read_can_advance_atime.
