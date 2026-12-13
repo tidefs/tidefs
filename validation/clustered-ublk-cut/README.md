@@ -1263,6 +1263,39 @@ first-read gates open. A retry or a warm-cache hit is not a pass.
 | First rejoin trial | `37e0939302198d624d6c98e75f0a3f381f9c0dc64cef38d9697a75247b43c16d` |
 | Second rejoin trial | `8fad1d89c79bbbc073e312911e85db763297be7a0a9f24167a532b30185ee0ac` |
 
+### Held recall and split rejoin on 91ba456da
+
+The [signed `tidefs/tidefs@91ba456da` receiver](../offline-transfer/README.md#signed-receiver-after-restoring-the-frame-peer-sources)
+ran the same installed CLI and packaged Linux 7.3.8 kernel with built-in
+ublk and software RXE on December 13, 2026 UTC.
+
+| Arm | Observed result |
+| --- | --- |
+| Held source recall, no Raft cut | The first cold `O_DIRECT` read returned exact bytes before the held recall was released. The switch counted 32 source-to-reader and 2 reader-to-source RXE packets. Both grants returned. |
+| Restore source Raft after the warm read, trial 1 | The same descriptor refused the minority read and recovered the exact warm data and hole. The first cold read after rejoin failed; the source reported TLS EOF while establishing the read pair. No exact-read or handback marker followed. |
+| Same rejoin sequence, trial 2 | The same descriptor refused the minority read, recovered the exact warm and then cold data over RXE, and returned its grant. The next writer synced and read back its update. |
+
+Both rejoin trials observed the source Raft cut through the warm read.
+Neither dropped a source Raft packet during the cold window after lifting
+the cut. In the failing window the switch saw one reader-to-source TCP
+connection on port 19203. The source sent 714 bytes in two payload
+segments, acknowledged 592 reader bytes, then sent FIN without another
+payload. In the passing window two such connections both carried further
+server payload after the corresponding reader bytes. The switch logs TCP
+lengths and flags, not TLS contents or the chosen voter's authorization.
+The result distinguishes this run from a source reset before any server
+payload; it does not identify which read-pair check failed. The rejoin
+gate remains open. Do not retry the first cold read to hide the failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `379c5cd932e0fcfeb0d2325e95232cd3965eac03f5d2746185f48b785a2b111c` |
+| Held-recall run | `c4cfec20ed81ba19a8fe109a83006143e84c89372abb6796ba50f65200a073d0` |
+| Rejoin trial 1 log | `bfd3c7c9922609187b98f3a80273fcac9d9c38fa62310103c4454b19c89b8744` |
+| Rejoin trial 1 switch trace | `604ec148279f37856cf43ca8e15f68141b63fed9b9cfae3e38873e0bcbc5f62b` |
+| Rejoin trial 2 log | `64278a2ada3980520f4d0facfe33205638fe366aff83dd30dd203dfd93a34a83` |
+| Rejoin trial 2 switch trace | `91f61f2618937af08c4b0a5a03f26bbcfb4be53b51a72b4c98fe2d141869818a` |
+
 ### Check a mixed block with a zero head
 
 Run with `--blocks 2 --source-return --zero-blocks local --mixed-zero-head

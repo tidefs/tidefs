@@ -4846,6 +4846,12 @@ performance are not qualified by this check.
 
 ### Installed first cold read at the Raft rejoin boundary
 
+On [signed `91ba456da`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-91ba456da),
+the separate held-recall case recovered exact bytes and returned both grants.
+The rejoin replay still split: one exact cold read and handback, one failed
+first cold read after warm recovery. The failed source connection exchanged
+TCP payload before closing; the trace does not identify the failed check.
+
 The [signed combined replay on `tidefs/tidefs@ad988ec5`](../validation/clustered-ublk-cut/README.md)
 again returned `EIO` at sector 16400 only when the source's Raft link was
 restored after the warm read. With the cut held through the cold read, the
