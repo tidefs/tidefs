@@ -1184,6 +1184,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     preserved the exact previous volume on a fresh open. This test uses
     ordinary volume writes on disposable members; it does not rerun both
     historical mixed FUSE/ublk crash pairs or qualify a physical power cut.
+    **Taken — session e384, mixed mirror rollback check:** repeat the
+    installed concurrent FUSE/ublk crash-and-rollback journey on two thick
+    64 MiB members, preserving exact live and retained bytes. This claim
+    covers the mixed `validation/power-cut` journey only, not allocator
+    redesign, grants, or export-close work.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
