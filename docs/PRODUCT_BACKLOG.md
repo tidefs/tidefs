@@ -3291,6 +3291,11 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, mirrored repair after namespace replay.**
+Reproduce the missing inode after an intent-only create and owner loss.
+Distinguish a missing durable test witness from missed replay before
+verifying that subsequent repair preserves unrelated committed inodes.
+
 **The mounted mirror repair retry test injects ENOSPC before target rewrite.**
 The old fault budget allowed a full reclaim-queue write although repair now
 stages a delta. The revised test verifies ENOSPC with the corrupt record still
