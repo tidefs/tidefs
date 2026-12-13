@@ -109,3 +109,28 @@ Qed.
 
 Print Assumptions named_strategy_cannot_change_a_sibling.
 Print Assumptions named_strategy_refuses_replaced_identity.
+
+(* The list contains only supported features missing from the authenticated
+   selected filesystem. An empty list returns under the inspection claim. *)
+Definition offline_upgrade_admits_writer claim authenticated (missing : list nat) :=
+  match missing with
+  | nil => false
+  | _ :: _ => claim && authenticated
+  end.
+
+Theorem no_missing_features_cannot_activate_a_writer claim authenticated :
+  offline_upgrade_admits_writer claim authenticated nil = false.
+Proof. reflexivity. Qed.
+
+Theorem offline_upgrade_writer_requires_claim_and_authenticated_work
+    claim authenticated missing :
+  offline_upgrade_admits_writer claim authenticated missing = true ->
+  claim = true /\ authenticated = true /\ missing <> nil.
+Proof.
+  destruct missing; cbn; [discriminate|].
+  intros H. apply andb_true_iff in H as [C A].
+  repeat split; try assumption; discriminate.
+Qed.
+
+Print Assumptions no_missing_features_cannot_activate_a_writer.
+Print Assumptions offline_upgrade_writer_requires_claim_and_authenticated_work.

@@ -6,6 +6,7 @@
 //! escape hatch; if a live owner has published an interface for those devices,
 //! the command must use that owner instead of opening storage directly.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -2132,7 +2133,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         |fs| {
             let id = require_target(fs)?;
             plan_filesystem_strategy(fs, &args)?;
-            Ok(id)
+            Ok(ControlFlow::Continue(id))
         },
         |fs, id| {
             if require_target(fs)? != id {
@@ -2232,7 +2233,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         ("name", LivePoolAdminArg::String(target.dataset.clone())),
         ("type", LivePoolAdminArg::String(object_type.label().to_string())),
     ]);
-    let require_target = |fs: &LocalFileSystem| {
+    let require_target = |fs: &LocalFileSystem| -> Result<DatasetId, String> {
         let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
         if *id.as_bytes() != fs.mounted_dataset_id() {
             return Err("opened filesystem does not match the upgrade target identity".into());
@@ -2245,7 +2246,18 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         "upgrade",
         false,
         live_args,
-        require_target,
+        |fs| {
+            let id = require_target(fs)?;
+            let (available, pending) = filesystem_upgrade_work(fs);
+            if pending.is_empty() {
+                Ok(ControlFlow::Break(FilesystemUpgradeReport::already_enabled(
+                    &target.dataset,
+                    available,
+                )))
+            } else {
+                Ok(ControlFlow::Continue(id))
+            }
+        },
         |fs, id| {
             if require_target(fs)? != id {
                 return Err("filesystem identity changed during writable recovery".into());
@@ -2270,46 +2282,48 @@ struct FilesystemUpgradeReport {
     failed: Vec<(String, String)>,
 }
 
+impl FilesystemUpgradeReport {
+    fn already_enabled(dataset: &str, available: usize) -> Self {
+        Self {
+            output: vec![format!(
+                "filesystem '{dataset}': all {available} supported features are already enabled",
+            )],
+            failed: Vec::new(),
+        }
+    }
+}
+
+fn filesystem_upgrade_work(fs: &LocalFileSystem) -> (usize, Vec<FeatureName>) {
+    let supported = tidefs_dataset_feature_flags::SupportedFeaturesV1::current();
+    let mut available = 0;
+    let mut pending = Vec::new();
+    for name in supported.as_slice().iter().filter(|name| feature_available_in_current_build(name)) {
+        available += 1;
+        if !fs.feature_flags().is_enabled(name) {
+            pending.push(name.clone());
+        }
+    }
+    (available, pending)
+}
+
 fn upgrade_filesystem_features(
     fs: &mut LocalFileSystem,
     dataset: &str,
 ) -> Result<FilesystemUpgradeReport, String> {
-    use tidefs_dataset_feature_flags::SupportedFeaturesV1;
     use tidefs_types_dataset_feature_flags_core::get_feature_class;
 
-    let supported = SupportedFeaturesV1::current();
-    let available: Vec<_> = supported
-        .as_slice()
-        .iter()
-        .filter(|name| feature_available_in_current_build(name))
-        .cloned()
-        .collect();
-    let ff = fs.feature_flags();
+    let (available, mut pending) = filesystem_upgrade_work(fs);
+    if pending.is_empty() {
+        return Ok(FilesystemUpgradeReport::already_enabled(dataset, available));
+    }
     let mut enabled_count = 0u32;
     let mut skipped_count = 0u32;
     let mut failed = Vec::new();
-    let mut output = Vec::new();
+    let mut output = vec![format!(
+        "filesystem '{dataset}': upgrading from {} enabled to {available} supported features...",
+        fs.feature_flags().len(),
+    )];
 
-    // Collect features to enable: all supported features not already active.
-    let to_enable: Vec<_> = available
-        .iter()
-        .filter(|name| !ff.is_enabled(name))
-        .cloned()
-        .collect();
-
-    if to_enable.is_empty() {
-        output.push(format!(
-            "filesystem '{dataset}': all {} supported features are already enabled", available.len(),
-        ));
-        return Ok(FilesystemUpgradeReport { output, failed });
-    }
-
-    output.push(format!(
-        "filesystem '{dataset}': upgrading from {} enabled to {} supported features...",
-        ff.len(), available.len(),
-    ));
-
-    let mut pending = to_enable;
     while !pending.is_empty() {
         let mut deferred = Vec::new();
         let mut made_progress = false;
@@ -2477,7 +2491,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             "set",
             args.json,
             live_args,
-            |fs| prepare(fs.dataset_catalog()).map(|(id, _)| id),
+            |fs| prepare(fs.dataset_catalog()).map(|(id, _)| ControlFlow::Continue(id)),
             apply,
         )
     } else {
@@ -2618,7 +2632,7 @@ fn with_offline_filesystem_mutation<T>(
     operation: &str,
     json: bool,
     live_args: LivePoolAdminArgs,
-    preflight: impl FnOnce(&LocalFileSystem) -> Result<DatasetId, String>,
+    preflight: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<T, DatasetId>, String>,
     change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<T, String>,
 ) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
@@ -2673,7 +2687,11 @@ fn with_offline_filesystem_mutation<T>(
         preflight(&fs)
     })();
     let id = match inspected {
-        Ok(id) => id,
+        Ok(ControlFlow::Continue(id)) => id,
+        Ok(ControlFlow::Break(report)) => {
+            owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
+            return Ok(report);
+        }
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2831,7 +2849,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
     };
     let admission = with_offline_filesystem_mutation(
         (&target.pool, "root"), args.devices.as_deref(), "destroy", args.json, live_args,
-        |fs| admit(fs).map(|(id, _)| id),
+        |fs| admit(fs).map(|(id, _)| ControlFlow::Continue(id)),
         |fs, expected| {
             let (id, admission) = admit(fs)?;
             if id != expected {
