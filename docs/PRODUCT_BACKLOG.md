@@ -14682,8 +14682,10 @@ The [ready-pair experiment](../validation/mounted-overwrite-arena/COMPARISON.md#
 saved only two of 384 publications per traced two-client run. Leave it on
 its experiment branch. The [single-client trace](../validation/mounted-overwrite-arena/COMPARISON.md#single-client-write-phases)
 measured 2.01 ms in the two barriers and 0.94 ms in the host WRITE round
-trip at median. Keep the current persistence contract while isolating host
-handoff costs and evaluating a separately proved publication protocol.
+trip at median. [Accept-time receive](../validation/mounted-overwrite-arena/COMPARISON.md#host-admission-and-accept-time-receive)
+did not improve the mounted score. Keep both selector barriers. The
+[persisted-subset test](../validation/mounted-overwrite-arena/COMPARISON.md#persisted-selector-subsets)
+shows why recovery must not use a normal copy that can outrun its closure.
 
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)

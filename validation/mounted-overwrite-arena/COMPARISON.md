@@ -343,3 +343,79 @@ ready-pair publication addresses the largest single-client interval.
 | Diagnostic source | `2f4b24846f62d5df014ad2c8d1d9853bc60966a2` |
 | Diagnostic mount SHA-256 | `19450c790a9793342b48c780e9ec9e76821cd64fed75654b03a86eb3e1d4a7f6` |
 | Diagnostic comparison SHA-256 | `afacc0e84fd52da09826e85bdb19d11cf54cb16f0a04bd01799393cd378fd655` |
+
+## Host admission and accept-time receive
+
+The finer single-client trace found no single removable check that
+accounts for most of the host WRITE round trip. It measured three runs of
+192 timed writes each and verified the live and retained bytes after
+reopen. The values below are medians of the three per-run statistics.
+The intervals overlap and include scheduling and tracing overhead.
+
+| Interval | Median (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Sealed buffer to collected host completion | 0.946 | 1.170 |
+| Sealed buffer to received packet | 0.132 | 0.168 |
+| Received packet to validated import custody | 0.146 | 0.261 |
+| Worker execution | 0.316 | 0.492 |
+| Member reopen and descriptor checks, within worker execution | 0.049 | 0.076 |
+| Label and geometry checks, within worker execution | 0.063 | 0.103 |
+| Worker completion to owner collection | 0.202 | 0.276 |
+
+The accept-time receive experiment tries one nonblocking receive on a new
+socket. If the packet is not ready, the service uses its existing bounded
+poll queue. Both paths use the same peer, import-record, custody, and
+member checks. The experiment passed the focused Linux tests, the
+privileged two-Pool capacity and owner-death custody test, and the mounted
+recovery tests. It did not improve steady mounted throughput or p95.
+
+| Clients | Folded baseline MiB/s | Accept-time receive MiB/s | Baseline p95 (ms) | Accept-time receive p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 33.41 | 33.12 | 4.640 | 4.707 |
+| 2 | 41.79 | 41.16 | 6.849 | 6.852 |
+
+The uninstrumented comparison alternated two exact builds for three
+rounds at each client count. All 12 arms checked the live and retained
+bytes after reopen. Both builds recorded 400 device flushes with one
+client and 800 with two. This comparison isolated the transport change;
+it did not rerun the OpenZFS gate. Keep the change on its experiment
+branch. The trace does not establish a case for persistent authentication
+sessions or cached member identity.
+
+| Item | Pin |
+| --- | --- |
+| Detailed trace source | `1c0ccfb5523dc419226a53ec47eb15b8b22b1cfd` |
+| Detailed trace SHA-256 | `30c91905a50d3245afd0f2dd2a82c54e9b35ee5b5fb4193d8fcdcbaab6a831ce` |
+| Transport experiment and alternating runner | `4428637ab1f7b5050a783fdae44e2522c2c600bf` |
+| Paired comparison SHA-256 | `209960387cdfba5ee8d40a0c6df3fb801bd3cce7af0dbe1490c85ff39b5c375f` |
+| Focused Linux tests and mounted cuts SHA-256 | `de973bf898fde6f68e994efe7a80e20134c3a84000ef5d7fe56d2b7c522fb36d` |
+
+## Persisted selector subsets
+
+Keep both barriers in the present selector. A normal copy can name a
+valid successor whose root or logical page never persisted. Recovery
+chooses that successor before verifying its metadata. It refuses to open
+the invalid winner even though the predecessor still exists. Issuing the
+normal writes only after the preparation barrier excludes that cut under
+the current storage contract. The normal barrier makes those writes
+durable before the application receives success.
+
+The Linux test captures both generations from a real arena overwrite.
+It then reopens 32 file-backed images that vary which normal copies,
+witness, successor root, and successor logical page reach the member.
+Without a successor normal, the test recovers the predecessor. With a
+successor normal, it recovers the exact successor mapping if its metadata
+is present and otherwise observes a refusal. These images do not tear
+selector frames, omit the body, or simulate a physical power cut. The
+separate [Rocq model](../../proofs/local-root/ArenaPublicationCuts.v) also
+models incomplete bodies and lost normals. Its two indistinguishable
+images expose a limit: a digest mismatch alone cannot distinguish an
+uncommitted write reordered by the device from later damage to an
+acknowledged write. Do not silently roll back the latter to tolerate the
+former.
+
+| Item | Pin |
+| --- | --- |
+| Persisted-subset test and model | `783d55d33a08282f87ea5745a12ea6c5ddb9808e` |
+| Focused Linux test transcript SHA-256 | `7b47f4abf0ee66d4cf603d4c29b2301da34f78339b54e9a588683ad4b39da854` |
+| Rocq compilation and check SHA-256 | `ac9d8b8db98a8a9708167448eaef4ee262511d0f235a8f3174ebbe5e1bd03158` |

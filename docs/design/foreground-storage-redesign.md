@@ -340,6 +340,25 @@ freeing anything that a surviving older choice could still name. If an
 activation error leaves selection uncertain, preserve both closures and
 fence the live owner; do not retry an allocation or publish around it.
 
+Keep this format's two barriers. The
+[persisted-subset test](../../validation/mounted-overwrite-arena/COMPARISON.md#persisted-selector-subsets)
+shows that a normal copy can select a successor whose root or pages never
+persisted. Changing recovery to fall back on a digest failure would also
+allow it to hide damage to an acknowledged write.
+
+Evaluate fewer barriers only under a distinct format and storage contract.
+Start by comparing an ordered durable commit record with a recoverable redo
+copy. For either design, identify the evidence that distinguishes an
+incomplete successor from a committed but damaged one. Price the complete
+closure, including data, metadata, maximum replay work, and the space that
+must remain protected until recovery converges. Do not assume that a normal
+buffered write makes the commit record durable after its dependencies, or
+that an atomic write covers a full grain and its metadata. Reject designs
+that expose a mixed closure, lose an acknowledged overwrite, return older
+bytes on damage, or exceed the reserved replay budget. Test reordered and
+torn writes, acknowledgement cuts, and the first reuse after recovery
+before timing the mounted workload.
+
 At takeover, keep allocation disabled while any selector copy can name an
 older or prepared closure. Read and classify all three fixed slots, verify
 the winner, and bring all copies to that exact choice under exclusive
