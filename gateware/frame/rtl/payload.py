@@ -14,6 +14,7 @@ class PayloadControl(LiteXModule):
 
     def __init__(self):
         self.cold_reset, self.cancel, self.idle, self.dropped = (Signal() for _ in range(4))
+        self.file_frame = Signal()
         self.start, self.words, self.count = Signal(), Signal(13), Signal(13)
         self.packed_valid, self.consume = Signal(), Signal()
         self.cmd_valid, self.cmd_ready, self.cmd_we = Signal(), Signal(), Signal()
@@ -56,7 +57,7 @@ class PayloadControl(LiteXModule):
             If(self.cancel, self.dropped.eq(1)),
             If(accepted, self.issued.eq(self.issued + 1)),
             If(self.capture | self.consume, self.served.eq(self.served + 1)),
-            If(self.idle & self.start & (self.words != 0) & (self.words <= 4096),
+            If(self.idle & self.start & (self.words != 0) & (self.words <= Mux(self.file_frame, 4224, 4096)),
                 phase.eq(start), self.count.eq(self.words)
             ).Elif(self.hash_start, phase.eq(word))
             .Elif(advance,
@@ -73,14 +74,16 @@ class PayloadControl(LiteXModule):
 
 
 class PayloadStore(LiteXModule):
-    """One exclusive 128 KiB DDR extent and one frozen on-chip return bank."""
+    """A 32-page block payload or a 33-page framed filesystem packet."""
 
-    def __init__(self):
+    def __init__(self, file_frame=False):
         self.control = ctrl = PayloadControl()
+        self.comb += ctrl.file_frame.eq(int(file_frame))
+        address_bits = 13 if file_frame else 12
         self.hash = engine = FrameHash()
         self.dram = dram = LiteDRAMNativePort('both', address_width=24, data_width=256)
         self.cold_reset, self.cancel, self.idle = ctrl.cold_reset, ctrl.cancel, ctrl.idle
-        self.start, self.words, self.extent = ctrl.start, ctrl.words, Signal(12)
+        self.start, self.words, self.extent = ctrl.start, ctrl.words, Signal(24 - address_bits)
         self.verified, self.damaged, self.release_bank = ctrl.checked_ok, ctrl.failed, ctrl.release_bank
         self.sink_valid, self.sink_ready, self.sink_size = Signal(), Signal(), Signal(5)
         self.source_valid, self.source_ready, self.source_size = Signal(), Signal(), Signal(5)
@@ -94,14 +97,14 @@ class PayloadStore(LiteXModule):
 
         # A beat can cross a DDR word. Keep the extra bytes above it, and
         # don't accept another beat until the pending word leaves the port.
-        extent, packed, fill = Signal(12), Signal(384), Signal(6)
+        extent, packed, fill = Signal(len(self.extent)), Signal(384), Signal(6)
         incoming = Cat(*(Mux(self.sink_size > i, self.sink_data[8*i:8*i+8], 0) for i in range(16)))
         self.comb += [
             ctrl.packed_valid.eq(fill >= 32),
             self.sink_ready.eq(~self.cancel & ~self.cold_reset & ~ctrl.idle & ~ctrl.dropped &
                                ~ctrl.checking & ~ctrl.padding & ~ctrl.packed_valid),
             dram.cmd.valid.eq(ctrl.cmd_valid), ctrl.cmd_ready.eq(dram.cmd.ready),
-            dram.cmd.we.eq(ctrl.cmd_we), dram.cmd.addr.eq(Cat(ctrl.issued[:12], extent)),
+            dram.cmd.we.eq(ctrl.cmd_we), dram.cmd.addr.eq(Cat(ctrl.issued[:address_bits], extent)),
             dram.wdata.valid.eq(ctrl.wdata_valid), ctrl.wdata_ready.eq(dram.wdata.ready),
             dram.wdata.we.eq(Mux(ctrl.wdata_valid, 0xffffffff, 0)),
             dram.wdata.data.eq(packed[:256]), dram.rdata.ready.eq(1),
@@ -116,23 +119,39 @@ class PayloadStore(LiteXModule):
 
         # The input and readback use the same hasher, with zero padding only
         # at its input. The final partial page never touches adjacent DDR.
-        digests = Memory(256, 32, name='digests')
+        digests = Memory(256, 33 if file_frame else 32, name='digests')
         tag = digests.get_port(write_capable=True, async_read=True)
-        bank = Memory(256, 4096, name='returns')
-        wp = bank.get_port(write_capable=True)
-        rp = bank.get_port(mode=READ_FIRST)
-        self.specials += digests, tag, bank, wp, rp
-        word = Mux(ctrl.checking, rp.dat_r, packed[:256])
+        self.specials += digests, tag
+
+        # All ports have one read cycle. Decode page 33 explicitly rather
+        # than inferring a second 4096-word bank for 128 more words.
+        address = Signal(13)
+
+        def returns(name, depth, enable):
+            bank = Memory(256, depth, name=name)
+            wp = bank.get_port(write_capable=True)
+            rp = bank.get_port(mode=READ_FIRST)
+            self.specials += bank, wp, rp
+            self.comb += [wp.we.eq(ctrl.capture & enable), wp.adr.eq(ctrl.served[:len(wp.adr)]),
+                          wp.dat_w.eq(dram.rdata.data), rp.adr.eq(address[:len(rp.adr)])]
+            return rp.dat_r
+
+        captured = returns('returns', 4096, ~ctrl.served[12] if file_frame else 1)
+        if file_frame:
+            extra = returns('last_page', 128, ctrl.served[12])
+            last_page = Signal()
+            self.sync += last_page.eq(address[12])
+            captured = Mux(last_page, extra, captured)
+        word = Mux(ctrl.checking, captured, packed[:256])
         advance = ctrl.hash_valid & ctrl.hash_ready
         self.comb += [
             engine.command.eq(Cat(Mux(ctrl.padding, C(0, 256), word), ctrl.hash_take,
                                   ctrl.hash_valid, ctrl.hash_start, self.cold_reset | self.cancel)),
             ctrl.hash_idle.eq(engine.offer[258]), ctrl.hash_ready.eq(engine.offer[257]),
             ctrl.hash_done.eq(engine.offer[256]),
-            tag.adr.eq(ctrl.cursor[7:12] - 1), tag.dat_w.eq(engine.offer[:256]),
+            tag.adr.eq(ctrl.cursor[7:] - 1), tag.dat_w.eq(engine.offer[:256]),
             tag.we.eq(ctrl.hash_take & ~ctrl.checking),
             ctrl.digest_match.eq(engine.offer[:256] == tag.dat_r),
-            wp.we.eq(ctrl.capture), wp.adr.eq(ctrl.served[:12]), wp.dat_w.eq(dram.rdata.data),
         ]
 
         # Read ahead one word. A short descriptor can leave up to 15 bytes
@@ -140,15 +159,15 @@ class PayloadStore(LiteXModule):
         index, available, window = Signal(13), Signal(6), Signal(384)
         refill = self.verified & (available < 16) & (index < ctrl.count)
         self.comb += [
-            rp.adr.eq(Mux(self.verified, index + refill,
-                          Mux(ctrl.hash_take, 0, ctrl.cursor + advance))),
+            address.eq(Mux(self.verified, index + refill,
+                           Mux(ctrl.hash_take, 0, ctrl.cursor + advance))),
             self.source_valid.eq(self.verified & ~refill & (available != 0)),
             self.source_data.eq(window[:128]),
         ]
         self.sync += If(~self.verified,
             index.eq(0), available.eq(0), window.eq(0)
         ).Elif(refill,
-            window.eq(window | (rp.dat_r << Cat(C(0, 3), available[:4]))),
+            window.eq(window | (captured << Cat(C(0, 3), available[:4]))),
             index.eq(index + 1), available.eq(available + 32)
         ).Elif(self.source_valid & self.source_ready,
             window.eq(window >> Cat(C(0, 3), self.source_size)),

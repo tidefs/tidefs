@@ -2,7 +2,7 @@
 `timescale 1ns/1ps
 // An untagged native memory port. One write offer owns its word through
 // demand. A read burst reserves its whole return bank before the first offer.
-module payload_step(input clk, cold_reset, cancel, start, input [12:0] words,
+module payload_step(input clk, cold_reset, cancel, start, file_frame, input [12:0] words,
     input packed_valid, cmd_ready, wdata_ready, rdata_valid,
     input hash_idle, hash_ready, hash_done, digest_match, release_bank,
     output invariant, transition);
@@ -24,11 +24,11 @@ module payload_step(input clk, cold_reset, cancel, start, input [12:0] words,
     wire end_page = cursor[6:0]==0 && cursor>=count;
     wire real_word = cursor<count;
     assign invariant = phase<=BAD && idle==(phase==IDLE) &&
-        issued<=count && served<=issued && count<=4096 && cursor<=4096 &&
+        issued<=count && served<=issued && count<=4224 && cursor<=4224 &&
         (phase==IDLE ? count==0 && !checking && !dropped && cursor==0 : count>0) &&
         (!dropped || busy) &&
         (phase!=START || (cursor[6:0]==0 && real_word)) &&
-        (phase!=WORD || cursor<4096) && (phase!=DIGEST || (cursor!=0 && cursor[6:0]==0)) &&
+        (phase!=WORD || cursor<4224) && (phase!=DIGEST || (cursor!=0 && cursor[6:0]==0)) &&
         (!checking || (phase!=OFFER && phase!=STORE && phase!=LOAD && full)) &&
         (checking || phase==LOAD || (served==(real_word ? cursor : count))) &&
         (phase!=LOAD || cursor==0) &&
@@ -64,7 +64,7 @@ module payload_step(input clk, cold_reset, cancel, start, input [12:0] words,
             next<=cursor[6:0]==127 ? DIGEST : WORD;
             next_cursor<=cursor+1;
         end else case (phase)
-            IDLE: if (start && words>0 && words<=4096) begin limit<=words; next<=START; end
+            IDLE: if (start && words>0 && words<=(file_frame ? 4224 : 4096)) begin limit<=words; next<=START; end
             START: if (hash_idle) next<=WORD;
             WORD: if (take) next<=OFFER;
             OFFER: if (command) next<=STORE;

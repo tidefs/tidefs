@@ -261,7 +261,7 @@ class SplitQueue(LiteXModule):
         reply_ok = Mux(block,
             Mux(self.reply_status == 0, self.reply_length == self.capacity,
                 (self.reply_status <= 2) & (self.reply_length == 0)),
-            file_span.fits)
+            file_span.fits & (self.reply_status == 0))
         self.comb += [
             amount.eq(Mux(commit.remaining < take, commit.remaining, take)),
             self.request_valid.eq(active & (state == deliver)),

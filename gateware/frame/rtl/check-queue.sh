@@ -19,13 +19,21 @@ iverilog -g2012 -Wall -o "$work/bar" -s card_test "$work/card.v" "$here/card_tb.
 cargo run --quiet --locked -p tidefs-frame-rtl-replay --example card_volume -- "$work/bar" >"$work/bar-log" || { cat "$work/bar-log" >&2; exit 1; }
 cat "$work/bar-log"
 grep -qx 'PASSED split FUSE headers, unused reply bytes and short grant refusal' "$work/bar-log"
+grep -qx 'PASSED file DDR staging, wrong ID, corruption and reset drain' "$work/bar-log"
 grep -qx 'PASSED virtio BAR, three queues, IRQ suppression, isolation and reset' "$work/bar-log"
 grep -qx 'PASSED file-backed block write, flush, read and reopen' "$work/bar-log"
 grep -qx 'PASSED block DDR staging, corruption and reset drain' "$work/bar-log"
 grep -qx 'PASSED MAC retry, stale and damaged frames, ordering and fence' "$work/bar-log"
 grep -qx 'PASSED link loss after a write prefix and partial read staging' "$work/bar-log"
-python3 -B "$here/build.py" payload_store "$work/store.v"
-iverilog -g2012 -Wall -o "$work/extent" -s payload_test "$work/store.v" "$here/payload_tb.sv"
-vvp "$work/extent" >"$work/extent-log" || { cat "$work/extent-log" >&2; exit 1; }
-cat "$work/extent-log"
-grep -qx 'PASSED DDR staging through 128 KiB and cancelled writes' "$work/extent-log"
+extent() {
+    top=$1
+    shift
+    python3 -B "$here/build.py" "$top" "$work/$top.v"
+    iverilog -g2012 -Wall "$@" -o "$work/$top" -s payload_test "$work/$top.v" "$here/payload_tb.sv"
+    vvp "$work/$top" >"$work/$top.log" || { cat "$work/$top.log" >&2; exit 1; }
+    cat "$work/$top.log"
+}
+extent payload_store
+grep -qx 'PASSED DDR staging through 128 KiB and cancelled writes' "$work/payload_store.log"
+extent file_payload_store -DFILE_FRAME
+grep -qx 'PASSED DDR staging through 132 KiB and damaged page 33' "$work/file_payload_store.log"

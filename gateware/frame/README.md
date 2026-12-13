@@ -240,17 +240,46 @@ old session, drain the MAC and memory, check the recovered root and supply
 a fresh session before `cold_reset`. Don't reuse a session after a peer
 restart. A peer exception stops the replay rather than simulating recovery.
 
+### Connect the three DDR ports
+
+Reserve one aligned MiB of DDR. Set `ddr_region` to the upper 9 bits of
+its 24-bit **word** address. Keep the reservation until all three queues
+drain. The card fixes each offset. A guest pointer, sector number or
+packet length cannot move a queue into another queue's space.
+
+| Native port | Queue | Byte offset in region | Maximum payload including headers |
+| --- | --- | --- | --- |
+| `hip_ddr_*` | Filesystem priority | 0 | 132 KiB |
+| `fs_ddr_*` | Filesystem ordinary | 256 KiB | 132 KiB |
+| `ddr_*` | Block | 896 KiB | 128 KiB of sector data |
+
+Use three 256-bit LiteDRAM native ports in the card clock domain on a
+shared controller. Return one data event per accepted command, in order,
+on a later clock. The controller must make writes visible to the following
+read pass and allow all three ports to make progress.
+
+### Stage filesystem packets in DDR
+
+[FileService](rtl/files.py) packs each request across descriptor boundaries,
+zero-fills the last DDR word and checks the full readback before sending a
+byte to the service. On `hip_*` and `fs_*`, accept `request_size` bytes per
+handshake through `request_last`. The service sees the exact packet size
+and writable capacity, not guest addresses. It must check the arguments,
+permissions, session and storage outcome.
+
+Return the packet length with `reply_valid`. Use `reply_status` zero for
+a valid packet, even for a FUSE error. A nonzero status indicates transport
+failure. Supply `output_size` bytes per handshake for an ordinary reply.
+The card checks the returned copy, length, error field and request ID
+before writing guest memory. A forget takes a zero-length acknowledgment
+and no reply data. A framing or verification failure fences the function
+without a used-ring entry. It does not undo a remote operation. Drain both
+services on `service_flush` and assert `service_idle` before reattachment.
+
 ### Stage block payloads in DDR
 
-Connect `ddr_*` to a 256-bit LiteDRAM native port in the card clock
-domain. Reserve one exclusive 128 KiB extent. Set `ddr_extent` to the
-upper 12 bits of its 24-bit **word** address. Keep the reservation until
-reset completes. Neither a sector number nor a guest address selects the
-extent. Return one data event per accepted command, in order, on a later
-clock. The controller must make writes visible to the following read pass.
-
 [PayloadStore](rtl/payload.py) sends guest writes and storage reads
-through that extent. It hashes each 4 KiB page before storage in DDR,
+through the block extent. It hashes each 4 KiB page before storage in DDR,
 then captures the entire DDR return burst in block RAM. It hashes the
 captured bytes again. The last partial page gets zero padding at the hash
 input only. This is a check on a temporary copy of raw sectors, not a
@@ -263,8 +292,9 @@ traffic. A missing return prevents reuse. Reset the whole memory path
 before asserting `cold_reset` if a transfer can no longer retire.
 
 `check-queue.sh` also runs the [extent test](rtl/payload_tb.sv). It
-checks a full 128 KiB payload, a partial last page, a damaged last word,
-and cancellation with either a stalled command or an outstanding write.
+checks the full 128 KiB block payload and 132 KiB file packet, rejection
+of one more word, a partial last page, damage to the final word and
+cancellation with either a stalled command or an outstanding write.
 The [control proofs](../../proofs/guest-queue/README.md#block-payload-staging)
 check the native port and storage handshakes separately.
 

@@ -205,7 +205,8 @@ checks the wiring and compares reopened bytes with the guest writes.
 - `payload_step` tracks accepted commands and data events, the page
   cursor, and digest decisions. The port retains each write offer until
   acceptance and drains the current memory phase on cancellation. It
-  cannot report a checked extent until the last page matches.
+  cannot report a checked extent until the last page matches. Admission
+  allows 4,096 words for a block payload and 4,224 for a file packet.
 - `volume_step` checks routing. The storage write offer and guest read
   result both require a verified extent. A failed check releases the bank
   only with the error result or on cancellation.
@@ -214,6 +215,24 @@ These checks assume the queue and attachment obey the lengths, that the
 operation stays fixed, and that data events and hash verdicts are truthful.
 They don't prove data contents or progress. The [DDR replay](../../gateware/frame/README.md#stage-block-payloads-in-ddr)
 compares the transferred bytes and injects faults at the native port.
+
+### Filesystem staging
+
+`card.sh` runs [File.ys](File.ys) on the generated LiteX controls.
+[File.sv](File.sv) checks two properties:
+
+- `file_step` checks reset and one inductive step. The service must check
+  the request before transmission and the reply before publication. A
+  forget acknowledgment needs no reply bank. A refusal cannot release
+  guest data. Cancellation stops both transfers.
+- `file_header_check` compares the length, lane, identifier and error
+  predicates for all binary inputs. The checker uses the full wire fields,
+  including length bits above the queue counters.
+
+These checks assume truthful transfer events and hash verdicts. The
+[BAR replay](../../gateware/frame/rtl/card_tb.sv) exercises the connections,
+including a damaged return, a wrong ID and a reset with unread DDR data.
+Neither the controls nor the replay establish remote filesystem semantics.
 
 ### Storage link
 

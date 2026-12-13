@@ -42661,6 +42661,14 @@ file-backed TideFS attachment. Check request and reply bounds, priority
 progress, reset and recovery through the MAC, DDR and guest rings. Keep
 changes in `gateware` and the corresponding control models in `proofs`.
 
+Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
+The ordinary and priority ports have independent reservations. The BAR
+replay rejected an inconsistent input length, a wrong reply ID and damage
+to either DDR pass without writing the guest reply. Reset waited for the
+outstanding return. The file service in this replay still supplies scripted
+replies. The standalone bank withheld every byte when the final word of
+a 132 KiB packet was damaged.
+
 The [queue engine](../gateware/frame/README.md#own-a-guest-split-ring)
 accepted a 64-byte `BATCH_FORGET` split across 64 descriptors on generated
 RTL and mapped `xc7` logic. A 65th span failed before payload DMA. The

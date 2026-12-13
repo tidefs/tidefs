@@ -5,6 +5,7 @@ from litex.gen import LiteXModule
 from migen import C, Case, Cat, If, Mux, Signal
 
 from block import BlockService, StagedVolume
+from files import FileService
 from link import BlockLink
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
@@ -198,7 +199,15 @@ class VirtioCard(LiteXModule):
             for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_size',
                           'dma_data', 'ack_valid', 'ack_failed', 'ack_data'):
                 setattr(self, prefix + '_' + field, getattr(q, field))
-        for prefix, q in zip(('hip', 'fs'), fs.queues):
+        # One aligned MiB. Prefixes 00 and 01 select separate 256 KiB
+        # slots. Block traffic uses the last 128 KiB and cannot alias them.
+        self.ddr_region = Signal(9)
+        stores = []
+        for number, (prefix, queue) in enumerate(zip(('hip', 'fs'), fs.queues)):
+            q = FileService(queue, number == 0)
+            self.submodules += q
+            self.comb += q.store.extent.eq(Cat(C(number, 2), self.ddr_region))
+            stores.append((prefix + '_ddr_', q.store))
             for field in ('service_flush', 'service_idle', 'request_valid', 'request_ready',
                           'request_data', 'request_size', 'request_last', 'input_bytes',
                           'capacity', 'reply_valid', 'reply_ready', 'reply_length', 'reply_status',
@@ -213,7 +222,9 @@ class VirtioCard(LiteXModule):
                       'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
                       'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
             setattr(self, 'net_' + field, getattr(link, field))
-        for field in ('extent', 'cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',
-                      'wdata_valid', 'wdata_ready', 'wdata_data', 'wdata_we',
-                      'rdata_valid', 'rdata_ready', 'rdata_data'):
-            setattr(self, 'ddr_' + field, getattr(staging.store, field))
+        self.comb += staging.store.extent.eq(Cat(C(7, 3), self.ddr_region))
+        for prefix, store in stores + [('ddr_', staging.store)]:
+            for field in ('cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',
+                          'wdata_valid', 'wdata_ready', 'wdata_data', 'wdata_we',
+                          'rdata_valid', 'rdata_ready', 'rdata_data'):
+                setattr(self, prefix + field, getattr(store, field))

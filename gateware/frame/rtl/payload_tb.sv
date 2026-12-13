@@ -4,7 +4,13 @@
 module payload_test;
   reg clk=0, cold_reset=1, cancel=0, start=0, release_bank=0;
   reg [12:0] words;
-  reg [11:0] extent;
+`ifdef FILE_FRAME
+  localparam WIDTH=11, LIMIT=4224;
+`else
+  localparam WIDTH=12, LIMIT=4096;
+`endif
+  reg [WIDTH-1:0] extent;
+  localparam [23:0] BASE={{WIDTH{1'b1}},{(24-WIDTH){1'b0}}};
   reg sink_valid=0, source_ready=0, cmd_ready=0, wdata_ready=0, rdata_valid=0;
   reg [4:0] sink_size, source_size;
   reg [127:0] sink_data;
@@ -15,8 +21,12 @@ module payload_test;
   wire [255:0] wdata_data;
   wire [31:0] wdata_we;
   wire [127:0] source_data;
+`ifdef FILE_FRAME
+  tidefs_file_payload_store dut(.*);
+`else
   tidefs_payload_store dut(.*);
-  reg [255:0] mem[0:4095];
+`endif
+  reg [255:0] mem[0:LIMIT-1];
   function automatic [7:0] pattern(input integer i);
     pattern=(i*17)^(i>>8)^(i>>16);
   endfunction
@@ -69,7 +79,7 @@ module payload_test;
           if(wdata_ready) begin mem[stored]=wdata_data; stored=stored+1; end
         end
         if(cmd_valid && cmd_ready) begin
-          if(cmd_addr!==24'hfff000+(cmd_we ? issued : reads)) $fatal(1,"escaped extent");
+          if(cmd_addr!==BASE+(cmd_we ? issued : reads)) $fatal(1,"escaped extent");
           if(cmd_we) begin
             if(issued>=n || reads!=0) $fatal(1,"unexpected store");
             issued=issued+1;
@@ -103,12 +113,20 @@ module payload_test;
   endtask
   initial begin
     tick; cold_reset=0;
+    words=LIMIT+1; start=1; tick; start=0;
+    if(!idle || cmd_valid || sink_ready) $fatal(1,"admitted a word beyond the extent");
+`ifdef FILE_FRAME
+    exercise(LIMIT,CORRUPT);
+    exercise(LIMIT,NORMAL);
+    $display("PASSED DDR staging through 132 KiB and damaged page 33");
+`else
     exercise(16,CANCEL_CMD);
     exercise(16,CANCEL_DATA);
     exercise(144,CORRUPT);
-    exercise(4096,NORMAL);
+    exercise(LIMIT,NORMAL);
     exercise(144,NORMAL);
     $display("PASSED DDR staging through 128 KiB and cancelled writes");
+`endif
     $finish;
   end
 endmodule

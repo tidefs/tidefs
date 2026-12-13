@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 `timescale 1ns/1ps
 // Decoded endpoint, host memory, a live volume and scripted filesystem replies.
+module file_ddr #(parameter [1:0] SLOT=0) (
+    input clk, cold_reset, hold, damage, input [8:0] region,
+    input cmd_valid, cmd_we, input [23:0] cmd_addr, output cmd_ready,
+    input wdata_valid, input [255:0] wdata_data, input [31:0] wdata_we, output wdata_ready,
+    output rdata_valid, output [255:0] rdata_data, input rdata_ready);
+  reg [255:0] memory[0:31];
+  integer issued=0, stored=0, reads=0, returned=0, passes=0;
+  assign cmd_ready=1;
+  assign wdata_ready=issued>stored;
+  assign rdata_valid=!hold && reads>returned;
+  assign rdata_data=memory[returned] ^ (damage && returned+1==stored ? 256'b1 : 0);
+  always @(posedge clk) if(!cold_reset) begin
+    if(!rdata_ready || wdata_valid!==wdata_ready) $fatal(1,"file DDR reservation");
+    if(cmd_valid) begin
+      if(cmd_addr!=={region,SLOT,13'b0}+(cmd_we ? issued : reads)) $fatal(1,"file DDR address");
+      if(cmd_we) begin
+        if(issued==32 || reads!=0) $fatal(1,"file write bounds");
+        issued<=issued+1;
+      end else begin
+        if(reads>=stored || stored!=issued) $fatal(1,"unowned file read");
+        reads<=reads+1;
+      end
+    end
+    if(wdata_valid) begin
+      if(wdata_we!=='1) $fatal(1,"file DDR write mask");
+      memory[stored]<=wdata_data; stored<=stored+1;
+    end
+    if(rdata_valid) begin
+      memory[returned]<=~memory[returned]; returned<=returned+1;
+      if(returned+1==stored) begin
+        issued<=0; stored<=0; reads<=0; returned<=0; passes<=passes+1;
+      end
+    end
+  end
+endmodule
+
 module card_test;
   reg clk=0, cold_reset=1, bar_valid=0, bar_write=0, bar_function=0;
   reg [11:0] bar_address=0;
@@ -33,7 +69,8 @@ module card_test;
   wire [7:0] net_tx_keep;
   reg [64:0] tx_held;
   reg tx_stalled=0;
-  wire [11:0] ddr_extent=12'hfff;
+  wire [8:0] ddr_region=9'h1ff;
+  wire [11:0] ddr_extent={ddr_region,3'd7};
   wire ddr_cmd_valid, ddr_cmd_we, ddr_wdata_valid, ddr_rdata_ready;
   wire [23:0] ddr_cmd_addr;
   wire [255:0] ddr_wdata_data;
@@ -52,6 +89,20 @@ module card_test;
   wire [2:1] grant_ready;
   reg [127:0] file_reply=0;
   localparam [127:0] DESTROY_REPLY={64'd1,32'd0,32'd16};
+  reg file_hold=0, file_damage=0, wrong_id=0, bad_error=0;
+`define MEMORY(p,slot,stall,fault) \
+  wire p``_cmd_valid, p``_cmd_ready, p``_cmd_we, p``_wdata_valid, p``_wdata_ready; \
+  wire p``_rdata_valid, p``_rdata_ready; \
+  wire [23:0] p``_cmd_addr; \
+  wire [255:0] p``_wdata_data, p``_rdata_data; \
+  wire [31:0] p``_wdata_we; \
+  file_ddr #(slot) p(clk,cold_reset,stall,fault,ddr_region, \
+     p``_cmd_valid,p``_cmd_we,p``_cmd_addr,p``_cmd_ready, \
+     p``_wdata_valid,p``_wdata_data,p``_wdata_we,p``_wdata_ready, \
+     p``_rdata_valid,p``_rdata_data,p``_rdata_ready);
+  `MEMORY(hip_ddr,0,1'b0,1'b0)
+  `MEMORY(fs_ddr,1,file_hold,file_damage)
+`undef MEMORY
 `define DMA(p,i) \
   .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
   .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
@@ -147,7 +198,7 @@ module card_test;
       tx_stalled=net_tx_valid && !net_tx_ready;
       tx_held={net_tx_last,net_tx_data};
       pending=cold_reset ? 0 : (pending & ~ack) | offer;
-      if(reply[2] && reply_ready[2]) file_reply<=DESTROY_REPLY;
+      if(reply[2] && reply_ready[2]) file_reply<={64'd1 ^ {63'd0,wrong_id},bad_error ? 32'hfffffe00 : 32'd0,32'd16};
       if(grant_ready[2]) file_reply<=file_reply>>(8*grant_size[2]);
       clk=1;
       for(q=1;q<3;q=q+1) begin
@@ -473,6 +524,7 @@ module card_test;
     hold_service[2]=1; wr(1,20,1,15); admitted[2:1]=3;
     wr(1,'h104,3,1); wr(1,'h100,3,0);
     while(!fs_irq) tick;
+    if(hip_ddr.passes!=1 || fs_ddr.passes!=1) $fatal(1,"missing file DDR staging");
     if(releases[1]!=1 || releases[2]!=0 || !request[2] || resets!=saved || blk_irq)
       $fatal(1,"hiprio or function isolation");
     rd(1,'h200,1); rd(1,'h200,0);
@@ -513,6 +565,34 @@ module card_test;
     if(releases[2]!=0) $fatal(1,"released short FUSE grant");
     fs_flr=1; tick; fs_flr=0; repeat(4) tick;
     $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
+    // Refuse inconsistent FUSE lengths and IDs, or a corrupt DDR word,
+    // without publishing an element or changing any guest reply byte.
+    for(saved=0;saved<7;saved=saved+1) begin
+      setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
+      if(saved==0) put(8192+768,4,32'h40028);
+      if(saved==5) put(8192+772,4,36); // FUSE_INTERRUPT on the ordinary queue
+      bad_error=saved==6; // -512 is not a userspace FUSE errno
+      wrong_id=saved==1; file_damage=saved==2; file_hold=saved==4;
+      wr(1,20,1,15); wr(1,'h104,3,1);
+      if(file_hold) begin
+        while(fs_ddr.reads!=2) tick;
+        fs_flr=1; tick; fs_flr=0;
+        repeat(8) begin if(fs_reset_done) $fatal(1,"file reset before drain"); tick; end
+        rd(1,20,32'h1000f); file_hold=0; repeat(12) tick;
+      end else begin
+        while(!fs_irq) begin
+          if(request[2] && (saved==0 || saved==2 || saved==5)) $fatal(1,"unchecked file request");
+          if(saved==3 && grant_ready[2]) file_damage=1;
+          if(writing[2] && offer[2]) $fatal(1,"file fault leaked guest bytes");
+          tick;
+        end
+        rd(1,'h200,2); rd(1,20,32'h1004f);
+        fs_flr=1; tick; fs_flr=0; repeat(6) tick;
+      end
+      if(releases[2]!=0 || ram[9216]!=='hcd) $fatal(1,"published a rejected reply");
+      rd(1,20,0);
+    end
+    $display("PASSED file DDR staging, wrong ID, corruption and reset drain");
     // A guest declining FLUSH is still owed a stable completion.
     enable_flush=0; setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
     if(flush_negotiated) $fatal(1,"flush unexpectedly enabled");

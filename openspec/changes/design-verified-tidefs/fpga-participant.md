@@ -56,6 +56,31 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Stage one FUSE packet per queue
+
+The queue at `724f4ff7d` admits 128 KiB of data plus up to 4 KiB of
+framing. A block staging extent cannot hold the largest packet. Give each
+file queue its own 33-page return bank and native port. Use the same
+controller as block I/O. Decode the last page separately so the extra
+address bit needn't double the block RAM. Reserve three disjoint areas
+within one aligned MiB of DDR. The board supplies fair service through
+one LiteDRAM crossbar. A stalled ordinary request must not hold any
+resource needed by the priority queue.
+
+Reuse a queue's extent for its reply only after transferring its checked
+request. Pack bytes across descriptor boundaries, zero-fill the last
+word and transfer only the exact byte count. Check the FUSE length and
+queue class against the captured header. Require a zero-length completion
+for a forget and a matching unique ID and length for an ordinary reply.
+Do not release the first guest byte before verifying the last DDR page.
+Fence the function on an invalid reply or a failed check. Function reset
+must wait for both file ports to drain. It cannot revoke a remote write.
+
+Test page 33 separately, including damage to its last word. Verify that
+file traffic cannot change the block extent. Compare the area with the
+block path and measure the extra staging delay. These checks do not
+establish durability, remote service progress or physical DDR timing.
+
 ### Admit filesystem packets independently of descriptor boundaries
 
 At `92de6ca86` the queue requires a separate 40-byte request header
