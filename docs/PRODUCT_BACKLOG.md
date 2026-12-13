@@ -38616,6 +38616,12 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — detach standalone ublk FLUSH at the deepest two-path split (snajpagent).**
+Allow two bottom paths to use their fixed ten-node bound. Hold the second
+bottom node at the 1 EiB boundary; verify sibling sync, damage refusal
+without selection, same-descriptor retry and exact reopen. Keep mounted,
+ready-pair and wider-batch admission unchanged.
+
 **Standalone ublk FLUSH verifies up to eight predecessor descendants outside the Pool lock.**
 On Linux, a sibling write synced while the eighth bottom node was held;
 the six-node baseline waited. Damage returned `EIO` without advancing
