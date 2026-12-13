@@ -2907,6 +2907,10 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
+**Taken — snajpagent bb61, admitted member count for offline Store inspection.**
+An extra blank path must not bypass the complete-singleton check. Keep
+label-only status available for a degraded mirror.
+
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
 Pool. The command exits nonzero without reporting a ready owner or changing
