@@ -462,6 +462,43 @@ from an exact selected state. It assumes authenticated, non-reused
 references, exact media verification, and the Pool's selection result.
 It does not check the tree codec, device persistence or fold progress.
 
+#### Trial selected base and debt recovery
+
+The existing Pool root selects one immutable reclaim index. In the
+experiment, that index can name a flat base and two ordered batches
+instead of listing pages directly. The reader caps the base at 64
+pages and each batch at 64 rows. It verifies the base and applies the
+frozen batch before the active batch. Later rows replace earlier rows
+for the same key. This first carrier uses the existing flat pages as
+its base. It does not implement a changed-path tree or a fold.
+
+On disposable Linux, staging batches without selecting the envelope
+left the flat queue intact. The ordinary CLI mounted that member in
+both modes. With the envelope selected, the recovery fixture checked
+exact effective rows, including repeated keys, and an ordinary
+read-only mount returned the unrelated guard file. Healthy writable
+import refused because the experiment does not yet support mutation.
+Both import modes refused five separate byte flips: the envelope, base
+index, one base page, frozen batch and active batch. Restoring each byte
+allowed read-only import of the same selected state. The earlier flat
+index remained readable, but no failed import fell back to it.
+
+The fixture selects the envelope explicitly. Normal writers still
+produce the old layout, and this trial does not qualify writable replay,
+folding, retirement, power loss, or foreground performance. Before
+activating a writer, test an atomic transition from a verified flat
+queue, exact replay and a supported retirement path across that
+transition. Keep the experiment off `master`.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Reader source | `28a17bcf72769b010c33cfaaf91c41ba9c56cac2` |
+| Fixture and runner on `experiment/selected-reclaim-debt` | `dd723fe75f6d9160079c8bf11d53bacc66a50438` |
+| Release CLI | `d21d2d71fbe36bed18cc3373b99414477a9713b2fe42d7ef64235713ab8eaf7e` |
+| Linux fixture binary | `56c7bdfe2c06c01c71f515ca48b350ad3d7b198b91724902fc2789d5cd18172b` |
+| Mounted and focused reclaim checks | `448c430e281b4d0d3a870aef970ffa13a6a7162551bf43cf98cb691011c1a67b` |
+| `ReclaimDebtFold.v` check | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),

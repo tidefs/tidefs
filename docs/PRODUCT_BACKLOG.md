@@ -14030,10 +14030,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial selected reclaim base and bounded debt recovery.**
-Use a versioned index under the existing Pool selector. Verify the base
-and ordered debt on mounted reopen, with no fallback from a selected
-but damaged index. Keep ordinary format activation off `master`.
+**Selected reclaim base and ordered debt recovered on a private mount.**
+The [normal import trial](design/foreground-storage-redesign.md#trial-selected-base-and-debt-recovery)
+kept the flat queue selected until publication. After selection,
+read-only reopen applied frozen rows before active rows. Both import
+modes refused damage to the selected envelope, base, or either batch.
+Healthy writable activation is disabled in this trial. No runtime or
+format change landed on `master`.
 
 **Early metadata retirement shrank the queue but did not qualify.**
 The [mounted trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#retire-metadata-before-append-pressure)
