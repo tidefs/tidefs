@@ -3041,6 +3041,10 @@ unchanged. Normal background and supervised foreground imports passed.
 Default and virtiofs builds passed; the cluster build requires RDMA headers
 not present in this guest.
 
+**Taken — snajpagent bb61, explicit mountpoint cleanup on failed startup.**
+Do not remove the caller's mountpoint after a failed automatic create or
+import. Keep the existing cleanup for the default private mountpoint.
+
 **Background Pool import can recover after ordinary owner loss.** The former
 launcher stopped at cached owner metadata even after the provider released the
 import record. The Linux FUSE test now refuses writable and read-only import
