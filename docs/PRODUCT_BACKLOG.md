@@ -43030,19 +43030,18 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — detach clean mirrored FUSE append admission within the old tail (snajpagent).**
-For bounded ordinary `O_APPEND` at an unaligned committed EOF, verify the
-complete mirror's manifest off-lock only if the new bytes stop within the
-existing tail chunk. Keep live EOF, space admission, and writeback guarded.
-Hold the peer manifest on Linux; check unrelated sync and exact old tail
-and suffix after reopen, with a crossing-tail control that still waits.
+**A clean mirrored FUSE append that fits the old tail verifies its manifest off-lock.**
+On primary and attached mounts, an unrelated file synced while the peer
+manifest read was held; the matched attached baseline waited. The old
+tail and append suffix reopened byte-for-byte. The writer still selects
+live EOF and admits space under the owner. Dirty appends and appends
+that cross from a partial tail into a new chunk stay guarded.
 
 **A clean aligned mirrored FUSE append verifies its manifest off-lock.**
 On primary and attached mounts, an unrelated file synced while the append
 held its peer manifest read; the matched attached baseline waited. A
 competing same-file append waited and both suffixes reopened in order.
-Live EOF, space admission and publication are unchanged. Dirty and
-unaligned mirror appends still use the guarded path.
+Live EOF, space admission and publication are unchanged.
 
 **A mirrored FUSE sync can prepare a crossing edit with one hole off-lock.**
 The current manifest proves the hole. TideFS verifies both copies of the

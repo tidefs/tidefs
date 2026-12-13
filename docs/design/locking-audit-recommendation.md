@@ -322,11 +322,12 @@ both copies of a bounded predecessor manifest outside the owner. Check
 both receipts again after the payloads. Release both pins before
 admission and recheck the selected dataset, inode version and physical
 births before using the layout. Dirty admission and durable publication
-stay on their existing paths. A clean `O_APPEND` at an aligned EOF can
-use the same manifest verifier. A retained layout cannot reserve an
-offset: after dropping the pins, recheck the clean inode and its exact
-layout, then select live EOF and admit space under the owner. Dirty and
-unaligned mirror append admission stays guarded.
+stay on their existing paths. A clean `O_APPEND` at an aligned EOF or
+within the remaining space of a partial tail can use the same manifest
+verifier. The retained layout does not reserve an offset. After dropping
+the pins, recheck the clean inode, exact layout, and fit in its stored
+grain, then select live EOF and admit space under the owner. Dirty
+appends and appends from a partial tail into a new chunk stay guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
