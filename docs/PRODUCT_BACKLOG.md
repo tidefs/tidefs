@@ -4072,10 +4072,12 @@ none changed member bytes or modification time or created an envelope.
 A valid exported Pool reopened with the same UUID. Provisioning and
 post-creation mount reports are unchanged.
 
-**Taken — snajpagent ba0690, exact-length names in ordinary Pool creation.**
-Refuse names longer than the V1 label can hold before preparing a mount,
-publishing an envelope, or writing to members. Preserve exact names at the
-byte limit, including multibyte names.
+**Ordinary Pool creation refuses names longer than the label can hold.**
+Linux reproduced successful creation with a 256-byte name cut in the middle
+of its final character. Text and JSON now report the 255-byte limit before
+mount preparation or member writes. The refusal leaves the member unchanged.
+A 255-byte UTF-8 name survived discovery and reopened under its exact name.
+This changes neither the label format nor the canonical Pool ID path.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an

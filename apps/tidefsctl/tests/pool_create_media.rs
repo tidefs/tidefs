@@ -48,6 +48,55 @@ fn digest(path: &Path) -> blake3::Hash {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ordinary_create_preserves_exact_pool_names() {
+    use tidefs_types_pool_label_core::POOL_NAME_MAX;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let _member = member(&path);
+    let before = digest(&path);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let too_long = format!("{}é", "a".repeat(POOL_NAME_MAX - 1));
+    let output = create(&too_long, &[&path], false);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["created"], false, "{report}");
+    assert_eq!(report["pool_name"], too_long, "{report}");
+    assert!(report["error"].as_str().unwrap().contains("256 bytes; maximum is 255"), "{report}");
+    assert_eq!(digest(&path), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+
+    // The automatic-mount path must refuse before creating even the mount directory.
+    let mount = dir.path().join("mount");
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", &too_long, "--zero", "--file-devices", "--mountpoint"])
+        .arg(&mount).arg("--devices").arg(&path).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("256 bytes; maximum is 255"), "{output:?}");
+    assert!(!mount.exists());
+    assert_eq!(digest(&path), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+
+    let exact = format!("{}é", "a".repeat(POOL_NAME_MAX - 2));
+    let output = create(&exact, &[&path], false);
+    assert!(output.status.success(), "{output:?}");
+    let created: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "scan", "--json", "--devices"]).arg(&path).output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    let inventory: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(inventory["devices"][0]["pool_name"], exact, "{inventory}");
+    let status = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "status", &exact, "--json", "--devices"]).arg(&path).output().unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let reopened: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(reopened["pool_uuid"], created["pool_guid"], "{reopened}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn ordinary_create_preflight_reports_json_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");

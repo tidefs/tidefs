@@ -788,6 +788,9 @@ fn handle_pool_create(
     };
     use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
 
+    PoolCreator::validate_name_length(&pool_name)
+        .unwrap_or_else(|error| refuse("tidefsctl pool create", &error.to_string()));
+
     if !encrypt_pool && encryption_envelope.is_some() {
         refuse(
             "tidefsctl pool create",

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool Strings.String.
+From Stdlib Require Import Arith.PeanoNat Bool Strings.String.
 Open Scope string_scope.
 
 (* Exact CLI values are checked before create can write a member or an
@@ -74,6 +74,22 @@ Theorem envelope_without_encryption_has_no_create_effects requested available mo
 Proof. simpl; intros H; inversion H; auto. Qed.
 
 Print Assumptions envelope_without_encryption_has_no_create_effects.
+
+(* The create path may encode only names that fit without truncation. *)
+Definition admit_create_name (byte_length label_limit : nat) admitted :=
+  if Nat.leb byte_length label_limit then admitted else Refuse.
+
+Theorem overlong_name_has_no_create_effects byte_length label_limit admitted mount_started members_written :
+  Nat.leb byte_length label_limit = false ->
+  next (admit_create_name byte_length label_limit admitted) mount_started members_written ->
+  mount_started = false /\ members_written = false.
+Proof. unfold admit_create_name. intros H. rewrite H. intros Step. inversion Step; auto. Qed.
+
+Theorem name_at_the_limit_preserves_admission label_limit admitted :
+  admit_create_name label_limit label_limit admitted = admitted.
+Proof. unfold admit_create_name. now rewrite Nat.leb_refl. Qed.
+
+Print Assumptions overlong_name_has_no_create_effects.
 
 (* A preflight refusal is rendered before member or envelope creation. It
    must not use the report for a committed Pool whose automatic mount fails. *)

@@ -39,7 +39,7 @@ use tidefs_types_pool_label_core::{
     encode_vcrl_ledger_into, pool_guid_to_uuid32, seal_label_with_device_layout, vcrl_required_len,
     DeviceClass, DeviceLayoutV1Bytes, LabelError, PoolLabelV1, PoolState, VcrlEntry,
     POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE, POOL_LABEL_SIZE, POOL_LABEL_V1_MAX_MEMBERS,
-    POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
+    POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE, POOL_NAME_MAX,
 };
 
 use crate::committed_root::{
@@ -183,6 +183,8 @@ pub enum CreateError {
     },
     /// Label encoding or sealing error.
     Label(LabelError),
+    /// The requested UTF-8 Pool name cannot fit in the label unchanged.
+    NameTooLong { byte_length: usize },
     /// Existing media cannot be proven to be blank or one exact fresh retry.
     AmbiguousMedia {
         /// Device path whose current state was refused.
@@ -256,6 +258,10 @@ impl std::fmt::Display for CreateError {
                 }
             }
             Self::Label(e) => write!(f, "label error: {e}"),
+            Self::NameTooLong { byte_length } => write!(
+                f,
+                "pool name has {byte_length} bytes; maximum is {POOL_NAME_MAX} bytes",
+            ),
             Self::AmbiguousMedia {
                 device_path,
                 reason,
@@ -821,6 +827,14 @@ fn publish_pool_envelope(path: &Path, key: &StoreKey, wrapping_key: &[u8; 32]) -
 }
 
 impl PoolCreator {
+    /// Check the name before preparing a mount or starting provisioning.
+    pub fn validate_name_length(name: &str) -> Result<(), CreateError> {
+        if name.len() > POOL_NAME_MAX {
+            return Err(CreateError::NameTooLong { byte_length: name.len() });
+        }
+        Ok(())
+    }
+
     /// Create a new TideFS pool on the given block-device or regular-file paths.
     ///
     /// Writes dual-copy BLAKE3-verified pool labels (at offset 0 and at
@@ -874,6 +888,7 @@ impl PoolCreator {
     ) -> Result<PoolCreateOutcome, CreateError> {
         // Operator authorization boundary: pool create requires local execution.
         let _guard = LocalOnlyGuard::new("pool create")?;
+        Self::validate_name_length(&config.pool_name)?;
         if devices.is_empty() {
             return Err(CreateError::NoDevices);
         }
@@ -1338,6 +1353,24 @@ mod tests {
         assert_eq!(outcome.state, PoolState::Exported);
         assert!(outcome.committed_root.is_valid());
         assert_eq!(outcome.committed_root.epoch_number, 1);
+    }
+
+    #[test]
+    fn create_pool_refuses_an_overlong_name_before_opening_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("absent")];
+        let config = PoolCreateConfig {
+            pool_name: "a".repeat(POOL_NAME_MAX + 1),
+            pool_guid: None,
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        assert!(matches!(
+            PoolCreator::create_pool_zeroed(&devices, &config),
+            Err(CreateError::NameTooLong { byte_length }) if byte_length == POOL_NAME_MAX + 1
+        ));
+        assert!(!devices[0].exists());
     }
 
     #[test]
