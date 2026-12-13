@@ -3517,13 +3517,14 @@ old CLI left a stale import record. The Linux check now finds no claim and
 both labels still `ACTIVE`; read-only reopen finds the renamed volume and
 its snapshot with the same identities and data. Reopen to establish whether
 the edit committed before retrying. Offline volume destroy uses the same
-handoff. Final label export, live edits, and filesystem destruction are
-unchanged.
+handoff. Live edits and filesystem destruction are unchanged.
 
-**Taken — snajpagent 326b, final export after offline catalog edits.** Use
-the existing offline export path after an edit has stopped I/O, so a failed
-final label write releases the ordinary claim without hiding the committed
-edit or the export failure. Verify with a mirrored volume rename.
+**Final export failure after an offline catalog edit releases the claim.**
+When a mirrored volume rename commits but a final label write fails, the
+CLI reports both outcomes and releases the ordinary claim. Linux fault
+injection verified that both labels remained `ACTIVE` and a read-only reopen
+found the renamed volume and snapshot with their original identities and
+data. The old CLI left a stale import record after the same label failure.
 
 **An unchanged offline volume resize does not open a writer.** With explicit
 members, `volume resize` compares the requested capacity to the selected
