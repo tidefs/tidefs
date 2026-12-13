@@ -185,3 +185,12 @@ Proof. apply Nat.le_min_r. Qed.
 
 Print Assumptions staged_extract_window_is_bounded.
 Print Assumptions staged_extract_window_stops_at_end.
+
+(* A understood feature bit does not admit a device transform that the
+   userspace snapshot path cannot apply. *)
+Definition route_userspace_snapshot encrypted supported reachable disjoint supplied selected :=
+  negb encrypted && route_explicit_snapshot_with_features supported reachable disjoint supplied selected.
+
+Theorem unsupported_snapshot_transform_denies_routing supported reachable disjoint supplied selected :
+  route_userspace_snapshot true supported reachable disjoint supplied selected = false.
+Proof. reflexivity. Qed.
