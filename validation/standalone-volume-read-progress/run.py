@@ -1322,6 +1322,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
+            if pair_mirror and flush_primary and not hold_leaf:
+                peer_allocation, _ = allocation_positions(images[1], seeded)
+                peer_node, _ = map_positions(images[1], peer_allocation, edit_map_level, bottom=True)
+                peer_offset = row / 'serial-map-peer-offset'
+                peer_offset.write_text(str(peer_node))
+                probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
+                                  TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
+                if short_mirror_map:
+                    short_peer = row / 'short-peer-map'
+                    probed_env['TIDEFS_TEST_SHORT_PEER_MAP'] = str(short_peer)
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if interior_read or (flush_primary and edit_map_level) else 'volume map')
         if hold_edit_copy or unseeded_primary or hold_serial_pack:
@@ -1466,11 +1476,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if overlap:
                     synced(second)
                 assert not select([first.stdout], [], [], 0)[0], 'FLUSH replied while its map was held'
+                assert [max(pool_root_generations(path)) for path in images] == [n + int(overlap) for n in before]
                 os.write(followup_gate, b'g')
                 if not overlap:
                     synced(second)
                 print('sibling sync ' + ('overlapped the second bottom map read' if overlap else 'waited'), flush=True)
             synced(first)
+            if short_mirror_map:
+                assert short_peer.is_file(), 'did not shorten the exact peer map read'
+            if pack_then_map:
+                assert [max(pool_root_generations(path)) for path in images] == [n + 2 for n in before]
             stop(devices)
             devices = attach(env, 'reopen')
             expected = bytearray(primary_seed)
@@ -1512,6 +1527,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert len(original) == 1
                 assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
                 os.fsync(backing.fileno())
+        if pair_mirror and flush_primary and hold_map:
+            serial_before = [max(pool_root_generations(path)) for path in images]
+        else:
+            serial_before = None
         arm.touch(exist_ok=False)
         if short_flush_map:
             (row / 'short-map-arm').touch(exist_ok=False)
@@ -1679,6 +1698,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else f"sibling {operation} waited behind the Pool owner during held {held_read}"
         )
         assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
+        if serial_before is not None:
+            assert [max(pool_root_generations(path)) for path in images] == [n + int(overlap and write_sibling) for n in serial_before]
         os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
         if fault_flush_map or edit_fault:
@@ -1714,6 +1735,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert second.stdout.readline() == verified
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
+        if short_mirror_map:
+            assert short_peer.is_file(), 'did not shorten the exact peer map read'
+            print('a short peer map read fell back to the guarded mirror', flush=True)
+        if serial_before is not None:
+            assert [max(pool_root_generations(path)) for path in images] == [n + 1 + int(write_sibling) for n in serial_before]
         if short_map_occupied:
             assert not select([serial.stdout], [], [], 0)[0], 'serial permit holder completed before release'
             os.write(followup_gate, b'g')
@@ -2013,8 +2039,9 @@ if __name__ == "__main__":
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
-        if args.short_mirror_map and (not args.pair_mirror or not args.hold_pair_map):
-            parser.error('--short-mirror-map needs a mirror --hold-pair-map')
+        if args.short_mirror_map and (not args.pair_mirror or not (args.hold_pair_map
+                or (args.flush_primary and (args.hold_volume_map or args.pack_during_sync)))):
+            parser.error('--short-mirror-map needs a held mirror FLUSH map')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):
             parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
@@ -2162,8 +2189,9 @@ if __name__ == "__main__":
                                    or args.unseeded_primary or (args.hold_volume_map and args.pair_mirror)):
             parser.error('--wide-flush-map requires a populated five-level serial FLUSH probe')
         if args.pack_during_sync and (not args.hold_serial_pack or args.primary_blocks != 1 or args.write_sibling
-                or not (args.wide_flush_map or (args.flush_pair_boundary == 'top' and not args.pair_mirror))):
-            parser.error('--pack-during-sync needs a wide or deepest singleton serial packing hold')
+                or not (args.wide_flush_map or (args.flush_pair_boundary == 'top' and not args.pair_mirror)
+                        or (args.flush_pair_boundary == 'outer' and args.pair_mirror))):
+            parser.error('--pack-during-sync needs a wide or split serial packing hold')
         if args.hold_serial_pack and (not args.flush_primary or not (args.flush_pair_boundary or args.short_flush_map or args.wide_flush_map)
                                       or args.fault_flush_map or args.unseeded_primary):
             parser.error('--hold-serial-pack needs a populated split --flush-primary without map fault injection')
