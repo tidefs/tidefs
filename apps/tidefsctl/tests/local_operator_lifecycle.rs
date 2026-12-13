@@ -578,6 +578,75 @@ fn foreground_import_refuses_a_fifo_at_the_label_agreement_reopen() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn foreground_import_refuses_a_fifo_at_the_writable_member_open() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "fifo-writer");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let original = work.path().join("original.img");
+    fs::hard_link(&pool.member, &original).unwrap();
+    let replacement = work.path().join("replacement");
+    success(Command::new("mkfifo").arg(&replacement).output().unwrap());
+    let digest = || blake3::Hasher::new().update_reader(File::open(&original).unwrap()).unwrap().finalize();
+    let before = digest();
+
+    // The third read-only open checks agreement after two label scans.
+    // Delay its close, then substitute the path before the retained write open.
+    let trace = work.path().join("writer.trace");
+    let mut child = Command::new("strace")
+        .args(["--kill-on-exit", "-f", "-P"]).arg(&pool.member)
+        .arg("-P").arg(&claim)
+        .args(["-e", "trace=open,openat,read,lseek,close,rename,renameat,renameat2", "-e", "inject=close:delay_enter=2s:when=3", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "import", &pool.name, "--foreground", "--no-mount", "--devices"])
+        .arg(&pool.member).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let agreement_read = format!(", {0}) = {0}", tidefs_types_pool_label_core::POOL_LABEL_SIZE);
+    while !fs::read_to_string(&trace).is_ok_and(|log| {
+        log.lines().any(|row| row.contains("read(") && row.contains(&agreement_read))
+    }) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("import did not read the agreement label: {:?}; trace: {}",
+                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Err(error) = fs::rename(&replacement, &pool.member) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("substitute the writable member: {error}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(!claim.exists(), "{output:?}; trace: {trace}");
+    assert_eq!(digest(), before);
+    assert_eq!(output.status.code(), Some(1), "{output:?}; trace: {trace}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not a block device or regular file"),
+        "{output:?}; trace: {trace}"
+    );
+    assert!(!trace.contains(&uuid), "attempted to open an import claim: {trace}");
+    assert!(!trace.contains("ESPIPE"), "attempted label I/O on the FIFO: {trace}");
+
+    fs::rename(&original, &pool.member).unwrap();
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(imported["state"], "Active", "{imported}");
+    pool.export();
+}
+
+#[test]
 fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
