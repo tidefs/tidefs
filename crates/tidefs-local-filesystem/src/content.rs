@@ -1297,8 +1297,8 @@ impl<'a> MountedContentReadAuthority<'a> {
         }))
     }
 
-    pub(crate) fn capture_mirror_sync_seed(
-        &self, base: &InodeRecord, retained: &RetainedPatchManifest, index: u64,
+    pub(crate) fn capture_mirror_sync_seeds(
+        &self, base: &InodeRecord, retained: &RetainedPatchManifest, first: u64, second: Option<u64>,
     ) -> Result<Option<CapturedChunkPredecessors>> {
         let inode = base.inode_id;
         let Some(ContentLayout::Chunked(layout)) = self.current_patch_layout(inode, base, retained) else {
@@ -1307,17 +1307,23 @@ impl<'a> MountedContentReadAuthority<'a> {
         if layout.chunk_size != content_chunk_size() {
             return Ok(None);
         }
-        let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole() && row.placement_receipt_generation != 0) else {
-            return Ok(None);
+        let capture = |index| -> Result<Option<CapturedChunkPredecessor>> {
+            let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole() && row.placement_receipt_generation != 0) else {
+                return Ok(None);
+            };
+            let key = self.keyspace.content_chunk(inode, row.data_version, index);
+            let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
+                return Ok(None);
+            };
+            Ok(Some(CapturedChunkPredecessor::Materialized {
+                reference: row.clone(), birth,
+                payload: PredecessorChunkPayload::Mirror(Box::new(read)),
+            }))
         };
-        let key = self.keyspace.content_chunk(inode, row.data_version, index);
-        let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
-            return Ok(None);
-        };
-        Ok(Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized {
-            reference: row.clone(), birth,
-            payload: PredecessorChunkPayload::Mirror(Box::new(read)),
-        })))
+        let Some(left) = capture(first)? else { return Ok(None); };
+        let Some(second) = second else { return Ok(Some(CapturedChunkPredecessors::One(left))); };
+        let Some(right) = capture(second)? else { return Ok(None); };
+        Ok(Some(CapturedChunkPredecessors::MirrorPair(Box::new([left, right]))))
     }
 
     pub(crate) fn capture_cold_allocation(
@@ -3474,6 +3480,7 @@ pub(crate) enum CapturedChunkPredecessors {
         other: Option<CapturedChunkPredecessor>,
     },
     Mixed(CapturedChunkPredecessor, CapturedChunkPredecessor),
+    MirrorPair(Box<[CapturedChunkPredecessor; 2]>),
     LeasedPair {
         rows: [(ContentChunkRef, RawReceiptIdentity); 2],
         read: PreparedMemberReads,
@@ -3482,7 +3489,7 @@ pub(crate) enum CapturedChunkPredecessors {
 }
 
 impl CapturedChunkPredecessors {
-    pub(crate) fn resolve(self) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
+    pub(crate) fn resolve(self, inode: InodeId) -> Result<Option<(CapturedChunkPredecessor, Option<CapturedChunkPredecessor>, Option<RetainedPatchManifest>)>> {
         match self {
             Self::One(chunk) => Ok(Some((chunk, None, None))),
             Self::ManifestOnly { left, right, read, manifest } => {
@@ -3502,6 +3509,12 @@ impl CapturedChunkPredecessors {
                     other => (chunk, other),
                 };
                 Ok(Some((left, right, Some(manifest.verify_layout(&bytes?)?))))
+            }
+            Self::MirrorPair(pair) => {
+                let [left, right] = *pair;
+                let Some(left) = left.verify_mirror_seed(inode)? else { return Ok(None); };
+                let Some(right) = right.verify_mirror_seed(inode)? else { return Ok(None); };
+                Ok(Some((left, Some(right), None)))
             }
             Self::Mixed(left, right) => {
                 // Release the one lease before either side starts encoding.
@@ -3544,6 +3557,7 @@ pub(crate) enum PredecessorChunkPayload {
     Owned(Vec<u8>),
     Leased(PreparedMemberReads),
     Mirror(Box<PreparedMirrorMetadata>),
+    VerifiedMirror(Vec<u8>),
 }
 
 impl CapturedChunkPredecessor {
@@ -3552,6 +3566,12 @@ impl CapturedChunkPredecessor {
             Self::Hole { index, .. } | Self::Replaced { index } => *index,
             Self::Materialized { reference, .. } => reference.chunk_index,
         }
+    }
+
+    fn verify_mirror_seed(self, inode: InodeId) -> Result<Option<Self>> {
+        let Self::Materialized { reference, birth, payload } = self else { return Ok(None); };
+        let Some(bytes) = payload.decode(inode, &reference)? else { return Ok(None); };
+        Ok(Some(Self::Materialized { reference, birth, payload: PredecessorChunkPayload::VerifiedMirror(bytes) }))
     }
 
     fn read_owned(self) -> Result<Option<Self>> {
@@ -3568,6 +3588,7 @@ impl PredecessorChunkPayload {
     fn read(self, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Owned(bytes) => Ok(Some(bytes)),
+            Self::VerifiedMirror(_) => unreachable!("verified seed is already decoded"),
             Self::Mirror(read) => Ok(read.read_with_receipt().and_then(|(bytes, receipt)| {
                 (receipt.generation == reference.placement_receipt_generation
                     && bytes.starts_with(&CONTENT_CHUNK_MAGIC)
@@ -3583,6 +3604,9 @@ impl PredecessorChunkPayload {
     }
 
     fn decode(self, inode: InodeId, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
+        if let Self::VerifiedMirror(bytes) = self {
+            return Ok(Some(bytes));
+        }
         let speculative = matches!(self, Self::Mirror(_));
         let Some(encoded) = self.read(reference)? else { return Ok(None); };
         if is_dedup_redirect(&encoded) {

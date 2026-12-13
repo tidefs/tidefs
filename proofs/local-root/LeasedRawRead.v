@@ -804,6 +804,18 @@ Theorem mirror_sync_seed_requires_exact_inputs {A : Type}
   generation = true /\ payloads = true /\ births = true /\ dirty = true.
 Proof. now destruct generation, payloads, births, dirty. Qed.
 
+(* The two-chunk encoder may produce a candidate only with both seeds.
+   No successful side escapes when its peer refuses or ages out. *)
+Definition mirror_sync_seed_pair {A : Type} (left right : option A) :=
+  match left, right with
+  | Some l, Some r => Some (l, r)
+  | _, _ => None
+  end.
+
+Theorem mirror_sync_pair_needs_both_seeds {A : Type} left right (l r : A) :
+  mirror_sync_seed_pair left right = Some (l, r) -> left = Some l /\ right = Some r.
+Proof. now destruct left, right; simpl; intros E; try discriminate; inversion E. Qed.
+
 (* Second-pass FUSE verification uses one slot unless an online checkpoint
    is due. Only its admission changes, not what the pinned reads verify. *)
 Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=

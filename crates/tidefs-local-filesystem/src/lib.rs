@@ -2833,7 +2833,7 @@ struct DetachedFileImage {
 impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
-            let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
+            let Some((first, right, retained_manifest)) = predecessors.resolve(self.record.inode_id)? else { return Ok(None); };
             let prepared = if let Some(right) = right {
                 PreparedFileChunks::encode_pair(&self.record, self.base_size, first, right, self.extents.segments(), &self.policy)?
             } else {
@@ -12433,18 +12433,32 @@ impl PoolDatasetOwner {
         self.mounted_content_reader().prepare_initial_patch_manifest(base)
     }
 
-    fn mirror_sync_partial_chunk(base: &InodeRecord, record: &InodeRecord, buffer: &WriteBuffer) -> Option<u64> {
+    fn mirror_sync_partial_chunks(
+        base: &InodeRecord, record: &InodeRecord, buffer: &WriteBuffer,
+    ) -> Option<(u64, Option<u64>)> {
         let grain = content_chunk_size();
-        if grain > 128 * 1024 || buffer.segments().len() != 1 {
+        if grain > 128 * 1024 || buffer.segments().len() != 1 || base.size != record.size {
             return None;
         }
         let (start, bytes) = buffer.segments().next()?;
-        let end = start.checked_add(bytes.len() as u64)?;
-        if bytes.is_empty() || start / u64::from(grain) != (end - 1) / u64::from(grain) {
+        let len = bytes.len();
+        let end = start.checked_add(len as u64)?;
+        if len == 0 || end > record.size {
             return None;
         }
-        partial_existing_chunk(grain, base.size, record.size, [(start, bytes.len())].into_iter())
-            .map(|(index, _)| index)
+        let first = start / u64::from(grain);
+        let last = (end - 1) / u64::from(grain);
+        if first == last {
+            return partial_existing_chunk(grain, base.size, record.size, [(start, len)].into_iter())
+                .map(|(index, _)| (index, None));
+        }
+        if first + 1 == last
+            && !patch_covers_chunk(grain, record.size, first, start, len)
+            && !patch_covers_chunk(grain, record.size, last, start, len)
+        {
+            return Some((first, Some(last)));
+        }
+        None
     }
 
     fn prepare_sync_mirror_manifest(&self, inode: InodeId) -> Result<Option<MirrorWriteManifestRead>> {
@@ -12459,7 +12473,7 @@ impl PoolDatasetOwner {
         if base.size != record.size || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
             || (detached_replacement_bytes(content_chunk_size(), base.size, record.size,
                 buffer.segments().map(|(start, bytes)| (start, bytes.len()))).is_none()
-                && Self::mirror_sync_partial_chunk(base, record, buffer).is_none())
+                && Self::mirror_sync_partial_chunks(base, record, buffer).is_none())
         {
             return Ok(None);
         }
@@ -12479,8 +12493,8 @@ impl PoolDatasetOwner {
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
-        let Some(index) = Self::mirror_sync_partial_chunk(base, record, buffer) else { return Ok(None); };
-        let Some(seed) = self.mounted_content_reader().capture_mirror_sync_seed(base, manifest, index)? else { return Ok(None); };
+        let Some((first, second)) = Self::mirror_sync_partial_chunks(base, record, buffer) else { return Ok(None); };
+        let Some(seed) = self.mounted_content_reader().capture_mirror_sync_seeds(base, manifest, first, second)? else { return Ok(None); };
         Ok(Some(self.pin_detached_file_extents(inode, Some(seed), None)))
     }
 
