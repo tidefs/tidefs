@@ -593,6 +593,36 @@ suffix, and read back the inherited base on cold reopen.
 | Mounted and focused reclaim checks | `95c4a880166e21fc263dd585736de934d5944493499eca475ad451bdb8801eff` |
 | `ReclaimDebtFold.v` freeze check | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
 
+#### Trial folding frozen debt with a newer active batch
+
+The migrating owner prepared a fold from the verified base and frozen
+batch. It captured the owner and the generation at which the batch
+was frozen, so reusing the same content would not revive an old plan.
+The fixture then appended newer active rows. Installation checked the
+base and frozen identities again, replaced the base and cleared the
+frozen slot in one Pool selection. It kept the newer active reference.
+A second installation of the same plan left the selector and member
+record frontier unchanged.
+
+Cold reopen returned the same effective rows when the fold was only
+prepared and when it was selected. In the selected case, the inherited
+page kept its record history. Read-only FUSE import refused damage to
+that page and returned the guard after byte restoration. The trial
+left the old frozen payload on the member and did not retire it.
+
+The prototype rewrites changed prefixes but reads every base page to
+identify and verify routing. It does not have bounded changed-path
+reads, off-owner fold preparation, or a mounted foreground writer.
+Keep it off `master`. Replace the flat routing scan with authenticated
+path selection and price that path before qualifying performance.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `d56a873b3b244bfc0f3d81ab2c9f1939be015883` |
+| Trial CLI | `d5efef5c863b3415e63281ef9685f98d6b12e4e72fcfdcaebb99ecd8b206c4fe` |
+| Mounted and focused reclaim checks | `dfcce44436d511a6dbe125838cd89a0275c5b9d39b08e37bea182e3eb0eeed2b` |
+| `ReclaimDebtFold.v` and `ReclaimFoldRouting.v` | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
