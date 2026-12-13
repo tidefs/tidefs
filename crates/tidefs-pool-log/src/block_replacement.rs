@@ -24,23 +24,25 @@ pub struct Replacement {
 }
 
 impl Replacement {
-    pub fn new(
+    /// Encode proposed operands, not an authenticated endpoint. A new intent
+    /// must pass current certificate checks and live probes at the voter.
+    pub fn request(
         retire: u64, ready: LearnerFrontier, addr: SocketAddr, name: String,
-        leaf: CertificateDer<'static>, candidate: &BlockLearner, candidate_leaf: &CertificateDer<'_>,
-        roster: &BlockRoster, roots: Arc<RootCertStore>,
+        leaf: CertificateDer<'static>, candidate: BlockLearner,
     ) -> io::Result<Self> {
         let seat = BlockReplacement::new(MemberId(retire)).ok_or_else(bad)?;
-        let route = BlockLearner::verified_service(addr, name, &leaf, roster, roots)?;
-        if candidate.addr == addr
-            || blake3::hash(candidate_leaf.as_ref()).as_bytes() != &candidate.pin
-            || crate::public_key_pin(candidate_leaf)? == crate::public_key_pin(&leaf)?
-        {
+        let route = BlockLearner::new(addr, name, *blake3::hash(leaf.as_ref()).as_bytes())?;
+        if !(1..=MAX_LEAF).contains(&leaf.len()) || candidate.addr == addr || candidate.pin == route.pin {
             return Err(bad());
         }
-        Ok(Self { seat, ready, candidate: candidate.clone(), route, leaf })
+        Ok(Self { seat, ready, candidate, route, leaf })
     }
 
-    pub(crate) fn service_name(&self) -> String { self.route.name.clone() }
+    pub(crate) fn verify_new_service(&self, roster: &BlockRoster, roots: Arc<RootCertStore>) -> io::Result<()> {
+        let verified = BlockLearner::verified_service(self.route.addr, self.route.name.clone(), &self.leaf, roster, roots)?;
+        if !self.matches_service(&verified) { return Err(bad()); }
+        Ok(())
+    }
 
     pub(crate) fn matches_service(&self, verified: &BlockLearner) -> bool { &self.route == verified }
 

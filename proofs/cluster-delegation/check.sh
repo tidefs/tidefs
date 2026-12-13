@@ -61,6 +61,7 @@ set -- "$@" expired_operator_remains_pinned_but_cannot_manage \
   operator_management_requires_exact_current_credential
 set -- "$@" expired_endpoint_keeps_pin_without_counting
 set -- "$@" preflight_expiry_after_last_valid_second
+set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut VoterReplacement CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock ClusteredZeroout DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v
 for t in "$@" recalled_or_unmapped_refuses_reply drop_waits_for_turn return_requires_no_mapping_or_pending_edit no_late_reply_after_drop retain_at_most_limit zero_limit_retains_nothing reader_cache_blocks_return_after_device_drain bypass_stages_no_fill staged_fill_is_verified_miss no_allocation_after_closed_gate admitted_fill_fits_before_allocation bypass_never_allocates_table fill_without_publication_keeps_table disabling_retention_releases_table; do
   printf 'Print Assumptions %s.\n' "$t" >> Audit.v

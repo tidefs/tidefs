@@ -145,3 +145,24 @@ Proof.
   intros [[a [b [D [A [B [X Y]]]]]] _].
   destruct X, Y; subst; simpl in *; intuition discriminate.
 Qed.
+
+(* Exact replacement operands include both pins, the retiring slot and
+   readiness frontier.  An authenticated request may recover a historical
+   receipt, not a new grant.  Finishing a saved but incomplete intent still
+   runs through membership quorum. *)
+Inductive retry_step := Refuse | Probe | Finish | Receipt.
+
+Definition retry (old exact finalized authenticated : bool) :=
+  if authenticated then
+    if old then if exact then if finalized then Receipt else Finish else Refuse
+    else Probe
+  else Refuse.
+
+Theorem replacement_receipt_requires_saved_exact_intent old exact finalized authenticated :
+  retry old exact finalized authenticated = Receipt ->
+  old = true /\ exact = true /\ finalized = true /\ authenticated = true.
+Proof. destruct old, exact, finalized, authenticated; simpl; intuition discriminate. Qed.
+
+Theorem replacement_without_intent_requires_probe exact finalized :
+  retry false exact finalized true = Probe.
+Proof. reflexivity. Qed.

@@ -474,6 +474,15 @@ change the roster, or establish that a quorum is available. The Linux scenario
 `--block-replace --rebuild-promoted-member --blocks 2` exercises this after
 promotion.
 
+`--block-replace --replacement-expiry --blocks 2 --member-mib 192` cuts
+all participants after replacement is committed, then reopens only the
+two surviving original voters with the guest clocks advanced past the
+promoted service certificate's expiry. The promoted service refuses to
+start. The exact saved request must return the old receipt; a changed
+request must not. Live maintenance status must still confirm the hold
+before resume. A new writer then verifies the old data, syncs and verifies
+another block, and returns its grant through the surviving quorum.
+
 ## Request recall of a live block grant
 
 Use the exact grant serial from `volume-status` and the selected holder's

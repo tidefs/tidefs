@@ -192,7 +192,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -247,15 +247,26 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     fi
     if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
     case "$mode" in
-    learner-*)
+    learner-*|probe-expired-replacement-service)
         leaf=l1
         [ "$mode" != learner-wrong ] || leaf=l2
         if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ]; then
             set -- "$@" --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
         fi
-        tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+        serve() { tidefsctl cluster volume-learner --deployment /deployment.toml serve \
             --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
-            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@" || fail learner-serve
+            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
+        if [ "$mode" = probe-expired-replacement-service ]; then
+            rc=0
+            serve "$@" >/expiry.log 2>&1 || rc=$?
+            cat /expiry.log
+            [ "$rc" = 1 ] && grep -iq 'certificate expired' /expiry.log || fail 'missing local replacement expiry refusal'
+            ! grep -Eq 'listening on|holder service on|journal ID' /expiry.log || fail 'expired replacement went live'
+            echo CUT-EXPIRED-REPLACEMENT-SERVICE-REFUSED
+            poweroff -f
+            exit 0
+        fi
+        serve "$@" || fail learner-serve
         fail 'learner stopped unexpectedly'
         ;;
     esac
@@ -1714,6 +1725,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             cat /maintenance.log
             [ "$rc" = 2 ] || fail 'old majority resumed acquisition'
             echo 'CUT-REPLACEMENT-OLD-MAJORITY-REFUSED'
+            if [ "$replacement_expiry" = 1 ]; then
+                read -r cmd expiry_time </dev/ttyS0 || fail 'missing replacement expiry command'
+                [ "$cmd" = REPLACEMENT-EXPIRED ] || fail 'missing REPLACEMENT-EXPIRED command'
+                case "$expiry_time" in ''|*[!0-9]*) fail 'missing guest clock time';; esac
+                busybox date -u -s "@$expiry_time" || fail 'move operator guest clock past certificate expiry'
+                replace 3 >/expired-retry 2>&1 && [ "$receipt" = "$(intent_index /expired-retry)" ] || {
+                    cat /expired-retry; fail 'exact replacement receipt unavailable after expiry';
+                }
+                cat /expired-retry
+                rc=0
+                replace 2 >/expired-conflict 2>&1 || rc=$?
+                cat /expired-conflict
+                [ "$rc" = 3 ] || fail 'conflicting replacement received a receipt after expiry'
+                echo CUT-REPLACEMENT-EXPIRED-RECEIPT
+            fi
             action REPLACEMENT-RESUME
             i=0
             until maintain status >/maintenance.log 2>&1; do

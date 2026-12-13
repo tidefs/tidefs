@@ -508,11 +508,14 @@ the same certificate went from current to expired for a remote slot, then
 caused refusal when selected locally. No voter started or journal opened.
 This is a static check, not live status or credential renewal.
 
-**Taken — session nine, clustered block replacement retry after expiry:**
-replay the exact saved replacement request after a candidate credential
-expires without treating it as valid for a new replacement or live TLS.
-Check the installed command against the committed intent, retained hold,
-and surviving quorum. No credential rotation or quorum changes.
+**Clustered block replacement receipts survive candidate service expiry.**
+After the final replacement and a full participant cut, the installed
+`--block-replace --replacement-expiry` check recovered the exact saved
+receipt through the survivors and refused a changed request. The promoted
+voter refused startup. The surviving quorum confirmed the unchanged hold,
+resumed, and served exact Linux block I/O. A new replacement still needs
+current credentials and both live probes; this does not rotate credentials
+or change quorum requirements.
 
 ### Shared storage implementation
 

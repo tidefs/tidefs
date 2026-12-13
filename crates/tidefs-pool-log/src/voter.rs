@@ -344,7 +344,8 @@ impl Voter {
     }
 
     pub(crate) async fn replace_block_voter(
-        &self, seal: [u8; 32], candidate: BlockLearner, intent: Replacement, net: &transport::VoterNet,
+        &self, seal: [u8; 32], intent: Replacement, net: &transport::VoterNet,
+        roster: &crate::BlockRoster, roots: Arc<tokio_rustls::rustls::RootCertStore>,
     ) -> io::Result<Option<Nz>> {
         if !self.domain.canonical_volume() || self.node == block_learner::LEARNER
             || self.roster != Some(seal)
@@ -360,13 +361,21 @@ impl Voter {
             self.barrier().await?;
         } else {
             self.barrier().await?;
+            let candidate = self.admitted_block_candidate().ok_or(io::ErrorKind::PermissionDenied)?;
+            if !intent.matches_candidate(&candidate) { return Ok(None); }
             if self.learner_frontier(intent.ready.hold) != Some((candidate.clone(), intent.ready)) {
                 return Ok(None);
             }
+            // Only a new intent needs current leaves and live proof of both
+            // keys. Replay cannot change the pins, readiness or retiring slot.
+            intent.verify_new_service(roster, roots.clone())?;
             let ((ready, leaf), ()) = tokio::try_join!(
-                net.probe_learner(candidate, intent.ready), net.probe_replacement_service(&intent),
+                net.probe_learner(candidate.clone(), intent.ready), net.probe_replacement_service(&intent),
             )?;
-            if ready != intent.ready || crate::public_key_pin(&leaf)? == crate::public_key_pin(&intent.service().leaf)? {
+            let verified = BlockLearner::verified(candidate.addr, candidate.name.clone(), &leaf, roster, roots)?;
+            if candidate != verified || ready != intent.ready
+                || crate::public_key_pin(&leaf)? == crate::public_key_pin(&intent.service().leaf)?
+            {
                 return Ok(None);
             }
             let response = self.core.client_write(Record {

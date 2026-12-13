@@ -212,17 +212,9 @@ impl Server {
             let seal = b[REQUEST..ROSTER_REQUEST].try_into().unwrap();
             if self.roster != Some(seal) { return Err(denied()); }
             let plan = Replacement::decode(&b[ROSTER_REQUEST..])?;
-            let service = plan.service();
-            let candidate = v.admitted_block_candidate().ok_or_else(denied)?;
-            let verified = BlockLearner::verified_service(service.addr, plan.service_name(), &service.leaf,
-                &membership.roster, membership.roots.clone())?;
-            if !plan.matches_service(&verified) || !plan.matches_candidate(&candidate) {
-                return Err(denied());
-            }
-            // Verify against the actual candidate key before the first append.
-            // A replay of this exact committed intent needs no new probe.
             let mut reply = hash.to_vec();
-            let index = v.replace_block_voter(seal, candidate, plan, &membership.net).await?;
+            let index = v.replace_block_voter(seal, plan, &membership.net,
+                &membership.roster, membership.roots.clone()).await?;
             reply.extend(index.map_or(0, Nz::get).to_le_bytes());
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, reply.len()), &reply).await;
         }

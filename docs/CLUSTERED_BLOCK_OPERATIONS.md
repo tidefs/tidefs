@@ -88,3 +88,10 @@ and exact saved request once the intent exists. Restore both majorities if
 the configuration is joint. Resume only after fresh successor quorum
 status confirms the expected intent and hold. This procedure does not
 recover a lost quorum or authorize reclaiming a holder's device.
+
+A retry after candidate credential expiry is not a new identity check. The
+operator and responding voter must still authenticate. Only the exact intent
+already recorded in the voter's journal may bypass a new candidate probe;
+its completed receipt is historical. Unfinished changes still require the
+applicable live majorities, and an unrecorded intent still needs both live
+candidate endpoints. Keep the saved public certificates with the request.

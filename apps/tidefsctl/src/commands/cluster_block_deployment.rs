@@ -1118,16 +1118,18 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             })
         }
         LearnerCommand::Replace { candidate, service, retire_slot, hold, admission, term, applied, root, private_key } => {
-            let (candidate, cert) = deploy.learner(&candidate, &roster)?;
+            check_address(candidate.address)?;
+            let cert = leaf(&candidate.certificate)?;
+            let candidate = BlockLearner::new(candidate.address, candidate.name, *blake3::hash(cert.as_ref()).as_bytes())?;
             let ready = LearnerFrontier { admission, hold, term, index: applied, root: *root.as_bytes() };
-            let plan = Replacement::new(retire_slot, ready, service.service_address, service.service_name,
-                leaf(&service.service_certificate)?, &candidate, &cert, &roster, Arc::new(deploy.roots.clone()))?;
+            let plan = Replacement::request(retire_slot, ready, service.service_address, service.service_name,
+                leaf(&service.service_certificate)?, candidate)?;
             let client = deploy.operator_client(&private_key)?;
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(route(&client, 1, async |slot| client.replace_block_voter(slot, seal, &plan).await));
             Ok(match result {
                 Ok((slot, Some(index))) => {
-                    println!("voter replacement committed: retired={retire_slot} incoming=4 intent={index} reported_by={slot}; hold={hold} requires explicit resume");
+                    println!("voter replacement committed: retired={retire_slot} incoming=4 intent={index} reported_by={slot}; receipt only, check live maintenance status before resuming hold={hold}");
                     0
                 }
                 Ok((_, None)) => {

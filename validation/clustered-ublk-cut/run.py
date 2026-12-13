@@ -199,7 +199,8 @@ def stage(opts, report, tmp):
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
-                     'v3' if opts.consensus_expiry or opts.credential_preflight else 's3' if opts.service_expiry else None)
+                     'v3' if opts.consensus_expiry or opts.credential_preflight else 's3' if opts.service_expiry else
+                     'ls1' if opts.replacement_expiry else None)
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
                                          expiring_leaf=expiring_leaf)
@@ -274,6 +275,7 @@ def stage(opts, report, tmp):
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'rxe_driver={opts.rxe_driver}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
+                                      f'replacement_expiry={int(opts.replacement_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
@@ -1105,6 +1107,26 @@ def block_learner(lab, votes, elected):
         require(any(lab.dropped_isolated[p] > before[p] for p in ((1, 2), (1, 6), (2, 1), (6, 1))),
                 'no cross-partition traffic withheld during the stale quorum probe')
         lab.isolated_voters.clear()
+        if lab.opts.replacement_expiry:
+            for slot in (*votes, 6):
+                lab.take_down(slot, cut=True)
+            after = datetime.now(timezone.utc) + timedelta(days=2)
+            lab.rtc = after.strftime('%Y-%m-%dT%H:%M:%S')
+            for slot in votes[:2]:
+                lab.spawn(slot, 'reopen', log_label='reopen-after-replacement-expiry')
+            lab.wait('two incumbent journals recovered the successor quorum',
+                     lambda: any(lab.has(s, 'confirmed a fresh majority') for s in votes[:2]), 90, holders=(4,))
+            lab.spawn(6, 'probe-expired-replacement-service')
+            lab.wait('expired replacement holder-service rejected', lambda: 6 not in lab.vm, 90, holders=(6,))
+            require(lab.has(6, 'CUT-EXPIRED-REPLACEMENT-SERVICE-REFUSED'), 'expired endpoint did not refuse startup')
+            command(f'REPLACEMENT-EXPIRED {int(after.timestamp())}', 'CUT-REPLACEMENT-EXPIRED-RECEIPT')
+            command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
+            lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
+            lab.spawn(5, 'write-after-recovery')
+            lab.wait('exact I/O through both surviving voters', lambda: 5 not in lab.vm, 150, holders=(5,))
+            check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+            print('PASS: after replacement service expiry, the exact receipt and hold survived and the successor majority served exact I/O', flush=True)
+            return
         lab.isolated_voters.update({2, 3})
         # Heal the surviving pair in both directions. Whichever leads
         # must replicate to the other, including the promoted voter.
@@ -2648,6 +2670,8 @@ def main():
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
+    parser.add_argument('--replacement-expiry', action='store_true',
+                        help='replay the exact completed replacement after its service certificate expires')
     parser.add_argument('--replacement-reader', action='store_true',
                         help='with --block-replace, check an RXE reader after promotion')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
@@ -2731,6 +2755,8 @@ def main():
             '--mixed-zero-head needs two blocks with --source-return --zero-blocks local or --minority-read')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
+    require(not opts.replacement_expiry or (opts.block_replace and not opts.rebuild_promoted_member and not opts.replacement_reader),
+            '--replacement-expiry requires --block-replace without another replacement scenario')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
     if opts.reader_acquire_cut:
@@ -2889,7 +2915,7 @@ def main():
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
-        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader'} if selected == 'block_replace' else {selected}
+        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and
