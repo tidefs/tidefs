@@ -57,13 +57,12 @@ pub enum PoolCommand {
         #[arg(short = 'r', long = "redundancy", default_value = "single")]
         redundancy: String,
 
-        /// Set to `encryption` to prepare an encrypted Pool; omit for plaintext
+        /// Set to `encryption` with --no-mount to prepare an encrypted Pool
         #[arg(long = "feature-flags", default_value = "")]
         feature_flags: String,
 
         /// Path to write the sealed pool key envelope (84 bytes, "VEKF" magic).
-        /// Required when --feature-flags includes "encryption". The envelope
-        /// is created and written; subsequent mounts use --encryption-envelope.
+        /// Required with --feature-flags encryption. Encrypted filesystem mounts are unsupported.
         #[arg(long = "encryption-envelope", value_name = "PATH")]
         encryption_envelope: Option<PathBuf>,
 
@@ -711,6 +710,14 @@ fn handle_pool_create(
     };
     use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
 
+    if encrypt_pool && automatic_mount.is_some() {
+        eprintln!(
+            "tidefsctl pool create: {}; use --no-mount to prepare an exported encrypted Pool",
+            tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported
+        );
+        process::exit(1);
+    }
+
     // --- validate redundancy policy ---
     let policy = match parse_pool_redundancy_policy(&redundancy) {
         Ok(policy) => policy,
@@ -781,9 +788,7 @@ fn handle_pool_create(
         }
     };
 
-    // Persist the sealed encryption envelope so the pool can be
-    // imported/mounted later. The key was already generated above and
-    // passed to the PoolCreateConfig.
+    // Persist the sealed envelope for an explicitly exported encrypted Pool.
     if encrypt_pool {
         if let Some(ref env_path) = encryption_envelope {
             use tidefs_local_object_store::encrypt::PoolEncryptionKey;
@@ -815,12 +820,7 @@ fn handle_pool_create(
     let owner = match automatic_mount.as_mut() {
         None => None,
         Some(mount) => {
-            match mount.start(
-                &outcome.pool_name,
-                &devices,
-                encryption_envelope.as_deref().filter(|_| encrypt_pool),
-                false,
-            ) {
+            match mount.start(&outcome.pool_name, &devices, false) {
                 Ok(pid) => Some((pid, mount.mountpoint.clone().expect("create requested a mount"))),
                 Err(err) => {
                     if json {
@@ -1110,7 +1110,7 @@ fn handle_pool_import(
             return Err(tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string());
         }
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
-        let pid = mount.start(&pool_name, &devices, None, read_only)?;
+        let pid = mount.start(&pool_name, &devices, read_only)?;
         Ok((pid, mount.mountpoint.clone()))
     };
     match launch() {

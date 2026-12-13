@@ -16375,10 +16375,14 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
-**Taken — snajpagent ba0690, encrypted create preflight.** Refuse
-`pool create` with encryption and automatic mount before writing any
-member or envelope. Keep explicit exported creation and direct
-filesystem import behavior unchanged.
+**Encrypted Pool creation requires `--no-mount`.** The previous
+create-and-mount command wrote the member and envelope before the
+filesystem mount failed. On Linux, both implicit and explicit automatic
+mount requests now refuse even with `--zero`, leaving the full member
+digest unchanged and creating no envelope or mount directory. Explicit
+exported creation and all four encrypted import refusal cases still
+pass, as does the unencrypted FUSE read/write and export control.
+This does not qualify encrypted data I/O.
 
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;

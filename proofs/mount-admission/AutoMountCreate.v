@@ -50,6 +50,20 @@ Theorem exported_creation_does_not_require_mount_support available :
   next (admit Exported available) false true.
 Proof. constructor. Qed.
 
+Definition admit_with_encryption requested available encrypted :=
+  admit requested (available && negb encrypted).
+
+Theorem encrypted_auto_mount_refuses_before_create available :
+  admit_with_encryption Mount available true = Refuse.
+Proof. now destruct available. Qed.
+
+Theorem encrypted_exported_create_does_not_require_mount_support available :
+  admit_with_encryption Exported available true = Create false.
+Proof. reflexivity. Qed.
+
+Print Assumptions encrypted_auto_mount_refuses_before_create.
+Print Assumptions encrypted_exported_create_does_not_require_mount_support.
+
 (* Live named creation has two authorities: the parent's namespace and the
    new dataset's catalog entry. A verified directory barrier establishes
    each required edge before the catalog may select the new entry. *)

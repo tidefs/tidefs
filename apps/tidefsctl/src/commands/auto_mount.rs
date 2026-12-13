@@ -126,7 +126,6 @@ impl AutoMount {
         &mut self,
         pool: &str,
         devices: &[PathBuf],
-        envelope: Option<&Path>,
         read_only: bool,
     ) -> Result<u32, String> {
         let log_path = self.runtime.join("mount.log");
@@ -143,9 +142,6 @@ impl AutoMount {
             cmd.arg("--mountpoint").arg(path);
         } else {
             cmd.arg("--no-mount");
-        }
-        if let Some(envelope) = envelope {
-            cmd.arg("--encryption-envelope").arg(envelope);
         }
         if read_only {
             cmd.arg("--read-only");
