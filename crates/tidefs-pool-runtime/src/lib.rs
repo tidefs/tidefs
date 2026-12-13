@@ -2680,8 +2680,30 @@ impl PoolRuntime {
     /// Atomically remove a volume snapshot's catalog entry and typed root,
     /// then hand its unreachable immutable graph to Pool deletion.
     pub fn destroy_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotDestroyResult> {
+        self.destroy_volume_snapshot_inner(path, None)
+    }
+
+    /// Delete only the exact snapshot admitted before writable recovery.
+    pub fn destroy_admitted_volume_snapshot(
+        &mut self,
+        path: &str,
+        admitted: DatasetRootRef,
+    ) -> Result<VolumeSnapshotDestroyResult> {
+        self.destroy_volume_snapshot_inner(path, Some(admitted))
+    }
+
+    fn destroy_volume_snapshot_inner(
+        &mut self,
+        path: &str,
+        admitted: Option<DatasetRootRef>,
+    ) -> Result<VolumeSnapshotDestroyResult> {
         self.ensure_publishable()?;
         let (snapshot_reference, next, summary) = self.plan_volume_snapshot_destroy(path)?;
+        if admitted.is_some_and(|reference| reference != snapshot_reference) {
+            return Err(PoolRuntimeError::InvalidSnapshot(
+                "destroy target changed identity during writable recovery",
+            ));
+        }
         let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeSnapshotDestroyResult {
@@ -2690,9 +2712,10 @@ impl PoolRuntime {
         })
     }
 
-    /// Check the exact snapshot and catalog lineage without writing the Pool.
-    pub fn check_volume_snapshot_destroy(&self, path: &str) -> Result<()> {
-        self.plan_volume_snapshot_destroy(path).map(drop)
+    /// Check the exact snapshot and catalog lineage without writing the Pool,
+    /// and return the typed reference to revalidate before publishing.
+    pub fn check_volume_snapshot_destroy(&self, path: &str) -> Result<DatasetRootRef> {
+        self.plan_volume_snapshot_destroy(path).map(|(reference, _, _)| reference)
     }
 
     fn plan_volume_snapshot_destroy(

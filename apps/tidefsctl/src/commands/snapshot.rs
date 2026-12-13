@@ -1025,14 +1025,14 @@ impl From<String> for OfflineSnapshotError {
     }
 }
 
-fn with_admitted_volume_snapshot<T>(
+fn with_admitted_volume_snapshot<A, T>(
     pool: &str,
     devices: &[PathBuf],
     operation: &str,
     source: &str,
     live_args: LivePoolAdminArgs,
-    check: impl FnOnce(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
-    apply: impl FnOnce(&mut PoolRuntime) -> tidefs_pool_runtime::Result<T>,
+    check: impl FnOnce(&PoolRuntime) -> tidefs_pool_runtime::Result<A>,
+    apply: impl FnOnce(&mut PoolRuntime, A) -> tidefs_pool_runtime::Result<T>,
 ) -> T {
     with_admitted_snapshot_mutation(
         pool, devices, operation, live_args,
@@ -1049,7 +1049,7 @@ fn with_admitted_volume_snapshot<T>(
                 )),
             }
         },
-        |pool, _, ()| mutate_volume_snapshot(pool, apply),
+        |pool, _, admitted| mutate_volume_snapshot(pool, |runtime| apply(runtime, admitted)),
     ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false))
 }
 
@@ -1603,7 +1603,7 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
             &source,
             live_args,
             |runtime| runtime.check_volume_snapshot_create(&target),
-            |runtime| runtime.create_volume_snapshot(&target),
+            |runtime, ()| runtime.create_volume_snapshot(&target),
         )
     } else {
         super::live_owner::route_with_format_and_args("snapshot", "create", &pool, false, live_args)
@@ -1908,7 +1908,7 @@ fn handle_snapshot_destroy(target: NamedSnapshotTarget, devices: Option<&[PathBu
             &source,
             live_args,
             |runtime| runtime.check_volume_snapshot_destroy(&target),
-            |runtime| runtime.destroy_volume_snapshot(&target),
+            |runtime, admitted| runtime.destroy_admitted_volume_snapshot(&target, admitted),
         )
     } else {
         super::live_owner::route_with_format_and_args(

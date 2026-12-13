@@ -123,3 +123,16 @@ Proof.
   apply andb_true_iff in H as [I D].
   apply Nat.eqb_eq in I. apply Nat.eqb_eq in D. now subst.
 Qed.
+
+(* Destroy has the same exact-reference admission as rollback. A different
+   reference must leave the reselected catalog entry in place. *)
+Definition destroy_admitted_snapshot (admitted recovered : nat * nat) :=
+  if rollback_admits admitted recovered then None else Some recovered.
+
+Theorem destroy_preserves_a_replaced_snapshot admitted recovered :
+  admitted <> recovered -> destroy_admitted_snapshot admitted recovered = Some recovered.
+Proof.
+  intros Different. unfold destroy_admitted_snapshot.
+  destruct (rollback_admits admitted recovered) eqn:Selected; [|reflexivity].
+  exfalso. apply Different. now apply rollback_admits_only_the_recovered_exact_reference.
+Qed.
