@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+used.checked_add(bytes).filter(|next| *next <= limit)
