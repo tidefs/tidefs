@@ -46828,6 +46828,12 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, clustered FUSE resize after leader loss.**
+Check the first `ftruncate` on an open descriptor after stopping the
+leader. In `canonical_cluster_mount.rs` and the filesystem queue, keep
+fresh inode checks, the size fence and exact retry. Verify minority
+refusal, the journal history and cold readback on the Linux mount.
+
 **Clustered FUSE overwrite during follower apply.** A follower now
 journals the next edit without waiting for member publication. It delays
 the data reply when the matched, committed prefix is more than one batch
