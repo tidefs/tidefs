@@ -41803,6 +41803,11 @@ with two frames admitted. Only the admitted reader skipped RXE on the
 warm probe. All still contacted voters and refused reads in minority.
 This does not change the frame cap or qualify latency or cluster-wide RAM.
 
+**Taken — Pool cache delivery:** measure scan pressure on the default
+32-frame managed ublk peer cache. Check a recurring block during a
+longer scan and after changing the working set, using exact direct
+reads and existing quorum checks. Do not change source or voter transport.
+
 **Not shipped — protect a reused pair from a cold scan on Linux ublk.**
 With a two-frame reader cap, a one-off cold read evicted a hot pair under
 FIFO. The candidate kept it, saving two peer requests on the next hot
