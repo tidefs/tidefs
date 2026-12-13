@@ -28,17 +28,32 @@ Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.
 
-(* The assembled roster selects distinct members from the supplied inputs.
-   Label publication is reachable only if none of those inputs was dropped. *)
-Definition admits_offline_export (claim : owner) (supplied admitted : nat) :=
-  match claim with OfflineAdmin => Nat.eqb supplied admitted | _ => false end.
+(* The assembled roster selects distinct in-range members. Explicit offline
+   export requires every input and every member declared by the held labels. *)
+Definition admits_offline_export (claim : owner) (supplied admitted declared : nat) :=
+  match claim with
+  | OfflineAdmin => Nat.eqb supplied admitted && Nat.eqb declared admitted
+  | _ => false
+  end.
 
-Theorem offline_export_refuses_an_unused_input claim supplied admitted :
-  admitted < supplied -> admits_offline_export claim supplied admitted = false.
+Theorem offline_export_refuses_an_unused_input claim supplied admitted declared :
+  admitted < supplied -> admits_offline_export claim supplied admitted declared = false.
 Proof.
-  destruct claim; simpl; try reflexivity.
-  intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
+  intro H. assert (supplied <> admitted) as Different by
+    (intros ->; now apply Nat.lt_irrefl in H).
+  apply Nat.eqb_neq in Different. now destruct claim; simpl; try rewrite Different.
 Qed.
+
+Theorem offline_export_refuses_a_missing_member claim supplied admitted declared :
+  admitted < declared -> admits_offline_export claim supplied admitted declared = false.
+Proof.
+  intro H. assert (declared <> admitted) as Different by
+    (intros ->; now apply Nat.lt_irrefl in H).
+  apply Nat.eqb_neq in Different. destruct claim; simpl; try reflexivity.
+  rewrite Different. apply andb_false_r.
+Qed.
+
+Print Assumptions offline_export_refuses_a_missing_member.
 
 (* The launcher may route explicit export only if discovery selected every
    supplied path and the member ranges are disjoint. Force does not affect

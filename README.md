@@ -227,6 +227,8 @@ with automatic mounting enabled; an explicit mount attaches only its target. Cre
 If that owner is serving a named ublk volume, export refuses before unmounting.
 Close the block users, run `tidefsctl vol detach <pool>/<volume>` for each
 attached volume, and then retry export.
+If no owner is running and you export with `--devices`, supply every current
+Pool member. `--force` does not bypass this check.
 To reopen an exported pool, set the same authentication key and run
 `tidefsctl pool import <pool> --devices <device>...`. This starts the
 userspace owner and mounts the root filesystem. Use `--mountpoint <path>`

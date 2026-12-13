@@ -3972,10 +3972,12 @@ an extra blank device was supplied. Both export modes now refuse without
 writing either image and release the import claim. Exact-roster forced export
 and live-owner export still pass.
 
-**Taken — snajpagent ba0690, complete roster for explicit offline Pool export.**
-Refuse a proper subset of the selected Pool's members before offline label
-writes or a success receipt. Check normal and forced export on an exported
-mirror; preserve complete export, degraded status and owner-managed export.
+**Explicit offline Pool export requires the complete roster.** On Linux,
+normal and forced export previously printed success with only one mirror
+member supplied. Both now refuse under the Pool claim before writing
+labels. The mirror images stay unchanged and the claim is released. Export
+with both members and degraded status with one member still work. Live
+owner export is unchanged.
 
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down

@@ -391,6 +391,66 @@ fn discovery_refuses_disagreeing_fallback_rosters() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_export_requires_the_complete_roster() {
+    let work = tempfile::tempdir().unwrap();
+    let members = ["first", "second"].map(|name| {
+        let path = work.path().join(name);
+        File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        path
+    });
+    let config = PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(2),
+        encryption_key: None,
+        clustered: false,
+    };
+    let pool = PoolCreator::create_pool(&members, &config).unwrap();
+    let before = members.each_ref().map(|member| digest(member));
+    let claim_name = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(claim_name);
+    let cli = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    let status = |paths: &[PathBuf]| {
+        let output = cli().args(["pool", "status", NAME, "--json", "--devices"])
+            .args(paths).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let export = |paths: &[PathBuf], force| {
+        let mut command = cli();
+        command.args(["pool", "export", NAME]);
+        if force {
+            command.arg("--force");
+        }
+        command.arg("--devices").args(paths).output().unwrap()
+    };
+    for member in &members {
+        let subset = std::slice::from_ref(member);
+        let report = status(subset);
+        assert_eq!(report["health"], "DEGRADED", "{report}");
+        let outputs = [false, true].map(|force| export(subset, force));
+        assert!(outputs.iter().all(|output| output.status.code() == Some(1)), "{outputs:?}");
+        for output in outputs {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains("offline export requires the complete Pool roster"), "{output:?}");
+            assert!(!claim.exists(), "{}", claim.display());
+            assert_eq!(members.each_ref().map(|path| digest(path)), before);
+        }
+    }
+    for force in [false, true] {
+        let output = export(&members, force);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!claim.exists(), "{}", claim.display());
+        let report = status(&members);
+        assert_eq!(report["health"], "ONLINE", "{report}");
+        assert_eq!(report["state"], "EXPORTED", "{report}");
+        assert_eq!(members.each_ref().map(|path| digest(path)), before);
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
