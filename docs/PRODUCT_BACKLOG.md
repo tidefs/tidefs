@@ -3467,6 +3467,11 @@ In Linux QA, a recreated snapshot at the same name survived the refused
 deletion and reopen without a generation change. A fresh admission deleted
 that exact replacement. Live snapshot destroy and volume destroy are unchanged.
 
+**Taken — session e384, source identity across offline volume snapshot create.**
+Capture the recovered root of the admitted volume, but refuse a replacement
+volume at the same name. Live snapshot creation and volume catalog edits
+stay separate.
+
 **Snapshot properties can be read on exported members.** Linux QA verified
 that `snapshot get --devices` reports the captured 4 MiB capacity after the
 source volume grows to 8 MiB and authenticates a retained filesystem snapshot.
