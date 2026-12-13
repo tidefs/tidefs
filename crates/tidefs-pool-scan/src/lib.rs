@@ -1326,6 +1326,7 @@ pub struct SelectedLabels {
     /// Oldest and newest commit groups, or `None` when no copy was selected.
     pub commit_group_bounds: Option<(u64, u64)>,
     conflicting_features: Option<[SelectedLabelFeatures; 2]>,
+    conflicting_lifecycle: Option<[PathBuf; 2]>,
     device_layouts: Vec<(PathBuf, u64, DeviceLayoutV1Bytes)>,
 }
 
@@ -1333,6 +1334,11 @@ impl SelectedLabels {
     /// Two selected member feature tuples that differ, if any.
     pub fn conflicting_features(&self) -> Option<[SelectedLabelFeatures; 2]> {
         self.conflicting_features
+    }
+
+    /// Two paths whose selected labels carry different lifecycle records, if any.
+    pub fn conflicting_lifecycle(&self) -> Option<&[PathBuf; 2]> {
+        self.conflicting_lifecycle.as_ref()
     }
 
     /// Path, declared member capacity and bytes of each selected layout.
@@ -1436,18 +1442,20 @@ fn select_scanned_labels(
     let mut features = SelectedLabelFeatures::default();
     let mut first_features = None;
     let mut conflicting_features = None;
+    let mut first_lifecycle: Option<(PathBuf, Option<ScannedLifecycleRecord>)> = None;
+    let mut conflicting_lifecycle = None;
     let mut commit_group_bounds: Option<(u64, u64)> = None;
     let mut device_layouts = Vec::new();
     let entries = scanned
         .into_iter()
         .map(|(info, labels)| {
             let copies = labels.verified;
-            let copy = match &selected {
+            let mut copy = match &selected {
                 Some(selection) => selection.get(&info.device_path),
                 None => copies.first(),
             }
             .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
-            if let Some(copy) = &copy {
+            if let Some(copy) = &mut copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
                 let words = SelectedLabelFeatures {
                     incompat: copy.label.features_incompat,
@@ -1468,6 +1476,17 @@ fn select_scanned_labels(
                 if let Some(layout) = copy.device_layout {
                     device_layouts.push((info.device_path.clone(), copy.label.device_capacity_bytes, layout));
                 }
+                // A complete family already agrees, and a matching tombstone
+                // preserves lifecycle authority. Fallback has no such check.
+                if selected.is_none() && conflicting_lifecycle.is_none() {
+                    match &first_lifecycle {
+                        None => first_lifecycle = Some((info.device_path.clone(), copy.lifecycle.take())),
+                        Some((path, lifecycle)) if *lifecycle != copy.lifecycle => {
+                            conflicting_lifecycle = Some([path.clone(), info.device_path.clone()]);
+                        }
+                        Some(_) => (),
+                    }
+                }
             } else if !copies.is_empty() {
                 let mut entry = PoolLabelReader::empty_scan_entry(&info);
                 entry.label_status = "TideFS label excluded from selected Pool topology".into();
@@ -1476,7 +1495,10 @@ fn select_scanned_labels(
             PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
-    Ok(SelectedLabels { entries, offsets, features, commit_group_bounds, conflicting_features, device_layouts })
+    Ok(SelectedLabels {
+        entries, offsets, features, commit_group_bounds, conflicting_features,
+        conflicting_lifecycle, device_layouts,
+    })
 }
 
 fn select_highest_complete_topology(

@@ -2815,6 +2815,17 @@ fn feature_flags_disagreement(words: impl Iterator<Item = (u64, u64, u64)>) -> I
     }
 }
 
+/// Apply lifecycle agreement to the label copies used for discovery.
+pub fn verify_selected_pool_lifecycle(selected: &tidefs_pool_scan::SelectedLabels) -> Result<(), ImportError> {
+    if let Some([first, other]) = selected.conflicting_lifecycle() {
+        return Err(ImportError::SuperblockDisagreement {
+            field: "pool_lifecycle_v1".into(),
+            values: vec![first.display().to_string(), other.display().to_string()],
+        });
+    }
+    Ok(())
+}
+
 fn ensure_topology_and_lifecycle_agree(report: &LabelAgreementReport) -> Result<(), ImportError> {
     let first = &report.members[0];
     if report

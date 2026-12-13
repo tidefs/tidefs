@@ -338,6 +338,25 @@ Theorem disagreeing_selected_pool_state_denies_reuse owner importable :
   may_reuse_pool_state owner importable false = false.
 Proof. destruct owner, importable; reflexivity. Qed.
 
+(* Equality here covers absence or the exact sequence, kind and payload. *)
+Section LifecycleAgreement.
+  Context {record : Type}.
+  Variable same_record : option record -> option record -> bool.
+
+  Definition may_reuse_lifecycle owner first others :=
+    owner && forallb (same_record first) others.
+
+  Theorem disagreeing_selected_lifecycle_denies_reuse owner first others other :
+    In other others -> same_record first other = false ->
+    may_reuse_lifecycle owner first others = false.
+  Proof.
+    intros Present Different. unfold may_reuse_lifecycle.
+    destruct owner; cbn; [|reflexivity].
+    destruct (forallb (same_record first) others) eqn:Agrees; [|reflexivity].
+    apply forallb_forall with (x := other) in Agrees; congruence.
+  Qed.
+End LifecycleAgreement.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=
