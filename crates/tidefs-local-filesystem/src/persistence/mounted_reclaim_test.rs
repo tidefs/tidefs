@@ -31,6 +31,9 @@ use tidefs_pool_import::{
 };
 use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 
+#[path = "mounted_successor_ingress.rs"]
+mod successor;
+
 const SPAN: usize = 256 << 10;
 const DIRECT: u64 = 3;
 const SYNC: u64 = 2;
@@ -107,6 +110,7 @@ struct ReclaimMount {
     cleanup: Vec<Cleanup>,
     cleanup_events: mpsc::Sender<(bool, CleanupKind)>,
     refused_truncate: SyncSender<u64>,
+    successor: Option<successor::Ingress>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -181,7 +185,7 @@ fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
 }
 
 impl ReclaimMount {
-    fn collect(&mut self) -> io::Result<()> {
+    fn collect(&mut self) -> io::Result<bool> {
         let terminal = self
             .lane
             .try_collect()
@@ -261,14 +265,15 @@ impl ReclaimMount {
                 assert!(fs.filesystem.staged_checkpoint.is_none());
                 self.settled.try_send(Ok(root)).unwrap();
                 reply.ok();
+                Ok(true)
             }
             Err(error) => {
                 eprintln!("parked checkpoint: {error}");
                 self.settled.try_send(Err(error)).unwrap();
                 reply.error(if cancelled { libc::EINTR } else { libc::EIO });
+                Ok(false)
             }
         }
-        Ok(())
     }
 
     fn settle_cleanup(&mut self, cleanup: Cleanup) {
@@ -316,14 +321,22 @@ impl ReclaimMount {
             let mut fds = [
                 PollFd::new(&fuse, PollFlags::POLLIN),
                 PollFd::new(&self.wake, PollFlags::POLLIN),
+                PollFd::new(self.successor.as_ref().map_or(&self.wake, |s| &s.socket), PollFlags::POLLIN),
             ];
-            match poll(&mut fds, -1) {
+            let count = if self.successor.is_some() { 3 } else { 2 };
+            match poll(&mut fds[..count], -1) {
                 Ok(_) => {}
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(err) => return Err(io::Error::from_raw_os_error(err as i32)),
             }
             let request_ready = fds[0].revents().is_some_and(|flags| !flags.is_empty());
-            if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
+            let successor_ready = fds.get(2).is_some_and(|fd|
+                fd.revents().is_some_and(|flags| flags.contains(PollFlags::POLLIN)));
+            let reclaim_ready = fds[1].revents().is_some_and(|flags| !flags.is_empty());
+            if successor_ready {
+                self.successor.as_mut().unwrap().receive()?;
+            }
+            if reclaim_ready {
                 self.wake.recv(&mut [0])?;
                 assert!(
                     self.lane.is_finished(),
@@ -335,7 +348,10 @@ impl ReclaimMount {
                         proceed.recv_timeout(WAIT).map_err(io::Error::other)?;
                     }
                 }
-                self.collect()?;
+                let selected = self.collect()?;
+                if let Some(successor) = &mut self.successor {
+                    successor.settle(&self.fs, &self.handles, selected);
+                }
                 for cleanup in std::mem::take(&mut self.cleanup) {
                     let kind = cleanup.kind();
                     self.settle_cleanup(cleanup);
@@ -363,6 +379,7 @@ impl Filesystem for ReclaimMount {
         let ino = match (parent, name.to_str()) {
             (1, Some("sync" | "sync-alias")) => SYNC,
             (1, Some("read")) => DIRECT,
+            (1, Some("later")) if self.successor.is_some() => successor::LATER,
             (1, Some("mapped")) => MAPPED,
             (1, Some("lookup-only")) => LOOKUP_ONLY,
             _ => return reply.error(libc::ENOENT),
@@ -385,7 +402,9 @@ impl Filesystem for ReclaimMount {
         if flags & libc::O_TRUNC != 0 {
             return reply.error(libc::EOPNOTSUPP);
         }
-        if ino != SYNC && flags & libc::O_ACCMODE != libc::O_RDONLY {
+        if ino != SYNC && !(ino == successor::LATER && self.successor.is_some())
+            && flags & libc::O_ACCMODE != libc::O_RDONLY
+        {
             return reply.error(libc::EACCES);
         }
         let fh = if ino == DIRECT {
@@ -451,6 +470,14 @@ impl Filesystem for ReclaimMount {
     }
 
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
+        if ino == successor::LATER && self.handles.get(&fh) == Some(&ino) && !datasync && self.parked.is_none() {
+            if let Some(successor) = &self.successor {
+                return match self.fs.sync_open_handle(successor.inode, false) {
+                    Ok(()) => reply.ok(),
+                    Err(error) => { eprintln!("successor sync: {error}"); reply.error(libc::EIO); }
+                };
+            }
+        }
         if ino != SYNC || self.handles.get(&fh) != Some(&ino) || datasync || self.parked.is_some() {
             return reply.error(libc::EBUSY);
         }
@@ -477,6 +504,9 @@ impl Filesystem for ReclaimMount {
         drop(guard);
         let id = Arc::new(());
         let work_id = Arc::clone(&id);
+        if let Some(successor) = &self.successor {
+            successor.arm().unwrap();
+        }
         let member_io = self.import.retain_member_io().unwrap();
         assert!(self.lane.start_with_member_io(
             || self.budget.try_reserve(1),
@@ -499,7 +529,7 @@ impl Filesystem for ReclaimMount {
 
     fn write(
         &mut self,
-        _: &Request<'_>,
+        req: &Request<'_>,
         ino: u64,
         fh: u64,
         offset: i64,
@@ -510,6 +540,11 @@ impl Filesystem for ReclaimMount {
         reply: ReplyWrite,
     ) {
         if self.parked.is_some() {
+            if ino == successor::LATER && offset == 0 && self.handles.get(&fh) == Some(&ino) {
+                if let Some(successor) = &mut self.successor {
+                    return successor.admit(req, fh, bytes, reply);
+                }
+            }
             return reply.error(libc::EBUSY);
         }
         if ino != SYNC
@@ -733,6 +768,7 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         cleanup: Vec::new(),
         cleanup_events,
         refused_truncate,
+        successor: None,
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
     let notifier = session.notifier();
