@@ -108,3 +108,20 @@ not replace the two-row timed gate or the sustained OpenZFS comparison.
   The `159e8bde3` CLI was the same binary as in the integrated retest above.
 - Complete diagnostic log SHA-256:
   `3878a8dc170dcb89723cf7a1a11599fe74b358b434b58412f338680b5ed5fb31`.
+
+## Two-row repeat with low CPU steal
+
+The complete unchanged runner repeated both rows on the same
+`159e8bde3` CLI, kernel and pinned inputs as the integrated retest. All
+12 cases passed recovery and teardown. At 0.062% aggregate guest CPU
+steal, `generic/047` and the combined time still missed the 1.25× limit.
+The earlier single-row diagnostic did not predict the full result.
+
+| Row | Zvol trials (s) | Zvol median (s) | Ublk trials (s) | Ublk median (s) | Ublk/zvol |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `generic/047` | 17.263 / 15.935 / 15.660 | 15.935 | 21.603 / 20.978 / 20.232 | 20.978 | 1.317× |
+| `generic/057` | 1.255 / 1.122 / 1.094 | 1.122 | 1.060 / 1.004 / 1.034 | 1.034 | 0.921× |
+| Both rows | 18.517 / 17.057 / 16.754 | 17.057 | 22.663 / 21.982 / 21.266 | 21.982 | 1.289× |
+
+Complete measured log SHA-256:
+`3548979f2232294a74d8c5977f4f8d3cbf5cdcf0a76c1dd8491e474306e85799`.

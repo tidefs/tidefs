@@ -3524,11 +3524,12 @@ differed by less than 0.5% between `tidefs/tidefs@4ee2b9758` and
 at 1.091× and 1.074× the zvol time, respectively. Timing varied across
 pairs; this did not qualify the two-row gate or establish a regression.
 
-**Taken — session 926a, repeat the timed two-row mirror gate after
-qualifying the QA host for load.** Use the exact integrated `159e8bde3`
-binary, unchanged runner and full trial order. Keep the prior miss;
-report CPU steal across the repeat as well as both row medians and the
-aggregate. No sustained-write, runtime or xfstests classification changes.
+**The timed shortfall persists without heavy host contention.** The
+[full quiet-host repeat](../validation/mirrored-block-xfstests/README.md#two-row-repeat-with-low-cpu-steal)
+on the same binary passed all 12 cases at 0.06% guest CPU steal.
+`generic/047` and the aggregate still missed the 1.25× limit at 1.317×
+and 1.289×; `generic/057` passed at 0.921×. Do not retry the unchanged
+path as the performance fix.
 
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
