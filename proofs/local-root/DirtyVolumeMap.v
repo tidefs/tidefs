@@ -1038,3 +1038,28 @@ Proof.
     apply padded_volume_read_requires_verified_slice in H;
     destruct H as [bytes [Hslice [_ Hlength]]]; exists bytes; split; [exact Hslice|lia|exact Hslice|lia].
 Qed.
+
+(* A verified absent leaf has the same coverage as an authenticated leaf
+   with no overlapping spans; a failed check has neither kind of evidence. *)
+Definition verified_hole (leaf : option (list nat)) :=
+  match leaf with Some [] => true | _ => false end.
+
+Theorem full_verified_hole_matches_guarded {Block : Type} (zero : Block)
+    (committed : nat -> option Block) left right left_spans right_spans :
+  (left_spans = Some [] -> forall block, In block left -> committed block = None) ->
+  (right_spans = Some [] -> forall block, In block right -> committed block = None) ->
+  verified_hole left_spans && verified_hole right_spans = true ->
+  empty_export_read zero committed (fun _ => None) (left ++ right) =
+    repeat zero (length left + length right).
+Proof.
+  intros Hleft Hright H.
+  apply andb_true_iff in H as [Hl Hr].
+  destruct left_spans as [[|l ls]|], right_spans as [[|r rs]|]; try discriminate.
+  specialize (Hleft eq_refl). specialize (Hright eq_refl).
+  unfold empty_export_read. rewrite <- app_length.
+  transitivity (map (fun _ => zero) (left ++ right)).
+  - apply map_ext_in. intros block Hin. apply in_app_or in Hin as [Hin|Hin].
+    + now rewrite (Hleft block Hin).
+    + now rewrite (Hright block Hin).
+  - induction (left ++ right); simpl; congruence.
+Qed.
