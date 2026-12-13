@@ -1314,8 +1314,8 @@ def install_pack_charge(left, right):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
         with left.attached('install-charge-drift', follow=True, link_sync_gate=gate,
-                           keep_link_sync=True, link_sync_number=3,
-                           quota_identity='21:24601', quota_max_kib='28:48',
+                           keep_link_sync=True, link_sync_number=4,
+                           quota_identity='21:24601', quota_max_kib='40:48',
                            pack_bytes=2 * BLOCK) as (a, log):
             seq_a = left.diskseq
             try:
@@ -1324,21 +1324,23 @@ def install_pack_charge(left, right):
                 packs = sorted(left.packs())
                 detail = [(p.name, p.stat().st_size, p.read_bytes()[BLOCK + 64]) for p in packs]
                 print('linked packs at second sync:', detail, flush=True)
-                assert len(packs) == 2, detail
-                first, second = packs
-                pinned = {p: (p.stat().st_ino, p.read_bytes()) for p in (first, second)}
+                assert len(packs) == 4, detail
+                first = min(packs, key=lambda p: p.stat().st_ctime_ns)
+                current = max(packs, key=lambda p: p.stat().st_ctime_ns)
+                assert first != current
+                pinned = {p: (p.stat().st_ino, p.read_bytes()) for p in packs}
                 assert project_charge(21) == (base[0], base[1] + sum(len(data) for _, data in pinned.values()))
-                assert first.stat().st_gid == second.stat().st_gid == left.directory.stat().st_gid == 24601
+                assert all(p.stat().st_gid == left.directory.stat().st_gid == 24601 for p in packs)
                 os.chown(first, -1, foreign)
                 assert foreign_charge() == (16, len(pinned[first][1]))
-                with pack_open_count(first) as first_opens, pack_open_count(second) as second_opens:
+                with pack_open_count(first) as first_opens, pack_open_count(current) as current_opens:
                     (gate / 'release').touch()
-                    until(lambda: second_opens() >= 1, log.read_text)
+                    until(lambda: current_opens() >= 1, log.read_text)
                     for _ in range(20):
                         exact(a, 0x21)
                         exact(a, 0x42, tail)
                         time.sleep(0.025)
-                    reads = first_opens(), second_opens()
+                    reads = first_opens(), current_opens()
             finally:
                 (gate / 'release').touch()
             assert left.diskseq == seq_a and left.packs() == set(pinned)
@@ -1352,7 +1354,7 @@ def install_pack_charge(left, right):
             assert reads[0] > 0 and reads[1] > 1 and 'auxiliary pack reads=0 ' not in report, (reads, report)
         else:
             assert reads == (0, 1), reads
-            assert 'auxiliary pack reads=0 ' in report and ' retired=2 ' in report, report
+            assert 'auxiliary pack reads=0 ' in report and ' retired=4 ' in report, report
             assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
         assert_pack_reads(sibling, b, 0x32)
         assert right.diskseq == seq_b
