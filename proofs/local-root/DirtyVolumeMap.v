@@ -957,3 +957,18 @@ Theorem full_mapless_read_matches_slices {Block : Type} (zero : Block)
   empty_export_read zero (fun _ => None) staged (firstn left blocks) ++
   empty_export_read zero (fun _ => None) staged (skipn left blocks).
 Proof. unfold empty_export_read. rewrite <- map_app, firstn_skipn. reflexivity. Qed.
+
+(* Each requested block must independently be supplied by a staged edit
+   (including a tombstone represented as zero) or a known hole. *)
+Theorem full_staged_read_matches_guarded {Block : Type} (zero : Block)
+    (committed staged : nat -> option Block) blocks result :
+  Forall2 (fun block value =>
+    overlay_without_payload zero (committed block) (staged block) = Some value)
+    blocks result ->
+  empty_export_read zero committed staged blocks = result.
+Proof.
+  intros H. induction H as [|block value blocks result Hblock _ IH].
+  - reflexivity.
+  - cbn [empty_export_read map]. f_equal; [|exact IH].
+    destruct (staged block), (committed block); cbn in Hblock; congruence.
+Qed.

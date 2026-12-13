@@ -5211,9 +5211,9 @@ impl PoolVolume {
         use_base_holes: bool,
     ) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
-        const MAX_STAGED_READ_BYTES: usize = 128 * 1024;
+        let limit = if use_base_holes { VOLUME_CHUNK_SIZE } else { 128 * 1024 };
         let (offset, len) = self.read_bounds(start_block, block_count)?;
-        if self.export_pin.is_none() || len == 0 || len > MAX_STAGED_READ_BYTES {
+        if self.export_pin.is_none() || len == 0 || len > limit {
             return Ok(None);
         }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
@@ -11822,6 +11822,31 @@ mod tests {
         assert_eq!(volume.read_pending_export_blocks(first, blocks, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, first, blocks).unwrap());
         assert!(volume.read_pending_export_blocks(first, blocks + 1, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_full_standalone_overlay_checks_all_mapped_blocks() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let count = u64::from(BLOCKS);
+        let start = count - 2;
+        let end = start + count;
+        volume.write_blocks(&pool, start, &[1; 2 * BLOCK]).unwrap();
+        volume.write_blocks(&pool, end - 2, &[2; 2 * BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+
+        volume.write_blocks(&pool, start, &[3; BLOCK]).unwrap();
+        volume.zero_blocks(&pool, start + 1, 1).unwrap();
+        volume.write_blocks(&pool, end - 2, &[4; BLOCK]).unwrap();
+        assert!(volume.read_pending_export_blocks(start, count, true).unwrap().is_none());
+        volume.write_blocks(&pool, end - 1, &[5; BLOCK]).unwrap();
+        assert_eq!(volume.read_pending_export_blocks(start, count, true).unwrap().unwrap(),
+                   volume.read_blocks(&pool, start, count).unwrap());
+        assert!(volume.read_pending_export_blocks(start, count + 1, true).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(start, count, false).unwrap().is_none());
     }
 
     #[test]
