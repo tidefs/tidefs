@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|range-whole|range-pages|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|range-whole|range-pages|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -31,6 +31,11 @@ case "$pack_case" in
 esac
 cc -Wall -Wextra -Werror -O2 -static "$here/fd-check.c" -o root/bin/fd-check
 ldd "$binary" > ldlibs
+if [[ $pack_case == range-* ]]; then
+    tracer=$(realpath -e -- "$(command -v strace)")
+    install "$tracer" root/bin/strace
+    ldd "$tracer" >> ldlibs
+fi
 if [[ $pack_case == stacked-backing ]]; then
     install /usr/sbin/dmsetup root/bin/dmsetup
     ldd /usr/sbin/dmsetup >> ldlibs
@@ -62,7 +67,7 @@ if [[ $pack_case == btrfs-backing || $pack_case == btrfs-loop-backing ]]; then
 fi
 ! grep -q 'not found' ldlibs
 while read -r lib; do install -D "$lib" "root$lib"; done < <(awk '$3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' ldlibs)
-mod=$(modinfo -n ublk_drv)
+mod=${TIDEFS_TEST_UBLK_MODULE:-$(modinfo -n ublk_drv)}
 case "$mod" in *.zst) zstd -dq -c "$mod" > root/ublk.ko;; *.ko) install -m 644 "$mod" root/ublk.ko;; *) exit 1;; esac
 od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' >root/test-key
 if [[ $pack_case == self-backing || $pack_case == stacked-backing ]]; then

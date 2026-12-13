@@ -56,8 +56,36 @@ pool=packtest
 target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() { ctl block local-packs "$target" --json "$@"; }
+page_range_probe() {
+    offset=$((move_chunk * 1048576))
+    key=$(ls /backing/packs/.selected)
+    [ "$(stat -c %s "/backing/packs/.selected/$key")" = 65536 ]
+    pack_reads() {
+        grep -h -F "/backing/packs/.selected/$key>" /tmp/pack-trace.* |
+            awk -F ' = ' '/^pread64\(/ && $NF ~ /^[0-9]+$/ {count++; bytes += $NF} END {print count+0, bytes+0}'
+    }
+    dd if=/tmp/second bs=4096 skip=7 count=1 of=/tmp/page 2>/dev/null
+    set -- $(pack_reads)
+    small_before=$1 small_bytes=$2
+    dd if=/dev/ublkb0 iflag=direct bs=4096 skip="$((offset / 4096 + 7))" count=1 of=/tmp/read 2>/dev/null
+    cmp /tmp/page /tmp/read
+    set -- $(pack_reads)
+    small=$(($1 - small_before)) small_bytes=$(($2 - small_bytes))
+    wide_before=$1 wide_bytes=$2
+    dd if=/dev/ublkb0 iflag=direct bs=65536 skip="$((offset / 65536))" count=1 of=/tmp/read 2>/dev/null
+    cmp /tmp/second /tmp/read
+    set -- $(pack_reads)
+    wide=$(($1 - wide_before)) wide_bytes=$(($2 - wide_bytes))
+    case "$pack_case" in
+        range-pages) [ "$small:$small_bytes:$wide:$wide_bytes" = 1:4096:16:65536 ];;
+        range-whole) [ "$small:$small_bytes:$wide:$wide_bytes" = 1:65536:1:65536 ];;
+    esac
+    echo "PACK-RANGE-READS $pack_case small=$small/$small_bytes wide=$wide/$wide_bytes"
+}
 attach() {
     case "$mode:$pack_case" in
+        write:range-whole|write:range-pages)
+            /bin/strace -D -ff -q -yy -s 0 -o /tmp/pack-trace -e trace=pread64 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
@@ -83,7 +111,7 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ] && [ "$pack_case" != btrfs-loop-backing ]; then
+    if [ "$pack_case" != placement ] && [ "$pack_case" != range-whole ] && [ "$pack_case" != range-pages ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ] && [ "$pack_case" != btrfs-loop-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -189,11 +217,14 @@ write)
     # Birth unique to the live graph so this turn has a distinct packed allocation.
     head -c 65536 /dev/urandom >/tmp/second
     fd-check write "$((move_chunk*1048576))" /tmp/second
-    packs move "$move_chunk" --instance "$inst" | tee /tmp/moved
+    set --
+    if [ "$pack_case" = range-pages ]; then set -- --page-ranges; fi
+    packs move "$move_chunk" --instance "$inst" "$@" | tee /tmp/moved
     grep -q '"moved":[[:space:]]*true' /tmp/moved
     packs move "$move_chunk" --instance "$inst" | tee /tmp/noop
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    case "$pack_case" in range-whole|range-pages) page_range_probe;; esac
     fd-check read "$((move_chunk*1048576))" /tmp/second
     if [ "$move_chunk" = 2 ]; then
         fd-check read 1048576 /tmp/first
@@ -224,7 +255,7 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = range-whole ] || [ "$pack_case" = range-pages ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
