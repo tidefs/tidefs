@@ -441,9 +441,10 @@ has no effect on the tail.
 | 2 GiB | Compact | 9.363 s | 0 |
 
 At 2 GiB, both matched remounts read 456.50 MiB across the members. The 1 GiB
-parent read 1,450.41 MiB by the timeout; the extra 993.91 MiB agrees within
-one 4 KiB page with the 253,403 refaults. Neither swap counter moved.
-These are guest-wide totals, not a way to identify which reads to omit.
+parent read 1,450.41 MiB by the timeout, an extra 993.91 MiB. The 253,403
+refaults represent about 989.86 MiB at 4 KiB per page. Neither swap
+counter moved. These guest-wide totals are consistent with rereads;
+they do not identify which member reads to omit.
 All other replays verified the rolled-back volume and exported cleanly.
 
 | Evidence | SHA-256 |

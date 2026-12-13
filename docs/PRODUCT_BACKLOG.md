@@ -1328,7 +1328,7 @@ qualification programs. Extend the linked fixtures where a case is missing.
     mirror cut, including unchanged read-only media and exact successor
     recovery. A [phased replay](../validation/sustained-mirror-zvol/README.md#the-parent-also-timed-out-after-rollback-at-1-gib)
     reproduced the same 1 GiB timeout without the patch. File-cache
-    refaults accounted for the extra reads. Keep the original deadline
+    refaults were consistent with extra reads. Keep the original deadline
     and check the compact path together with the landed rollback fix;
     reduced peak memory does not by itself close the remount failure.
     Compare [compact ceiling checks](design/adaptive-storage.md#check-a-mirror-ceiling-without-two-maps-of-receipts)
