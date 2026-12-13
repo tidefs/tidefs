@@ -163,6 +163,20 @@ Proof.
   intros verified present. apply verified, in_or_app, present.
 Qed.
 
+(* The presence of both devices is not evidence that both copies of each
+   authenticated metadata object are intact. *)
+Definition retained_mirror_metadata_verified (left right : nat -> bool)
+    (envelope metadata : list nat) :=
+  forallb (fun key => left key && right key) (envelope ++ metadata).
+
+Theorem retained_mirror_scrub_requires_both_metadata_copies left right envelope metadata key :
+  retained_mirror_metadata_verified left right envelope metadata = true ->
+  In key envelope \/ In key metadata -> left key = true /\ right key = true.
+Proof.
+  unfold retained_mirror_metadata_verified. rewrite forallb_forall.
+  intros verified present. apply andb_true_iff, verified, in_or_app, present.
+Qed.
+
 (* The selected filesystem snapshot table is the authority for retention.
    Bookmarks are omitted; each retained name supplies its authenticated root.
    Two names can retain the same root. Under the exclusive writer, deletion

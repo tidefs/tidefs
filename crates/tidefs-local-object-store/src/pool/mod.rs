@@ -40632,17 +40632,34 @@ impl Pool {
         key: ObjectKey,
         expected_digest: [u8; 32],
     ) -> Result<Vec<u8>> {
-        let evidence = self.replicated_receipt_evidence(IoClass::Data, key)?
+        let (payload, receipt) = self.read_current_mirror_copies(IoClass::Data, key)?
             .ok_or(StoreError::InvalidOptions { reason: "mirror scrub found no placement receipt" })?;
+        if receipt.payload_digest != expected_digest {
+            return Err(StoreError::InvalidOptions {
+                reason: "mirror scrub receipt does not match the captured object's digest",
+            });
+        }
+        Ok(payload)
+    }
+
+    /// Read both exact copies of the current two-target receipt without
+    /// substituting a surviving copy for a failed read.
+    pub fn read_current_mirror_copies(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        let Some(evidence) = self.replicated_receipt_evidence(class, key)? else {
+            return Ok(None);
+        };
         let [first, second]: [_; 2] = evidence.targets.try_into().map_err(|_| {
             StoreError::InvalidOptions { reason: "mirror scrub requires exactly two receipt targets" }
         })?;
-        if evidence.receipt.payload_digest != expected_digest
-            || first.target.device_guid == second.target.device_guid
+        if first.target.device_guid == second.target.device_guid
             || first.target.device_index == second.target.device_index
         {
             return Err(StoreError::InvalidOptions {
-                reason: "mirror scrub receipt does not identify two distinct copies of the expected digest",
+                reason: "mirror scrub receipt does not identify two distinct copies",
             });
         }
         if first.outcome != ReplicatedTargetReadOutcome::Clean
@@ -40652,9 +40669,10 @@ impl Pool {
                 reason: "mirror scrub found a missing, unreadable or corrupt target copy",
             });
         }
-        first.payload.ok_or(StoreError::InvalidOptions {
+        let payload = first.payload.ok_or(StoreError::InvalidOptions {
             reason: "mirror scrub clean target returned no payload",
-        })
+        })?;
+        Ok(Some((payload, evidence.receipt)))
     }
 
     /// Run the two exact raw payload reads on the mounted scrub/repair lane

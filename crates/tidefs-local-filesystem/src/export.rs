@@ -266,7 +266,8 @@ impl LocalFileSystem {
         })
     }
 
-    /// Verify the retained transaction without accepting reconstructed EC metadata.
+    /// Verify the retained transaction without substituting a surviving copy
+    /// or reconstructing a damaged shard of its metadata.
     pub fn scrub_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
         self.verify_retained_snapshot_with(name, scrub_pool_transaction_for_dataset)
     }
