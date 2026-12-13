@@ -669,6 +669,9 @@ read-only measurements. Replace `all` with a property name (for example,
 `space.used`) to inspect just that value. JSON keeps exact counts and uses
 `null` for unavailable measurements. An unmounted filesystem does not
 borrow usage from the mounted pool root.
+For `volume get` or `volume list-props` on an exported local Pool, supply
+the complete member roster with `--devices`. The commands read the selected
+volume catalog without mounting or initializing a filesystem.
 For mounted filesystems, the `USED` column and `space.used` include accepted
 changes before they are durable. They report the dataset's logical charge,
 including reservations and unlinked files still held open, not Pool media usage.

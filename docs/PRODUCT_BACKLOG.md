@@ -30173,14 +30173,14 @@ filesystem, `<pool>/<name>` for a named filesystem or volume, and
 `<dataset>@<snapshot>` where the command selects a snapshot by source dataset.
 The Linux CLI tests read distinct root and nested filesystem properties live
 and after export, refuse cross-pool rename, and check fully qualified mounts
-and volume clone operations. Offline `volume list-props` still needs an
-initialized filesystem root; the selector change does not remove that dependency.
+and volume clone operations.
 
-**Taken — snajpagent: inspect offline volume properties on a block-only Pool.**
-Exercise `volume get` and `volume list-props` with explicit members and no
-initialized filesystem root. Read the selected volume catalog under local
-import exclusion, confirm exact geometry, and verify that the commands do
-not change the member. Live routing and filesystem properties are not in scope.
+**Offline volume properties do not need a filesystem root.** With explicit
+members, `volume get` and `volume list-props` use the selected volume catalog
+under local import exclusion. The Linux CLI test checked exact geometry on
+exported single-member and mirrored Pools created with `--no-mount`, refused
+a missing volume and an incomplete mirror, and verified unchanged member
+bytes. Live owner routing and filesystem properties are unchanged.
 
 | Origin | Carry-forward work |
 | --- | --- |
