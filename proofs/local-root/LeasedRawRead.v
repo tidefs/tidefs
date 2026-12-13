@@ -790,18 +790,28 @@ Theorem mirror_append_drops_changed_predecessor {A : Type} eof clean fits (layou
 Proof. now destruct clean. Qed.
 
 Definition mirror_append_fits (used grain len : nat) :=
-  (used =? 0) || (len <=? grain - used).
+  (used =? 0) || (len <=? grain + (grain - used)).
 
-Theorem mirror_append_crossing_tail_stays_guarded {A : Type}
+Theorem mirror_append_wider_tail_stays_guarded {A : Type}
     eof used grain len clean current (layout : option A) :
-  0 < used -> grain - used < len ->
+  0 < used -> grain + (grain - used) < len ->
   mirror_append_admission eof clean current (mirror_append_fits used grain len) layout = (eof, None).
 Proof.
   intros Hused Hlen.
   assert (used =? 0 = false) as E by (apply Nat.eqb_neq; lia).
-  assert (len <=? grain - used = false) as F by (apply Nat.leb_gt; lia).
+  assert (len <=? grain + (grain - used) = false) as F by (apply Nat.leb_gt; lia).
   unfold mirror_append_fits, mirror_append_admission.
   rewrite E, F. now destruct clean, current.
+Qed.
+
+Theorem mirror_append_crossing_reuses_current_layout {A : Type}
+    eof used grain len (layout : A) :
+  grain - used < len <= grain + (grain - used) ->
+  mirror_append_admission eof true true (mirror_append_fits used grain len) (Some layout)
+  = (eof, Some layout).
+Proof.
+  intros [_ Hfits]. unfold mirror_append_fits, mirror_append_admission.
+  now rewrite (proj2 (Nat.leb_le _ _) Hfits), orb_true_r.
 Qed.
 
 (* An inherited layout can accompany a whole-chunk replacement only.

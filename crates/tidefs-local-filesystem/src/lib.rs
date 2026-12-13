@@ -3226,7 +3226,7 @@ impl SharedPoolDatasetOwner {
             let grain = u64::from(grain);
             let used = eof % grain;
             let len = bytes.len() as u64;
-            eof.checked_add(len).is_some() && (used == 0 || len <= grain - used)
+            eof.checked_add(len).is_some() && (used == 0 || len <= grain + (grain - used))
         };
         let prepared = (|| {
             if !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
@@ -3267,8 +3267,8 @@ impl SharedPoolDatasetOwner {
                 return Some(AdmissionManifest::Singleton(read));
             }
             let grain = u64::from(content_chunk_size());
-            // A clean mirror append may start at a boundary or fit in
-            // the old tail. The speculative read does not reserve EOF.
+            // A clean mirror append starting in a partial tail can touch
+            // at most one new chunk. The speculative read does not reserve EOF.
             if small || pending || base.size < grain
                 || if append {
                     !bounded_append(base.size, content_chunk_size())
