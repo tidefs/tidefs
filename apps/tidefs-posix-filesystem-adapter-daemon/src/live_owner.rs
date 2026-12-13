@@ -1811,7 +1811,8 @@ fn dispatch_request(
         LivePoolAdminCommand::PoolDestroy => pool_destroy_refused(&request, manifest),
         LivePoolAdminCommand::SnapshotCreate
         | LivePoolAdminCommand::SnapshotDestroy
-        | LivePoolAdminCommand::SnapshotRollback => snapshot_mutation(
+        | LivePoolAdminCommand::SnapshotRollback
+        | LivePoolAdminCommand::SnapshotPrune => snapshot_mutation(
             &request,
             admin,
             export_completion,
@@ -2339,13 +2340,17 @@ fn snapshot_mutation(
     shutdown: &AtomicBool,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
-    let target = match required_request_arg_str(&request.args, "target") {
-        Ok(target) => target,
-        Err(error) => return live_admin_typed_error(error),
-    };
-    let source = match canonical_snapshot_source(target) {
-        Ok(source) => source,
-        Err(error) => return live_admin_typed_error(error),
+    let prune = request.command == LivePoolAdminCommand::SnapshotPrune;
+    let source = if prune {
+        if !matches!(admin, LiveOwnerAdmin::Fuse { .. }) {
+            return filesystem_snapshot_unmounted("root");
+        }
+        "root"
+    } else {
+        match required_request_arg_str(&request.args, "target").and_then(canonical_snapshot_source) {
+            Ok(source) => source,
+            Err(error) => return live_admin_typed_error(error),
+        }
     };
     #[cfg(target_os = "linux")]
     if let Some(inventory) = &completion.state.secondary {
@@ -2378,6 +2383,9 @@ fn snapshot_mutation(
                 }
                 return primary_snapshot_mutation(request, admin);
             }
+        }
+        if prune {
+            return filesystem_snapshot_unmounted(source);
         }
     }
     #[cfg(not(target_os = "linux"))]

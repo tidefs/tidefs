@@ -17,8 +17,7 @@ use tidefs_local_filesystem::{
     BookmarkEntryIdentity, BookmarkSummary, HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig,
     LocalStorageAllocatorPolicy,
     RecoveryPolicy, RootAuthenticationKey, SnapshotDescriptor, SnapshotHoldChange, SnapshotKind,
-    SnapshotRetentionPolicy, SnapshotRetentionReport,
-    SnapshotSummary,
+    SnapshotRetentionPolicy, SnapshotSummary,
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
@@ -1294,53 +1293,6 @@ fn retention_policy_from_args(args: &SnapshotPruneArgs) -> Result<SnapshotRetent
         max_count: args.keep_latest,
         max_age_generations: args.max_age_generations,
     })
-}
-
-fn snapshot_names(summaries: &[SnapshotSummary]) -> String {
-    if summaries.is_empty() {
-        return "-".into();
-    }
-    summaries
-        .iter()
-        .map(|summary| summary.name.as_str())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn retention_policy_summary(policy: &SnapshotRetentionPolicy) -> String {
-    let keep_latest = policy
-        .max_count
-        .map(|count| count.to_string())
-        .unwrap_or_else(|| "-".into());
-    let max_age_generations = policy
-        .max_age_generations
-        .map(|generations| generations.to_string())
-        .unwrap_or_else(|| "-".into());
-    format!("keep_latest={keep_latest}, max_age_generations={max_age_generations}")
-}
-
-fn retention_report_lines(report: &SnapshotRetentionReport) -> Vec<String> {
-    vec![
-        format!(
-            "snapshot retention prune evaluated gen {} -> published gen {} ({}, pruned={}, retained={}, skipped held={}, excluded catalog entries={})",
-            report.evaluated_at_generation,
-            report.published_generation,
-            retention_policy_summary(&report.policy),
-            report.pruned_snapshots.len(),
-            report.retained_snapshots.len(),
-            report.skipped_held_snapshots.len(),
-            report.excluded_catalog_entries
-        ),
-        format!("pruned snapshots: {}", snapshot_names(&report.pruned_snapshots)),
-        format!(
-            "retained snapshots: {}",
-            snapshot_names(&report.retained_snapshots)
-        ),
-        format!(
-            "skipped held snapshots: {}",
-            snapshot_names(&report.skipped_held_snapshots)
-        ),
-    ]
 }
 
 #[cfg(feature = "replication-io")]
@@ -2960,10 +2912,14 @@ fn handle_prune(args: SnapshotPruneArgs) {
             |fs, admission| fs.prune_admitted_snapshots(admission)
                 .map_err(|error| format!("failed to prune snapshots: {error}")),
         )
+    } else if let Some(pool) = args.pool.as_deref() {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "prune", pool, false, live_args,
+        );
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
-            args.pool.as_deref(),
+            None,
             None,
             "prune",
             RecoveryPolicy::default(),
@@ -2973,11 +2929,7 @@ fn handle_prune(args: SnapshotPruneArgs) {
     };
 
     match report {
-        Ok(report) => {
-            for line in retention_report_lines(&report) {
-                println!("{line}");
-            }
-        }
+        Ok(report) => println!("{report}"),
         Err(err) => {
             eprintln!("tidefsctl snapshot prune: {err}");
             process::exit(1);
@@ -4127,15 +4079,11 @@ mod tests {
         let policy = retention_policy_from_args(&args).expect("retention policy");
         assert_eq!(policy.max_count, Some(3));
         assert_eq!(policy.max_age_generations, Some(42));
-        assert_eq!(
-            retention_policy_summary(&policy),
-            "keep_latest=3, max_age_generations=42"
-        );
     }
 
     #[test]
     fn snapshot_prune_report_lines_include_policy_counts_and_names() {
-        let report = SnapshotRetentionReport {
+        let report = tidefs_local_filesystem::SnapshotRetentionReport {
             policy: SnapshotRetentionPolicy {
                 max_count: Some(1),
                 max_age_generations: Some(10),
@@ -4148,7 +4096,8 @@ mod tests {
             excluded_catalog_entries: 2,
         };
 
-        let lines = retention_report_lines(&report);
+        let text = report.to_string();
+        let lines: Vec<_> = text.lines().collect();
         assert_eq!(
             lines[0],
             "snapshot retention prune evaluated gen 100 -> published gen 101 (keep_latest=1, max_age_generations=10, pruned=1, retained=1, skipped held=1, excluded catalog entries=2)"

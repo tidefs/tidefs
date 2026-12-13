@@ -179,6 +179,26 @@ pub struct SnapshotRetentionReport {
     pub excluded_catalog_entries: usize,
 }
 
+impl std::fmt::Display for SnapshotRetentionReport {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn names(snapshots: &[SnapshotSummary]) -> String {
+            if snapshots.is_empty() {
+                return "-".into();
+            }
+            snapshots.iter().map(|snapshot| snapshot.name.as_str()).collect::<Vec<_>>().join(",")
+        }
+        let keep_latest = self.policy.max_count.map(|count| count.to_string()).unwrap_or_else(|| "-".into());
+        let max_age_generations = self.policy.max_age_generations.map(|age| age.to_string()).unwrap_or_else(|| "-".into());
+        write!(out,
+            "snapshot retention prune evaluated gen {} -> published gen {} (keep_latest={keep_latest}, max_age_generations={max_age_generations}, pruned={}, retained={}, skipped held={}, excluded catalog entries={})\npruned snapshots: {}\nretained snapshots: {}\nskipped held snapshots: {}",
+            self.evaluated_at_generation, self.published_generation,
+            self.pruned_snapshots.len(), self.retained_snapshots.len(),
+            self.skipped_held_snapshots.len(), self.excluded_catalog_entries,
+            names(&self.pruned_snapshots), names(&self.retained_snapshots), names(&self.skipped_held_snapshots),
+        )
+    }
+}
+
 /// A nonempty offline prune selection verified against the read-only root.
 #[derive(Debug)]
 pub struct SnapshotPruneAdmission {

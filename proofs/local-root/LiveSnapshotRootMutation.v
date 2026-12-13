@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Bool List.
 Import ListNotations.
 
 (* Discovery supplies the distinct reachable UUIDs of the requested name.
@@ -20,3 +20,35 @@ Theorem unique_snapshot_mutation_uses_exact_owner {Owner State : Type}
     (owner : Owner) mutate (state : State) :
   live_snapshot_root_mutation [owner] mutate state = mutate owner state.
 Proof. reflexivity. Qed.
+
+(* A manual prune may remove multiple entries, but only from the selected
+   inventory. No policy is applied before name-only owner resolution. *)
+Definition live_snapshot_prune {Owner Snapshot : Type}
+    (same_owner : Owner -> Owner -> bool) (owners : list Owner)
+    (keep : Snapshot -> bool) (inventory : Owner -> list Snapshot) :=
+  live_snapshot_root_mutation owners
+    (fun selected current owner =>
+      if same_owner selected owner then filter keep (current owner) else current owner)
+    inventory.
+
+Theorem ambiguous_prune_preserves_inventories {Owner Snapshot : Type}
+    same_owner (first second : Owner) other keep (inventory : Owner -> list Snapshot) :
+  live_snapshot_prune same_owner (first :: second :: other) keep inventory = inventory.
+Proof. reflexivity. Qed.
+
+Theorem unique_prune_preserves_a_different_inventory {Owner Snapshot : Type}
+    same_owner (selected other : Owner) keep (inventory : Owner -> list Snapshot) :
+  same_owner selected other = false ->
+  live_snapshot_prune same_owner [selected] keep inventory other = inventory other.
+Proof. intro different; unfold live_snapshot_prune; simpl; now rewrite different. Qed.
+
+Definition manual_prune_candidate (selected regular held : bool) :=
+  selected && regular && negb held.
+
+Theorem held_snapshot_cannot_be_a_manual_prune_candidate selected regular :
+  manual_prune_candidate selected regular true = false.
+Proof. now destruct selected, regular. Qed.
+
+Theorem non_snapshot_cannot_be_a_manual_prune_candidate selected held :
+  manual_prune_candidate selected false held = false.
+Proof. now destruct selected. Qed.

@@ -1362,6 +1362,9 @@ impl VfsLocalFileSystem {
         &self,
         request: &LivePoolAdminRequest,
     ) -> std::result::Result<LivePoolAdminResponse, Errno> {
+        if request.command == LivePoolAdminCommand::SnapshotPrune && self.read_only {
+            return Ok(live_admin_error(1, "snapshot prune: mounted Pool root is read-only"));
+        }
         if request.command == LivePoolAdminCommand::SnapshotExtract {
             return self.fs.handle_live_snapshot_extract_request(request);
         }
@@ -1395,6 +1398,7 @@ impl VfsLocalFileSystem {
                 self.live_performance_admission_snapshot(pool, &request.args)
             }
             LivePoolAdminCommand::DatasetDefrag => self.live_dataset_defrag(pool, &request.args),
+            LivePoolAdminCommand::SnapshotPrune => self.live_snapshot_prune(&request.args),
             command => {
                 let args = live_admin_args_to_json(&request.args);
                 if matches!(
@@ -1523,6 +1527,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::SnapshotCreate
             | LivePoolAdminCommand::SnapshotHold
             | LivePoolAdminCommand::SnapshotRelease
+            | LivePoolAdminCommand::SnapshotPrune
             | LivePoolAdminCommand::SnapshotCloneCreate
             | LivePoolAdminCommand::SnapshotCloneDelete
             | LivePoolAdminCommand::SnapshotClonePromote
@@ -2909,6 +2914,21 @@ impl VfsLocalFileSystem {
                 1,
                 format!("snapshot {operation}: failed for '{name}': {err}"),
             ),
+        }
+    }
+
+    fn live_snapshot_prune(&self, args: &LivePoolAdminArgs) -> LivePoolAdminResponse {
+        let policy = match live_snapshot_prune_policy(args) {
+            Ok(policy) => policy,
+            Err(error) => return live_admin_typed_error(error),
+        };
+        let mut fs = self.fs.borrow_mut();
+        if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
+            return live_admin_error(1, "snapshot prune requires a mounted Pool root");
+        }
+        match fs.prune_snapshots(policy) {
+            Ok(report) => live_admin_ok_text(report.to_string()),
+            Err(error) => live_admin_error(1, format!("snapshot prune: {error}")),
         }
     }
 
@@ -5845,6 +5865,33 @@ fn live_performance_admission_snapshot_args(
         live_admin_typed_optional_string_arg(args, "artifact_path")?
             .filter(|value| !value.is_empty()),
     ))
+}
+
+fn live_snapshot_prune_policy(
+    args: &LivePoolAdminArgs,
+) -> Result<crate::SnapshotRetentionPolicy, LivePoolAdminError> {
+    const ALLOWED: &[&str] = &["keep_latest", "max_age_generations"];
+    if let Some(name) = args.0.keys().find(|name| !ALLOWED.contains(&name.as_str())) {
+        return Err(LivePoolAdminError::malformed(format!(
+            "live-owner request has unsupported argument '{name}'"
+        )));
+    }
+    let optional_u64 = |key| match args.0.get(key) {
+        None | Some(LivePoolAdminArg::Null) => Ok(None),
+        Some(LivePoolAdminArg::U64(value)) => Ok(Some(*value)),
+        Some(_) => Err(LivePoolAdminError::malformed(format!(
+            "live-owner request argument '{key}' must be an unsigned integer"
+        ))),
+    };
+    let max_count = optional_u64("keep_latest")?
+        .map(usize::try_from)
+        .transpose()
+        .map_err(|_| LivePoolAdminError::malformed("'keep_latest' is out of range"))?;
+    let max_age_generations = optional_u64("max_age_generations")?;
+    if max_count.is_none() && max_age_generations.is_none() {
+        return Err(LivePoolAdminError::malformed("no effective retention policy"));
+    }
+    Ok(crate::SnapshotRetentionPolicy { max_count, max_age_generations })
 }
 
 fn live_admin_typed_optional_string_arg<'a>(
