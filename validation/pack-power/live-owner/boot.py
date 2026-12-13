@@ -29,7 +29,8 @@ try:
             print(f'Killed guest at verified {pack_case} directory barrier', flush=True)
             break
         selector = {'coalesce-before': 'before-first-selector', 'coalesce-after': 'first-selector-synced',
-                    'shared-before': 'before-first-selector', 'shared-after': 'first-selector-synced'}.get(pack_case)
+                    'shared-before': 'before-first-selector', 'shared-after': 'first-selector-synced',
+                    'shared-wide-before': 'before-first-selector', 'shared-wide-after': 'first-selector-synced'}.get(pack_case)
         if selector and 'M2:named-pack-' in log and f'M2:named-pack-{selector} ' not in log:
             raise RuntimeError(f'unexpected selector boundary: {log[-1500:]}')
         if selector and re.search(rf'(?m)^M2:named-pack-{selector} offset=\d+ generation=\d+$', log):
@@ -42,7 +43,7 @@ try:
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
-            if pack_case == 'shared-slice':
+            if pack_case in ('shared-slice', 'shared-wide'):
                 assert 'PACK-SHARED-REUSE before=' in log
             if pack_case == 'seal-before-name':
                 assert log.count('PACK-SEAL-ETXTBSY') == 1
@@ -71,9 +72,9 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'coalesce':
         assert 'PACK-COALESCE-COLD-OK' in log
-    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after'):
+    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
-    elif pack_case == 'shared-slice':
+    elif pack_case in ('shared-slice', 'shared-wide'):
         assert 'PACK-SHARED-COLD-OK' in log
     elif pack_case == 'seal-before-name':
         assert 'PACK-SEAL-COLD-OK' in log
