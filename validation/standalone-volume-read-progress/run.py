@@ -1413,7 +1413,7 @@ if __name__ == "__main__":
                             help='hold fresh edit decoding after release of a member leaf read')
         decode_hold.add_argument('--hold-payload-assembly', choices=('wait', 'overlap'),
                                  help='hold range assembly after release of the exact allocation read')
-        parser.add_argument('--interior-read', type=int, choices=(1, 2),
+        parser.add_argument('--interior-read', type=int, choices=range(1, 6),
                             help='hold the bottom map of a clean read with the given zero-based root level')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
