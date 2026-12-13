@@ -3412,9 +3412,11 @@ a mismatch between the layout and label capacities. Both label copies stay
 unchanged, and the original member still reuses the same owner and reads
 its synced data.
 
-**Taken — snajpagent bb61, committed transaction group before background Pool import reuse.**
-Refuse explicit members whose selected labels disagree on the committed
-transaction group. Check a stale member against a live mirrored Pool on Linux.
+**Background Pool import requires agreement on the committed transaction group.**
+On Linux, two explicit mirror members with disagreeing transaction groups
+previously received a live owner receipt. Both device orders now return a
+JSON refusal without changing the supplied images or the owner's claim. The
+actual mirror members still reuse the same owner and read their synced data.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
