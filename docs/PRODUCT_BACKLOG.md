@@ -12814,9 +12814,12 @@ two Pool owners. The [shared WRITE trial](../validation/performance/hosted-singl
 verified the same width control for writes. The Pool still selected the file
 and allocation together. The [slot reservation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#a-detached-slot-does-not-lock-the-append-frontier)
 then let the filesystem engine select an unrelated inode while a worker held
-its slot. The FUSE timeout and takeover tests still passed. Next, isolate
-admitted writes from the ready commit set so an ordinary mounted file sync
-can progress without re-materializing the held file.
+its slot. The FUSE timeout and takeover tests still passed. The [ingress trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#two-fresh-writes-share-the-same-mounted-pool)
+then routed two ordinary fresh writes from one mount through the shared WRITE
+service. With two workers, B synced while A's write was still pending. A fresh
+owner recovered only B after a process cut. Next, qualify same-inode conflicts
+and interrupt handling, and separate already acknowledged dirty buffers from
+the set a commit can publish.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 

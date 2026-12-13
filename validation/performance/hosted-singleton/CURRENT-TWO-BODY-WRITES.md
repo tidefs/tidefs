@@ -322,3 +322,28 @@ those effects, not just unpark requests.
 | Filesystem engine log | `34e26e03f33a05691364e7134644debe201e6415e49b7d521c8e1b54ac62db8c` |
 | Mounted timeout and takeover log | `2931ebcf97dd31efc9eeaa9b968d756e56d9b7172ce367d400cfe720120c01fa` |
 | Mounted READ/WRITE width log | `1c49ede5ed0d81d2cd9b5125236524fa1d8a5083cce122a277975cc45ae8fb82` |
+
+
+## Two fresh writes share the same mounted Pool
+
+Two ordinary FUSE writers targeted different, previously synced empty
+files on one mount. Each wrote 128 KiB at offset zero. The Pool passed
+both immutable frames to the existing shared WRITE service before making
+either write visible. With one worker, B waited while A held the worker.
+With two, B completed its write and `fsync`; A had not received a write
+reply and still appeared empty.
+
+A process cut after B synced left its selected root unchanged. A new
+import refused until A's worker returned custody. Afterward, read-only
+import recovered B's exact bytes and A's old empty file, even though A's
+frame had reached the member. In the success case, both files reopened
+with exact bytes after A's worker was released.
+
+The feature-gated path prepares a write before acknowledging it. It does
+not isolate a write already admitted into the ordinary dirty buffer. This
+trial does not measure throughput against OpenZFS.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment and reproducer | `8f19ae017d21dac7fc46ea6094db5e973d0bf2cd` |
+| Linux mounted log | `4a63354c9600b409495820eb88185865fbdc36929cbf0a902a475c520b34cd70` |
