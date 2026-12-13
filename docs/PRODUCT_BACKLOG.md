@@ -25195,6 +25195,11 @@ the roster was incomplete, the key was wrong, the source was absent, the
 claim was held, or the destination already existed. Members were unchanged.
 Both live extraction regression tests passed.
 
+**Taken — snajpagent 326b, bounded offline snapshot extraction to a file.**
+Stage output in bounded chunks while the exported Pool is claimed, then
+publish without replacing an existing path after releasing the claim.
+Keep stdout and live-owner extraction unchanged.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
