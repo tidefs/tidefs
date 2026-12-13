@@ -55,6 +55,7 @@ CUSTODY_CONTROL = sys.argv[4:] == ['custody-control']
 CUSTODY = sys.argv[4:] == ['custody-limit'] or CUSTODY_CONTROL
 NODE_LOSS = sys.argv[4:] == ['node-custody-loss']
 NODE_CUSTODY = sys.argv[4:] == ['node-custody'] or NODE_LOSS
+NODE_POLICY = sys.argv[4:] == ['node-custody-policy']
 DETACH_MISSING = sys.argv[4:] == ['detach-missing']
 DETACH_REFUSE = DETACH_MISSING or sys.argv[4:] == ['detach-refused']
 LIVE_REFUSAL_DETACH = sys.argv[4:] == ['live-refusal-detach']
@@ -100,7 +101,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, NODE_POLICY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -2913,6 +2914,85 @@ def node_custody(left, right):
     print('PASS: exact live and snapshot reads; same waiter acquired and returned node credit', flush=True)
 
 
+def node_custody_policy(left, right):
+    policy = Path('/run/tidefs/cache-pack-pages')
+    assert not policy.exists()
+
+    def change(pages, *flags, refusal=None):
+        reply = sp.run([CLI, 'pool', 'cache-pack-pages', str(pages), *flags],
+                       capture_output=True, text=True, timeout=15)
+        if refusal:
+            assert reply.returncode == 1 and refusal in reply.stderr, reply
+        else:
+            reply.check_returncode()
+        return reply.stdout.strip()
+
+    def state():
+        st = policy.stat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mode & 0o777, st.st_nlink
+
+    blocked = 'node custody policy is held by an attachment, pack lease, or policy update'
+    change(3, refusal='no node custody policy; initialize it first')
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with left.attached('policy-before-initialize', follow=True) as (a, _):
+        pack = installed(left, a, 0x21)
+        seq = left.diskseq
+        change(3, '--initialize', refusal=blocked)
+        assert not policy.exists() and left.diskseq == seq
+        assert_pack_reads(pack, a, 0x21)
+    assert not left.packs() and quota(21) == BLOCK
+    assert change(3, '--initialize') == 'Initialized node pack custody pages: 3'
+    original = state()
+    assert original[2:] == (3, 0o600, 1)
+    change(6, '--initialize', refusal='a node custody policy already exists')
+    assert state() == original
+    print('PASS: unconfigured follower blocked initialization; drained initialization was exclusive', flush=True)
+
+    with left.attached('policy-holder', follow=True) as (a, _):
+        original_pack = installed(left, a, 0x21)
+        seq_a = left.diskseq
+        with right.attached('policy-waiter', follow=True) as (b, blog):
+            seq_b = right.diskseq
+            for request in (0, 3, 6):
+                change(request, refusal=blocked)
+                assert state() == original and not right.packs()
+                exact(b, 0x32)
+                assert_pack_reads(original_pack, a, 0x21)
+                time.sleep(.6)
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        assert re.search(r'auxiliary pack node custody bypasses=[1-9]\d*', blog.read_text())
+    assert not left.packs() and not right.packs()
+    assert change(6) == 'Configured node pack custody pages: 3 -> 6'
+    assert state() == (*original[:2], 6, *original[3:])
+    with left.attached('policy-grown-left', follow=True) as (a, _):
+        pack_a = installed(left, a, 0x21)
+        with right.attached('policy-grown-right', follow=True) as (b, _):
+            pack_b = installed(right, b, 0x32)
+            assert_pack_reads(pack_a, a, 0x21)
+            assert_pack_reads(pack_b, b, 0x32)
+            change(0, refusal=blocked)
+    print('PASS: drained in-place growth let both owners serve verified packs', flush=True)
+
+    assert change(0) == 'Configured node pack custody pages: 6 -> 0'
+    assert state() == (*original[:2], 0, *original[3:])
+    with left.attached('policy-zero', follow=True) as (a, alog):
+        write(a, 0x45)
+        for _ in range(10):
+            exact(a, 0x45)
+            assert not left.packs() and quota(21) == BLOCK
+            time.sleep(.15)
+        change(3, refusal=blocked)
+    assert re.search(r'auxiliary pack node custody bypasses=[1-9]\d*', alog.read_text())
+    with left.attached('policy-cold', readonly=True) as (cold, _):
+        exact(cold, 0x45)
+    sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+    with left.attached('policy-snapshot', readonly=True) as (cold, _):
+        exact(cold, 0x21)
+    assert not left.packs() and not right.packs() and state()[2] == 0
+    print('PASS: zero retained nothing and cold live and snapshot data stayed exact', flush=True)
+
+
 @contextlib.contextmanager
 def versity_gateway(enabled, *, deferred=False):
     if not enabled:
@@ -3793,6 +3873,10 @@ if LINK_SYNC:
 
 if RETIRE_HEADER:
     retry_retirement_header(left, right)
+    sys.exit(0)
+
+if NODE_POLICY:
+    node_custody_policy(left, right)
     sys.exit(0)
 
 if NODE_CUSTODY:
