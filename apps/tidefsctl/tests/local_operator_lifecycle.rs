@@ -5847,13 +5847,33 @@ fn offline_volume_shrink_refuses_a_mapped_tail_before_member_writes() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_export_keeps_the_claim_without_writing_the_member() {
+    check_snapshot_export(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn snapshot_export_with_explicit_members_keeps_the_mirror_read_only() {
+    check_snapshot_export(true);
+}
+
+fn check_snapshot_export(mirrored: bool) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "snapshot-export-custody");
-    let created = json(pool.create().arg("--no-mount"));
+    let peer = work.path().join("snapshot-peer.img");
+    let mut create = pool.create();
+    let mut members = vec![pool.member.clone()];
+    let mut extra_members = Vec::new();
+    if mirrored {
+        File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+        create.arg(&peer).args(["--redundancy", "replicated=2"]);
+        members.push(peer.clone());
+        extra_members.push(peer.as_path());
+    }
+    let created = json(create.arg("--no-mount"));
     assert_eq!(created["state"], "EXPORTED");
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], &extra_members);
     let file = pool.mount.join("file");
     let write = |bytes: &[u8]| {
         use std::io::Write;
@@ -5869,22 +5889,47 @@ fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
     let store = work.path().join("snapshot-store");
-    let member = store.join(".tidefs-devices/data0.img");
-    fs::create_dir_all(member.parent().unwrap()).unwrap();
-    fs::hard_link(&pool.member, &member).unwrap();
-    let members = std::slice::from_ref(&pool.member);
-    let labels = tidefs_pool_scan::scan_labels(members).unwrap();
+    if !mirrored {
+        let member = store.join(".tidefs-devices/data0.img");
+        fs::create_dir_all(member.parent().unwrap()).unwrap();
+        fs::hard_link(&pool.member, &member).unwrap();
+    }
+    let labels = tidefs_pool_scan::scan_labels(&members).unwrap();
     let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
     let lock_dir = Path::new("/run/tidefs/import");
     let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
-    let digest = || blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+    let digest = || members.iter().map(|member|
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    ).collect::<Vec<_>>();
     let before = digest();
     let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
-    inotify::add_watch(&watch, &member, WatchFlags::MODIFY).unwrap();
+    for member in &members {
+        inotify::add_watch(&watch, member, WatchFlags::MODIFY).unwrap();
+    }
+    let export_request = |source: &str, mountpoint: &Path| {
+        let mut command = ctl();
+        command.args(["snapshot", "export", source]).arg(mountpoint);
+        command
+    };
+    if mirrored {
+        let mount = work.path().join("refused-export");
+        let missing = export_request(&snapshot, &mount).arg("--devices").arg(&members[0]).output().unwrap();
+        assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("complete exported Pool roster"), "{missing:?}");
+        let combined = export_request(&snapshot, &mount).arg("--store").arg(&store)
+            .arg("--devices").args(&members).output().unwrap();
+        assert_eq!(combined.status.code(), Some(2), "{combined:?}");
+        assert!(String::from_utf8_lossy(&combined.stderr).contains("cannot be used with"), "{combined:?}");
+        assert!(!claim.exists() && !mount.exists() && !store.exists());
+    }
     let missing_snapshot = format!("{}@absent", pool.name);
     let export = |source: &str, mountpoint: &Path| {
-        let mut command = ctl();
-        command.args(["snapshot", "export", source]).arg(mountpoint).arg("--store").arg(&store);
+        let mut command = export_request(source, mountpoint);
+        if mirrored {
+            command.arg("--devices").args(&members);
+        } else {
+            command.arg("--store").arg(&store);
+        }
         command
     };
     for (name, source, key, reason) in [
@@ -5914,10 +5959,11 @@ fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     }
     assert_eq!(fs::read(&file).unwrap(), b"retained snapshot bytes");
     assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
-    let competing = tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| ());
+    let competing = tidefs_pool_import::with_exported_pool_inspection(&members, lock_dir, selected.pool_uuid, |_| ());
     assert!(matches!(competing, Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid })
         if pool_uuid == selected.pool_uuid), "snapshot export did not retain the exact claim: {competing:?}");
     assert!(Command::new("umount").arg(&pool.mount).status().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(8);
     while pool.child.as_mut().unwrap().try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "snapshot claim owner did not exit");
         thread::sleep(Duration::from_millis(25));
@@ -5927,9 +5973,10 @@ fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     assert!(matches!(inotify::Reader::new(&watch, &mut buffer).next(), Err(rustix::io::Errno::WOULDBLOCK)),
         "snapshot export wrote to the member");
     assert_eq!(digest(), before);
-    tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| ()).unwrap();
+    assert!(!claim.exists(), "unmounted snapshot export leaked the import claim");
+    tidefs_pool_import::with_exported_pool_inspection(&members, lock_dir, selected.pool_uuid, |_| ()).unwrap();
 
-    pool.mount_again(&["--read-only"]);
+    pool.mount_again_on(&["--read-only"], &extra_members);
     assert_eq!(fs::read(file).unwrap(), b"new live bytes");
     pool.export();
 }

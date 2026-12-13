@@ -728,7 +728,7 @@ pub struct SnapshotRollbackArgs {
     canonical: CanonicalSnapshotMember,
 }
 
-/// `snapshot export <snapshot-name> <export-path> [--store <path>]`
+/// Mount a retained root filesystem snapshot from an exported Pool.
 /// Open a read-only FUSE session backed by a named snapshot.
 /// Snapshot names follow the `@` prefix convention, e.g. `mypool@mysnap`.
 #[derive(Args, Debug)]
@@ -747,11 +747,15 @@ pub struct SnapshotExportArgs {
     )]
     pub export_path: PathBuf,
 
-    /// Pool store root directory (the directory containing the TideFS store)
+    /// Complete exported Pool member roster
+    #[arg(short = 'd', long = "devices", num_args = 1.., conflicts_with = "store_path")]
+    pub devices: Option<Vec<PathBuf>>,
+
+    /// Legacy development store directory for a single-member Pool
     #[arg(
         long = "store",
         value_name = "STORE_PATH",
-        help = "Pool store root directory; required when the pool has no reachable live FUSE owner"
+        help = "Legacy development store directory for a single-member Pool"
     )]
     pub store_path: Option<PathBuf>,
 }
@@ -2992,9 +2996,11 @@ fn handle_export(args: SnapshotExportArgs) {
         }
     };
 
-    // Resolve the backing directory: explicit --store or route through the
-    // live owner. When no live owner is reachable, --store is required.
-    let backing_dir = if let Some(ref store_path) = args.store_path {
+    // Explicit members never route to a live owner. Keep the legacy store
+    // lookup separate so it cannot substitute a roster for --devices.
+    let members = if let Some(members) = args.devices {
+        members
+    } else if let Some(ref store_path) = args.store_path {
         super::live_owner::route_if_owner_exists_for_backing_dir_with_args(
             "snapshot",
             "export",
@@ -3010,24 +3016,19 @@ fn handle_export(args: SnapshotExportArgs) {
                 ),
             ]),
         );
-        store_path.clone()
+        vec![LocalFileSystem::default_development_device_path(store_path)]
     } else {
-        eprintln!(
-            "tidefsctl snapshot export: no --store path provided and no live owner reachable for pool '{}'",
-            pool_name
-        );
-        eprintln!(
-            "tidefsctl snapshot export: provide --store <path> to the pool's TideFS store root directory"
-        );
-        process::exit(1);
+        volume_snapshot_exit("export", "provide --devices MEMBER... or a legacy --store DIRECTORY".into(), false);
     };
 
-    let members = [LocalFileSystem::default_development_device_path(&backing_dir)];
     let selected = scan_device_pool_config(&pool_name, &members, "export");
+    if !selected.missing_indices.is_empty() {
+        volume_snapshot_exit("export", "snapshot export requires the complete exported Pool roster".into(), false);
+    }
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", "export", &selected.pool_uuid);
     let config = tidefs_posix_filesystem_adapter_daemon::MountConfig {
         encryption: None,
-        backing_dir,
+        backing_dir: args.store_path.unwrap_or_else(|| metadata_dir.clone()),
         mountpoint: args.export_path.clone(),
         pool_name: Some(pool_name.clone()),
         pool_redundancy_policy: tidefs_local_object_store::PoolRedundancyPolicy::default(),
@@ -3052,6 +3053,9 @@ fn handle_export(args: SnapshotExportArgs) {
         |pool| {
             if pool.config().name != pool_name {
                 return Err("opened member name no longer matches the requested Pool".into());
+            }
+            if pool.topology_status().missing_members != 0 {
+                return Err("snapshot export requires the complete exported Pool roster".into());
             }
             tidefs_posix_filesystem_adapter_daemon::run_claimed_snapshot_export(config, pool)
         },
@@ -3968,6 +3972,7 @@ mod tests {
         let args = SnapshotExportArgs {
             snapshot_name: "mypool@mysnap".into(),
             export_path: PathBuf::from("/mnt/snap"),
+            devices: None,
             store_path: None,
         };
         assert_eq!(args.snapshot_name, "mypool@mysnap");
@@ -4001,6 +4006,7 @@ mod tests {
         let cmd = SnapshotCommand::Export(SnapshotExportArgs {
             snapshot_name: "mypool@snap1".into(),
             export_path: PathBuf::from("/mnt/snap"),
+            devices: None,
             store_path: None,
         });
         match cmd {

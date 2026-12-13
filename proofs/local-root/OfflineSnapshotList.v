@@ -122,3 +122,15 @@ Proof. destruct reachable; reflexivity. Qed.
 Theorem snapshot_route_accepts_a_disjoint_exact_selection count :
   route_explicit_snapshot true true count count = true.
 Proof. simpl. apply Nat.eqb_refl. Qed.
+
+(* Check the complete roster at discovery and again with the read-only
+   members retained under the claim. Discovery alone cannot admit a mount. *)
+Definition admits_snapshot_mount discovered complete claimed exported : bool :=
+  discovered && complete && claimed && exported.
+
+Theorem snapshot_mount_requires_held_complete_exported_roster discovered complete claimed exported :
+  admits_snapshot_mount discovered complete claimed exported = true ->
+  discovered = true /\ complete = true /\ claimed = true /\ exported = true.
+Proof. destruct discovered, complete, claimed, exported; simpl; intuition discriminate. Qed.
+
+Print Assumptions snapshot_mount_requires_held_complete_exported_roster.
