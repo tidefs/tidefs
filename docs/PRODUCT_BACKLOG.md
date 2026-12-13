@@ -40445,6 +40445,11 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Taken — Pool cache delivery:** recover one aligned Linux ublk block
+when its two missing local frames belong to different mirrored packs.
+Check the exact pair and cut, keep one GET in flight and one shared
+foreground deadline, and leave the healthy local path unchanged.
+
 **Linux ublk rescues two adjacent frames with one S3 range.** With
 `--s3-read-fallback`, one aligned 4 KiB read can fetch both frames when
 neither local route can serve them and they occupy adjacent slots in the
