@@ -737,3 +737,6 @@ The same-depth `--edit-pair-boundary outer` case crosses 64 GiB and needs
 ten objects. Omit `--require-overlap` on the six-slot baseline and add it
 on the standalone seven-slot build. Run `--edit-primary fault` to check
 damage refusal, the unchanged predecessor, and retry on the same descriptor.
+Use `--edit-pair-boundary top` for an 8 KiB overwrite across 4 PiB in a
+sparse volume. It uses nine interior nodes; the seven-slot baseline
+waits, and the nine-slot standalone build must pass with `--require-overlap`.

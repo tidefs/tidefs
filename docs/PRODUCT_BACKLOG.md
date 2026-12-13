@@ -38413,11 +38413,14 @@ mapped blocks without filling holes, while discard removed the mapped tail.
 The map and reservation budgets, publication checks, and mounted and
 clustered admission are unchanged.
 
-**Taken — detach standalone ublk edits crossing the deepest supported map split (snajpagent).**
-Use a fixed two-path bound at the existing depth and leaf limits. Hold
-and damage the second leaf of a sparse volume at the top-level split;
-check sibling sync, unchanged predecessor, retry and exact reopen.
-Mounted edits, reads and FLUSH retain their existing budgets.
+**Standalone ublk detaches an edit crossing the 4 PiB map boundary.**
+On Linux, a sibling write synced during the held second-leaf read of an
+8 KiB overwrite across 4 PiB in a sparse volume. The seven-slot baseline
+waited. Damage to the second leaf returned `EIO` without changing the
+predecessor. After restoration, the same descriptor retried and both
+volumes reopened byte-for-byte. The existing depth and two-leaf limits
+cap standalone edits at nine interior nodes. Mounted edits, reads and
+FLUSH keep their prior limits.
 
 **Standalone ublk detaches an edit crossing the 64 GiB map boundary.**
 On Linux, a sibling write synced during the held second-leaf read of an
@@ -38425,7 +38428,8 @@ On Linux, a sibling write synced during the held second-leaf read of an
 `EIO` without changing the predecessor. After restoration, the same
 descriptor retried and both volumes reopened byte-for-byte. The standalone
 edit walk can use seven interior slots; mounted edits, reads and FLUSH
-retain their limits. An edit requiring eight interior slots stays guarded.
+retain their limits. At that stage, edits requiring eight or more slots
+still took the guarded path.
 
 **Standalone ublk writes can verify fresh leaves outside the Pool lock up to the 1 MiB request limit.**
 On Linux, a sibling write synced while the committed leaf read for a
