@@ -1092,3 +1092,29 @@ clustered recovery.
 | Signed transfer manifest | `f2c974a8468637c79637b53c77f6db9962ebf3c8bc1475676f2215b090979e53` |
 | Receiver runtime manifest | `1a497e6bb4375979b88a8599effd1663f97c1ba4686706ca6900d90560f6d5f5` |
 | Offline install and local recovery log | `29dfab2916c2294f7dad6ed6ae41555adb0c022de6302f99094f9a38fed6ff6c` |
+
+### Signed receiver with early mirror inventory handoff
+
+On December 13, 2026 UTC, the locked build of `tidefs/tidefs@37a6ebc6eecadbc561a8bfefa171f703652ad0a4`
+passed on a fresh disconnected receiver with packaged Linux 7.3.8.
+This revision includes the earlier tight-mirror inventory handoff and
+bounded receipt reads. The receiver verified 28 closure paths and
+rejected six invalid transfers before import and two signed
+substitutions before publishing an installed profile. Local M2 cuts and
+corruption checks passed, as did the FUSE-to-native hardlink recovery
+and ublk-to-native replay of the acknowledged 2,048-block height case.
+This run used the QA signer. It does not qualify the dense 64 MiB churn,
+clustered recovery, throughput, or physical power loss.
+
+The exact-revision Rocq check covered `RawCheckpointRetry`,
+`RawCheckpointWindow`, `RawCheckpointActivation`, `MirrorReceiptErrorOrder`,
+and `RawReceiptScanBatches`. These models check inventory boundaries and
+receipt selection under their stated premises, not the package or media.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b7c0bd057e8309b80f5b97c7aa31ea5b34cb5c88fbfcea322347e9428dbfcb48` |
+| Signed transfer manifest | `113be9b68e44690f7634a2533e17ee6306fac55b00ad81a1614a4bf23d4b4358` |
+| Receiver runtime manifest | `40b8b43f549cbc16ce0fb4802bfdc6ea3e5a4348a3f9c0f8ec499cae092cbfeb` |
+| Offline install and local recovery log | `6d6c2ccd25d8d18dc8da3348c8c506616a30af5a61addc73f5ebac75a1e3932c` |
+| Combined Rocq check | `88729f4a11df3157299cb0cd202b8c3bde94005c13cd8ba7406673515f882ad2` |
