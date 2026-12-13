@@ -639,9 +639,10 @@ restoring the leaf exposes the unchanged predecessor. The same descriptor
 then retries and syncs. Both cases verify both volumes after clean reopen.
 
 Add `--primary-blocks 128` to test a 512 KiB overwrite within one leaf,
-including zero blocks in both halves of the request. The Linux block issue
-trace verifies that ublk receives one data request per attempt. Use
-`--primary-blocks 129` without `--require-overlap` for the guarded control.
+or `--primary-blocks 256` for a 1 MiB overwrite crossing two leaves at the
+default offset. The Linux block issue trace verifies one data request per
+attempt. The 1 MiB probe also checks zero blocks throughout the request.
+Use the deep `--edit-pair-boundary outer` case below for the guarded control.
 
 Add `--edit-map-level 5` to exercise a six-level primary map. Run the
 baseline without `--require-overlap`, then require overlap for both the
