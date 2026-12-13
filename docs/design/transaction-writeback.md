@@ -171,6 +171,14 @@ normal FUSE callback return to receive another request. A parked route
 must replace held locks with checked, single-owner settlement before
 using this handoff across turns.
 
+A [Pool credit control](../../validation/mounted-successor-ingress/README.md#price-the-checkpoint-and-successor-together)
+held a file claim against the same combined checkpoint plan used by the
+publisher. The Pool refused the joint plan when it was one byte short,
+even though ordinary admission accepted the file claim on its own. The
+checkpoint and exact-fit claim both survived settlement. This test does
+not keep the checkpoint's own credit across a parked media operation or
+admit a new write through FUSE.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

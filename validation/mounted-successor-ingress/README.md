@@ -182,3 +182,34 @@ with damage refusal and admission under sustained overwrite pressure.
 | 32-page ordinary FUSE log | `51c88f775a3d76b260e2b6091993242bd555aa015aaadccb2f91b46dd3637840` |
 | 32-page regular-file fault log | `54e3a754d118b1acf0bee9e52586733ff13908937fa599a3b5aa73ba918dcbe6` |
 | Private reclaim tests | `2659c1609133a21eec91bd6dec63248a940ae60673896af6ab8a12d3961b1c78` |
+
+## Price the checkpoint and successor together
+
+On a disposable regular-file member, the Pool used the ordinary combined
+checkpoint plan to test a successor's payload claim. The quote covered
+checkpoint records, receipts, publication workspace and existing claims.
+
+A held peer claim left the pair one byte short. The successor passed
+ordinary file admission on its own, but the joint check dropped its claim
+without changing the append frontier, selected generation or peer claim.
+With one byte less in the successor claim, the normal publisher selected
+the checkpoint without dropping either held claim. Reopen verified the
+exact selected root and its transaction dependency. A separate Store
+fixture checked the same one-byte boundary on a singleton and an unequal
+mirror. Refused quotes left both member images unchanged.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private Pool candidate (`experiment/pool-close-cohort`) | `5bd077c2fc4ae2e76a05518eb11ff1f649aa64c0` |
+| Linux PoolRuntime library suite | `f9f9d4d8347d9d07124cedd990df77f77bf0ae52b77108b2ea7ed29c1b4a9332` |
+| Store suite with legacy fixture compile corrections | `04bb09c4062209c9055c9f040c7204af20a6959d561f6d32f0e612d125631681` |
+| Store comparison with the same fixture corrections and no credit change | `175e635282f2cdfd6f3aa7f9b1cb1cafc46cd1b942953442ea98873ba0ecaf8e` |
+
+The PoolRuntime suite passed 163 tests, with two ignored. The Store
+headroom test passed; the broader Store runs shared four failures. These
+checks ran on Linux `7.0.0-44-generic`. They cover physical credit and
+synchronous settlement only. The next test must acquire the real
+successor's claim and dirty-write permit while an earlier seal waits,
+retain that seal's funded closure, and verify both orders and failure
+without a refund-and-reacquire of either claim. No mounted or matched
+performance result follows from this control.
