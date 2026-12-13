@@ -21254,6 +21254,10 @@ After the [interleaved scan](../validation/mounted-ram-admission/README.md#switc
 the owner served all 256 files in the new set on first reuse, up from
 225. Both layouts kept all 224 hot reads.
 
+**Taken — session 1550, admit a larger returning set of small files.**
+Check 512 whole files under the mounted Pool allowance. Use spare credit
+on repeat demand without growing on a single scan or taking sibling space.
+
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),
 the owner served all 256 original files from cache, up from zero. The
