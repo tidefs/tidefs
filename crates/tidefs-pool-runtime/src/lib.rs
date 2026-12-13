@@ -10802,6 +10802,65 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_rollback_preserves_sibling_write_and_reopens_the_saved_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for (image, size) in images.iter().zip([16, 20]) {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(size << 20).unwrap();
+        }
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        assert!(owner.pool().has_complete_raw_protection_mirror());
+        let source_id = create_volume(&mut owner, "source", 11);
+        create_volume(&mut owner, "sibling", 12);
+        let saved = [0x31; 4096];
+        let later = [0x42; 4096];
+        let sibling = [0x53; 4096];
+
+        let mut source = owner.open_volume("source").unwrap();
+        source.write_blocks(&owner, 0, &saved).unwrap();
+        source.flush(&mut owner).unwrap();
+        let snapshot = owner.create_volume_snapshot("source@saved").unwrap();
+        owner.create_volume_clone("clone", "source@saved").unwrap();
+        let mut source = owner.open_volume("source").unwrap();
+        source.write_blocks(&owner, 0, &later).unwrap();
+        source.flush(&mut owner).unwrap();
+
+        let mut held = owner.open_volume("sibling").unwrap();
+        held.write_blocks(&owner, 0, &sibling).unwrap();
+        let admitted = owner.pending_payload.total();
+        assert!(admitted > 0);
+        let before = *owner.dataset_root(source_id).unwrap();
+        let generation = owner.generation();
+        let births = owner.pool().raw_member_next_records();
+        let available = owner.pool().pool_stats().available_bytes;
+        owner.pool_mut().set_low_watermark_bytes(available - 2 * admitted);
+
+        let refused = owner.restore_volume_snapshot("source@saved");
+        assert_eq!(owner.pool().raw_member_next_records(), births, "{refused:?}");
+        assert!(matches!(refused, Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(*owner.dataset_root(source_id).unwrap(), before);
+        assert_eq!(owner.pending_payload.total(), admitted);
+        assert!(!owner.publication_requires_reopen());
+
+        owner.pool_mut().set_low_watermark_bytes(0);
+        owner.restore_volume_snapshot("source@saved").unwrap();
+        assert_eq!(source.read_blocks(&owner, 0, 1).unwrap(), later);
+        held.flush(&mut owner).unwrap();
+        drop(held);
+        drop(source);
+        let owner = reopen(owner);
+        assert_eq!(owner.list_volume_snapshots().unwrap(), vec![snapshot]);
+        for (path, expected) in [("source", saved), ("clone", saved), ("sibling", sibling)] {
+            assert_eq!(owner.open_volume(path).unwrap().read_blocks(&owner, 0, 1).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn canonical_retention_keeps_current_and_snapshotted_volume_graphs() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
