@@ -206,3 +206,21 @@ the separate mirror replacement test, or sustained performance.
 | Transferred archive (71,898,361 bytes) | `064df67688ca46cf56462019354edfc9aa46c4d5667d966158b357034ea7a154` |
 | Identical producer and receiver closure manifests | `bf5ff65b6c1e90e7e7d12b44cd7acbb7de9d40aae7f905ad0f7d319b6268fb2b` |
 | Receiver runtime hash list | `7f2d928b93b884b15daaf21184a2d15f543ba32393a00a52e6bf52488da19aae` |
+
+<a id="offline-verified-5a17a5eb"></a>
+
+The disconnected install of `tidefs/tidefs@5a17a5eb1768aa2c5da21f61e4f5142ebce3fa39`
+passed on December 13, 2026. The receiver refused all eight invalid
+bundles, verified all 28 closure paths on packaged Linux `7.3.8`, and
+passed the local FUSE and ublk crash and corruption checks and both
+native recovery checks. This package includes the native same-directory
+replacement change and the append-only clustered voter offer change;
+these installer checks do not exercise either change directly. QA used a
+disposable signer, not the distribution signing key.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `1e0d719a4f83105b2e0642f0b8801f2351b86627d71a6d3fb050b71beab2d892` |
+| Transferred archive (71,580,664 bytes) | `d476986060ce710e428b4988262b4aeefb8b1e23d0a4a3df891c046ac4a4dd3d` |
+| Identical producer and receiver closure manifests | `fa14ae9452f671f61955a4ef4bd14c23fe2ca56a247152bf1755f4cf748782da` |
+| Receiver runtime hash list | `a8c88ca7a9dad05ae688a902cbb41898607e1bfeb613a688c1c0f7d8d7cf112f` |
