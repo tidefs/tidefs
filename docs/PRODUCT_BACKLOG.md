@@ -3691,6 +3691,11 @@ root that failed authentication, and a competing claim left the member's
 bytes and modification time unchanged. The existing rooted and empty-Pool
 setter and the block-only property read still pass.
 
+**Taken — snajpagent 065d, unchanged offline Pool property updates.**
+Skip writable open and label activation when authenticated preflight finds
+that the requested local override is already in effect or already cleared.
+Keep first-time overrides, rooted and named admission, and live routing.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
