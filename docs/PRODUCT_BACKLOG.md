@@ -2866,10 +2866,12 @@ unchanged. Normal background and supervised foreground imports passed.
 Default and virtiofs builds passed; the cluster build requires RDMA headers
 not present in this guest.
 
-**Taken — snajpagent bb61, background import after ordinary owner loss.**
-Let explicit background import reach normal import admission after owner
-loss. Verify that a retained provider lock still prevents writes and that
-releasing it allows exact data recovery. Other offline operations are separate.
+**Background Pool import can recover after ordinary owner loss.** The former
+launcher stopped at cached owner metadata even after the provider released the
+import record. The Linux FUSE test now refuses writable and read-only import
+while the record is held, with unchanged claim and member bytes. After the
+last release, background read-only import recovers the exact synced file and
+exports cleanly. Reachable owners and other offline commands are unchanged.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The

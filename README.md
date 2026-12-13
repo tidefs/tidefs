@@ -236,6 +236,9 @@ filesystem. The pool stays imported, answers `pool status`, and can be
 exported without a mount. Repeating an import does not change existing mounts
 or the owner's access mode. If the pool already has a writable owner,
 `pool import --read-only` refuses. Export it before importing read-only.
+After an ordinary userspace owner dies, you can retry import with explicit
+devices. If it reports delegated member I/O in flight, retry after that I/O
+drains. Import does not override a live owner's claim.
 If read-only import reports a missing automatic mount directory, retry with
 `--read-only --no-mount` and omit `--mountpoint`. For background import, check
 the log named in the error. Then use `tidefsctl filesystem mount <pool>/<path>
