@@ -565,6 +565,26 @@ voter 3. The subsequent minority syncs failed in 13, 8 and 14 ms. Elections
 chose the leaders, so the two groups did not lose the same slot. These
 process stops test recovery, not a latency guarantee or physical power loss.
 
+<a id="election-sync-on-offline-verified-dc725333"></a>
+
+The same fixture passed all three independent trials with the CLI from
+[offline-verified `tidefs/tidefs@dc725333`](../offline-transfer/README.md#offline-verified-dc725333).
+The first sync succeeded in 1.771, 1.774, 1.769 seconds after losing voters
+3, 2, 3, respectively. Each trial checked the newer committed term and
+both exact edit records on each survivor, refused the lone voter, then
+reopened all voters and recovered the bytes from the original mount and a
+new holder after committed handback. Voters and FUSE ran on one Linux
+`6.8.0-147-generic` QA guest; this tests process loss, not three physical
+hosts or the packaged kernel. Rocq checked the three `sync_recheck_*`
+properties before the runtime repeat. This does not resolve the earlier
+sustained overwrite failure or test the clustered block path.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Model check log | `2fab86cb105af4aec1d787315d1d0ac920ba7f3bc47e5791156bad1d40286e6a` |
+| Trial log with per-arm hashes | `8540cd5e5334fa5ed8b7770b44a425884722a4091f29668760f7572cdf807f06` |
+
+
 ### Overwrite during a leader election
 
 Replace `--sync-election` with `--write-election` in the command above.
