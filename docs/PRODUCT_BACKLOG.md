@@ -29903,6 +29903,28 @@ front ends; reject the trial if the committed first fill falls short
 or any subsequent pass loses full files or named durability. No native
 format change or production writer is claimed by this experiment.
 
+**Private first fill restored; the final 128 KiB of a refill still refuses.**
+Using detached bodies on both turns recovered the full 257,687,552-byte
+first fill with 61 complete files in both profiles. Each profile then
+passed 192 synced named overwrites and cold verification in a separate
+run. In a six-pass repeat, the original named descriptor completed 636
+Strict and 714 Writeback flushes across all five refills, with no block
+refusal. Every refill still left one file at 4,063,232 of 4,194,304 bytes.
+After a process cut, the operator imported the Pool and verified the
+committed files, metadata, guard, and whole named volume on a fresh block
+attachment. A subsequent read-only FUSE import did not write the member.
+The original post-cut direct attach refused a stale owner record; the
+repeat used the ordinary import. This is not a full refill or native gate.
+
+The 128 KiB ingress refused before copying the final chunk. One Strict
+trace left 8,331,264 bytes in the separate body quote against an unchanged
+8,380,416-byte floor. The subsequently joined commit reported 8,474,624
+bytes free after selecting the already accepted prefix. That does not
+fund the missing suffix: its own full joined quote must fit under the
+same live custody. Do not lower the floor or credit the prefix before
+selection. Candidate SHA-256 `a9c8cd7f1497fdfb6fc7c969a02c49fe74190462e9994773a26f09971c18963b`;
+source, runner and Linux traces: `d7c60b25fd520d74a798bb93263b926550bfd50475a7d27acbd3b4acb30d5b23`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
