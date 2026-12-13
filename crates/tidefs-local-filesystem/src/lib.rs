@@ -18196,8 +18196,10 @@ impl PoolDatasetOwner {
         // owns the clean transition and real commit-group sync gate; a
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
+        let prior = (datasync && self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
+            .then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        self.finish_mounted_sync()?;
+        self.finish_inode_sync_barrier(prior)?;
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,
             LocalAckReceiptTarget::inode(inode_id.get()),
