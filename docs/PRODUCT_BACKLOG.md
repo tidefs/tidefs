@@ -30143,6 +30143,11 @@ before fold and check the whole volume and a previously synced file.
 Charge drain, log reuse and cold replay. Do not elide a selector wait
 based on loop counters or require a second writer to make progress.
 
+**Taken — session six:** specify and model when the shared dataset log
+can distinguish a torn last append from damage after a durable reply.
+Cover single-writer sync and reopen in `transaction-writeback.md` and
+`proofs/local-root`. No runtime or carrier trial.
+
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the
 append and verifies that prefix before publishing the two ordinary
