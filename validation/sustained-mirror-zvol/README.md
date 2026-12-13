@@ -422,6 +422,25 @@ The two carrier logs matched byte for byte. Rocq independently checked
 | Parent six-boot console manifest | `a6db3974279fec2381ef028c727e0cd28cfc8a5c81bd24f8915aca40273975d6` |
 | Trial six-boot console manifest | `4f4653ceefa76f44aa400cde585eb70f140f4f7f0330db5a01478166629e1d7f` |
 
+**Signed replay with mirrored rollback space recovery.** The same exported
+media and fixed polls were replayed on `tidefs/tidefs@7600ff336` with and
+without the compact check (`tidefs/tidefs@0ebafe792`). Both exact signed
+packages passed offline transfer and the packaged native gates. The compact
+build finished all four matched cold runs. The control finished three; one
+1 GiB run stopped at the first FUSE mount after export (500 polls, 27.533 s,
+232,276 file-cache refaults). At 2 GiB the two measured remounts took 9.071 s
+with the check and 11.112 s without it, with zero refaults in both arms.
+Peak owner memory remained about 318 MiB with the check and 414 MiB without
+it at both RAM sizes. These results verify the scoped memory reduction and
+exact reads on the successful runs. The 1 GiB readiness tail remains open;
+this is not an OpenZFS throughput comparison.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed replay log | `28576b989145188cdc061bfb0f880f3fa61481fe49c7381e39ef50a012f15341` |
+| Guest console manifest | `f7f60ba264dd0491f1d4db281d2ba248ffd7384e0c02bb6349e94b31d0520d4e` |
+| Timed-out control console | `9b16ef5a01b86d4db05af93c2d6f3e5b6cddecfbb03debd416f68a8512f66112` |
+
 #### The parent also timed out after rollback at 1 GiB
 
 Another same-media replay sampled the guest's block and file-cache counters
