@@ -942,6 +942,12 @@ leaf with zeros around them. `block-read-mapless-mapped-serial` commits a
 map with data outside the requested range and must still wait. All modes
 check exact FUSE and ublk bytes after reopen.
 
+Run `block-read-captured-serial` on the baseline and
+`block-read-captured-overlap` on the candidate. Both stage one overwrite
+per leaf in a mapped volume, then read 64 KiB across the boundary while
+the FUSE member barrier is held. `block-read-captured-partial` leaves one
+committed block uncovered and must still wait. Check exact bytes after reopen.
+
 Run the hash-gated fixture with `cross-serial` on the baseline and
 `cross-overlap` on the candidate. A 64 KiB write straddles the 1 MiB leaf
 boundary; FUSE must sync while block preparation is held on the candidate.

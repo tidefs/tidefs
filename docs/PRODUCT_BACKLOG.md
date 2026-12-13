@@ -9735,10 +9735,11 @@ in a mapped volume still waited, and the existing fully staged read
 still overlapped. FUSE and ublk bytes matched after reopen. Clustered
 reads are unchanged.
 
-**Taken — use captured holes in local mounted ublk reads (snajpagent).**
-Hold a FUSE member barrier during a two-leaf read from staged edits and
-verified holes. A single uncovered committed block must still wait.
-Keep the mounted byte limit and clustered admission unchanged.
+**Local mounted ublk reads can use staged edits and verified holes.**
+On Linux, a 64 KiB read across two dirty leaves returned exact bytes
+during a held FUSE member barrier. The baseline waited, and the control
+with one uncovered committed block still waited. Both carriers reopened
+byte-for-byte. Mounted size limits and clustered admission are unchanged.
 
 **Mounted ublk reads fully covered by pending edits:** a read of up to
 64 KiB within one leaf can return the live export's admitted bytes and
