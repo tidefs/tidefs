@@ -22942,7 +22942,7 @@ mod tests {
         }).collect();
         let receipt = pool.get_with_current_receipt(IoClass::Data, bridge).unwrap().unwrap().1;
         let (progress, _) = pool.begin_raw_named_retirement::<StoreError>(16,
-            digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
+            digest32(b"current"), None, |_, _| Ok(())).unwrap().unwrap()
             .select(&BTreeSet::from([before, after]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(progress > 0, "verified retirement must reopen the fragmented window");
@@ -23032,7 +23032,7 @@ mod tests {
             pool.devices[survivor].retire_deleted_raw_current(scratch).unwrap().unwrap();
             pool.sync_all().unwrap();
             let mut saw_old = false;
-            let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, bytes| {
+            let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), None, |_, bytes| {
                 saw_old |= bytes == b"old root";
                 Ok(())
             }).unwrap().unwrap();
@@ -23057,7 +23057,7 @@ mod tests {
                 pool.sync_all().unwrap();
                 assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
                 let selection = pool.begin_raw_named_retirement::<StoreError>(16,
-                    digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
+                    digest32(b"current root"), None, |_, _| Ok(())).unwrap().unwrap();
                 let (progress, _) = selection.select(&BTreeSet::from([obsolete]), None, &[],
                     |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
                 assert!(progress > 0);
@@ -23070,7 +23070,7 @@ mod tests {
                 assert_eq!(store.version_locations(copy).len(), 1);
                 let before = store.version_locations(copy)[0];
                 let wire = store.get_at_location(before).unwrap();
-                let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
+                let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), None, |_, _| Ok(())).unwrap().unwrap();
                 let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload"), |_| Ok::<(), StoreError>(())).unwrap();
                 assert!(ack.is_empty());
                 // Inventory compaction may move the frame. The birth and
@@ -28144,7 +28144,7 @@ mod tests {
             assert!(pool.devices[roomy].raw_online_checkpoint_due());
             assert_eq!(pool.devices[1 - roomy].raw_online_checkpoint_due(), !quiet);
             let (bytes, ack) = pool.begin_raw_named_retirement::<StoreError>(16,
-                digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
+                digest32(b"current"), None, |_, _| Ok(())).unwrap().unwrap()
                 .select(&BTreeSet::from([page]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
                 .unwrap();
             assert!(ack.is_empty());
@@ -28187,7 +28187,7 @@ mod tests {
         let source = pool.devices[1].store().raw_read_source().unwrap().unwrap();
         let lease = source.pin_shared().unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
-            digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
+            digest32(b"root"), None, |_, _| Ok(())).unwrap().unwrap()
             .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
@@ -28200,7 +28200,7 @@ mod tests {
         drop(pool);
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
-            digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
+            digest32(b"root"), None, |_, _| Ok(())).unwrap().unwrap()
             .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
@@ -38167,7 +38167,7 @@ mod tests {
         let root_pair = [root, placement_receipt_object_key(root)];
         force_pressure(&mut pool, 0);
         let limited = pool.begin_raw_named_retirement::<StoreError>(
-            2, digest32(b"current Pool"),
+            2, digest32(b"current Pool"), None,
             |_, _| panic!("a bounded scan cannot consume partial canonical history"),
         ).unwrap();
         assert!(limited.is_none());
@@ -38182,7 +38182,7 @@ mod tests {
         ).unwrap();
         assert_eq!(rejected, (0, Vec::new()));
         assert_eq!(pool.get(IoClass::Data, file).unwrap().unwrap(), b"file payload");
-        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), |_, bytes| {
+        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), None, |_, bytes| {
             assert_eq!(bytes, b"historical witness");
             Ok(())
         }).unwrap().unwrap();
@@ -38201,7 +38201,7 @@ mod tests {
         assert_eq!(pool.devices[0].store_mut().release_snapshot_extent_pins("live-reader"), 1);
         force_pressure(&mut pool, 1);
         let mut saw_witness = false;
-        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), |_, bytes| {
+        let selection = pool.begin_raw_named_retirement::<StoreError>(8, digest32(b"current Pool"), None, |_, bytes| {
             assert_eq!(bytes, b"historical witness");
             saw_witness = true;
             Ok(())
