@@ -385,19 +385,65 @@ pub(super) mod tests {
     #[ignore = "creates disposable raw members for the mounted overwrite runner"]
     fn mounted_overwrite_debt_media() {
         use tidefs_pool_import::pool_export;
-        use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_ROWS;
+        use tidefs_pool_runtime::filesystem_reclaim_index::{MAX_DEBT_ROWS, MAX_PAGE_ENTRIES};
         let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
         let open = |member: &std::path::PathBuf, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
-        for name in ["cut", "selected", "full", "damaged"] {
+        let names = if std::env::var_os("TIDEFS_TEST_DEBT_TURNOVER_MEDIA").is_some() {
+            ["static", "turnover", "frozen-reopen", "static-again"]
+        } else {
+            ["cut", "selected", "full", "damaged"]
+        };
+        for name in names {
             let member = area.join(name);
             let check = area.join(format!("{name}.meta"));
             let census = area.join(format!("{name}.objects"));
             if check.exists() {
                 let fs = open(&member, RecoveryPolicy::ReadOnly).unwrap();
                 let before: u64 = std::fs::read_to_string(&check).unwrap().lines().nth(2).unwrap().parse().unwrap();
+                let repeated = area.join(format!("{name}.result"));
+                if repeated.exists() {
+                    let counts = std::fs::read_to_string(repeated).unwrap().split_whitespace()
+                        .map(|v| v.parse::<usize>().unwrap()).collect::<Vec<_>>();
+                    let [writes, freezes, folds] = counts[..] else { panic!("expected three counters"); };
+                    assert_eq!(fs.read_file("/file").unwrap(), vec![0x60 + writes as u8; 8192]);
+                    assert_eq!(fs.store.generation(), before + (writes + freezes + folds) as u64);
+                    let id = fs.object_keyspace().dataset_id();
+                    let envelope = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                    let debt = debt_index(&envelope).unwrap();
+                    let (_, base) = fs.store.filesystem_reclaim_base(id, *debt.base).unwrap();
+                    let shape = base_pages(&base).unwrap();
+                    let active = debt.active.map_or(0, |(count, _)| count);
+                    let frozen = debt.frozen.map_or(0, |(count, _)| count);
+                    let rows = fs.reclaim_queue.lock().unwrap();
+                    let live = crate::persistence::mounted_overwrite_test_objects(&fs.store, RootAuthenticationKey::demo_key()).unwrap();
+                    assert!(rows.entries().iter().all(|(key, row)| row.delta == -1 && live.get(key).is_none()));
+                    let seed = if name == "frozen-reopen" { 22 } else { 1 };
+                    assert_eq!(rows.len(), seed + 7 * writes);
+                    assert_eq!(shape.iter().map(|p| p.count).sum::<usize>() + active + frozen, rows.len());
+                    eprintln!("{name}: selected {writes} overwrites, {freezes} freezes, {folds} folds; {} base pages, {frozen} frozen, {active} active, {} total rows", shape.len(), rows.len());
+                    if let Some((count, digest)) = debt.frozen {
+                        let raw = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, debt_batch_key(id, digest)).unwrap().unwrap().0;
+                        assert_eq!(raw.len(), count * ENTRY_BYTES);
+                        let mut folded = load_pages(&fs.store, fs.object_keyspace(), shape.iter().map(|p| (p.prefix, p.count, p.digest))).unwrap();
+                        for entry in raw.chunks_exact(ENTRY_BYTES) {
+                            folded.insert(ReclaimQueueEntry::decode(entry.try_into().unwrap()).unwrap());
+                        }
+                        let mut prefixes = [0_usize; 256];
+                        for (key, _) in folded.entries() { prefixes[usize::from(key.0[0])] += 1; }
+                        let projected: usize = prefixes.iter().map(|n| n.div_ceil(MAX_PAGE_ENTRIES)).sum();
+                        if name == "turnover" && writes < 32 {
+                            assert!(projected > MAX_DEBT_BASE_PAGES);
+                        }
+                        eprintln!("{name}: next routed fold needs {projected} of {MAX_DEBT_BASE_PAGES} allowed pages ({} rows)", folded.len());
+                    }
+                    drop(rows);
+                    drop(fs);
+                    pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+                    continue;
+                }
                 let expected = if name == "selected" || name == "damaged" { 0x5C } else { 0x31 };
                 assert_eq!(fs.read_file("/file").unwrap(), vec![expected; 8192]);
                 let rows = fs.reclaim_queue.lock().unwrap();
@@ -454,6 +500,15 @@ pub(super) mod tests {
                 )).collect::<Vec<_>>();
                 let (_, digest) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
                 assert!(fs.store.append_verified_reclaim_debt(fs.store.generation(), digest, &rows).unwrap());
+            }
+            if name == "frozen-reopen" {
+                let rows = (0..21).map(|i| ReclaimQueueEntry::new(
+                    ReclaimObjectKey(std::array::from_fn(|j| if j == 0 { 0xA7 } else { i })), -1, ReclaimQueueFamily::Extent,
+                )).collect::<Vec<_>>();
+                let (_, digest) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                assert!(fs.store.append_verified_reclaim_debt(fs.store.generation(), digest, &rows).unwrap());
+                let (_, digest) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                assert!(fs.store.freeze_verified_reclaim_debt(fs.store.generation(), digest).unwrap());
             }
             let envelope = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
             let (_, base) = fs.store.filesystem_reclaim_base(id, *debt_index(&envelope).unwrap().base).unwrap();

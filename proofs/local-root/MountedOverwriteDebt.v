@@ -35,3 +35,33 @@ Print Assumptions admitted_actual_rows_fit.
 Print Assumptions refuses_other_selection.
 Print Assumptions staged_or_refused_recovers_prior.
 Print Assumptions selected_recovers_both.
+
+(* The scheduler claims neither file bytes nor a second selector. An idle
+   selection moves only the representation of the current ordered debt. *)
+Definition freeze_debt {A} (pending : bool) (base frozen active : list A) :=
+  if pending then (base, frozen, active)
+  else match frozen with [] => (base, active, []) | _ => (base, frozen, active) end.
+
+Definition fold_debt {A} (pending : bool) (base frozen active : list A) :=
+  if pending then (base, frozen, active) else (base ++ frozen, [], active).
+
+Definition effective {A} (layers : list A * list A * list A) :=
+  let '(base, frozen, active) := layers in base ++ frozen ++ active.
+
+Theorem no_turn_displaces_an_admitted_write {A} (base frozen active : list A) :
+  freeze_debt true base frozen active = (base, frozen, active) /\
+  fold_debt true base frozen active = (base, frozen, active).
+Proof. reflexivity || (split; reflexivity). Qed.
+
+Theorem selected_freeze_then_fold_preserves_order {A} (base active : list A) :
+  effective (freeze_debt false base [] active) = effective (base, [], active) /\
+  effective (fold_debt false base active []) = effective (base, [], active).
+Proof. unfold effective, freeze_debt, fold_debt. now rewrite !app_nil_r. Qed.
+
+Theorem folded_base_does_not_consume_newer_active_credit {A} (base frozen active : list A) :
+  let '(_, _, after) := fold_debt false base frozen active in after = active.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_turn_displaces_an_admitted_write.
+Print Assumptions selected_freeze_then_fold_preserves_order.
+Print Assumptions folded_base_does_not_consume_newer_active_credit.
