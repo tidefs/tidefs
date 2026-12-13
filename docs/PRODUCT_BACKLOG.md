@@ -1021,10 +1021,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     **Taken — session four:** separate time spent preparing the checkpoint
     from time selecting it. Preserve recovery barriers and coordinate the
     result with the serial overwrite design.
-    **Taken — session six:** specify and check when an incoming write
-    can pass a due checkpoint while retaining the space and service to
-    finish it. Scope: `pool-writeback-and-reuse.md` and `ReclaimRunway.v`.
-    No trace or runtime changes.
+    **Shared checkpoint scheduling:** test [bounded groups before a due
+    checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
+    Charge both writers together. Bound how much preparation each edit
+    invalidates and reserve the final handoff on each member. If the
+    whole walk restarts, stop conflicting admission rather than assuming
+    background progress. Test one slow member and a cut at selection.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.

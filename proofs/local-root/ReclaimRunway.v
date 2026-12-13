@@ -67,3 +67,63 @@ Proof. unfold handoff, summarize, need, leaf, join. simpl. lia. Qed.
 Print Assumptions ordered_split.
 Print Assumptions exact_runway.
 Print Assumptions stop_with_grants.
+
+Module Checkpoint.
+(* One fixed preparation target. A round admits a bounded group, then
+   services the target, including work invalidated by that group. A
+   completed preparation is sealed against further invalidation. *)
+Fixpoint ready (redo service rounds work : nat) : Prop :=
+  match rounds with
+  | 0 => work = 0
+  | S k => work = 0 \/ forall lost done,
+      lost <= redo -> service <= done -> ready redo service k (work + lost - done)
+  end.
+
+Lemma retained_progress redo service rounds work :
+  ready redo service rounds work <-> work <= rounds * (service - redo).
+Proof.
+  revert work. induction rounds as [|k IH]; intro work; cbn [ready Nat.mul].
+  - lia.
+  - split.
+    + intros [Z|All]; [subst work; apply Nat.le_0_l|].
+      specialize (All redo service (Nat.le_refl _) (Nat.le_refl _)).
+      apply IH in All. lia.
+    + intro B. destruct work; [left; reflexivity|]. right.
+      intros lost done L D. apply IH. nia.
+Qed.
+
+(* One space coordinate. Hold a uniform final plan even if the group
+   stops early. No expected checkpoint return pays for a passing write. *)
+Definition window plan after free cost redo service rounds work :=
+  ready redo service rounds work /\
+  forall spent, spent <= rounds * cost ->
+    spent <= free /\ runs plan (free - spent) after.
+
+Theorem window_exact plan after free cost redo service rounds work :
+  Forall (fun b => debit b <= peak b) plan ->
+  (window plan after free cost redo service rounds work <->
+   work <= rounds * (service - redo) /\
+   rounds * cost + need (summarize plan) after <= free).
+Proof.
+  intro Valid. unfold window. rewrite retained_progress. split.
+  - intros [W All]. split; [exact W|].
+    destruct (All _ (Nat.le_refl _)) as [S R].
+    rewrite <- (exact_runway _ _ _ Valid) in R. lia.
+  - intros [W F]. split; [exact W|]. intros spent B.
+    rewrite <- (exact_runway _ _ _ Valid). lia.
+Qed.
+
+(* Seven units remain. Five serviced minus two invalidated per round
+   needs three rounds; room for two is not enough. *)
+Example not_gross_service :
+  ~ window handoff 4 13 2 2 5 2 7 /\
+  ~ window handoff 4 13 2 2 5 3 7 /\
+    window handoff 4 15 2 2 5 3 7.
+Proof.
+  assert (V : Forall (fun b => debit b <= peak b) handoff) by
+    (unfold handoff; repeat constructor).
+  rewrite !window_exact by exact V. vm_compute. intuition lia.
+Qed.
+Print Assumptions window_exact.
+Print Assumptions not_gross_service.
+End Checkpoint.

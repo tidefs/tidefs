@@ -637,6 +637,70 @@ space each cycle. On a small host cap the batch and planning memory. With
 many writers measure time waiting for the common publisher. Faster price
 lookups do not help if each deletion still holds it across device I/O.
 
+#### Let writes pass a due checkpoint without starving it
+
+At `29a174f2f` the [mounted volume backend](../../apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs)
+holds the owner while [the pre-write check](../../crates/tidefs-local-filesystem/src/lib.rs)
+can run up to eight reclaim slices with `Duration::MAX` on a complete
+mirror. Eight calls do not bound elapsed time. The [mixed trace](../../validation/sustained-mirror-zvol/README.md#foreground-checkpoint-during-the-volume-tail)
+put 198.339 of 203.208 seconds of tail `pwrite` time inside this check.
+It does not show how much work can move off the write path. Waiting for
+idle time instead can exhaust the append tail under continuous writes.
+
+**Design target.** Give the Pool owner one preparation target and a
+finite number of rounds. In each round allow at most one bounded group
+of file and volume edits **together**, then give the existing worker
+enough service to finish the target or meet the round's minimum. Do not
+wait for a group to fill. Before admitting the next group, verify how
+much work survived, not just how many records the worker visited.
+
+For `work` units left, bound the units each group adds or invalidates
+by `redo`. Guarantee `service` units per round unless preparation finishes
+first. Use comparable units on the same queue, such as verified ranges
+of bounded size. For each member and other constrained resource, reserve
+`finish` for the [ordered plan to a safe stop](#fund-reclaim-to-the-next-safe-stop)
+including outstanding promises. Bound the additional peak of a group and
+its preparation by `cost`, including abandoned copies and new promises.
+Count no speculative returns. Check one common round count `r`:
+
+```text
+work <= r * max(0, service - redo)       for each preparation queue
+r * cost + finish <= free              for each resource
+```
+
+Choose the smallest `r` meeting all work bounds by rounding up and
+taking the maximum. Use checked arithmetic. Seven units left with five
+serviced and two invalidated per round need three rounds. If each round
+costs two and the final plan needs nine, thirteen free units cannot fund
+that schedule; fifteen can. [ReclaimRunway.v](../../proofs/local-root/ReclaimRunway.v)
+checks both directions for these uniform bounds (`Checkpoint.window_exact`).
+It assumes a fixed finish plan valid at every prefix. It proves neither
+device service nor a wall-clock deadline.
+
+Start with one group at a time under the existing owner. Pin immutable
+inputs before releasing the guard for preparation. Recheck the version,
+read pins, placement and outstanding claims before any handoff. Preserve
+read withdrawal and the selection barriers. Once ready, seal the plan
+against invalidation and schedule its funded finish even if writes stop.
+Never reopen the round count on a new arrival. Share one worker budget
+across members: do not promise its full rate to each. Checking cached
+bounds takes one pass over affected queues and resources, not the fleet.
+
+If the group is too large, shrink it. If each edit restarts the whole
+walk, a required queue is blocked or the promised progress fails, close
+admission to conflicting work. Drain older promises and run the funded
+maintenance turn without new invalidations. Keep unrelated reads runnable.
+No idle-time estimate or worker count supplies a positive lower bound.
+On loss of authority or uncertain effects, fence and reconcile instead.
+
+Repeat the mixed comparison with the same guards, snapshots and clone.
+Force a stalled member and a restart at the last preparation step. Record
+retained work, discarded work, actual returns, owner hold time, both
+streams' p95 and time through export and cold reads. Reject a shorter
+write tail that moves the stall to sync or export, loses usable capacity,
+or leaves the next checkpoint further behind. Cut before and after the
+final selection and check all acknowledged data on reopen.
+
 #### Explain a refill refusal
 
 In the private concurrent refill reported in `3a99ec82a`, one file stopped
