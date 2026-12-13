@@ -30723,6 +30723,15 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+**Mounted `generic/077` — report the headroom for a growing claim.**
+A refused 128 KiB write asked for 131,873 framed bytes. Strict and Writeback
+now report the 122,640 bytes left after paying for the same file's buffered
+prefix, not the 2,630,067 bytes priced for the whole claim. The reservation
+and refusal are unchanged. Linux loop-backed FUSE recovered the accepted
+prefix after clean export. `MountedClaimGrowth.v` checks the capacity
+comparison; it does not prove that the allocator can fund the next write.
+The mixed refill still fails.
+
 **Landed — clean export after the mixed copy reaches Data pressure.**
 `ab1ff516` lets a small ordinary singleton filesystem checkpoint carry the
 selected inventory before spending the metadata reserve, only when Data

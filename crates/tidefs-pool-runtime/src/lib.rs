@@ -10749,9 +10749,13 @@ mod tests {
         let local_floor = page;
         let fits = credit - 4 * owner.pool.data_object_append_cost(page).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
+        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits - 17).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1),
+            Err(PoolRuntimeError::PhysicalNoSpace { requested_bytes: 18, available_bytes: 17 })));
+        assert_eq!(claim.reserved_bytes(), fits - 17);
         claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits).unwrap();
         assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1),
-            Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+            Err(PoolRuntimeError::PhysicalNoSpace { requested_bytes: 1, available_bytes: 0 })));
         assert_eq!(claim.reserved_bytes(), fits);
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
         // Releasing a previously admitted claim requires no new free space.
