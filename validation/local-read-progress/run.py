@@ -40,6 +40,8 @@ OVERWRITE_ADMISSION = {
     "overwrite-small-crossing": MANIFEST_PATCH[:2048],
     "overwrite-buffered": MANIFEST_PATCH,
     "overwrite-buffered-small": MANIFEST_PATCH[:2048],
+    "overwrite-buffered-within-chunk": MANIFEST_PATCH,
+    "overwrite-buffered-within-chunk-small": MANIFEST_PATCH[:2048],
     "overwrite-eof": MANIFEST_PATCH,
     "overwrite-eof-gap": MANIFEST_PATCH,
     "overwrite-eof-gap-crossing": MANIFEST_PATCH,
@@ -48,7 +50,8 @@ OVERWRITE_ADMISSION = {
 SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial",
                   "overwrite-sync-crossing", "overwrite-sync-crossing-hole",
                   "overwrite-sync-grow-tail", "overwrite-sync-grow-crossing")
-BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
+BUFFERED_WITHIN_CHUNK = ("overwrite-buffered-within-chunk", "overwrite-buffered-within-chunk-small")
+BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small", *BUFFERED_WITHIN_CHUNK)
 # Both second writes overlap this range and also reach committed bytes.
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
 APPEND_ADMISSION = {
@@ -358,6 +361,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         offset -= len(MANIFEST_PATCH) // 2
         if crossing_hole:
             offset += CHUNK
+    if overwrite_admission in BUFFERED_WITHIN_CHUNK:
+        offset += 16 * 1024
     if overwrite_admission == "overwrite-small-crossing":
         offset -= 1024
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
@@ -1391,7 +1396,8 @@ if __name__ == "__main__":
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
-        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE, *MIRROR_APPEND_CASES):
+        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *BUFFERED_OVERWRITE,
+                                                          *SYNC_OVERWRITE, *MIRROR_APPEND_CASES):
             parser.error("--mirror requires a supported overwrite, sync or append case")
         if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
             parser.error("append-mirror-conflict requires --mirror and --require-overlap")

@@ -650,6 +650,58 @@ fn mirror_append_admission_rejects_an_old_manifest_and_uses_live_eof() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn mirror_buffered_overwrite_rechecks_live_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size();
+    let mut expected = vec![0x31; 2 * grain as usize];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let owner = SharedPoolDatasetOwner::new(fs);
+    let policy = tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime;
+    let first = [0x52; 8192];
+    let second = [0x63; 8192];
+    let mut start = u64::from(grain) + 4096;
+    owner.write_open_handle(inode, &mut start, false, &first, policy).unwrap();
+    let first_start = start as usize;
+    expected[first_start..first_start + first.len()].copy_from_slice(&first);
+    let mut offset = start + 4096;
+    {
+        let mut fs = owner.lock_selected();
+        let live = fs.inode(inode).unwrap();
+        let base = fs.buffered_patch_base(&live).unwrap();
+        let retained = fs.mounted_content_reader().prepare_mirror_write_manifest(base).unwrap()
+            .unwrap().read().unwrap().unwrap();
+        assert!(fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, offset, second.len(), grain));
+        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, start + first.len() as u64, second.len(), grain));
+        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, start - 8192, 16384, grain));
+
+        let edit = [0x74; 32];
+        fs.write_file_by_inode(inode, 0, &edit).unwrap();
+        expected[..edit.len()].copy_from_slice(&edit);
+        let live = fs.inode(inode).unwrap();
+        let base = fs.buffered_patch_base(&live).unwrap();
+        assert!(fs.mounted_content_reader().current_patch_layout(inode, base, &retained).is_some());
+        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, offset, second.len(), grain));
+    }
+    owner.write_open_handle(inode, &mut offset, false, &second, policy).unwrap();
+    let second_start = offset as usize;
+    expected[second_start..second_start + second.len()].copy_from_slice(&second);
+    owner.sync_open_handle(inode, false).unwrap();
+    assert_eq!(owner.lock_selected().read_file("/file").unwrap(), expected);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn mirror_buffered_append_rechecks_live_tail_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
