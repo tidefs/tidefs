@@ -1,4 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith.PeanoNat Bool.
+
 (* One Pool. Directory-lock held over import-lock record inspection and
    replacement. Live means the recorded process is still alive; its token is
    retained from admission through carrier close or offline operation. Models cooperating runtimes
@@ -25,6 +27,18 @@ Proof. constructor. Qed.
 Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.
+
+(* The assembled roster selects distinct members from the supplied inputs.
+   Label publication is reachable only if none of those inputs was dropped. *)
+Definition admits_offline_export (claim : owner) (supplied admitted : nat) :=
+  match claim with OfflineAdmin => Nat.eqb supplied admitted | _ => false end.
+
+Theorem offline_export_refuses_an_unused_input claim supplied admitted :
+  admitted < supplied -> admits_offline_export claim supplied admitted = false.
+Proof.
+  destruct claim; simpl; try reflexivity.
+  intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
+Qed.
 
 (* Offline catalog inspection borrows authority only for an exported Pool.
    A live owner is routed separately and never observed by reopening members. *)

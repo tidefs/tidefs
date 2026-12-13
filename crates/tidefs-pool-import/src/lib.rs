@@ -1441,6 +1441,7 @@ struct ExportLabelUpdate {
 /// When `force` is true, the export proceeds even if the labels already
 /// show Exported state (idempotent re-export). Neither mode can take over a
 /// live import; a mounted caller must close its carrier through its owner.
+/// Every explicitly supplied path must select a member of the export roster.
 pub fn pool_export(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1448,7 +1449,13 @@ pub fn pool_export(
     force: bool,
 ) -> Result<(), ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        export_pool_labels(device_paths, expected_pool, force)
+        let admitted = open_label_admin_devices(device_paths, expected_pool, false)?;
+        if admitted.len() != device_paths.len() {
+            return Err(ImportError::Assembly {
+                msg: "offline export requires every supplied device to be an admitted Pool member".into(),
+            });
+        }
+        export_admitted_labels(admitted, force)
     })
 }
 
