@@ -843,12 +843,28 @@ There is no checkpoint install, voter replacement, or physical power-loss
 qualification.
 
 The canonical block operator row still seals the original leaf, even after
-expiry. Only operator ingress can use a reissued leaf: TLS must authenticate
+expiry. Operator ingress can use a reissued leaf: TLS must authenticate
 it directly under the original CA, and the presented leaf must match the
 key, issuer and subject of the sealed row and permit client, not server,
 authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
-operands. Holders and voter endpoints still use exact leaves.
+operands. Voter endpoints and ordinary holder requests still use exact leaves.
+
+A canonical block writer with a saved drain can use a directly signed
+client-only reissue for the same key, issuer and subject to replay its
+exact return. The checkpoint MAC still uses the original sealed leaf,
+key and scope, and the request still names the original grant and recall.
+The server authenticates the reissue against the enrolled writer's exact
+scope and uses the original leaf for pending recall and committed receipt
+lookups. Refresh can only advance an already-closing grant after a fresh
+barrier, not start recall. The committed release continues to compare the
+full pending recall at apply; a historical receipt does not change state.
+The reissue can discover the published successor but cannot acquire,
+write, read, retire, or poll for a new grant. No key rotation, new durable
+record, edited roster or weakened fencing is needed. This trusts the
+same holder key to attest drain as the ordinary return does; TLS itself
+is not proof of device retirement. The only extra live lookup is bounded
+by the fixed roster and targets the scope in the recovery request.
 
 For canonical block volumes only, the pinned operator may admit one
 nonvoting learner. Admission adds an exact consensus route and leaf digest to

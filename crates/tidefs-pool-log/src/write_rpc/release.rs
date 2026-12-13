@@ -35,7 +35,8 @@ impl Server {
     pub(super) async fn self_close(
         &self,
         s: &mut (impl AsyncRead + AsyncWrite + Unpin),
-        leaf: &[u8],
+        leaf: &CertificateDer<'_>,
+        direct: bool,
         v: &Voter,
     ) -> io::Result<()> {
         let mut h = [0; HEADER];
@@ -72,9 +73,17 @@ impl Server {
             return Err(bad());
         }
         let grant = nz(&b, 32)?;
+        // Only a poll may use a reissue. The existing poll planner can
+        // refresh an already-closing row, but cannot start its recall.
+        let reissued = if direct && !voluntary {
+            self.reissued_block_writer(scope, leaf)
+        } else {
+            None
+        };
+        let enrolled = reissued.map_or(leaf, |row| &row.holder.leaf);
         v.barrier().await?;
         let plan = v
-            .inspect(|t| t.close_plan(scope, grant, leaf, voluntary))
+            .inspect(|t| t.close_plan(scope, grant, enrolled.as_ref(), voluntary))
             .ok_or_else(denied)?;
         let pending = match plan {
             SelfClose::NoRecall => None,
@@ -109,7 +118,10 @@ impl Server {
         .await
     }
     pub(super) async fn release(&self, s: &mut TlsStream<TcpStream>, v: &Voter) -> io::Result<()> {
-        let incoming = IncomingReturn::receive(s).await?;
+        let mut incoming = IncomingReturn::receive(s).await?;
+        if let Some(row) = self.block_writer(incoming.binding().recall.scope) {
+            incoming.bind_reissued_client(&row.holder);
+        }
         let presented = incoming.binding();
         let r = &presented.recall;
         if (r.scope.pool, r.scope.dataset) != (self.domain.pool, self.domain.dataset) {
@@ -195,10 +207,12 @@ impl Client {
     /// Ask for the current recall of the exact grant named by a drain permit.
     pub async fn renew_block_recall(&self, id: u64, permit: &ReturnPermit) -> io::Result<Recall> {
         let (r, leaf) = permit.binding();
-        if !self.domain.canonical_volume() || leaf != &self.leaf {
+        if !self.domain.canonical_volume() || !self.matches_return_leaf(leaf) {
             return Err(denied());
         }
-        self.recall_round(id, r.scope, r.grant, true).await?.ok_or_else(bad)
+        self.recall_round(id, r.scope, r.grant, false)
+            .await?
+            .ok_or_else(bad)
     }
 
     async fn recall_call(
@@ -289,19 +303,27 @@ impl Client {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+    fn matches_return_leaf(&self, enrolled: &CertificateDer<'_>) -> bool {
+        enrolled == &self.leaf
+            || (self.domain.canonical_volume()
+                && tidefs_delegation_rpc::matches_client_reissue(enrolled, &self.leaf))
+    }
+
     /// Keep the permit across IO failure. An OK is the original quorum-committed
     /// release index, not a local send/flush or an absence check.
     pub async fn finish_return(&self, id: u64, permit: &ReturnPermit) -> io::Result<Nz> {
         let p = self.recall_peer(id)?;
         let (r, leaf) = permit.binding();
-        if (r.scope.pool, r.scope.dataset, leaf)
-            != (self.domain.pool, self.domain.dataset, &self.leaf)
+        if (r.scope.pool, r.scope.dataset) != (self.domain.pool, self.domain.dataset)
+            || !self.matches_return_leaf(leaf)
         {
             return Err(denied());
         }
         let _credit = self.recall_credit()?;
         timeout(LIMIT, async {
-            let mut s = self.connect(p, &self.return_tls, tidefs_delegation_rpc::ALPN).await?;
+            let mut s = self
+                .connect(p, &self.return_tls, tidefs_delegation_rpc::ALPN)
+                .await?;
             let raw = r.return_record();
             s.write_all(&raw).await?;
             s.shutdown().await?;

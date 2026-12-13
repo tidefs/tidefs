@@ -71,6 +71,8 @@ set -- "$@" learner_reopen_requires_exact_admitted_consensus
 set -- "$@" saved_route_requires_exact_final_identity saved_route_does_not_authorize_a_minority
 set -- "$@" expired_endpoint_stops_block_exchange block_exchange_ends_at_first_leaf
 set -- "$@" service_expiry_stops_both_listeners stopped_service_does_not_restart_on_clock_change
+set -- "$@" reissued_return_cannot_start_recall reissued_release_still_needs_saved_drain_exact_round_and_commit \
+  reissue_does_not_authorize_acquisition
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut VoterReplacement CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock ClusteredZeroout DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v
 for t in "$@" recalled_or_unmapped_refuses_reply drop_waits_for_turn return_requires_no_mapping_or_pending_edit no_late_reply_after_drop retain_at_most_limit zero_limit_retains_nothing reader_cache_blocks_return_after_device_drain bypass_stages_no_fill staged_fill_is_verified_miss no_allocation_after_closed_gate admitted_fill_fits_before_allocation bypass_never_allocates_table fill_without_publication_keeps_table disabling_retention_releases_table; do
   printf 'Print Assumptions %s.\n' "$t" >> Audit.v

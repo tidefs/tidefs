@@ -83,27 +83,6 @@ impl BlockRoster {
     }
 }
 
-/// Match the client identity retained in the block seal. For a different leaf,
-/// callers must separately require a current, directly trusted TLS client leaf.
-/// No holder, consensus or service identity uses this rule.
-pub fn matches_block_operator_leaf(enrolled: &CertificateDer<'_>, presented: &CertificateDer<'_>) -> bool {
-    use x509_parser::prelude::{FromDer, X509Certificate};
-
-    if enrolled == presented {
-        return true;
-    }
-    let (Ok(([], enrolled)), Ok(([], presented))) = (
-        X509Certificate::from_der(enrolled.as_ref()),
-        X509Certificate::from_der(presented.as_ref()),
-    ) else { return false };
-    enrolled.public_key().raw == presented.public_key().raw
-        && enrolled.issuer().as_raw() == presented.issuer().as_raw()
-        && enrolled.subject().as_raw() == presented.subject().as_raw()
-        && presented.extended_key_usage().is_ok_and(|usage| usage.is_some_and(|usage| {
-            usage.value.client_auth && !usage.value.server_auth && !usage.value.any
-        }))
-}
-
 fn distinct_leaf(leaf: &[u8], seen: &mut BTreeSet<[u8; 32]>) -> io::Result<[u8; 32]> {
     if leaf.is_empty() || leaf.len() > 16 * 1024 {
         return Err(invalid());

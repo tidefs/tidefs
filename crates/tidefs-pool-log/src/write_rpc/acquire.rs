@@ -149,19 +149,31 @@ impl Server {
         s: &mut (impl AsyncRead + AsyncWrite + Unpin),
         leaf: &CertificateDer<'static>,
         is_operator: bool,
+        direct: bool,
         v: &Voter,
     ) -> io::Result<()> {
         let e = self
             .enrollment
             .iter()
             .find(|e| &e.holder.leaf == leaf);
-        let scope = if is_operator {
-            operator_scope(&self.domain)
-        } else {
-            e.ok_or_else(denied)?.holder.scope
-        };
         let mut h = [0; HEADER];
         s.read_exact(&mut h).await?;
+        let scope = if is_operator {
+            operator_scope(&self.domain)
+        } else if let Some(e) = e {
+            e.holder.scope
+        } else if direct && self.domain.canonical_volume() {
+            // A reissued writer may learn the historical route, not use
+            // holder operations. Check the claimed scope against enrollment.
+            Scope {
+                pool: self.domain.pool,
+                dataset: self.domain.dataset,
+                holder: h[36..52].try_into().unwrap(),
+                incarnation: nz(&h, 52)?,
+            }
+        } else {
+            return Err(denied());
+        };
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         if len != REQUEST && len != ROSTER_REQUEST
@@ -186,6 +198,11 @@ impl Server {
             || b[DOMAIN_OFFSET..REQUEST] != self.domain.wire_root()
         {
             return Err(bad());
+        }
+        if !is_operator && e.is_none()
+            && (b[40] != PUBLISHED_ROUTE || self.reissued_block_writer(scope, leaf).is_none())
+        {
+            return Err(denied());
         }
         let hash = digest(&h, &b);
         if b[40] == PUBLISHED_ROUTE {

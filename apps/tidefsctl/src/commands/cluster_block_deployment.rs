@@ -27,11 +27,14 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLOCK_BYTES};
+use tidefs_delegation_rpc::{
+    Access, Scope, VOLUME_BLOCK_BYTES, authority::EnrolledHolder, matches_client_reissue,
+};
 use tidefs_pool_log::{
+    BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
+    public_key_pin,
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    matches_block_operator_leaf, public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -299,6 +302,9 @@ pub struct RetireHolderArgs {
 pub struct RecoverReturnArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
+    /// Current DER reissue for the same writer key and CA; only for a saved drain
+    #[arg(long)]
+    holder_certificate: Option<PathBuf>,
     /// Original absolute owner-only holder state directory
     #[arg(long)]
     state_dir: PathBuf,
@@ -1074,10 +1080,28 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     let _local = crate::commands::authz::require_local_only("cluster volume-recover-return");
     let deploy = validate(&args.identity.deployment)?;
     let enrollment = deploy.enrolled(&args.identity.holder)?;
-    let id = deploy.holder_identity(enrollment, &args.identity.private_key)?;
+    let id = if let Some(path) = args.holder_certificate {
+        let selected = leaf(&path)?;
+        deploy.clients.verify_client_cert(&selected, &[], UnixTime::now())
+            .map_err(|e| configuration_error("selected holder certificate", e))?;
+        if enrollment.maximum != Access::Write
+            || !matches_client_reissue(&enrollment.holder.leaf, &selected)
+        {
+            return Err(bad("selected holder certificate does not match the enrolled writer identity"));
+        }
+        HolderIdentity {
+            scope: enrollment.holder.scope,
+            chain: vec![selected],
+            key: key(&args.identity.private_key)?,
+        }
+    } else {
+        deploy.holder_identity(enrollment, &args.identity.private_key)?
+    };
     let roster = deploy.block_roster()?.seal();
     let scope = id.scope;
-    let (client, permit) = deploy.owner(id, args.state_dir)?.recover_return(args.grant)?;
+    let (client, permit) = deploy
+        .owner(id, args.state_dir)?
+        .recover_return(args.grant, enrollment.holder.leaf.clone())?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -1136,7 +1160,7 @@ impl Validated {
         };
         self.clients.verify_client_cert(&selected, &[], UnixTime::now())
             .map_err(|e| configuration_error("selected operator certificate", e))?;
-        if !matches_block_operator_leaf(enrolled, &selected) {
+        if !matches_client_reissue(enrolled, &selected) {
             return Err(bad("selected operator certificate does not match the enrolled operator identity"));
         }
         self.client(vec![selected], key(private_key)?)

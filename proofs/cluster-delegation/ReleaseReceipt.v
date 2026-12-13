@@ -65,3 +65,30 @@ Proof.
          (key,slot) :: firstn n (release_entries es)).
  now rewrite firstn_firstn, Nat.min_l by auto.
 Qed.
+
+(* Reissuing the TLS leaf does not rebind the enrolled row or the checkpoint.
+   These are predicates on exact evidence. The client checkpoint authenticates
+   the original leaf, key, scope and grant; TLS cannot stand in for local drain.
+   A new round can only refresh an already-closing row through fresh quorum.
+   The current committed recall and release decision remain independent gates. *)
+Definition reissue_can_refresh (same_writer live_direct same_scope_grant closing quorum : bool) :=
+  same_writer && live_direct && same_scope_grant && closing && quorum.
+
+Theorem reissued_return_cannot_start_recall writer live exact quorum :
+  reissue_can_refresh writer live exact false quorum = false.
+Proof. unfold reissue_can_refresh. now rewrite andb_false_r. Qed.
+
+Definition reissue_can_release (same_writer live_direct saved exact_current committed : bool) :=
+  same_writer && live_direct && saved && exact_current && committed.
+
+Theorem reissued_release_still_needs_saved_drain_exact_round_and_commit writer live saved current committed :
+  reissue_can_release writer live saved current committed = true ->
+  writer = true /\ live = true /\ saved = true /\ current = true /\ committed = true.
+Proof. unfold reissue_can_release. now rewrite !andb_true_iff; intuition. Qed.
+
+(* The recovered leaf is only evidence in release/recall-refresh/routing.
+   It is not a substitute for an exact grant-path leaf. *)
+Definition reissue_may_acquire (exact_enrolled_leaf : bool) := exact_enrolled_leaf.
+
+Theorem reissue_does_not_authorize_acquisition : reissue_may_acquire false = false.
+Proof. reflexivity. Qed.

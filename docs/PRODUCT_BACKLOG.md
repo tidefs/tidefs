@@ -619,11 +619,16 @@ its grant at index 13. See [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#re
 and the [crash fixture](../validation/clustered-ublk-cut/README.md).
 Key rotation, holder and voter renewal, and CA replacement remain open.
 
-**Taken — session nine, recover a drained writer return after certificate expiry:**
-Use a same-key, directly signed writer reissue only with the original sealed
-row and saved return checkpoint. Preserve exact receipts and the committed
-recall gate after a kernel cut. Validate no fresh acquisition and exact ublk
-I/O only after return. No live holder, reader, voter, or CA rotation.
+**Delivered — session nine, recover a drained writer return after certificate expiry:**
+`volume-recover-return --holder-certificate` accepts a direct same-key writer
+reissue for the original sealed row and saved drain. The installed Linux ublk
+fixture checks wrong credentials and invalid checkpoints, a conflicting writer
+refused before return, a one-voter attempt left unconfirmed, and the same exact
+receipt replayed after a different leader refreshes the recall. A distinct
+writer then verifies and extends the acknowledged data. See the
+[operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-writer-return-after-certificate-expiry)
+and [crash fixture](../validation/clustered-ublk-cut/README.md).
+Live holder, reader, voter, and CA rotation remain open.
 
 ### Shared storage implementation
 

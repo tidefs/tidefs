@@ -689,6 +689,16 @@ until the return commits and that a distinct holder can then read and write
 the same volume. `--return-recovery --blocks 2` separately checks a committed
 return whose acknowledgement was lost.
 
+`--return-reissue --blocks 2` withholds the drained return before a voter
+sees it, cuts the holder and voter kernels, and restarts after the writer's
+certificate expires. It checks refusal with the expired leaf, wrong key,
+wrong role or invalid checkpoint. Before the return is submitted, quorum
+status shows the exact recalling grant and a distinct writer is refused.
+One voter cannot confirm the return. After electing a leader on the other
+two voter disks, the same-key reissue refreshes the old recall and replays
+the return. The same committed index is reported twice without reopening
+a device. A distinct writer verifies and extends the exact prior data. See the [operator procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-writer-return-after-certificate-expiry).
+
 ## Attach the initial writer
 
 On the writer host, use the same public deployment used by the voters and

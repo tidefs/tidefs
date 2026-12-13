@@ -2788,6 +2788,7 @@ dependencies = [
  "tidefs-local-member",
  "tokio",
  "tokio-rustls",
+ "x509-parser",
 ]
 
 [[package]]

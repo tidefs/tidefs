@@ -20,6 +20,8 @@ mod incoming;
 pub use incoming::IncomingReturn;
 mod cache;
 pub mod control;
+mod client_reissue;
+pub use client_reissue::matches_client_reissue;
 pub use cache::{CacheReadError, PreparedRead, VolumeCache};
 /// Logical block size for clustered volumes, independent of wire frame payload size.
 pub const VOLUME_BLOCK_BYTES: usize = 4096;

@@ -71,9 +71,15 @@ impl Owner {
     }
 
     #[cfg(feature = "block-volume")]
-    pub fn recover_return(self, grant: Nz) -> io::Result<(Client, tidefs_delegation_rpc::ReturnPermit)> {
+    pub fn recover_return(
+        self,
+        grant: Nz,
+        enrolled: CertificateDer<'static>,
+    ) -> io::Result<(Client, tidefs_delegation_rpc::ReturnPermit)> {
+        // The live client may use a reissued leaf; the saved drain never
+        // changes its enrolled certificate, key or scope.
         let permit = tidefs_delegation_rpc::ReturnPermit::recover(
-            &self.dir, self.scope, grant, self.roots, self.chain, self.key,
+            &self.dir, self.scope, grant, self.roots, vec![enrolled], self.key,
         )
         .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {grant}: {e}")))?;
         Ok((self.client, permit))

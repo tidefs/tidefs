@@ -441,6 +441,26 @@ struct BlockMembership {
     roots: Arc<RootCertStore>,
 }
 impl Server {
+    fn block_writer(&self, scope: tidefs_delegation_rpc::Scope) -> Option<&Enrollment> {
+        if !self.domain.canonical_volume() {
+            return None;
+        }
+        self.enrollment.iter().find(|row| {
+            row.maximum == tidefs_delegation_rpc::Access::Write && row.holder.scope == scope
+        })
+    }
+
+    fn reissued_block_writer(
+        &self,
+        scope: tidefs_delegation_rpc::Scope,
+        leaf: &CertificateDer<'_>,
+    ) -> Option<&Enrollment> {
+        self.block_writer(scope).filter(|row| {
+            &row.holder.leaf != leaf
+                && tidefs_delegation_rpc::matches_client_reissue(&row.holder.leaf, leaf)
+        })
+    }
+
     pub(super) fn replacement_identity(&self) -> Option<&BlockLearner> {
         self.replacement_identity.as_ref()
     }
@@ -554,11 +574,15 @@ impl Server {
         let protocol = conn.alpn_protocol().ok_or_else(denied)?;
         let peer = conn.peer_certificates().ok_or_else(denied)?;
         let leaf = peer.first().ok_or_else(denied)?.clone();
+        let direct = peer.len() == 1;
         // TLS already verified client auth and key possession. A reissue must
         // be a direct leaf, not a chain through a delegated issuer.
-        let is_operator = protocol == ACQUIRE_ALPN && self.operator.as_ref().is_some_and(|enrolled| {
-            enrolled == &leaf || (peer.len() == 1 && crate::matches_block_operator_leaf(enrolled, &leaf))
-        });
+        let is_operator = protocol == ACQUIRE_ALPN
+            && self.operator.as_ref().is_some_and(|enrolled| {
+                enrolled == &leaf
+                    || (direct
+                        && tidefs_delegation_rpc::matches_client_reissue(enrolled, &leaf))
+            });
         if protocol == crate::block_replacement::SERVICE_PROBE {
             if !self.replacement_probe_peers.as_ref().is_some_and(|peers| peers.iter().any(|p| p.leaf == leaf)) {
                 return Err(denied());
@@ -582,9 +606,9 @@ impl Server {
             return match protocol {
                 filesystem_rename::ALPN => self.filesystem_edits(&mut s, &leaf, v).await,
                 filesystem_read::ALPN => self.observe_filesystem(&mut s, &leaf, v).await,
-                CLOSE_ALPN => self.self_close(&mut s, &leaf, v).await,
+                CLOSE_ALPN => self.self_close(&mut s, &leaf, direct, v).await,
                 tidefs_delegation_rpc::ALPN => self.release(&mut s, v).await,
-                ACQUIRE_ALPN => self.acquire(&mut s, &leaf, false, v).await,
+                ACQUIRE_ALPN => self.acquire(&mut s, &leaf, false, false, v).await,
                 _ => Err(denied()),
             };
         }
@@ -606,13 +630,13 @@ impl Server {
             return self.serve_write_receipt(&mut s, &leaf, v).await;
         }
         if protocol == CLOSE_ALPN {
-            return self.self_close(&mut s, &leaf, v).await;
+            return self.self_close(&mut s, &leaf, direct, v).await;
         }
         if protocol == tidefs_delegation_rpc::ALPN {
             return self.release(&mut s, v).await;
         }
         if protocol == ACQUIRE_ALPN {
-            return self.acquire(&mut s, &leaf, is_operator, v).await;
+            return self.acquire(&mut s, &leaf, is_operator, direct, v).await;
         }
         if protocol == WRITER_READ_ALPN {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;

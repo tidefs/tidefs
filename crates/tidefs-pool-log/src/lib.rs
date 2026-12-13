@@ -10,7 +10,7 @@ pub use block_learner::{public_key_pin, BlockLearner, LearnerFrontier, LogNode};
 mod block_replacement;
 pub use block_replacement::{Replacement, SavedBlockRoute};
 mod block_roster;
-pub use block_roster::{matches_block_operator_leaf, BlockRoster};
+pub use block_roster::BlockRoster;
 mod filesystem_apply;
 mod filesystem_enrollment;
 pub use filesystem_enrollment::{FilesystemEnrollment, FilesystemSeat};

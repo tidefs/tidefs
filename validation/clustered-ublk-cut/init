@@ -482,8 +482,26 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     fail 'unexpected clean voter exit'
     ;;
 recover-return)
-    replay() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
-        --holder "$writer_holder" --private-key /cert/writer.key --state-dir "$1" --grant "$2"; }
+    replay_call() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
+        --holder "$writer_holder" --private-key /cert/writer.key "$@"; }
+    replay() { replay_call --state-dir "$1" --grant "$2" \
+        ${return_leaf:+--holder-certificate "$return_leaf"}; }
+    return_leaf=
+    if [ "$return_reissue" = 1 ]; then
+        rc=0
+        replay /state/private 1 >/wrong.log 2>&1 || rc=$?
+        [ "$rc" = 1 ] && grep -Fq 'selected holder certificate' /wrong.log &&
+            grep -iq 'expired' /wrong.log || { cat /wrong.log; fail 'old holder leaf was not expired'; }
+        cat /wrong.log
+        for credential in writer-other-key writer-other-role; do
+            rc=0
+            return_leaf=/cert/$credential.der replay /state/private 1 >/wrong.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'does not match the enrolled writer identity' /wrong.log ||
+                { cat /wrong.log; fail "wrong reissue: $credential"; }
+            cat /wrong.log
+        done
+        return_leaf=/cert/writer-current.der
+    fi
     mkdir -m 0700 /damaged || fail 'make scratch holder state'
     busybox cp /state/private/*.once /damaged/ || fail 'copy marker for refusal probes'
     rc=0
@@ -499,6 +517,11 @@ recover-return)
     replay /state/private 2 >/wrong.log 2>&1 || rc=$?
     [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint for grant 2' /wrong.log || { cat /wrong.log; fail 'wrong grant replay'; }
     echo 'CUT-INVALID-RETURN-REFUSED'
+    if [ "$return_reissue" = 1 ]; then
+        echo CUT-RETURN-REISSUE-REFUSED
+        IFS= read -r action </dev/ttyS0 && [ "$action" = TRY-MINORITY-RETURN ] ||
+            fail 'missing minority return command'
+    fi
     set -- /state/private/*.returned
     busybox cp "$1" /saved-return || fail 'capture the original checkpoint'
     rc=0
@@ -514,12 +537,13 @@ recover-return)
             grep -Eq '"serial":1[,}]' /status.log || { cat /status.log; fail 'saved drain did not keep its exact reservation'; }
         echo 'CUT-RETURN-STILL-CHARGED'
     fi
+    busybox cmp -s /saved-return "$1" || fail 'unconfirmed return rewrote its checkpoint'
     echo 'CUT-RETURN-REPLAY-UNKNOWN'
     IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-EXACT-RETURN ] || fail 'missing replay retry command'
     replay /state/private 1 >/receipt.log 2>&1 || { cat /receipt.log; fail 'saved return did not reach quorum'; }
     replay /state/private 1 >/repeat.log 2>&1 || { cat /repeat.log; fail 'exact retry did not confirm'; }
     cat /receipt.log /repeat.log
-    if [ "$return_renewal" = 1 ]; then
+    if [ "$return_renewal" = 1 ] || [ "$return_reissue" = 1 ]; then
         ! busybox cmp -s /saved-return "$1" || fail 'return used the superseded recall round'
         echo 'CUT-RETURN-CHECKPOINT-RENEWED'
     else
@@ -679,10 +703,26 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$rc" = 2 ] && grep -Fq '"status":"unknown"' /status.log ||
                 fail 'expired pair confirmed live status'
         fi
-        if (writer) >/probe.log 2>&1; then
-            fail 'probe unexpectedly granted a writer'
+        if [ "$return_reissue" = 1 ]; then
+            tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --json >/status.log 2>&1 ||
+                { cat /status.log; fail 'no confirmed status before writer probe'; }
+            cat /status.log
+            grep -Fq '"status":"confirmed"' /status.log && grep -Fq '"recall_requested":true' /status.log &&
+                grep -Fq '"holder":"11111111111111111111111111111111"' /status.log ||
+                fail 'old writer grant was not still charged before probe'
+            rc=0
+            busybox timeout -s KILL 10 tidefsctl block attach-writer --deployment /deployment.toml \
+                --holder "$writer_holder" --private-key /cert/writer.key \
+                --state-dir /state/private --socket "$socket" >/probe.log 2>&1 || rc=$?
+            cat /probe.log
+            [ "$rc" = 1 ] || fail "writer probe exited $rc instead of refusing"
+        else
+            if (writer) >/probe.log 2>&1; then
+                fail 'probe unexpectedly granted a writer'
+            fi
+            cat /probe.log
         fi
-        cat /probe.log
         if [ "$mode" = probe-busy ]; then
             grep -Fxq 'tidefsctl block attach-writer: writer grant busy; no device attached' /probe.log || fail 'missing committed writer busy refusal'
         else
