@@ -1066,6 +1066,9 @@ evidence that it used combined file preparation.
      conversion at the same offsets. Require both write sizes to succeed
      after import without new free space. Reduce the logical reservation
      only by the bytes converted and verify the remainder on reopen.
+     **Taken — session six:** trace the first refusal of that 4 KiB
+     retry through the owner on matched images. Record the decision in
+     `validation/local-volume-snapshot-identity`. No Runtime changes.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
