@@ -31990,6 +31990,10 @@ exported single-member and mirrored Pools created with `--no-mount`, refused
 a missing volume and an incomplete mirror, and verified unchanged member
 bytes. Live owner routing and filesystem properties are unchanged.
 
+**Taken — snajpagent deeb, nonwriting repeat offline volume property updates.**
+Skip writable open for an unchanged local entry under the exact exported
+roster claim. Check a block-only mirror and leave live routing unchanged.
+
 **Offline volume property updates do not need a filesystem root.**
 `volume set --devices` validates the volume and assignment in the block
 catalog under the exact local claim, then publishes and exports before
