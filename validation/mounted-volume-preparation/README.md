@@ -67,8 +67,13 @@ Use the corresponding `-overlap` modes on the five-descendant build. The
 `flush-map-six-level-two-branches-serial` control needs six descendants
 and waits on the five-descendant build. On the six-descendant build, run
 `flush-map-six-level-two-branches-overlap` for the same 256 MiB split.
-`flush-map-six-level-outer-branches-serial` moves the split to 64 GiB and
-still waits because it needs seven descendants. Verify that FLUSH does
+`flush-map-six-level-outer-branches-serial` and
+`flush-map-six-level-deep-branches-serial` move the split to 64 GiB and
+16 TiB, requiring seven and eight descendants. They wait on the
+six-descendant build; use the corresponding `-overlap` modes on the
+eight-descendant build. `flush-map-six-level-top-branches-serial` at
+4 PiB needs nine descendants and still waits. `flush-map-three-branches-serial`
+also waits because it exceeds the two-path limit. Verify that FLUSH does
 not reply early and check exact FUSE and ublk bytes after reopen.
 
 For read requests, use `block-read-node-map-overlap` and

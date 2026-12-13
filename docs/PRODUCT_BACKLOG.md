@@ -9714,17 +9714,20 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — use the existing eight-descendant preparation bound for mounted singleton ublk FLUSH (snajpagent).**
-Hold the second bottom node on six-level maps at 64 GiB and 16 TiB.
-Require unrelated FUSE sync at both splits and waiting at 4 PiB. Keep
-credits, the two-path limit, and live publication checks unchanged.
+**Mounted singleton ublk FLUSH uses the existing eight-descendant bound outside the Pool lock.**
+On Linux, unrelated FUSE sync completed while the second bottom node was
+held during FLUSH at the 64 GiB and 16 TiB splits. The six-descendant
+baseline waited at both splits. The 4 PiB and three-path controls still
+waited. Neither FLUSH replied early, and both carriers reopened
+byte-for-byte. Preparation credits, live revalidation, and the selecting
+barrier are unchanged.
 
 **Mounted singleton ublk FLUSH can verify six descendants without the Pool lock.**
 On Linux, unrelated FUSE sync finished while the second bottom node was
 held during a six-level, two-path FLUSH. The five-descendant baseline
-waited. A seven-descendant control still waited on the new build. No FLUSH
-replied early, and both carriers reopened byte-for-byte. The two-path limit,
-live revalidation, and the selecting barrier are unchanged.
+waited. A seven-descendant control also waited on the six-descendant build.
+No FLUSH replied early, and both carriers reopened byte-for-byte. The
+two-path limit, live revalidation, and the selecting barrier are unchanged.
 
 **Mounted singleton ublk FLUSH can verify five descendants without the Pool lock.**
 On Linux, unrelated FUSE sync finished while the bottom map read was held
