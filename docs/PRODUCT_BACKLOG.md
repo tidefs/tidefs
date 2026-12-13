@@ -630,6 +630,13 @@ writer then verifies and extends the acknowledged data. See the
 and [crash fixture](../validation/clustered-ublk-cut/README.md).
 Live holder, reader, voter, and CA rotation remain open.
 
+**Taken — session nine, recover a drained ublk reader after certificate expiry:**
+Allow a current same-key reader reissue only for its original sealed, saved
+return. Exercise real cold RXE and Linux reader drain before losing the return,
+then replay without reopening the reader and verify a distinct writer can
+proceed only after the remaining grants return. No live reader attachment,
+source scheduler, voter, or CA rotation changes.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
