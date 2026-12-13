@@ -3400,11 +3400,12 @@ worker setting. All five commands now refuse a corrupt checksum or a capacity
 mismatch before routing, preserving both images and the import claim.
 Supported explicit paths and name-only requests still work.
 
-**Taken — snajpagent 1c37, transaction group agreement before live Pool inspection and properties.**
-Check ordinary explicit status, integrity and Pool properties when selected
-same-Pool mirror members disagree on the committed transaction group. Refuse
-before accepting live owner results or changes, while preserving valid
-explicit and name-only routes. Leave import, datasets and offline admission separate.
+**Live Pool inspection and properties require transaction group agreement.**
+On Linux, status, integrity and property commands previously accepted two
+same-Pool labels with different committed transaction groups, and `pool set`
+changed the live worker setting. Both input orders now refuse with no report
+or change; member images and the import claim stay unchanged. Name-only and
+matching explicit requests still work.
 
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
