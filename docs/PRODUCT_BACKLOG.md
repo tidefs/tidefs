@@ -20859,10 +20859,20 @@ comparison. Keep the candidate and runner at `c43a9885f` for reference. A
 future flash candidate needs a way to avoid displacing cheap warm reads
 and a qualified comparison on distinct cache and origin media.
 
-**Taken — Pool cache delivery:** exercise an explicit lower retained-byte
-ceiling on a managed Linux ublk reader. Keep the existing `(Pool, dataset)`
-reservation, fixed node cell size, and quorum checks. Compare with the default
-cell on the same RXE fixture; reject oversized ceilings before taking a grant.
+**Experimental — lower retained-byte ceiling for the managed block reader.**
+`tidefs/tidefs@3530d5bd6` accepts `--cache-resident-bytes` on `block attach-reader`.
+The ceiling includes the frame payload and entry table. It cannot exceed
+128 KiB, and a nonzero ceiling still reserves a full node cell. An oversized
+value failed before route loading or holder startup. Focused Rust and Rocq
+checks passed.
+
+On Linux `7.0.0-44-generic` with ublk and software RDMA, both the default
+and 8 KiB runs read 32 exact blocks. Probing newest, oldest, then newest
+again sent 0, 1, and 0 peer requests at the default ceiling, versus 0, 1,
+and 1 at 8 KiB. Every probe required fresh voter traffic; both readers
+refused the final read in minority. This checks retained bytes and read
+authority, not performance or cluster-wide accounting. The runtime remains
+on `experiment/peer-dataset-byte-ceiling`.
 
 **Managed Linux ublk counts payload and entry storage in its RAM cell.**
 The existing 128 KiB allowance now covers retained payload and the entry
