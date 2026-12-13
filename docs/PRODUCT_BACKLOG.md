@@ -13818,11 +13818,15 @@ retained bytes; fresh read-only import returns the exact live data and
 leaves the member unchanged. Live and offline send share the exclusive
 writer and passed their existing Linux checks with replication enabled.
 
-**Taken — snajpagent, complete snapshot output before publication.**
-Stage local snapshot extract and send bytes before assigning the requested
-output name. Exercise a partial write on a full destination filesystem and
-verify the final name is absent on failure. Keep the existing no-clobber rule,
-stdout, and transport unchanged.
+**Local snapshot output appears only after writing and syncing the file.**
+Extract and send stage bytes beside the requested destination, then publish
+without replacing an existing entry. A 64 KiB Linux FUSE extract left a
+32 KiB final file on the old build when tmpfs ran out of space. The regression
+now verifies that neither the final file nor staging debris remains on that
+error. After freeing space, the same name receives the exact 64 KiB. Existing
+file and member-alias refusal, stdout extraction, and local live and offline
+send still pass. This does not qualify directory durability after power loss
+or cleanup of staging files left by a killed process.
 
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
