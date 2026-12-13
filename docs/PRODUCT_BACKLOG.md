@@ -2858,6 +2858,12 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
+**Taken — session e384, offline volume snapshot create and destroy.**
+Validate the typed source or snapshot and its catalog constraints on the
+admitted roster before writable recovery. Keep those members and the Pool
+claim through export. Check duplicates and retained lineage without member
+writes. Clone commands and live snapshot operations are separate.
+
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
 import claim. Linux FUSE now verifies refusal under that claim and with a
