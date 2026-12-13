@@ -13158,9 +13158,13 @@ pending allocation rows against the selected live root. With 34 live
 allocations, an unrelated commit visited none; removal and reuse each
 visited one (tidefs/tidefs@5df1f6bd7). Manifest comparison and the index
 walk remain. Import and snapshot changes still use the full projection.
-Archive recovery passed, but the timing controls varied too much to
-qualify a speedup. Existing carrier, allocator, repair and membership
-claims keep their current owners.
+The [SSD-backed archive comparison](../validation/source-tree-slice/ssd-archive-comparison.md)
+measured 13.176 s through explicit sync on the hosted trial, 10.880 s on
+stock TideFS, and 0.711 s on OpenZFS. An earlier hosted run returned
+`EBUSY` on `fsync`. Keep the trial off `master`. Attribute the ordinary
+publication barriers and distinguish contention before transfer from
+unsettled write custody. Existing carrier, allocator, repair and
+membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

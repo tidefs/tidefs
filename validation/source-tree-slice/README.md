@@ -17,6 +17,10 @@ runs the mounted comparison nor qualifies the full Linux source workload.
 
 The [16,384-file archive prefix comparison](linux-7.0-prefix-16384-comparison.md) records a separate input, OpenZFS timings, and TideFS owner-cut and close-fault checks.
 
+The [SSD-backed archive comparison](ssd-archive-comparison.md) uses a
+separate TideFS source archive to compare default TideFS, two detached
+allocation trials, and OpenZFS through the application sync boundary.
+
 ## Check recovery after losing the TideFS mount owner
 
 Use a disposable local FUSE mount on a regular member file and a private

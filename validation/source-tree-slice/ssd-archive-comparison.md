@@ -1,0 +1,85 @@
+# Compare the detached allocation trial with OpenZFS on SSD-backed media
+
+Stock TideFS took 10.880 s through the final application `fsync`, versus
+0.711 s on OpenZFS and 13.176 s on the hosted detached trial. Hosting cut
+flushes relative to the inline trial but did not beat stock TideFS. An
+earlier hosted run returned `EBUSY` from a file `fsync`. Keep the trial off
+`master`.
+
+## Results
+
+The main run alternated four arms across three rounds. Each clean reopen
+verified 2,994 paths, including 2,483 files and 63,987,953 file bytes, on
+both verification passes. The two separate TideFS owner cuts also passed
+both verification passes. The checker killed the exact mount owner after
+all 2,483 file and 512 directory sync calls succeeded. OpenZFS used a clean
+export and import; this is not a matched crash or power-loss result.
+
+| Arm | Tar extraction (s) | Tar through explicit sync (s) | First byte pass (s) | Guest-device flushes through sync |
+| --- | ---: | ---: | ---: | ---: |
+| OpenZFS | 0.568 | 0.711 | 1.062 | 5 |
+| Default TideFS | 9.445 | 10.880 | 3.390 | 2,514 |
+| Inline detached trial | 12.206 | 13.835 | 4.591 | 5,108 |
+| Hosted detached trial | 11.352 | 13.176 | 4.369 | 2,689 |
+
+These are medians over three runs. Timing excludes pool creation, export,
+and import. The I/O counts come from the guest block device and do not
+count physical SSD commands. Per-round timing through explicit sync was
+13.228/10.880/10.344 s for stock TideFS, 0.786/0.711/0.659 s for OpenZFS,
+17.701/13.835/13.476 s for inline, and 13.176/13.941/11.589 s for hosted.
+Guest CPU steal through sync ranged from 0.09% to 2.12%.
+
+In the earlier run, the first four arms passed. Tar finished in the next
+hosted arm, but `fsync` on `crates/tidefs-vfs-engine/src/xattr_bridge.rs`
+returned `EBUSY`. The runner stopped without claiming recovery for that
+arm. In the complete run, no arm retried a failed sync. The candidate's
+optional hosted `fsync` path can return `EBUSY` on contention before it
+posts a transfer. The failed run did not trace which branch supplied the
+error. Distinguish that case from a transfer with unsettled custody before
+changing fallback behavior.
+
+## Reproduce the comparison
+
+Use a disposable Linux guest with a dedicated ext4 scratch mount and no
+active OpenZFS pools. The run used kernel `7.0.0-44-generic`, a 12 GiB
+virtual SCSI disk with QEMU `cache=none`, and a Proxmox ZFS volume on SSD
+backing. The two filesystems used the same storage stack, not direct
+bare-metal members. Each arm created a fresh preallocated 2 GiB member
+file. OpenZFS used `ashift=12`, 128 KiB records, BLAKE3, and
+`sync=standard`, with atime, compression and dedup off. TideFS used a
+128 KiB content chunk setting and noatime. The hosted arm used the
+uninstrumented host append service with two workers.
+
+Recreate the archive and oracle with Python 3.11 or later:
+
+```sh
+git archive --format=tar 256781007 apps crates > "$INPUT/tree.tar"
+python3 scripts/tidefs-source-tree-check.py manifest "$INPUT/tree.tar" "$INPUT/tree.json"
+```
+
+Mount the owned scratch medium at a path already visible in the guest's
+initial mount namespace so the OpenZFS file-vdev reopen can find it. Then
+enter a private mount namespace and provide a new empty `/run/tidefs` on
+a private tmpfs. Point `SCRATCH` at the ext4 mount and keep the verified
+inputs and the three binaries outside it. Run the [comparison runner](compare.py)
+as root inside that private namespace:
+
+```sh
+python3 validation/source-tree-slice/compare.py "$SCRATCH" \
+  "$INPUT/tree.tar" "$INPUT/tree.json" "$STOCK" "$CANDIDATE" "$WRITER" --owner-cuts
+```
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Archive source | `tidefs/tidefs@256781007` |
+| Archive | `27b85eae962e79052812e5203a0b781f49d8e2855882455170b074d422ef26dd` |
+| Oracle | `13d145f6258d5aa036fbfd83f12630f5aa037ca8d5c9581a489101f231cd1375` |
+| Default TideFS source | `tidefs/tidefs@f1de6e1c8` |
+| Default TideFS CLI | `d2234eed638c613d06c8822719aa4e33dcd1ab10cd3eccda2d684f382c09b0b9` |
+| Detached trial source | `tidefs/tidefs@5df1f6bd7` |
+| Detached trial CLI | `7e671ea70d719fc85431cec0b2e7faf93ba12b958c49e83d60e511434915e2c4` |
+| Detached writer | `62cc4c314f13de201aed27dc91ef4e95b5f85fd1a2eae85794dc3d364e32212c` |
+| OpenZFS userspace / kernel | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+| Complete comparison runner | `5a8b93a550a627b28fc04edb63010b2ed19bbef5365323a066d7a2ce42166f20` |
+| First run with hosted sync refusal | `f2a1753bf35644a6686074d33d5f2198a1df6d222bb26c32a71001979564706a` |
+| Complete matrix and owner cuts | `dabbb0f3c03466e9a32caee057bcec60c1fd85d3eaa38f328d32182680d08d5b` |
