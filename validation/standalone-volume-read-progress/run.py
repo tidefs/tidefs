@@ -37,8 +37,12 @@ def edit_bytes(length):
     if length <= ALLOCATION:
         return payload('primary-overwrite')[:length]
     data = hashlib.shake_256(b'standalone wide overwrite').digest(length)
-    # Zero an old allocation and a hole in the second mask word.
-    return data[:8 * BLOCK] + bytes(BLOCK) + data[9 * BLOCK:64 * BLOCK] + bytes(BLOCK) + data[65 * BLOCK:]
+    # Zero an old allocation and one hole in each later mask word.
+    data = bytearray(data)
+    for block in (8, 64, 128, 192):
+        if block * BLOCK < length:
+            data[block * BLOCK:(block + 1) * BLOCK] = bytes(BLOCK)
+    return data
 
 
 def pending_bytes(label, length, partial):
@@ -1502,7 +1506,7 @@ if __name__ == "__main__":
                             help='hold the bottom map of a clean read with the given zero-based root level')
         parser.add_argument('--cross-leaf-map', choices=('flat', 'split', 'over-budget'),
                             help='hold a clean cross-leaf read at a flat or split map boundary')
-        parser.add_argument("--primary-blocks", type=int, choices=(1, 8, 128, 129), default=1)
+        parser.add_argument("--primary-blocks", type=int, choices=(1, 8, 128, 129, 256), default=1)
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument('--hold-serial-pack', action='store_true',
                           help='hold packing during a serial dirty FLUSH on an instrumented build')
@@ -1674,7 +1678,7 @@ if __name__ == "__main__":
             parser.error('large requests require the single-leaf overwrite probe')
         if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
-                or args.absent_leaf or args.mapped_hole or args.primary_blocks not in (1, 128, 129)):
+                or args.absent_leaf or args.mapped_hole or args.primary_blocks not in (1, 128, 129, 256)):
             parser.error('--edit-primary requires a leaf or copy hold and --write-sibling on a populated range')
         if (args.flush_pair or args.cold_receipts) and ((args.require_overlap and not (args.hold_pair_encoding or args.hold_pair_map or args.encode_during_sync or args.overflow_during_sync))
                 or args.primary_blocks != 1 or args.hold_volume_map
