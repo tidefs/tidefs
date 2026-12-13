@@ -23620,6 +23620,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, skip unrelated handle scans on local file release.**
+Use the local engine's inode state to rule out orphan cleanup on linked
+files. Compare warm FUSE reopens beside thousands of unrelated readers.
+Check that the last reader still controls cleanup after unlink.
+
 **FUSE opens skip handle scans when a writer cannot affect page retention.**
 With [8,192 live readers](../validation/mounted-ram-admission/README.md#reopen-with-8192-live-readers),
 median throughput rose from 1,417 to 2,188.5 reopens/s. OpenZFS reached
