@@ -693,17 +693,35 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     fi
     if [ "$mode" = read-replacement ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'replacement reader is not read-only'
-        grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || { cat /holder.log; fail 'no host RAM reservation'; }
+        if [ "$peer_cache_slots" = 0 ]; then
+            grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log ||
+            { cat /holder.log; fail 'zero cluster allowance did not bypass cache'; }
+        else
+            grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log ||
+            { cat /holder.log; fail 'no host RAM reservation'; }
+        fi
         consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail 'cold read after replacement'; }
         echo 'CUT-REPLACEMENT-COLD'
+        if [ "${peer_cache_status:-0}" = 1 ]; then cache_status open; fi
         IFS= read -r action </dev/ttyS0 && [ "$action" = READ-WARM ] || fail 'missing warm command'
         consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail 'warm read after replacement'; }
         echo 'CUT-REPLACEMENT-WARM'
+        if [ "${peer_cache_status:-0}" = 1 ]; then
+            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-MINORITY ] || fail 'missing minority command'
+            consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'successor minority served cached data'
+            echo 'CUT-REPLACEMENT-MINORITY'
+            cache_status minority
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RETURN-AFTER-MAJORITY ] || fail 'missing recovery command'
+            cache_status restored
+            consumer direct-one /dev/ublkb0 "$count" || fail 'reopened successor quorum did not serve exact data'
+            echo 'CUT-REPLACEMENT-RESTORED'
+        fi
         kill -TERM "$pid" || fail 'signal replacement reader'
         wait "$pid" || { cat /holder.log; fail 'replacement reader did not drain'; }
         cat /holder.log
         check_reader_return
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replacement reader left a socket or device'
+        if [ "${peer_cache_status:-0}" = 1 ]; then cache_status returned; fi
         echo 'CUT-REPLACEMENT-RETURNED'
         poweroff -f
     fi
