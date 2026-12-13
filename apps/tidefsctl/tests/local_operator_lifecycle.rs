@@ -5546,6 +5546,93 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
 }
 
 #[test]
+fn offline_volume_shrink_refuses_a_mapped_tail_before_member_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "shrink-tail");
+    let peer = work.path().join("shrink-tail-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer];
+    let created = json(pool.create().arg(&members[1]).args([
+        "--redundancy", "replicated=2", "--no-mount",
+    ]));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let metadata = work.path().join("volume-runtime");
+    fs::create_dir(&metadata).unwrap();
+    let options = StoreOptions::default();
+    let volume = format!("{}/data", pool.name);
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members).env_remove(KEY);
+        command
+    };
+    json(&mut offline(&["volume", "create", &volume, "--size", "8MiB"]));
+    let prefix = [0x51; 4096];
+    let tail = [0x67; 4096];
+    // Exactly the first block a shrink to 4 MiB would remove.
+    let tail_block = (4 << 20) / 4096;
+    let write = |edit: &dyn Fn(&PoolRuntime, &mut tidefs_pool_runtime::PoolVolume)| {
+        let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(&members, locks, guid).unwrap();
+        let writable = owner.open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::Writable).unwrap();
+        let mut runtime = PoolRuntime::open(writable).unwrap();
+        owner.activate_admitted_labels().unwrap();
+        let mut opened = runtime.open_volume("data").unwrap();
+        edit(&runtime, &mut opened);
+        opened.flush(&mut runtime).unwrap();
+        drop(opened);
+        drop(runtime);
+        owner.export().unwrap();
+    };
+    write(&|runtime, opened| {
+        opened.write_blocks(runtime, 0, &prefix).unwrap();
+        opened.write_blocks(runtime, tail_block, &tail).unwrap();
+    });
+    let inspect = |capacity, expected_tail: Option<&[u8]>| {
+        tidefs_pool_import::with_exported_pool(&members, locks, guid, &metadata, &options, |pool| {
+            let runtime = PoolRuntime::open(pool).unwrap();
+            let opened = runtime.open_volume("data").unwrap();
+            assert_eq!(opened.geometry().capacity_bytes, capacity);
+            assert_eq!(opened.read_blocks(&runtime, 0, 1).unwrap(), prefix);
+            if let Some(expected) = expected_tail {
+                assert_eq!(opened.read_blocks(&runtime, tail_block, 1).unwrap(), expected);
+            }
+        }).unwrap();
+    };
+    inspect(8 << 20, Some(&tail));
+    let digest = || members.each_ref().map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    });
+    let before = digest();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    for member in &members {
+        inotify::add_watch(&watch, member, WatchFlags::MODIFY).unwrap();
+    }
+    let resize = || offline(&["volume", "resize", &volume, "--size", "4MiB"]);
+    let output = resize().arg("--json").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report["error"].as_str().unwrap().contains("shrink would remove mapped tail blocks"), "{report}");
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = inotify::Reader::new(&watch, &mut buffer);
+    assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)), "refused shrink wrote a member");
+    assert_eq!(digest(), before);
+    assert!(!locks.join(uuid).exists());
+    inspect(8 << 20, Some(&tail));
+
+    write(&|runtime, opened| opened.zero_blocks(runtime, tail_block, 1).unwrap());
+    inspect(8 << 20, Some(&[0; 4096]));
+    assert_eq!(json(&mut resize())["size"], 4 << 20);
+    inspect(4 << 20, None);
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
