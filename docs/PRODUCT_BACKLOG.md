@@ -819,6 +819,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Bind the work to admitted member handles. Compare with retention off,
     including a replaced member and a partial label activation. Never skip
     current access, selector or media checks to meet the deadline.
+    **Taken — session six:** separate the probe, preflight and owner costs
+    on the interrupted two-writer mirror. Update the design and task from
+    those measurements, without changing production code.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
