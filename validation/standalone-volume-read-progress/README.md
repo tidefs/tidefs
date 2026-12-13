@@ -81,6 +81,9 @@ The hold targets their shared receipt. With `--check-range-fallback`, the
 damage check corrupts a byte in the allocation outside the requested range.
 Use `--short-shared-allocation` for the same check in a single 24 KiB read
 at a 4 KiB offset within one leaf.
+Use `--full-shared-spans` for three sparse spans of one allocation in a
+single 512 KiB read at 1 MiB plus 4 KiB. As with the two-span probes, the
+damage check targets a byte outside the requested range.
 
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.

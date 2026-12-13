@@ -38121,10 +38121,14 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read several sparse spans from one allocation in a standalone ublk leaf (snajpagent).**
-Hold the receipt of one allocation shared by three or more spans. Check
-whole-allocation damage refusal, exact reopen and sibling sync. Keep the
-span scan bounded and leave mixed allocations and other carriers unchanged.
+**Standalone ublk can verify one allocation for up to 16 sparse spans in one leaf.**
+On Linux, a single 512 KiB read at 1 MiB plus 4 KiB used three spans from
+one allocation. A sibling write synced while the receipt was held; the
+baseline waited. An unreadable receipt used the guarded path and returned
+exact bytes. Damage outside the returned slices was refused without
+changing the caller buffer, and both volumes reopened byte-for-byte. The
+16-span limit passed a focused runtime test. Mixed bindings still fall
+back, and mounted and clustered admission are unchanged.
 
 **Standalone ublk also verifies one allocation for two sparse spans in short reads.**
 On Linux, a sibling write synced during the held receipt of a single
