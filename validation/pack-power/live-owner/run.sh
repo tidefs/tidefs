@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|btrfs-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -35,6 +35,25 @@ if [[ $pack_case == stacked-backing ]]; then
     install /usr/sbin/dmsetup root/bin/dmsetup
     ldd /usr/sbin/dmsetup >> ldlibs
 fi
+if [[ $pack_case == btrfs-backing ]]; then
+    # The tools can come from an extracted package without installing it.
+    mkfs_btrfs=$(realpath -e -- "${MKFS_BTRFS:-$(command -v mkfs.btrfs)}")
+    btrfs=$(realpath -e -- "${BTRFS:-$(command -v btrfs)}")
+    install "$btrfs" root/bin/btrfs
+    ldd "$btrfs" >> ldlibs
+    mkdir root/btrfs-modules
+    i=0
+    while read -r action mod; do
+        [[ $action == insmod ]]; ((i+=1))
+        case "$mod" in
+            *.zst) zstd -dq -c "$mod" > "root/btrfs-modules/$i.ko";;
+            *.ko) install -m 644 "$mod" "root/btrfs-modules/$i.ko";;
+            *) exit 1;;
+        esac
+    done < <(modprobe --show-depends btrfs)
+    truncate -s16M root/self.raw
+    "$mkfs_btrfs" -q -M -s 4096 -n 4096 -d single -m single -b 16777216 root/self.raw
+fi
 ! grep -q 'not found' ldlibs
 while read -r lib; do install -D "$lib" "root$lib"; done < <(awk '$3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' ldlibs)
 mod=$(modinfo -n ublk_drv)
@@ -57,7 +76,11 @@ fi
 truncate -s272M member.raw
 truncate -s128M backing.raw
 printf 'label: gpt\nunit: sectors\n\nstart=2048, size=524288, type=linux\n' | sfdisk --quiet member.raw
-mkfs.ext4 -q -b4096 -m 0 -O verity backing.raw
+if [[ $pack_case == btrfs-backing ]]; then
+    "$mkfs_btrfs" -q -s 4096 backing.raw
+else
+    mkfs.ext4 -q -b4096 -m 0 -O verity backing.raw
+fi
 if [[ $pack_case == loop-backing ]]; then
     # Keep the independent loop's image below a separate virtio filesystem.
     truncate -s32M independent.img
