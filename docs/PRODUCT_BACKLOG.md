@@ -5433,6 +5433,10 @@ regression matches the host filesystem under both umasks, checks that
 regular files still honor the umask, and verifies the modes after read-only
 reopen. Existing symlinks are not rewritten.
 
+**Taken — snajpagent, Linux FUSE no-follow symlink chmod.**
+Compare a mode change on the symlink itself against the host filesystem.
+Keep following chmod and explicit symlink timestamp updates unchanged.
+
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
