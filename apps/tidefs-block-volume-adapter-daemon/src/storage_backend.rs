@@ -1029,17 +1029,17 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     payload: Some(payload),
                 });
             }
+            if let Some(payload) = volume.read_mapless_export_blocks(start_block, block_count)
+                .map_err(map_pool_runtime_error)?
+            {
+                return Ok(BackendReadResult {
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                    payload: Some(payload),
+                });
+            }
         }
         let payload = match &self.owner {
             PoolVolumeOwner::Standalone(runtime) => 'local: {
-                if self.clustered_authority.is_none() {
-                    if let Some(payload) = volume
-                        .read_mapless_export_blocks(start_block, block_count)
-                        .map_err(map_pool_runtime_error)?
-                    {
-                        break 'local payload;
-                    }
-                }
                 let mut guard = lock_standalone_media(runtime)?;
                 let admission = guard.standalone_checkpoint_admission();
                 let mut deferred_pair_failed = false;

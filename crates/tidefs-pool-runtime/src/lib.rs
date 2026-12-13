@@ -5302,7 +5302,7 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
-    /// The caller holds this standalone export exclusively. With no committed
+    /// The caller holds this local export exclusively. With no committed
     /// map, staged blocks and zeros supply the whole read without member I/O.
     pub fn read_mapless_export_blocks(
         &self,
