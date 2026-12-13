@@ -31071,6 +31071,17 @@ not the saturated refill run or a physical power-loss check.
 Evidence SHA-256:
 `74f15ee3efb88058ccde50f65da06abe160211c166b4e0aefe7246a763338c6e`.
 
+Folding the mapped witness into the staged-data sync preserves the existing
+normal-selector activation and readback. On the same experimental binary,
+that switch reduced three member flushes to two, still writing 32 KiB per
+overwrite. Strict went from 534 to 658 IOPS (p95 2.03 to 1.68 ms); Writeback
+went from 542 to 654 IOPS (p95 1.97 to 1.71 ms). The corresponding enabled
+OpenZFS arms reached 1,557 and 1,395 IOPS. All images reopened exactly.
+The prepared-only cut still kept the predecessor in both profiles. Keep this
+format private; removing one flush does not close the write amplification
+or equal-durability gap. Evidence SHA-256:
+`82d1daf8d58aa6420e62311f84201f99ef3b177ea164b750306812fc541da6a6`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
