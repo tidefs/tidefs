@@ -63,6 +63,7 @@ ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'full': (PLAN_WIDE_START, BOUNDARY),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
+                    'plan-wide-full-fresh': SCAN_WIDE * 4,
                     'plan-wide-branch-fresh': SCAN_WIDE,
                     'plan-wide-outer-fresh': SCAN_WIDE,
                     'plan-wide-deep-fresh': SCAN_WIDE,
@@ -357,7 +358,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             block_io(fd, CROSS_START, SPAN, write=True)
             if kind == 'plan-cross':
                 block_io(fd, BOUNDARY, PAIR_PREFIX, write=True)
-        elif kind in PLAN_WIDE_WRITES and kind != 'plan-wide-fresh':
+        elif kind in PLAN_WIDE_WRITES and kind not in ('plan-wide-fresh', 'plan-wide-full-fresh'):
             block_io(fd, PLAN_WIDE_START, SPAN, write=True)
         elif kind in ('plan-discard', 'plan-zeroout'):
             # Replace a committed block and stage data over a hole.
@@ -432,7 +433,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
-                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh',
+                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh', 'plan-wide-full-fresh',
                           *PLAN_WIDE_STARTS):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
@@ -452,7 +453,9 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             start = PLAN_WIDE_STARTS.get(kind, PLAN_WIDE_START)
             block_io(fd, start, data, write=True)
             print('written', flush=True)
-            block_io(fd, start - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+            left, right = ((PAIR_PREFIX[:BLOCK], PAIR_PREFIX[-BLOCK:])
+                           if kind == 'plan-wide-full-fresh' else (bytes(BLOCK), bytes(BLOCK)))
+            block_io(fd, start - BLOCK, left + data + right)
         elif kind.startswith(('plan-discard', 'plan-zeroout')):
             command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
             crossing = ZERO_CROSSING.get(kind.rsplit('-', 1)[-1])
@@ -611,7 +614,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                          or mode.startswith('plan-wide-committed-leaf-cross-branch-'))
     split_top = six_level_edit and '-top-' in mode
     split_deepest = six_level_edit and '-deepest-' in mode
-    wide_kind = ('plan-wide-deepest-fresh' if split_deepest else
+    full_write = mode.startswith('plan-wide-committed-full-')
+    wide_kind = ('plan-wide-full-fresh' if full_write else
+                 'plan-wide-deepest-fresh' if split_deepest else
                  'plan-wide-top-fresh' if split_top else
                  'plan-wide-deep-fresh' if split_deep else
                  'plan-wide-outer-fresh' if split_outer else
@@ -1381,6 +1386,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                             block_io(fd, 2 * BLOCK, PREFIX, write=True)
                         block_io(fd, wide_start, DIRTY_BLOCK, write=True)
                         block_io(fd, wide_start + 32 * BLOCK, DIRTY_BLOCK, write=True)
+                        if full_write:
+                            block_io(fd, wide_start - BLOCK, PAIR_PREFIX[:BLOCK], write=True)
+                            block_io(fd, wide_start + len(PLAN_WIDE_WRITES[wide_kind]), PAIR_PREFIX[-BLOCK:], write=True)
                     elif zero_crossing:
                         offset, size = zero_crossing
                         block_io(fd, offset - BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
@@ -1668,8 +1676,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         if split_edit_branch:
                             block_io(fd, 2 * BLOCK, PREFIX + bytes(BLOCK))
-                        block_io(fd, wide_start - BLOCK,
-                                 bytes(BLOCK) + PLAN_WIDE_WRITES[wide_kind] + bytes(BLOCK))
+                        left, right = ((PAIR_PREFIX[:BLOCK], PAIR_PREFIX[-BLOCK:])
+                                       if full_write else (bytes(BLOCK), bytes(BLOCK)))
+                        block_io(fd, wide_start - BLOCK, left + PLAN_WIDE_WRITES[wide_kind] + right)
                     elif zero_crossing:
                         offset, size = zero_crossing
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
@@ -1915,6 +1924,7 @@ if __name__ == '__main__':
                                              'plan-wide-fresh', 'plan-wide-oversized',
                                              'plan-wide-committed-serial', 'plan-wide-committed-overlap',
                                              'plan-wide-committed-plain',
+                                             'plan-wide-committed-full-serial', 'plan-wide-committed-full-overlap',
                                              'plan-wide-committed-leaf-serial', 'plan-wide-committed-leaf-overlap',
                                              'plan-wide-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-overlap',
                                              'plan-wide-committed-leaf-cross-branch-serial',

@@ -157,7 +157,9 @@ if mode == ['plan-zero']:
 if mode in (['scan-wide'], ['plan-wide'], ['span-decode']):
     backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
     text = backend.read_text()
-    body = text.index('                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);')
+    write = text.index('    fn write_blocks(', text.index('impl BlockVolumeStorageBackend for PoolVolumeBackend'))
+    mounted = text.index('            (PoolVolumeOwner::Mounted(owner), volume) => {', write)
+    body = text.index('                let write =', mounted)
     hook = '''                if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
                     let dir = std::path::PathBuf::from(dir);
                     if dir.join("arm").exists() {
