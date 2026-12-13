@@ -496,6 +496,70 @@ control records explicitly. Compare against a full scan on transfer. Charge
 index maintenance on ordinary writes and measure handoff pauses. A coarse
 whole-member drain is the safe fallback when exact tracking cannot fit.
 
+### Stream placement receipts during mirror import
+
+**First implementation task.** Change how the Pool gathers receipts, not
+which receipts it trusts. On the [instrumented two-writer mirror](../../validation/sustained-mirror-zvol/README.md#three-receipt-scans-dominate-owner-open),
+checking the receipt inventory and its generation ceiling took 13.106 s
+of an 18.814 s open. The two runtime opens together took under 2 ms.
+Caching decoded dataset roots cannot recover those seconds.
+
+At `1fcd0f3c5`, each [direct device](../../crates/tidefs-local-object-store/src/device.rs)
+lists all keys, filters for placement receipts and collects their payloads
+before [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+reduces them. The probe, writable preflight and writable open each do
+this. Keep those phases separate in the first change. It requires no new
+on-disk format and no assumption that a prior phase still has authority.
+
+1. In `max_valid_placement_receipt_generation`, start with two plain
+   members, each eligible for `single_raw_receipt_store`. Use the same
+   receipt-key range and bounded [Store visitor](../../crates/tidefs-local-object-store/src/store.rs)
+   as the singleton. Keep the general collector for transformed devices,
+   nested replicas and other callers. Do not copy the singleton's rule
+   that a repeated generation always conflicts: two members can carry
+   identical receipts.
+2. Share the Pool's existing inventory reduction. Check the key binding,
+   positive epoch and generation, full equality on generation reuse,
+   and `receipt_supersedes` against the previous winner for the object.
+   Preserve member and key order, including across batch boundaries.
+   Check the resulting maximum against the observed limit. Keep the
+   preflight comparison and split-ceiling rules. Neither a per-member
+   maximum nor one fast replica establishes cross-member consistency.
+3. Keep the reduction private. **Within a member**, return the first
+   frame-read or frame-decode error in key order. Save the first semantic
+   error instead of returning it from the visitor. Stop reducing but keep
+   checking the remaining frames on that member. Return the saved error
+   only if those reads succeed. **Between members**, finish or fail the
+   first before moving to the next. Discard all partial results on error.
+   A singleton's interleaved error order does not change.
+
+Use the inline path on small inventories or a busy worker pool. Otherwise
+borrow the existing worker budget for small frames in batches of at most
+256. Fall back to the exact reader at the original position on a short or
+oversized read. At 1 KiB per small frame that is at most 256 KiB of small
+frame input per batch, **not** a total memory bound. Charge results,
+scratch, larger exact reads and the maps separately. For `r` receipts the
+two ordered maps still take up to `O(r)` entries and `O(r log r)` work.
+Do not multiply that state by workers, datasets or sites. If the maps
+exceed recovery memory, shrinking the batch alone cannot solve it.
+
+[`RawReceiptScanBatches.v`](../../proofs/local-root/RawReceiptScanBatches.v)
+checks that the bounded traversal returns the same final state or error
+as collecting one member at a time (`waves_match_pool_inventory`). It
+assumes the same ordered positions and exact frame outcomes and a pure
+reducer. Test a malformed receipt followed by a damaged frame on the same
+member, then move the damage to the next member. The reported failure
+must change. Include equal copies, conflicting generations, reversed
+epochs, empty ranges and a busy worker pool.
+
+Compare peak memory, bytes and readiness under the original clean and cut
+gates. Vary inventory size independently of partition size and reverse
+device presentation without changing the durable roster. The first member
+was slower in both measured boots. Check whether the cost follows the
+device or traversal order before changing scheduling. If bounded reads
+still miss readiness, measure the cost of the repeated passes before
+sharing any evidence across them.
+
 ### Reuse verification within one import
 
 **Proposal.** Keep the read-only access check. Avoid repeating a pure
@@ -541,12 +605,11 @@ them. Count reads and CPU by phase before choosing what to retain.
    affected evidence. A failed write is not evidence that the old bytes
    survived. A lost claim or crash discards the entire in-memory set.
 
-Start with a bounded vector of decoded roots. For `n` checks with `e`
-dependencies, a full invalidation scan takes `O(n + e)` work. Index by
-member and interval only when measured scans cost more than maintaining
-the index. On small hosts reserve recovery scratch
-first and permit zero retention. On large pools prefer high-cost, frequently
-revisited checks per retained byte. Never pin a partition-sized image.
+For `n` retained checks with `e` dependencies, a full invalidation scan
+takes `O(n + e)` work. Index by member and interval only when measured
+scans cost more than maintaining the index. On small hosts reserve recovery
+scratch first and permit zero retention. On large pools prefer the checks
+that save the most work per retained byte. Never pin a partition-sized image.
 If the dominant cost is the first scan, redesign the selected index or
 replay bound instead of enlarging the cache.
 
