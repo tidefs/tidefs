@@ -141,6 +141,28 @@ extended election may still fail. Reject the change if the original file
 descriptor cannot sync through a prompt election, if one voter can confirm
 sync, or if the barrier repeats a mutation or changes grant return.
 
+### Reuse an edit connection after a successful reply
+
+A complete edit reply can arrive after the voter closes its connection.
+At `tidefs/tidefs@7e46ccee5`, delaying a successful overwrite reply until
+that close let the mount sync the file, but the next overwrite failed
+with `EIO`. The mount tried the retired connection and left an edit
+pending. Only the leader could accept it.
+
+Start the client's 100 ms reuse window just before sending each edit,
+not after receiving its reply. The voter starts its 125 ms idle timer
+later, after sending the reply. Assuming clocks advance at the same
+rate, more than 25 ms remain before that idle cutoff when the client
+chooses to reuse. This does not guarantee delivery of the next frame.
+A slow edit may now cost a new handshake even on a healthy connection.
+Keep the existing round and age limits. Never retry an unknown edit in
+transport. A late valid reply still settles the original request.
+
+Check this on a mount with a fixed leader. Require a fresh connection
+for the next overwrite, the same two edits after restart and no grant
+leak. Check a lost reply separately. Reject a design that forces a
+handshake for every fast write or weakens admission or persistence.
+
 ### Overwrite after a filesystem leader disappears
 
 The FUSE writer needs a fresh inode size before it can tell whether a

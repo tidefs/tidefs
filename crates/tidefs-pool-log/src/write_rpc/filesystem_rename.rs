@@ -20,21 +20,21 @@ const RENAME_TAIL: usize = 4;
 // Authenticated but idle edit streams share the existing ingress limit and
 // the outer three-second lifetime. No grant or result is cached on them.
 const EDITS_PER_STREAM: u8 = 32;
-const REUSE_IDLE: Duration = Duration::from_millis(100);
+const REUSE_SINCE_SEND: Duration = Duration::from_millis(100);
 const SERVER_IDLE: Duration = Duration::from_millis(125);
 const REUSE_AGE: Duration = Duration::from_secs(2);
 pub(super) type IdleSlot = std::sync::Mutex<Option<EditStream>>;
 pub(super) struct EditStream {
     tls: tokio_rustls::client::TlsStream<TcpStream>,
     started: tokio::time::Instant,
-    returned: tokio::time::Instant,
+    last_send: tokio::time::Instant,
     used: u8,
 }
 impl EditStream {
     fn reusable(&self) -> bool {
         self.used < EDITS_PER_STREAM
             && self.started.elapsed() < REUSE_AGE
-            && self.returned.elapsed() < REUSE_IDLE
+            && self.last_send.elapsed() < REUSE_SINCE_SEND
     }
 }
 fn settled(status: WriteStatus) -> bool {
@@ -249,7 +249,7 @@ impl Client {
                 (WRITE_CALL, bytes.len())
             }
         };
-        let (reply, mut stream) = timeout(LIMIT, async {
+        let (reply, stream) = timeout(LIMIT, async {
             let idle = slot.lock().ok().and_then(|mut slot| slot.take());
             let mut stream = if let Some(stream) = idle.filter(EditStream::reusable) {
                 stream
@@ -258,7 +258,7 @@ impl Client {
                 EditStream {
                     tls: self.connect(peer, &self.tls, ALPN).await?,
                     started,
-                    returned: started,
+                    last_send: started,
                     used: 0,
                 }
             };
@@ -273,6 +273,9 @@ impl Client {
                 b.len(),
             );
             stream.used += 1;
+            // The voter starts its idle timer after sending the reply.
+            // A delayed reply may arrive after that timer has expired.
+            stream.last_send = tokio::time::Instant::now();
             send_frame(&mut stream.tls, &h, &b).await?;
             // Falling out of this future drops the stream. Never re-send an
             // unknown edit here: the queue owns the exact pending operands.
@@ -291,7 +294,6 @@ impl Client {
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)??;
-        stream.returned = tokio::time::Instant::now();
         let exact_decision = match reply.status {
             WriteStatus::Written => reply.root != [0; 32] && (call != CALL || reply.root != before),
             WriteStatus::NoSpace => reply.root == before,

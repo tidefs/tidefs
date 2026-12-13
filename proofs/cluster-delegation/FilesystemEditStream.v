@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat.
+From Stdlib Require Import Bool PeanoNat Lia.
 
 (* The connection authenticates the peer; it carries no grant or authority.
    Each complete frame is submitted through the unchanged edit admission.
@@ -45,3 +45,18 @@ Qed.
 Theorem edit_stream_lost_reply_is_unknown peer_exact round reply_round digest reply_digest decided :
   finish_edit false peer_exact round reply_round digest reply_digest decided = Unknown.
 Proof. reflexivity. Qed.
+
+(* The voter starts its idle timer after sending the reply. Count the
+   client's reuse budget from the start of the preceding send. At the
+   decision to reuse, the idle cutoff still lies ahead, regardless of
+   reply latency. The next frame might itself be delayed or lost. *)
+Definition recent_send sent now budget := now <? sent + budget.
+
+Theorem edit_reuse_precedes_idle_cutoff result remaining young sent replied now client server :
+  sent <= replied -> client <= server ->
+  keep_edit_stream result remaining young (recent_send sent now client) = true ->
+  now + (server - client) < replied + server.
+Proof.
+  unfold keep_edit_stream, recent_send. destruct result; try discriminate.
+  rewrite andb_true_iff, Nat.ltb_lt. lia.
+Qed.
