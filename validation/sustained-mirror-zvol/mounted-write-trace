@@ -10,6 +10,7 @@ case "$1" in
         grep -q '\[mono\]' "$t/trace_clock"
         kib=8192
         [ "$(wc -l </mounted-write-offsets)" -eq 2 ] || kib=16384
+        [ ! -f /mounted-flush-phases ] || kib=32768
         echo "$kib" >"$t/buffer_size_kb"
         echo 0 >"$t/events/enable"
         : >"$t/uprobe_events"
@@ -34,7 +35,11 @@ case "$1" in
         done
         [ -c "$port" ]
         # Export has already finished; keep bulk data off the kernel console.
-        gzip -c "$t/trace" >"$port"
+        if [ -f /mounted-flush-phases ]; then
+            cat "$t/trace" /flush-times | gzip -c >"$port"
+        else
+            gzip -c "$t/trace" >"$port"
+        fi
         echo M2:mixed-write-trace-sent;;
     *) exit 2;;
 esac

@@ -356,6 +356,9 @@ static uint64_t after_boundary(uint64_t boundary, uint64_t start, uint64_t end) 
 static void report_volume_tail(const struct stream *volume, uint64_t boundary) {
     uint64_t write = 0, sync = 0, previous = volume->first;
     unsigned remaining = 0;
+    const char *path = getenv("M2_VOLUME_SYNC_WINDOWS");
+    FILE *windows = path ? fopen(path, "wx") : NULL;
+    if (path && !windows) fail("open volume sync windows");
     for (unsigned i = 0; i < volume->count; ++i) {
         struct write_timing t = volume->write_timings[i];
         if (previous > t.write_start || t.write_start > t.sync_start || t.sync_start > t.reply) {
@@ -363,11 +366,15 @@ static void report_volume_tail(const struct stream *volume, uint64_t boundary) {
             exit(1);
         }
         previous = t.reply;
+        if (windows && fprintf(windows, "sync-window %" PRIu64 " %" PRIu64 "\n",
+                               t.sync_start, t.reply) < 0)
+            fail("write volume sync window");
         if (t.reply <= boundary) continue;
         ++remaining;
         write += after_boundary(boundary, t.write_start, t.sync_start);
         sync += after_boundary(boundary, t.sync_start, t.reply);
     }
+    if (windows && fclose(windows)) fail("close volume sync windows");
     printf("M2:mixed-volume-tail %u %" PRIu64 " %" PRIu64 "\n", remaining, write, sync);
 }
 

@@ -20,8 +20,24 @@ PARENTS = {'write': None, 'checkpoint': 'write', 'protect': 'checkpoint',
 PHASE_CLI = '0ee37dbea2dc1ed1a1b0a41126b32a388289e6fb49297a760c6c27c41dbd43d6'
 
 
-def probe_offsets(binary, phases=False):
-    names = BASE | PHASES if phases else BASE
+# The callback and these callees are present in this exact installed ELF.
+# Runtime's publish_volume_writeback and its shared-checkpoint wrapper are
+# inlined into flush_inner. The Pool method still encloses prepare and select.
+FLUSH_INSTALL = ('6c4eb1c3d4f93645d4b8ea78b3480613f8885c34',
+                 '76c1d845871b5b54afae99e9655b6c67275ef191ea8b650f35bee6d36079cf44')
+FLUSH = {'mounted': 'flush_mounted_volume', 'inner': 'flush_inner17ha1f8952703de8b28E',
+         'shared': 'try_put_canonical_root_with_shared_dependencies', 'prepare': 'prepare_shared_checkpoint',
+         'select': 'select_shared_checkpoint', 'verify': 'verify_canonical_roster_prepare',
+         'receipt': 'select_canonical_roster_receipt', 'sync': 'sync_all_members'}
+FLUSH_PARENT = {'mounted': None, 'inner': 'mounted', 'shared': 'inner',
+                'prepare': 'shared', 'select': 'shared', 'verify': 'select',
+                'receipt': 'select', 'sync': 'select'}
+EVENT = re.compile(r'^\s*.+?-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+'
+                   r'([a-z]+)_(in|out): ')
+
+
+def probe_offsets(binary, phases=False, flush=False):
+    names = FLUSH if flush else BASE | PHASES if phases else BASE
     symbols = sp.check_output(['nm', '--defined-only', str(binary)], text=True, timeout=30)
     headers = sp.check_output(['readelf', '-Wl', str(binary)], text=True, timeout=15)
     loads = [line.split() for line in headers.splitlines() if line.startswith('  LOAD')]
@@ -46,20 +62,24 @@ def trace_device(path):
             '-device', 'virtserialport,bus=mounted-trace-bus.0,chardev=mounted-trace,name=tidefs.write-trace']
 
 
-def read_trace(path, rows, summary, phases=False):
-    byte_limit = (4 if phases else 2) << 20
+def unpack_trace(path, compressed_mib, raw_mib):
+    byte_limit = compressed_mib << 20
     with path.open('rb') as stream:
         compressed = stream.read(byte_limit + 1)
     if not 0 < len(compressed) <= byte_limit:
         raise RuntimeError('missing or oversized mounted-write trace')
     gzip = zlib.decompressobj(wbits=31)
     try:
-        raw = gzip.decompress(compressed, (24 if phases else 8) << 20)
+        raw = gzip.decompress(compressed, raw_mib << 20)
     except zlib.error as error:
         raise RuntimeError('invalid compressed mounted-write trace') from error
     if not gzip.eof or gzip.unused_data or gzip.unconsumed_tail:
         raise RuntimeError('truncated, oversized or trailing mounted-write trace')
-    trace = raw.decode('ascii').splitlines()
+    return raw.decode('ascii').splitlines()
+
+
+def read_trace(path, rows, summary, phases=False):
+    trace = unpack_trace(path, 4 if phases else 2, 24 if phases else 8)
     (counts,) = (m.groups() for row in trace if (m := re.match(
         r'^# entries-in-buffer/entries-written:\s+(\d+)/(\d+)\s', row)))
     (_, _, _, cut, _, _) = next(row.split() for row in rows if row.startswith('M2:mixed-file-sync '))
@@ -70,13 +90,11 @@ def read_trace(path, rows, summary, phases=False):
     available, written = map(int, counts)
     if available != written or (not phases and available != 4 * count):
         raise RuntimeError(f'lost or unexpected mounted write events: {counts}, {count=}')
-    pattern = re.compile(r'^\s*.+?-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+'
-                         r'([a-z]+)_(in|out): ')
     names = BASE | PHASES if phases else BASE
     totals = dict.fromkeys(names, 0)
     entered = dict.fromkeys(names, 0)
     stack = []
-    write_threads = {m[1] for row in trace if (m := pattern.match(row)) and m[4] in BASE}
+    write_threads = {m[1] for row in trace if (m := EVENT.match(row)) and m[4] in BASE}
     if len(write_threads) != 1:
         raise RuntimeError('mounted write and checkpoint probes did not report one worker')
     tid, = write_threads
@@ -85,7 +103,7 @@ def read_trace(path, rows, summary, phases=False):
     for row in trace:
         if not row.strip() or row.lstrip().startswith('#'):
             continue
-        match = pattern.match(row)
+        match = EVENT.match(row)
         if match is None:
             raise RuntimeError(f'unexpected mounted-write trace event: {row}')
         thread, seconds, micros, event, edge = match.groups()
@@ -138,3 +156,93 @@ def read_trace(path, rows, summary, phases=False):
                       mounted_checkpoint_other_ms=(checkpoint_ns - direct) / 1e6,
                       mounted_retirement_other_ms=(totals['retire'] - deeper) / 1e6)
     return result
+
+
+def read_flush_trace(path, rows):
+    trace = unpack_trace(path, 8, 48)
+    (cut,) = (int(row.split()[3]) for row in rows if row.startswith('M2:mixed-file-sync '))
+    ((count, start, end, _, _),) = (tuple(map(int, row.split()[1:])) for row in rows
+                                    if row.startswith('M2:mixed-volume-sync '))
+    ((tail_count, _, tail_sync),) = (tuple(map(int, row.split()[1:])) for row in rows
+                                     if row.startswith('M2:mixed-volume-tail '))
+    (counts,) = (m.groups() for row in trace if (m := re.match(
+        r'^# entries-in-buffer/entries-written:\s+(\d+)/(\d+)\s', row)))
+    available, written = map(int, counts)
+    events, windows = [], []
+    for row in trace:
+        if not row.strip() or row.lstrip().startswith('#'):
+            continue
+        if match := re.fullmatch(r'sync-window ([0-9]+) ([0-9]+)', row):
+            windows.append(tuple(map(int, match.groups())))
+            continue
+        match = EVENT.match(row)
+        if windows or not match or match[4] not in FLUSH:
+            raise RuntimeError(f'unexpected mounted flush trace record: {row}')
+        thread, seconds, micros, event, edge = match.groups()
+        tick = int(seconds) * 1_000_000_000 + int(micros) * 1000
+        events.append((thread, tick, event, edge))
+    if len(events) != available or available != written or len(windows) != count:
+        raise RuntimeError('missing or lost mounted flush records')
+    if not windows or windows[-1][1] != end or any(not prior <= entry < reply for prior, (entry, reply) in
+                                     zip([start] + [reply for _, reply in windows[:-1]], windows)):
+        raise RuntimeError('unordered volume fsync windows')
+    if (sum(reply > cut for _, reply in windows) != tail_count
+            or sum(max(0, reply - max(cut, entry)) for entry, reply in windows) != tail_sync):
+        raise RuntimeError('volume fsync windows do not reproduce the consumer total')
+    (tid,) = {thread for thread, _, name, _ in events if name == 'mounted'}
+    totals = dict.fromkeys(FLUSH, 0)
+    calls = dict.fromkeys(FLUSH, 0)
+    stack = []
+    current = 0
+    lower = upper = 0
+    previous = 0
+    for thread, tick, name, edge in events:
+        if thread != tid:
+            continue
+        if tick < previous:
+            raise RuntimeError('unordered mounted flush worker events')
+        previous = tick
+        parent = stack[-1][0] if stack else None
+        if edge == 'in':
+            if not stack and name != 'mounted':
+                continue
+            if name == 'mounted':
+                if current >= count:
+                    raise RuntimeError('extra mounted flush callback')
+                entry, upper = windows[current]
+                # Validate against trace-clock truncation, then use the exact
+                # client entry when partitioning the elapsed time.
+                if not entry // 1000 * 1000 <= tick <= upper:
+                    raise RuntimeError(f'mounted flush entered outside fsync window {current}')
+                lower = max(cut, entry)
+            # The serial fallback also uses the receipt and full-Pool sync
+            # helpers. Only charge these leaves inside shared selection.
+            scoped = (parent == FLUSH_PARENT[name] and (not stack or stack[-1][2]))
+            if not scoped and name not in ('verify', 'receipt', 'sync'):
+                raise RuntimeError(f'wrong mounted flush parent: {parent} -> {name}')
+            stack.append((name, tick, scoped))
+            if scoped and upper > cut:
+                calls[name] += 1
+        elif stack:
+            begun, begin, scoped = stack.pop()
+            if begun != name or tick > upper:
+                raise RuntimeError(f'mismatched mounted flush return: {begun} -> {name}')
+            if scoped:
+                totals[name] += max(0, tick - max(lower, begin))
+            if name == 'mounted':
+                current += 1
+        elif name == 'mounted':
+            raise RuntimeError('mounted flush returned without entry')
+    if stack or current != count or calls['mounted'] != tail_count:
+        raise RuntimeError(f'incomplete mounted fsync pairing: {current}/{count}')
+    parts = dict(outside_callback=tail_sync - totals['mounted'],
+                 outside_runtime=totals['mounted'] - totals['inner'],
+                 outside_shared=totals['inner'] - totals['shared'],
+                 shared_other=totals['shared'] - totals['prepare'] - totals['select'],
+                 selection_other=totals['select'] - totals['verify'] - totals['receipt'] - totals['sync'],
+                 prepare=totals['prepare'], verify=totals['verify'],
+                 receipt=totals['receipt'], full_sync=totals['sync'])
+    if min(parts.values()) < 0 or sum(parts.values()) != tail_sync or not totals['mounted']:
+        raise RuntimeError('mounted flush phases do not partition the client time')
+    return dict(mounted_flush_calls=current, mounted_flush_tail_calls=calls,
+                mounted_flush_tail_exclusive_ms={name: ns / 1e6 for name, ns in parts.items()})
