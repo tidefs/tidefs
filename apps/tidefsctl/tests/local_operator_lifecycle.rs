@@ -2360,16 +2360,30 @@ fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
     }
 }
 
+struct TestTmpfs<'a>(&'a Path);
+
+impl<'a> TestTmpfs<'a> {
+    fn mount(path: &'a Path) -> Self {
+        success(
+            Command::new("mount")
+                .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
+                .arg(path)
+                .output()
+                .unwrap(),
+        );
+        Self(path)
+    }
+}
+
+impl Drop for TestTmpfs<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg(self.0).output();
+    }
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
-    struct Tmpfs<'a>(&'a Path);
-    impl Drop for Tmpfs<'_> {
-        fn drop(&mut self) {
-            let _ = Command::new("umount").arg(self.0).output();
-        }
-    }
-
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-submount");
     json(pool.create().arg("--no-mount"));
@@ -2390,14 +2404,7 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
         File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
     }
     fs::create_dir(&blocked).unwrap();
-    success(
-        Command::new("mount")
-            .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
-            .arg(&blocked)
-            .output()
-            .unwrap(),
-    );
-    let mounted = Tmpfs(&blocked);
+    let mounted = TestTmpfs::mount(&blocked);
     fs::write(blocked.join("anchor"), b"host-owned").unwrap();
     let refusal = ctl().args(["pool", "export", &pool.name]).output().unwrap();
     assert!(!refusal.status.success(), "{refusal:?}");
@@ -2424,6 +2431,60 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
     for path in paths {
         assert_eq!(fs::read(path).unwrap(), marker);
     }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_export_leaves_siblings_mounted_when_an_explicit_path_is_replaced() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-replaced-path");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let explicit = work.path().join("explicit");
+    fs::create_dir(&explicit).unwrap();
+    let early = format!("{}/early", pool.name);
+    let late = format!("{}/late", pool.name);
+    json(ctl().args(["filesystem", "create", &early, "--no-mount"]));
+    json(ctl().args(["filesystem", "mount", &early]).arg(&explicit));
+    json(ctl().args(["filesystem", "create", &late]));
+
+    let sibling_file = pool.mount.join("late/file");
+    let explicit_file = explicit.join("file");
+    for (path, bytes) in [(&sibling_file, b"late"), (&explicit_file, b"seed")] {
+        fs::write(path, bytes).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+        File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
+    }
+    success(Command::new("umount").arg(&explicit).output().unwrap());
+    // Outside the Pool root: this is a path replacement, not a submount.
+    let replacement = TestTmpfs::mount(&explicit);
+    let anchor = explicit.join("anchor");
+    fs::write(&anchor, b"host-owned").unwrap();
+
+    let refusal = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert!(!refusal.status.success(), "{refusal:?}");
+    let contents = fs::read(&sibling_file)
+        .unwrap_or_else(|e| panic!("{}: {e}; {refusal:?}", sibling_file.display()));
+    assert_eq!(contents, b"late");
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    assert!(
+        error.contains("was replaced") && error.contains(explicit.to_str().unwrap()),
+        "{error}"
+    );
+    assert_eq!(fs::read(&anchor).unwrap(), b"host-owned");
+    assert_eq!(
+        json(ctl().args(["pool", "status", &pool.name]))["pid"],
+        pool.child.as_ref().unwrap().id()
+    );
+
+    drop(replacement);
+    assert!(!anchor.exists());
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    json(ctl().args(["filesystem", "mount", &early]).arg(&explicit));
+    assert_eq!(fs::read(sibling_file).unwrap(), b"late");
+    assert_eq!(fs::read(explicit_file).unwrap(), b"seed");
     pool.export();
 }
 
