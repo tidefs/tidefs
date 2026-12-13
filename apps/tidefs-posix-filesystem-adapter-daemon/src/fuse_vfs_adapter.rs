@@ -3341,6 +3341,7 @@ struct HostedReadReply {
     node: u64,
     kernel_handle: u64,
     lock_owner: u64,
+    generation: u64,
     handle: EngineFileHandle,
     reply: ReplyData,
     abort: AbortHandle,
@@ -3993,7 +3994,7 @@ impl FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn post_hosted_file_read(&self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>)
-        -> Result<Option<(EngineFileHandle, tidefs_local_filesystem::PendingHostedFileRead)>, Errno>
+        -> Result<Option<(EngineFileHandle, u64, tidefs_local_filesystem::PendingHostedFileRead)>, Errno>
     {
         let Some(lane) = &self.hosted_read else { return Ok(None); };
         let trace = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_TRACE").is_some();
@@ -4013,7 +4014,7 @@ impl FuseVfsAdapter {
         let read = lane.owner.post_hosted_file_read(handle.inode_id, handle.fh_id.0, generation,
             offset as u64, &lane.directory, &lane.fence)?;
         if trace { eprintln!("hosted-read submit {}", read.is_some()); }
-        Ok(read.map(|read| (handle, read)))
+        Ok(read.map(|read| (handle, generation, read)))
     }
 
     pub(crate) fn with_read_cache_budget(
@@ -10021,21 +10022,25 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, _: fuser::CompletionReady) -> std::io::Result<()> {
-        let Some(lane) = self.hosted_read.as_mut() else { return Ok(()); };
-        let Some(mut pending) = lane.pending.take() else { return Ok(()); };
+        let Some(mut pending) = self.hosted_read.as_mut().and_then(|lane| lane.pending.take())
+            else { return Ok(()); };
+        let valid = self.resolve_file_handle(pending.node, pending.kernel_handle, pending.lock_owner).as_ref() == Ok(&pending.handle)
+            && self.engine.try_lock().ok().and_then(|engine| {
+                engine.detached_direct_handle_generation(&pending.handle).ok().flatten()
+            }) == Some(pending.generation);
+        let lane = self.hosted_read.as_mut().expect("parked request has a read lane");
         let result = if std::time::Instant::now() >= pending.deadline {
             Err(Errno::EIO)
         } else {
-            match lane.owner.collect_hosted_file_read(&mut pending.io, pending.abort.is_aborted(), &lane.directory, &lane.fence) {
+            match lane.owner.collect_hosted_file_read(&mut pending.io, pending.abort.is_aborted() || !valid, &lane.directory, &lane.fence) {
                 Ok(None) => { lane.pending = Some(pending); return Ok(()); }
                 Ok(Some(bytes)) => Ok(bytes),
                 Err(error) => Err(error),
             }
         };
-        let handle = &pending.handle;
         if pending.abort.is_aborted() {
             pending.reply.reply_errno(Errno::EINTR);
-        } else if self.resolve_file_handle(pending.node, pending.kernel_handle, pending.lock_owner).as_ref() != Ok(handle) {
+        } else if !valid {
             pending.reply.reply_errno(Errno::EBADF);
         } else {
             match result {
@@ -10467,10 +10472,10 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if let Some(abort) = req.abort_handle() {
             match self.post_hosted_file_read(ino, fh, offset, size, lock_owner) {
-                Ok(Some((handle, io))) => {
+                Ok(Some((handle, generation, io))) => {
                     if let Some(lane) = self.hosted_read.as_mut() {
                         lane.pending = Some(HostedReadReply {
-                            io, handle, reply, abort,
+                            io, handle, generation, reply, abort,
                             node: ino, kernel_handle: fh, lock_owner: lock_owner.unwrap_or(0),
                             deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                         });

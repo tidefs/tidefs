@@ -2298,6 +2298,16 @@ impl DetachedMemberSource {
         self.raw.path_capacity()
     }
 
+    /// Recheck the still pinned source against live local placement authority.
+    /// No new fd, pin, location lookup, or read is performed here.
+    #[cfg(target_os = "linux")]
+    pub fn is_current_in(&self, pool: &Pool) -> bool {
+        let Some(device) = pool.detached_member_device() else { return false; };
+        self.placement_epoch == pool.placement_epoch
+            && self.device_guid == pool.device_guids[0]
+            && self.raw.is_current_in(device.store())
+    }
+
     /// Attempt acquisition without the Pool owner; fail after raw reuse.
     pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
         Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_shared()? })
@@ -12968,7 +12978,18 @@ impl Pool {
     /// mount must serialize capture/withdrawal with all mutations that can
     /// alter its logical state or background placement of its records.
     pub fn detached_member_source(&self) -> Result<Option<DetachedMemberSource>> {
-        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        let Some(device @ Device::Single(single)) = self.detached_member_device() else { return Ok(None); };
+        let Some(raw) = device.store().raw_read_source()? else { return Ok(None); };
+        Ok(Some(DetachedMemberSource {
+            raw,
+            device_guid: self.device_guids[0],
+            placement_epoch: self.placement_epoch,
+            accounting: single.read_accounting(),
+        }))
+    }
+
+    fn detached_member_device(&self) -> Option<&Device> {
+        let [device @ Device::Single(_)] = self.devices.as_slice() else { return None; };
         if self.locked
             || self.expected_device_count != 1
             || self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
@@ -12978,15 +12999,9 @@ impl Pool {
             || !self.pending_deletions.is_empty()
             || !device.has_single_raw_receipt_slot()
         {
-            return Ok(None);
+            return None;
         }
-        let Some(raw) = device.store().raw_read_source()? else { return Ok(None); };
-        Ok(Some(DetachedMemberSource {
-            raw,
-            device_guid: self.device_guids[0],
-            placement_epoch: self.placement_epoch,
-            accounting: single.read_accounting(),
-        }))
+        Some(device)
     }
 
     /// Select exact already-visible data records for a bounded, single-raw-member

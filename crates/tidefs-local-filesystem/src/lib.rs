@@ -3156,9 +3156,20 @@ impl SharedPoolDatasetOwner {
         let views = self.open_file_reads.lock().unwrap();
         let current = views[self.open_read_slots()].iter().flatten().any(|entry| entry.dataset == self.dataset
             && Arc::ptr_eq(&entry.read, &read.view) && entry.bindings.contains(&Some(read.binding)));
-        let result = read.job.poll(current && !interrupted, directory, fence).map_err(|_| Errno::EIO)?;
+        let result = if current || interrupted {
+            read.job.poll(!interrupted, directory, fence)
+        } else {
+            // Withdrawal stops new admission. An already pinned request can
+            // use the same bytes across a broad commit only with a fresh
+            // logical observation under the owner and the same raw source.
+            // Follow owner -> views lock order and never fault an inode in.
+            drop(views);
+            let owner = self.try_borrow_checked().ok();
+            let current = owner.as_ref().is_some_and(|owner| owner.hosted_read_unchanged(&read.view));
+            let result = read.job.poll(current, directory, fence).map_err(|_| Errno::EIO)?;
+            return if result.is_some() && !current { Err(Errno::EAGAIN) } else { Ok(result) };
+        }.map_err(|_| Errno::EIO)?;
         if result.is_some() && interrupted { return Err(Errno::EINTR); }
-        if result.is_some() && !current { return Err(Errno::EAGAIN); }
         Ok(result)
     }
 
@@ -20196,6 +20207,26 @@ impl PoolDatasetOwner {
 
     // Project stored fields while the ARC record is borrowed. Use visible_attr
     // for a stat reply, or inode() when a caller needs the owned record.
+    #[cfg(target_os = "linux")]
+    fn hosted_read_unchanged(&self, view: &OpenFileRead) -> bool {
+        let file = view.file;
+        if self.store.publication_requires_reopen()
+            || self.has_buffered_file_state(file.inode)
+            || self.inode_has_pending_sync_work(file.inode)
+            || !view.source.is_current_in(self.store.pool())
+        {
+            return false;
+        }
+        let matches = |record: &InodeRecord| {
+            FileContentIdentity::from(record) == file && SharedPoolDatasetOwner::plain_member_file(self, record)
+        };
+        if let Some(record) = self.get_inode_by_id(file.inode) {
+            return matches(record);
+        }
+        self.filesystem.state.known_inode_ids.contains(&file.inode)
+            && self.filesystem.inode_cache.borrow_mut().get(file.inode).is_some_and(|cached| matches(&cached.inode))
+    }
+
     fn with_stored_inode<T>(
         &self,
         inode_id: InodeId,

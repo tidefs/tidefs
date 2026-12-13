@@ -878,6 +878,14 @@ pub(crate) struct RawReadSource {
 }
 
 impl RawReadSource {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_current_in(&self, store: &LocalObjectStore) -> bool {
+        Arc::ptr_eq(&self.generation, &store.raw_read_generation)
+            && self.expected == store.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK
+            && !store.raw_span_transition_uncertain
+            && store.raw_span.is_some()
+    }
+
     pub(crate) fn path_capacity(&self) -> usize {
         self.path.capacity()
     }
