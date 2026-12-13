@@ -2115,12 +2115,12 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     let require_target = |fs: &LocalFileSystem| -> Result<DatasetId, String> {
         let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
         if *id.as_bytes() != fs.mounted_dataset_id() {
-            return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem".into());
+            return Err("opened filesystem does not match the strategy target identity".into());
         }
         Ok(id)
     };
     let output = with_offline_filesystem_mutation(
-        (&target.pool, "root"),
+        (&target.pool, &target.dataset),
         args.devices.as_deref(),
         "set-strategy",
         false,

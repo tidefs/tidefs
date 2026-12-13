@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool.
+From Stdlib Require Import List Bool PeanoNat.
 
 (* The adapter plans the whole list against a copy, not the live flags.
    Admission grants one writer only after the plan succeeds. *)
@@ -63,3 +63,35 @@ Theorem uncertain_feature_persistence_retains_live_view_and_fences
 Proof. reflexivity. Qed.
 
 Print Assumptions uncertain_feature_persistence_retains_live_view_and_fences.
+
+(* The read-only and writable opens both select the requested filesystem.
+   Revalidation precedes installation, which is scoped to the mounted ID. *)
+Definition named_strategy_install {Flags : Type} claim steps
+    admitted recovered mounted (previous : nat -> Flags) (proposed : Flags) :=
+  fun id =>
+    if edit_admits_writer claim steps && Nat.eqb admitted recovered
+      && Nat.eqb recovered mounted && Nat.eqb id mounted
+    then proposed else previous id.
+
+Theorem named_strategy_cannot_change_a_sibling {Flags : Type}
+    claim steps admitted recovered mounted (previous : nat -> Flags) proposed id :
+  id <> admitted ->
+  named_strategy_install claim steps admitted recovered mounted previous proposed id = previous id.
+Proof.
+  intros H. unfold named_strategy_install.
+  destruct (edit_admits_writer claim steps), (Nat.eqb admitted recovered) eqn:A,
+    (Nat.eqb recovered mounted) eqn:R, (Nat.eqb id mounted) eqn:I; cbn; try reflexivity.
+  apply Nat.eqb_eq in A, R, I. congruence.
+Qed.
+
+Theorem named_strategy_refuses_replaced_identity {Flags : Type}
+    claim steps admitted recovered mounted (previous : nat -> Flags) proposed id :
+  admitted <> recovered ->
+  named_strategy_install claim steps admitted recovered mounted previous proposed id = previous id.
+Proof.
+  intros H. unfold named_strategy_install.
+  apply Nat.eqb_neq in H. rewrite H. now destruct (edit_admits_writer claim steps).
+Qed.
+
+Print Assumptions named_strategy_cannot_change_a_sibling.
+Print Assumptions named_strategy_refuses_replaced_identity.
