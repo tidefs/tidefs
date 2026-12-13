@@ -11528,7 +11528,20 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
-        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false)
+        Ok(self.combined_raw_checkpoint_headroom(entries, root_len, protected_data)?.is_some())
+    }
+
+    /// Return the unspent append credit after pricing the whole bounded
+    /// checkpoint and existing protected claims on every member. A zero
+    /// headroom still funds the checkpoint. This observation is valid only
+    /// for the priced frontier; it neither holds space nor permits writes.
+    pub fn combined_raw_checkpoint_headroom(
+        &self,
+        entries: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        protected_data: u64,
+    ) -> Result<Option<u64>> {
+        self.checkpoint_headroom_after_retirement(entries, root_len, protected_data, None, false)
     }
 
     /// A cheap hint; the funded refill rechecks all shape and credit rules.
@@ -11577,6 +11590,19 @@ impl Pool {
         retirement: Option<u64>,
         allow_receipt_refill: bool,
     ) -> Result<bool> {
+        Ok(self.checkpoint_headroom_after_retirement(
+            entries, root_len, protected_data, retirement, allow_receipt_refill,
+        )?.is_some())
+    }
+
+    fn checkpoint_headroom_after_retirement(
+        &self,
+        entries: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        protected_data: u64,
+        retirement: Option<u64>,
+        allow_receipt_refill: bool,
+    ) -> Result<Option<u64>> {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
@@ -11593,7 +11619,7 @@ impl Pool {
         {
             &[0]
         } else {
-            return Ok(false);
+            return Ok(None);
         };
         if count > 128
             // Legacy metadata and the combined Data batch otherwise check
@@ -11609,7 +11635,7 @@ impl Pool {
                             && last > self.reserved_placement_receipt_generation_through)
                 })
         {
-            return Ok(false);
+            return Ok(None);
         }
         self.ensure_writable("price combined raw checkpoint")?;
         // Use the ordinary root planner so framing, current Store work and
@@ -11629,16 +11655,16 @@ impl Pool {
         })();
         let remaining = match remaining {
             Ok(remaining) => remaining,
-            Err(StoreError::NoSpace) => return Ok(false),
+            Err(StoreError::NoSpace) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let Some(predecessor) = plan.predecessor.as_ref() else { return Ok(false); };
+        let Some(predecessor) = plan.predecessor.as_ref() else { return Ok(None); };
         let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
-        let fits = roster.iter().all(|idx| {
+        let remaining_on_member = |idx: &usize| {
             let member = &self.devices[*idx];
             let store = member.store();
             let Some((capacity, free)) = store.pool_member_append_capacity() else {
-                return false;
+                return None;
             };
             let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
                 sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
@@ -11646,15 +11672,15 @@ impl Pool {
             if bodies.saturating_add(receipts)
                 .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
             {
-                return false;
+                return None;
             }
             let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
                 .and_then(|spent| spent.checked_add(bodies))
-                .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return false; };
+                .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return None; };
             if refill && !store.can_share_raw_checkpoint_prefix(spent) {
                 // The funded marker and both checkpoint phases must fit in
                 // this settled span. The mirror also charges its old handoff.
-                return false;
+                return None;
             }
             let mut retirement_seals = 0;
             if retirement.is_some() {
@@ -11665,26 +11691,30 @@ impl Pool {
                     .and_then(|next| next.checked_add(record_bound))
                     .is_none_or(|end| end == u64::MAX)
                 {
-                    return false;
+                    return None;
                 }
                 if !store.can_append_raw_deletion_prefix(spent) {
-                    if !entries.is_empty() { return false; }
+                    if !entries.is_empty() { return None; }
                     let phases = if roster.len() == 2 { 4 } else { 3 };
                     // Also reserve selector generations for the root's
                     // normal four barriers and possible ceiling extension.
                     let Some(reserve) = store.serial_raw_deletion_seal_reserve(phases, 5)
-                    else { return false; };
+                    else { return None; };
                     retirement_seals = reserve;
                 }
             }
-            spent.checked_add(retirement_seals)
-                .and_then(|bytes| bytes.checked_add(protected_data))
-                .is_some_and(|total| total <= data_append_credit(capacity, free))
-        });
-        if fits && refill && roster == [0, 1] {
+            let held = spent.checked_add(retirement_seals)?.checked_add(protected_data)?;
+            data_append_credit(capacity, free).checked_sub(held)
+        };
+        let mut headroom = u64::MAX;
+        for idx in roster {
+            let Some(left) = remaining_on_member(idx) else { return Ok(None); };
+            headroom = headroom.min(left);
+        }
+        if refill && roster == [0, 1] {
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
         }
-        Ok(fits)
+        Ok(Some(headroom))
     }
 
     /// Prepare a root's immutable objects and publish the planned root under
