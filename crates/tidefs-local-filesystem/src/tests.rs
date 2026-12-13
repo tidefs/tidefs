@@ -663,14 +663,14 @@ fn mirror_buffered_overwrite_rechecks_live_geometry() {
     fs.stop_background_scheduler();
     let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
     let grain = content_chunk_size();
-    let mut expected = vec![0x31; 2 * grain as usize];
+    let mut expected = vec![0x31; 3 * grain as usize];
     fs.write_file_by_inode(inode, 0, &expected).unwrap();
     fs.sync_inode(inode).unwrap();
     let owner = SharedPoolDatasetOwner::new(fs);
     let policy = tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime;
     let first = [0x52; 8192];
     let second = [0x63; 8192];
-    let mut start = u64::from(grain) + 4096;
+    let mut start = u64::from(grain) - 8192;
     owner.write_open_handle(inode, &mut start, false, &first, policy).unwrap();
     let first_start = start as usize;
     expected[first_start..first_start + first.len()].copy_from_slice(&first);
@@ -683,7 +683,8 @@ fn mirror_buffered_overwrite_rechecks_live_geometry() {
             .unwrap().read().unwrap().unwrap();
         assert!(fs.mirror_overwrite_overlaps_buffered_extent(base, &live, offset, second.len(), grain));
         assert!(!fs.mirror_overwrite_overlaps_buffered_extent(base, &live, start + first.len() as u64, second.len(), grain));
-        assert!(fs.mirror_overwrite_overlaps_buffered_extent(base, &live, start - 8192, 16384, grain));
+        assert!(fs.mirror_overwrite_overlaps_buffered_extent(base, &live, start, first.len(), grain));
+        assert!(!fs.mirror_overwrite_overlaps_buffered_extent(base, &live, offset, 2 * grain as usize, grain));
 
         let edit = [0x74; 32];
         fs.write_file_by_inode(inode, 0, &edit).unwrap();

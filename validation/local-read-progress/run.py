@@ -40,6 +40,7 @@ OVERWRITE_ADMISSION = {
     "overwrite-small-crossing": MANIFEST_PATCH[:2048],
     "overwrite-buffered": MANIFEST_PATCH,
     "overwrite-buffered-small": MANIFEST_PATCH[:2048],
+    "overwrite-buffered-wide": MANIFEST_PATCH,
     "overwrite-buffered-within-chunk": MANIFEST_PATCH,
     "overwrite-buffered-within-chunk-small": MANIFEST_PATCH[:2048],
     "overwrite-eof": MANIFEST_PATCH,
@@ -51,9 +52,11 @@ SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial",
                   "overwrite-sync-crossing", "overwrite-sync-crossing-hole",
                   "overwrite-sync-grow-tail", "overwrite-sync-grow-crossing")
 BUFFERED_WITHIN_CHUNK = ("overwrite-buffered-within-chunk", "overwrite-buffered-within-chunk-small")
-BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small", *BUFFERED_WITHIN_CHUNK)
+BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small", "overwrite-buffered-wide",
+                      *BUFFERED_WITHIN_CHUNK)
 # Both second writes overlap this range and also reach committed bytes.
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
+
 APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
     "append-mirror-conflict": MANIFEST_PATCH,
@@ -69,6 +72,14 @@ APPEND_ADMISSION = {
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small", "append-buffered-crossing")
 MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", *BUFFERED_APPEND,
                        "append-mirror-conflict", "append-mirror-crossing-tail", "append-small-crossing")
+def first_overwrite(kind, offset):
+    if kind == "overwrite-buffered-wide":
+        # The first edit covers the end of one chunk, all of the next,
+        # and the start of the chunk containing the second edit.
+        return offset - CHUNK - 4096, SECOND_FILE[:CHUNK + 8192]
+    return offset - 4096, FIRST_OVERWRITE
+
+
 def first_append(kind):
     if kind == "append-buffered-crossing":
         # The second append fills the remaining 16 KiB, then adds a new tail.
@@ -255,7 +266,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("staged", flush=True)
             elif kind in (*BUFFERED_OVERWRITE, PUNCH_SHORT_TAIL_BUFFERED):
                 assert sys.stdin.buffer.read(1) == b"g"
-                assert os.pwrite(f.fileno(), FIRST_OVERWRITE, offset - 4096) == len(FIRST_OVERWRITE)
+                start, first = first_overwrite(kind, offset)
+                assert os.pwrite(f.fileno(), first, start) == len(first)
                 print("staged", flush=True)
             elif kind in BUFFERED_SHRINK:
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -1106,8 +1118,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         expected_read += UPDATE
                 elif overwrite_admission in OVERWRITE_ADMISSION:
                     if overwrite_admission in BUFFERED_OVERWRITE:
-                        start = offset - 4096
-                        expected_read = expected_read[:start] + FIRST_OVERWRITE + expected_read[start + len(FIRST_OVERWRITE):]
+                        start, first = first_overwrite(overwrite_admission, offset)
+                        expected_read = expected_read[:start] + first + expected_read[start + len(first):]
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
                     untouched = expected_read[:offset].ljust(offset, b"\0")
                     expected_read = untouched + patch + expected_read[offset + len(patch):]
