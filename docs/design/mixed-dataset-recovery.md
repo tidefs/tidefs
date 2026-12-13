@@ -146,6 +146,79 @@ Measure common bytes, barriers, the slowest required member and cold-open
 work separately from payload replication. Batch compatible edits under the
 same decision; never drop required evidence to win a comparison.
 
+### When can sync finish at one site?
+
+**Design for [partitioned publication](adaptive-storage.md#scale-the-authority-as-well-as-the-data-path),
+not a mode of the three-member protocol.** A file at site A shares a Pool
+with a volume that must commit at A and B. Isolate B before a new file sync.
+Can A finish without a new message from outside A? The answer depends on
+what the sync must publish, not on the carrier or a nearby copy of the file.
+
+At `dd24843a2`, [`PoolRuntime`](../../crates/tidefs-pool-runtime/src/lib.rs)
+replaces one typed root in `next_dataset_root`, but advances the common
+generation. `publish_funded_root` encodes member frontiers with that root.
+If the **decision for this root** requires B, the file must wait or fail.
+Splitting the locks, caching B's old vote or moving the volume to a separate
+queue cannot change that. Conversely, a remote volume alone does not make
+its voter a participant in every local write.
+
+| File operation at A | What the owner must establish |
+| --- | --- |
+| Overwrite with a separate local decision | The selected directory grants the file group its own selector, log, receipt numbers and funded ranges. A can still fence conflicting owners. All required writes, barriers and the group's decision can finish at A. The volume's unresolved flush remains pending. |
+| Same overwrite, but the next allocation needs a shared grant refill | The local data path is insufficient. Obtain the refill under its actual authority or stop before accepting work that needs it. Never spend the volume's unused reservation. |
+| Retain an immutable object already protected at B | Reuse an existing verified reference only if a durable pin covers this use and prevents retirement through a partition and rejoin. A new pin, stronger promise or fresh remote check needs its own decision. |
+| Change a shared catalog entry, move a group or take a Pool-wide cut | Include every affected frontier. Keep the operation together or refuse it. A local file sync cannot complete a Pool export. |
+
+For the first row, the directory selects a **group and epoch**, not a
+changing pointer to each new file root. Recovery follows the selected
+group's own decision. If A is lost, a surviving volume must not need A's
+latest private root to establish its own prefix. Mark the file unavailable
+when its promise does not cover that loss. Never reopen an earlier file
+root as current. If a replacement owner can start elsewhere without first
+fencing A, the local decision was unsafe. Require the proposed
+[handoff checks](adaptive-storage.md#hand-off-a-physical-grant) or keep one
+decision group. Losing a required voter is not a reason to change groups.
+
+#### Find the outstanding dependencies
+
+Use the same check for `fsync` and volume FLUSH. Pin one directory epoch,
+operation prefix and jointly funded plan. Start from the requested reply
+and collect its prerequisites, including earlier ordered operations. Name
+each fact by its exact object, version and authority. Treat an already
+confirmed fact as available only while its evidence remains valid. A lost
+reply or a transport completion is not proof of persistence.
+
+For each step that can run at A, list the facts it requires and the one
+it can establish. Exclude steps that require new remote work. Track
+possible results separately from actual confirmations. For example, if a
+common selector waits for the file sync that itself needs that selector,
+neither becomes possible merely by putting both on a queue.
+
+- For a short ordered chain, check prerequisites inline. For a shared graph,
+  count missing inputs per step. Index waiting steps by input. Queue known
+  facts and results of steps with no inputs. Process each distinct fact
+  once, releasing a result when its last input arrives. With dense indices,
+  time and space are linear in reached facts, steps and input edges, not in
+  idle groups or sites. Do not mix alternatives that spend the same credit
+  or rely on different terms.
+- Stop on a proven order for the reply. A negative answer requires exhausting
+  the alternatives for this plan: no enabled step can add a missing fact.
+  A work cap, omitted edge or stale epoch means **unknown**. Fall back to
+  the complete ordered path. Even a negative answer says nothing about
+  other plans or permanent space exhaustion.
+- Execute the selected steps, confirm each actual result and recheck the
+  grants before publication. Invalidate the plan on an authority change.
+  Resolve an uncertain decision under its original identity before retry.
+
+[`LocalSync.closed_trace_exact`](../../proofs/local-root/RecoveryRoutes.v)
+checks that a closed result reached by valid steps contains exactly the facts
+obtainable in any order, including repeated attempts. It assumes complete
+local rules and stable facts. It proves neither membership safety nor I/O
+success. For three facts, three ordered rules (any input subset and one
+output each) and every initial set, a separate queue simulation matched
+exhaustive state search in 110,592 cases. A single forward pass missed
+reachable facts in 1,812. These counts do not measure network latency.
+
 ## What two survivors can prove
 
 Keep the [existing first-selection boundary](pool-writeback-and-reuse.md#separate-the-canonical-receipts-identity-from-its-selection).

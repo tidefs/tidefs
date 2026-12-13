@@ -945,10 +945,14 @@ evidence that it used combined file preparation.
    current quorum authority and no stale apply. Check both file and block
    writers before splitting groups. Measure independent traffic and confirm
    the steady path does not involve the entire cluster on each write.
-   - **Taken — session six:** specify when a local sync can finish without
-     waiting for another dataset's site. Check which common decisions
-     prevent independent progress in the mixed recovery design. No
-     election, transport or runtime changes.
+   - **Pool publisher:** [separate the wait for a remote sibling](design/mixed-dataset-recovery.md#when-can-sync-finish-at-one-site).
+     Stall a two-site volume FLUSH. Test a file sync with a common decision,
+     a separate funded group and an exhausted local grant. Exchange the
+     carriers. Count messages outside the site, queue memory, sync p95 and
+     time through rejoin. In a separate cut, lose the local site after
+     both syncs succeed. Verify the surviving sibling's acknowledged data
+     without reading a lost private root. Block takeover without a fence.
+     Keep one group if independence cannot be proved.
    - Before claiming site availability, check [one complete recovery route](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-one-recovery-route-end-to-end).
      Start with the [small voter](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      and repeat the two-survivor restart through named block I/O. Rotate the
