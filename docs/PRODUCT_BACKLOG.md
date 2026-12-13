@@ -42025,6 +42025,13 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach a plain mirrored FUSE overwrite's admission manifest (snajpagent).**
+For a bounded clean positioned overwrite, verify both copies of the existing
+manifest and both receipt observations outside the Pool owner. Recheck the
+exact manifest births and live inode before admitting the edit. On mounted
+Linux, hold the second manifest payload while an unrelated FUSE file syncs.
+This does not change manifest encoding, root publication or shared dispatch.
+
 **Both receipts for one plain mirror allocation can read outside the Pool lock.**
 On mounted Linux, FUSE synced during the held peer receipt read; the
 matched baseline waited. The owner pins both exact slots without reading
