@@ -30128,6 +30128,21 @@ and the mapped format unchanged in production. Candidate SHA-256:
 fixture, environment and Linux logs SHA-256:
 `a0874901d66c59726677d798f399f440ca3f8fc3d87181feb3e88f777589860a`.
 
+**A matched payload isolates the effect of chunk count.**
+With the same private build, the same source lengths and 257,687,552
+first-fill bytes in every arm, both 256 KiB and 512 KiB completed every
+refill. The 128 KiB control again lost 128 KiB per refill. Both block
+writers continued in all six runs and cold recovery was exact for the
+whole volume, files, metadata and guard. At 256 KiB the overlap was
+478 Strict and 509 Writeback flushes across five refills; at 512 KiB it
+was 461 and 424. These counts show progress, not a throughput comparison.
+The two fixture shapes put the limit in different places: 256 KiB helps
+at a fixed byte count but still comes up short when filling to its own
+limit. Keep verification units small; test reducing the raw metadata
+for each unit instead of using larger chunks to hide it. Matched fixture
+and Linux logs SHA-256:
+`02bb46e0d210a31a41723a7f9a002cedc76c91efdc04aa231f5664ff10770fbf`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
