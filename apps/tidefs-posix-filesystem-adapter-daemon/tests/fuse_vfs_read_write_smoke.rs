@@ -124,6 +124,96 @@ fn assert_all_zero(bytes: &[u8]) {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn direct_noatime_read_reaches_member_with_pool_owner_held() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tidefs_inode_attributes::timestamp::TimestampPolicy;
+    use tidefs_posix_filesystem_adapter_daemon::mount_options::TimestampPolicy as MountAtime;
+
+    const SPAN: usize = 256 << 10;
+    #[repr(align(4096))]
+    struct Aligned([u8; SPAN]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(),
+        &[member],
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .unwrap();
+    let contents = patterned_bytes(2 * SPAN);
+    fs.create_file("/guard", 0o644).unwrap();
+    fs.write_file("/guard", 0, &contents).unwrap();
+    fs.create_file("/writer", 0o644).unwrap();
+    fs.write_file("/writer", 0, &[0x21; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+
+    let mut engine = VfsLocalFileSystem::new(fs);
+    engine
+        .set_timestamp_policy(TimestampPolicy::Noatime)
+        .unwrap();
+    let shared = engine.shared_pool_owner();
+    let adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
+        .with_timestamp_policy(MountAtime::NoAtime);
+    let mount = dir.path().join("mount");
+    fs::create_dir(&mount).unwrap();
+    let session = fuser::spawn_mount2(adapter, &mount, &mount_options()).unwrap();
+    let guard = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(mount.join("guard"))
+        .unwrap();
+    let mut writer = create_read_write(&mount.join("writer"));
+    writer.write_all(&[0x42; 4096]).unwrap();
+
+    let owner = shared.borrow();
+    let pool = owner.pool_runtime().pool();
+    let before = pool.stats();
+    let selected = pool.raw_canonical_selection().expect("selected root");
+    let frontier = pool.raw_member_next_records();
+    let atime = owner.stat("/guard").unwrap().posix_time.atime_ns;
+    let (done, reply) = mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Aligned([0; SPAN]);
+        let result = guard.read_exact_at(&mut bytes.0, SPAN as u64);
+        let _ = done.send(result.map(|()| bytes));
+        guard
+    });
+    let read = reply.recv_timeout(Duration::from_secs(5));
+    let after = pool.stats();
+    let selected_after = pool.raw_canonical_selection();
+    let frontier_after = pool.raw_member_next_records();
+    let atime_after = owner.stat("/guard").unwrap().posix_time.atime_ns;
+    // Let the client unwind even if the request fell back to the owner.
+    drop(owner);
+    let guard = reader.join().unwrap();
+    let read = read
+        .expect("direct read entered the held Pool owner")
+        .unwrap();
+    assert_eq!(read.0, contents[SPAN..]);
+    assert!(
+        after.total_read_ops > before.total_read_ops,
+        "read did not reach the member"
+    );
+    assert_eq!(after.total_write_ops, before.total_write_ops);
+    assert_eq!(selected_after, Some(selected));
+    assert_eq!(frontier_after, frontier);
+    assert_eq!(atime_after, atime);
+
+    writer.sync_all().unwrap();
+    assert_eq!(fs::read(mount.join("writer")).unwrap(), [0x42; 4096]);
+    drop((guard, writer));
+    session.join().unwrap();
+}
+
+#[test]
 fn write_then_read_round_trip_through_vfs_mount() {
     let mnt = MountedVfs::new(&["roundtrip.bin"]);
     let path = mnt.path("/roundtrip.bin");

@@ -16614,10 +16614,16 @@ to an exact live read view, behind a mutation gate. No FUSE dispatch or
 timing change. Run log SHA-256:
 `178c0ed650b977759fc4383c092d2e6f9a4b2beab0334d78dc4118fa0e52162a`.
 
-**Taken — snajpagent, check the exact open view through the real FUSE adapter.**
-Read a clean file through a kernel `O_DIRECT` handle while the Pool owner
-is held. Check that the read reaches the member without changing atime or
-the selected root. Do not change receive or sync dispatch.
+**The real FUSE adapter serves an open `noatime` direct read while the Pool owner is held.**
+On a file-backed singleton, a kernel `O_DIRECT` read returned the exact
+256 KiB from the member before the test released the Pool owner lock.
+Atime, the selected root, the append frontier, and member write count
+were unchanged. The unrelated write still synced and read back exactly.
+Three focused runs and all seven mounted read/write smoke tests passed.
+This verifies the read path when the adapter can receive the request;
+it does not let it receive during a synchronous `fsync`. Integrated
+Linux run log SHA-256:
+`4238fcd0a899821b10b2d36be301492dd88a5f601a424be28cbbe8f636701c70`.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
