@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::{
-    reclaim_persistence, LocalFileSystem, MountedCommitAttempt, PreparedMountedCommit,
-    RecoveryPolicy, SharedPoolDatasetOwner,
+    intent_log::{IntentLog, IntentLogEntryKind},
+    reclaim_persistence, IntentLogReplyState, LocalFileSystem, MountedCommitAttempt,
+    PreparedMountedCommit, RecoveryPolicy, SharedPoolDatasetOwner,
 };
 use fuser::{
     FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
@@ -19,7 +20,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tidefs_local_object_store::StoreOptions;
+use tidefs_local_object_store::{checksum64, StoreOptions};
 use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 
 const SPAN: usize = 256 << 10;
@@ -28,6 +29,8 @@ const SYNC: u64 = 2;
 const WAIT: Duration = Duration::from_secs(8);
 const OLD: [u8; 4096] = [0x93; 4096];
 const NEW: [u8; 4096] = [0x4c; 4096];
+const INTENT_OLD: &[u8] = b"before durable replay";
+const INTENT_NEW: &[u8] = b"from a durable intent";
 
 struct WorkResult(Arc<()>, FinishedReclaimReadWave);
 
@@ -288,10 +291,6 @@ impl Filesystem for ReclaimMount {
         fs.flush_write_buffer(self.sync_inode).unwrap();
         assert!(!fs.filesystem.write_buffers.contains_key(&self.sync_inode));
         assert!(fs.inode_has_pending_sync_work(self.sync_inode));
-        assert!(
-            fs.filesystem.intent_log.is_empty(),
-            "fixture does not replay intents"
-        );
         let boundary = fs.store.local_file_sync_start();
         let mut attempt = fs.begin_mounted_commit();
         let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
@@ -362,6 +361,16 @@ impl Filesystem for ReclaimMount {
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
+    mounted_checked_reclaim_page(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_checked_reclaim_page_replays_a_retained_intent_on_retry() {
+    mounted_checked_reclaim_page(true);
+}
+
+fn mounted_checked_reclaim_page(with_intent: bool) {
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
     let member = area.join("member.img");
@@ -393,6 +402,11 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     fs.write_file("/read", 0, &data).unwrap();
     let sync_inode = fs.create_file("/sync", 0o640).unwrap().inode_id;
     fs.write_file("/sync", 0, &OLD).unwrap();
+    let intent = with_intent.then(|| {
+        let inode = fs.create_file("/intent", 0o640).unwrap().inode_id;
+        fs.write_file("/intent", 0, INTENT_OLD).unwrap();
+        inode
+    });
     fs.sync_all().unwrap();
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
@@ -414,6 +428,26 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .location_of(pages[0].0)
         .unwrap();
     let before = fs.store.pool().raw_canonical_selection().unwrap();
+    let intent = intent.map(|inode| {
+        let version = fs.filesystem.state.inodes[&inode].data_version;
+        assert_eq!(
+            fs.sync_write_intent(
+                inode,
+                0,
+                INTENT_NEW.len() as u64,
+                checksum64(INTENT_NEW),
+                INTENT_NEW
+            )
+            .unwrap(),
+            IntentLogReplyState::IntentDurable
+        );
+        assert_eq!(fs.filesystem.state.inodes[&inode].data_version, version);
+        assert_eq!(fs.read_file("/intent").unwrap(), INTENT_OLD);
+        let entry = &fs.filesystem.intent_log.pending_entries()[0];
+        let identity = (entry.entry_id, entry.root_anchor.clone());
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        (inode, version, identity)
+    });
     // Drop the fixture with its live cache never mistakenly used for a commit.
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
     let fs = SharedPoolDatasetOwner::new(fs);
@@ -479,6 +513,19 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(!fs.filesystem.write_buffers.contains_key(&sync_inode));
         assert!(!fs.filesystem.dirty_set.is_clean());
         assert!(fs.filesystem.staged_checkpoint.is_some());
+        if let Some((inode, version, _)) = &intent {
+            let record = &fs.filesystem.state.inodes[inode];
+            assert!(record.data_version > *version);
+            // Inspect the provisional record directly. A path read here would
+            // cache an inode that the parked fixture does not expose to FUSE.
+            assert_eq!(
+                fs.mounted_content_reader()
+                    .read_all(*inode, record)
+                    .unwrap(),
+                INTENT_NEW
+            );
+            assert_eq!(fs.filesystem.intent_log.len(), 1);
+        }
         let queue = fs.filesystem.reclaim_queue.lock().unwrap().entries();
         (fs.store.pool().stats().total_write_ops, queue)
     };
@@ -532,6 +579,31 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(fs.filesystem.staged_checkpoint.is_some());
         assert!(!fs.mutation_requires_reopen());
         assert!(fs.inode_has_pending_sync_work(sync_inode));
+        if let Some((inode, version, identity)) = &intent {
+            let record = &fs.filesystem.state.inodes[inode];
+            assert_eq!(record.data_version, *version);
+            assert_eq!(
+                fs.mounted_content_reader()
+                    .read_all(*inode, record)
+                    .unwrap(),
+                INTENT_OLD
+            );
+            let durable = IntentLog::load(fs.store.pool().raw_primary_store()).unwrap();
+            for log in [&durable, &fs.filesystem.intent_log] {
+                let [entry] = log.pending_entries() else {
+                    panic!("expected one retained intent");
+                };
+                assert_eq!(entry.entry_id, identity.0);
+                assert_eq!(entry.root_anchor, identity.1);
+                assert!(
+                    matches!(entry.entry_kind, IntentLogEntryKind::SyncWriteRange {
+                    inode_id, offset: 0, length, payload_digest, base_data_version, data_version,
+                } if inode_id == *inode && length == INTENT_NEW.len() as u64
+                    && payload_digest == checksum64(INTENT_NEW) && base_data_version == *version
+                    && data_version > *version)
+                );
+            }
+        }
     }
     eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
 
@@ -548,13 +620,18 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .unwrap()
         .success());
     owner.join().unwrap().unwrap();
-    let expected_queue = fs
-        .borrow()
-        .filesystem
-        .reclaim_queue
-        .lock()
-        .unwrap()
-        .entries();
+    let expected_queue = {
+        let fs = fs.borrow();
+        if intent.is_some() {
+            assert!(fs.filesystem.intent_log.is_empty());
+            assert!(IntentLog::load(fs.store.pool().raw_primary_store())
+                .unwrap()
+                .is_empty());
+            assert_eq!(fs.read_file("/intent").unwrap(), INTENT_NEW);
+        }
+        let queue = fs.filesystem.reclaim_queue.lock().unwrap().entries();
+        queue
+    };
     assert!(expected_queue.len() > 1, "successor adds obsolete metadata");
     assert!(expected_queue.iter().any(|(_, queued)| *queued == entry(1)));
     drop(fs);
@@ -563,6 +640,10 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert_eq!(cold.selected_committed_root_summary().unwrap(), root);
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
+        if intent.is_some() {
+            assert_eq!(cold.read_file("/intent").unwrap(), INTENT_NEW);
+            assert!(cold.filesystem.intent_log.is_empty());
+        }
         assert_eq!(
             reclaim_persistence::load(&cold.store, keyspace)
                 .unwrap()
