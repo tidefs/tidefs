@@ -5,6 +5,7 @@
 import argparse
 import concurrent.futures
 import errno
+import fcntl
 import mmap
 import os
 import pathlib
@@ -16,6 +17,64 @@ import time
 
 GRAIN = 128 * 1024
 KEY = bytes([0x44]) * 32
+FRAME = 4096
+ARENA = 1 << 20
+DATA = 65 << 20
+COPIES = (282_624, 286_720, 290_816)
+
+
+def word(data, offset):
+    return int.from_bytes(data[offset:offset + 8], "little")
+
+
+def selected_offsets(member):
+    # Fault targeting only, for the four-grain seed whose trees are leaves.
+    # The mounted Rust recovery code, not this decoder, verifies authority.
+    copies = [pread(member, offset, FRAME) for offset in COPIES]
+    assert copies[0] == copies[1] == copies[2] and copies[0][:8] == b"TIDERNG1"
+    root = pread(member, ARENA + word(copies[0], 48) * FRAME, FRAME)
+    assert root[64:72] == b"TIDAROT1"
+    namespace = ARENA + word(root, 64 + 104) * FRAME
+    logical = ARENA + word(root, 64 + 160 + 64) * FRAME
+    retirement = ARENA + word(root, 64 + 160 + 3 * 64) * FRAME
+    leaf = pread(member, logical, FRAME)
+    assert leaf[64:72] == bytes((1, 0, 1, 0, 0, 0, 2, 0))
+    row = leaf[128:216]
+    assert [word(row, x) for x in (0, 8, 16)] == [2, 1, 0]
+    grain = word(row, 24)
+    assert grain < 4 and word(row, 48) == GRAIN
+    return namespace, retirement, DATA + grain * GRAIN, (grain, word(row, 32), word(row, 40))
+
+
+def replace_byte(member, offset, byte=None):
+    fd = os.open(member, os.O_RDWR)
+    try:
+        previous = os.pread(fd, 1, offset)
+        assert len(previous) == 1
+        assert os.pwrite(fd, byte if byte is not None else bytes([previous[0] ^ 0x80]), offset) == 1
+        os.fsync(fd)
+        return previous
+    finally:
+        os.close(fd)
+
+
+def expect_io(error_numbers, action):
+    try:
+        action()
+    except OSError as error:
+        assert error.errno in error_numbers, error
+    else:
+        raise AssertionError("operation unexpectedly succeeded")
+
+
+def owner_socket_count(owner):
+    sockets = 0
+    for child in pathlib.Path(f"/proc/{owner.pid}/fd").iterdir():
+        try:
+            sockets += os.readlink(child).startswith("socket:[")
+        except FileNotFoundError:
+            continue
+    return sockets
 
 
 def until(predicate, description):
@@ -56,20 +115,26 @@ def run(binaries, scratch):
     children = []
     mounted = []
 
-    def spawn(program, args, stdin=None, title=None):
+    def spawn(program, args, stdin=None, title=None, stderr=None, env=None):
         executable = binaries / program
         proc = subprocess.Popen([title or str(executable), *map(str, args)],
                                 executable=executable,
-                                stdin=subprocess.PIPE if stdin is not None else None)
+                                stdin=subprocess.PIPE if stdin is not None else None,
+                                stderr=stderr, env=env)
         children.append(proc)
         if stdin is not None:
             with proc.stdin:
                 proc.stdin.write(stdin)
+            proc.stdin = None
         return proc
 
-    def mount(member, target, name, pool, dev, dataset):
-        owner = spawn("tidefs-arena-mount", [member, target, locks, sockets, name, pool, dev, dataset],
-                      KEY, f"tidefsd {name}")
+    def start_mount(member, target, name, pool, dev, dataset, stderr=None, env=None):
+        return spawn("tidefs-arena-mount", [member, target, locks, sockets, name, pool, dev, dataset],
+                     KEY, f"tidefsd {name}", stderr=stderr, env=env)
+
+    def mount(*spec, env=None):
+        _, target, name, *_ = spec
+        owner = start_mount(*spec, env=env)
         mounted.append(target)
         until(lambda: os.path.ismount(target) or owner.poll() is not None, f"mount {name}")
         assert owner.poll() is None
@@ -81,6 +146,26 @@ def run(binaries, scratch):
         subprocess.run(["umount", str(target)], check=True, timeout=6)
         assert owner.wait(timeout=6) == 0
         mounted.remove(target)
+
+    def kill_owner(target, owner):
+        owner.kill()
+        assert owner.wait(timeout=6) == -signal.SIGKILL
+        subprocess.run(["umount", "-l", str(target)], check=True, timeout=6)
+        mounted.remove(target)
+
+    def refuse_mount(spec, reason):
+        owner = start_mount(*spec, stderr=subprocess.PIPE)
+        _, errors = owner.communicate(timeout=6)
+        assert owner.returncode != 0 and reason in errors, errors
+        assert not os.path.ismount(spec[1])
+
+    def expect_pending(owner, idle_sockets, job):
+        until(lambda: owner_socket_count(owner) > idle_sockets or job.done(), "posted WRITE socket")
+        assert not job.done(), f"WRITE settled before it posted: {job.exception()!r}"
+
+    shim = scratch / "cut.so"
+    subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
+                    pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
 
     try:
         spawn("tidefs-arena-host", ["read", sockets, locks, 2, 1])
@@ -118,24 +203,13 @@ def run(binaries, scratch):
         first = pools[0][0][1]
         second = pools[1][0][1]
         started = threading.Event()
-        def owner_socket_count():
-            path = pathlib.Path(f"/proc/{pools[0][1].pid}/fd")
-            sockets = 0
-            for child in path.iterdir():
-                try:
-                    sockets += os.readlink(child).startswith("socket:[")
-                except FileNotFoundError:
-                    continue
-            return sockets
-
-        idle_sockets = owner_socket_count()
+        idle_sockets = owner_socket_count(pools[0][1])
         os.kill(write.pid, signal.SIGSTOP)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
             try:
                 held = threads.submit(overwrite, first / "alpha", 0x51, started)
                 assert started.wait(timeout=2)
-                until(lambda: owner_socket_count() > idle_sockets or held.done(), "posted WRITE socket")
-                assert not held.done(), f"WRITE settled before it posted: {held.exception()!r}"
+                expect_pending(pools[0][1], idle_sockets, held)
                 read = threads.submit(pread, first / "beta", 9, 6)
                 assert read.result(timeout=3) == b"BBBBBB"
                 read = threads.submit(pread, second / "alpha", 9, 6)
@@ -146,9 +220,15 @@ def run(binaries, scratch):
             held.result(timeout=6)
         print("PASS: same-mount and second-Pool kernel reads complete while WRITE is stopped", flush=True)
 
+        physical_births = {}
         for i in range(12):
             overwrite(first / "alpha", 0x60 + i)
             assert pread(first / "alpha", 0, GRAIN) == bytes([0x60 + i]) * GRAIN
+            _, _, sector, (grain, epoch, sequence) = selected_offsets(pools[0][0][0])
+            assert grain in (2, 3) and pread(pools[0][0][0], sector, GRAIN) == bytes([0x60 + i]) * GRAIN
+            assert physical_births.get(grain, (0, 0)) < (epoch, sequence)
+            physical_births[grain] = (epoch, sequence)
+        assert set(physical_births) == {2, 3}
         overwrite(second / "beta", 0x77)
         for index, (args, owner, initial_size) in enumerate(pools):
             member, target = args[:2]
@@ -162,6 +242,111 @@ def run(binaries, scratch):
             assert pread(target / name, 0, GRAIN) == bytes([expected]) * GRAIN
             unmount(target, owner)
         print("PASS: fixed four-grain media sustain twelve overwrites with exact cold bytes and retained seed grains", flush=True)
+
+        spec = pools[0][0]
+        member, target, _, pool, *_ = spec
+        owner = mount(*spec)
+        overwrite(target / "alpha", 0x81)
+        kill_owner(target, owner)
+        owner = mount(*spec)
+        assert pread(target / "alpha", 0, GRAIN) == b"\x81" * GRAIN
+        print("PASS: acknowledged WRITE and fsync survive a killed mounted owner", flush=True)
+
+        idle_sockets = owner_socket_count(owner)
+        started = threading.Event()
+        os.kill(write.pid, signal.SIGSTOP)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
+            try:
+                pending = threads.submit(overwrite, target / "alpha", 0x82, started)
+                assert started.wait(timeout=2)
+                expect_pending(owner, idle_sockets, pending)
+                kill_owner(target, owner)
+                # SCM_RIGHTS in the stopped service's pending socket must
+                # hold the import lock, even before a worker dequeues it.
+                refuse_mount(spec, b"delegated member I/O")
+                assert (locks / pool).exists()
+            finally:
+                os.kill(write.pid, signal.SIGCONT)
+            expect_io({errno.ENOTCONN, errno.EIO}, lambda: pending.result(timeout=6))
+        # The host now consumes or rejects the stopped owner's packet and
+        # closes the reference. Probe the old inode's flock before takeover.
+        with (locks / pool).open("rb") as record:
+            def terminal():
+                try:
+                    fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                fcntl.flock(record, fcntl.LOCK_UN)
+                return True
+            until(terminal, "queued worker custody release")
+        owner = mount(*spec)
+        assert pread(target / "alpha", 0, GRAIN) == b"\x81" * GRAIN
+        print("PASS: abandoned posted WRITE holds custody and cannot replace acknowledged bytes", flush=True)
+
+        namespace, retirement, payload, _ = selected_offsets(member)
+        byte = replace_byte(member, payload + GRAIN - 1)
+        expect_io({errno.EIO}, lambda: pread(target / "alpha", 0, 1))
+        assert pread(target / "beta", 0, 16) == b"B" * 16
+        replace_byte(member, payload + GRAIN - 1, byte)
+        assert pread(target / "alpha", 0, 1) == b"\x81"
+
+        copies = [pread(member, offset, FRAME) for offset in COPIES]
+        byte = replace_byte(member, retirement)
+        fd = os.open(target / "alpha", os.O_RDONLY)
+        try:
+            expect_io({errno.EIO}, lambda: os.fsync(fd))
+        finally:
+            os.close(fd)
+        assert [pread(member, offset, FRAME) for offset in COPIES] == copies
+        unmount(target, owner)
+        refuse_mount(spec, b"verify selected overwrite arena metadata")
+        assert [pread(member, offset, FRAME) for offset in COPIES] == copies
+        replace_byte(member, retirement, byte)
+        byte = replace_byte(member, namespace)
+        refuse_mount(spec, b"verify selected overwrite arena metadata")
+        assert [pread(member, offset, FRAME) for offset in COPIES] == copies
+        replace_byte(member, namespace, byte)
+        owner = mount(*spec)
+        assert pread(target / "alpha", 0, GRAIN) == b"\x81" * GRAIN
+        unmount(target, owner)
+        print("PASS: damaged live payload, retirement index, and inherited namespace cannot return older bytes", flush=True)
+
+        for stage, written, expected in (("witness", 0x83, 0x81), ("one-normal", 0x84, 0x84)):
+            arm, ready = scratch / f"arm-{stage}", scratch / f"ready-{stage}"
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_MEMBER=str(member))
+            owner = mount(*spec, env=env)
+            before = pread(member, COPIES[0], FRAME)
+            assert all(pread(member, offset, FRAME) == before for offset in COPIES)
+            arm.touch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
+                request = threads.submit(overwrite, target / "alpha", written)
+                try:
+                    until(lambda: ready.exists() or request.done(), f"{stage} publication cut")
+                    assert not request.done(), f"missed {stage} cut: {request.exception()!r}"
+                    a, b, witness = [pread(member, offset, FRAME) for offset in COPIES]
+                    assert word(witness, 40) == word(before, 40) + 1
+                    if stage == "witness":
+                        assert a == b == before
+                    else:
+                        assert (a, b) in ((witness, before), (before, witness))
+                finally:
+                    kill_owner(target, owner)
+                expect_io({errno.ENOTCONN, errno.EIO}, lambda: request.result(timeout=6))
+            if stage == "one-normal":
+                # Both roots still exist. A bad winner must not turn its
+                # intact predecessor into an otherwise successful mount.
+                winner = ARENA + word(witness, 48) * FRAME
+                byte = replace_byte(member, winner)
+                refuse_mount(spec, b"verify selected overwrite arena root")
+                assert [pread(member, offset, FRAME) for offset in COPIES] == [a, b, witness]
+                replace_byte(member, winner, byte)
+            owner = mount(*spec)
+            assert pread(target / "alpha", 0, GRAIN) == bytes([expected]) * GRAIN
+            assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+            unmount(target, owner)
+            print(f"PASS: process cut at {stage} recovers exact bytes 0x{expected:02x}", flush=True)
     finally:
         for target in reversed(mounted):
             if os.path.ismount(target):

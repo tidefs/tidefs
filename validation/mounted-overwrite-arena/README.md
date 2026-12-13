@@ -3,7 +3,7 @@
 Run `run.py` as root on the named disposable Linux host. Pass `--bin-dir`
 with the candidate `tidefs-arena-host`, `tidefs-arena-seed` and
 `tidefs-arena-mount` binaries, and `--disposable-host` with the exact guest
-hostname. The runner creates fresh regular files, locks, sockets and
+hostname. The test compiles a small `cut.c` interposer with the guest C compiler. The runner creates fresh regular files, locks, sockets and
 mountpoints under one temporary directory. It does not import an existing Pool.
 
 The fixture mounts two Pool owner processes through the native FUSE session.
@@ -12,7 +12,18 @@ waits for the first owner to hold a pending worker socket, and checks that
 reads on both mounts still return the expected bytes. The fixed-capacity
 sequence uses page-aligned buffers and whole, aligned 128 KiB overwrites.
 It checks the selected bytes after remount and the two seed grains that the
-retained view protects.
+retained view protects. Each reallocation of either free grain must carry a
+strictly newer birth.
+
+The crash cases kill the mounted owner after an acknowledged sync, while
+WRITE still holds a queued request, after the witness barrier, and after the
+first normal selector write. The runner checks the actual selector copies
+before the last two kills. It damages the winning root while its predecessor
+is still present and requires mount refusal without a selector update. Other
+cases damage a payload outside the requested slice, the retirement index,
+and an inherited namespace frame. These are Linux process cuts on regular
+files; the guest kernel and its page cache survive. They do not model power
+loss or a device dropping writes.
 
 This path stages an overwrite on WRITE and replies only after selection.
 It does not qualify buffered writeback, arbitrary writes, snapshot mutation,
