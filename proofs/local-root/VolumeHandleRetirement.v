@@ -496,3 +496,33 @@ Redirect "named-pack-retire-root" Eval vm_compute in
 Print Assumptions pack_retirement_requires_exact_unreachable_graph.
 Print Assumptions no_staging_alias_without_custody.
 Print Assumptions durable_pack_retirement_releases_both_names.
+
+From Stdlib Require Import micromega.Lia.
+
+Section PackedSpan.
+Context {Byte : Type}.
+
+Definition retained_allocation (allocation : list Byte) (offset count : nat) :=
+  firstn count (skipn offset allocation).
+
+Theorem coalesced_span_read_exact (allocation prefix suffix : list Byte) offset count :
+  offset + count <= List.length allocation ->
+  let retained := retained_allocation allocation offset count in
+  firstn count (skipn (List.length prefix) (prefix ++ retained ++ suffix)) = retained.
+Proof.
+  intro fit. cbn. unfold retained_allocation.
+  assert (length_exact : List.length (firstn count (skipn offset allocation)) = count).
+  { rewrite length_firstn, length_skipn, Nat.min_l; lia. }
+  rewrite skipn_app, skipn_all, Nat.sub_diag. cbn.
+  rewrite firstn_app, <- length_exact at 1.
+  rewrite firstn_all, length_exact, Nat.sub_diag. now rewrite app_nil_r.
+Qed.
+End PackedSpan.
+
+(* The adapter converts validated page coordinates to byte offsets; the
+   unchanged Rust slice operation refuses if those offsets are out of range.
+   The theorem assumes the input allocation was authenticated and the new
+   slice is placed at the chosen prefix. It does not prove hashing or I/O. *)
+Redirect "named-pack-retained-slice" Eval vm_compute in
+  "allocation.get(begin..end)"%string.
+Print Assumptions coalesced_span_read_exact.

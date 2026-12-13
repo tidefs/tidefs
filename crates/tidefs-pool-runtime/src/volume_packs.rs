@@ -148,7 +148,7 @@ impl PoolVolume {
             }
             let begin = usize::from(span.offset) * block;
             let end = begin + usize::from(span.count) * block;
-            let retained = allocation.get(begin..end).ok_or(PoolRuntimeError::CorruptRoot(
+            let retained = include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
                 "coalescing source slice exceeds its allocation",
             ))?;
             span.pack_page = Some((bytes.len() / block) as u16);
