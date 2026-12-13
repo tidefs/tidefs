@@ -4689,6 +4689,11 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
+**Taken — snajpagent deeb, selected label committed-root extent before operator routing.**
+Check the selected label's committed-root extent against its declared layout
+before explicit operator requests can reach a live owner. Share the Store's
+existing containment rule; offline label administration is separate.
+
 **Explicit label admission checks the layout against its declared policy.**
 On Linux, a label with the original capacity and a valid checksum but a
 shifted journal offset reached the live block owner. Ordinary and forced
