@@ -1881,7 +1881,11 @@ fn rename_offline_dataset(
             .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
         let runtime = PoolRuntime::open(read_only)
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        require_catalog_object_type(runtime.dataset_catalog(), &source.dataset, object_type)
+        let catalog = runtime.dataset_catalog();
+        let source_id = require_catalog_object_type(catalog, &source.dataset, object_type)?;
+        catalog.validate_rename(&source.dataset, destination)
+            .map_err(|error| error.to_string())?;
+        Ok(source_id)
     })();
     let source_id = match preflight {
         Ok(source_id) => source_id,

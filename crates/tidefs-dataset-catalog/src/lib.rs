@@ -985,6 +985,43 @@ impl DatasetCatalog {
     /// - [`CatalogError::ParentNotFound`] if the parent of `new_path`
     ///   does not exist.
     pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
+        let affected = self.validated_rename_entries(old_path, new_path)?;
+
+        for (key, _) in &affected {
+            self.tree.delete(key);
+        }
+
+        for (old_key, mut entry) in affected {
+            let new_key = replace_prefix(&old_key, old_path, new_path);
+            let direct_snapshot = entry.dataset_type == DatasetType::Snapshot
+                && snapshot_base_path(&old_key) == Some(old_path);
+
+            // Direct snapshots move with their source across a parent boundary.
+            if old_key == old_path || direct_snapshot {
+                entry.parent = parent_path(&new_key);
+            } else if let Some(ref parent) = entry.parent {
+                if parent.starts_with(old_path) {
+                    entry.parent = Some(replace_prefix(parent, old_path, new_path));
+                }
+            }
+
+            self.tree.insert(new_key, entry);
+        }
+
+        Ok(())
+    }
+
+    /// Check every catalog path affected by a rename without changing the catalog.
+    /// This does not reserve the destination; `rename` checks it again.
+    pub fn validate_rename(&self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
+        self.validated_rename_entries(old_path, new_path).map(drop)
+    }
+
+    fn validated_rename_entries(
+        &self,
+        old_path: &str,
+        new_path: &str,
+    ) -> Result<Vec<(String, CatalogEntry)>, CatalogError> {
         validate_path(old_path)?;
         validate_path(new_path)?;
 
@@ -993,7 +1030,6 @@ impl DatasetCatalog {
         let renamed_entry = self
             .tree
             .get(&old_path_owned)
-            .cloned()
             .ok_or(CatalogError::NotFound)?;
 
         // Verify new_path does not exist
@@ -1019,7 +1055,7 @@ impl DatasetCatalog {
         // A snapshot is keyed as `<source>@<snapshot>`, so it is not a `/`
         // descendant even though its identity remains attached to the source.
         let old_prefix = format!("{old_path}/");
-        let mut affected: Vec<(String, CatalogEntry)> = self
+        let affected: Vec<(String, CatalogEntry)> = self
             .tree
             .entries()
             .into_iter()
@@ -1050,34 +1086,7 @@ impl DatasetCatalog {
             }
         }
 
-        // Remove old entries from the tree
-        for (key, _) in &affected {
-            self.tree.delete(key);
-        }
-
-        // Compute new paths and re-insert
-        for (old_key, entry) in &mut affected {
-            let new_key = replace_prefix(old_key, old_path, new_path);
-            let direct_snapshot = entry.dataset_type == DatasetType::Snapshot
-                && snapshot_base_path(old_key) == Some(old_path);
-
-            // Update parent references for the renamed root and any direct
-            // snapshot that follows it across a parent boundary.
-            if *old_key == old_path_owned || direct_snapshot {
-                entry.parent = parent_path(&new_key);
-            } else {
-                // For descendants, update their parent path
-                if let Some(ref parent) = entry.parent {
-                    if parent.starts_with(old_path) {
-                        entry.parent = Some(replace_prefix(parent, old_path, new_path));
-                    }
-                }
-            }
-
-            self.tree.insert(new_key, entry.clone());
-        }
-
-        Ok(())
+        Ok(affected)
     }
 
     // ------------------------------------------------------------------
