@@ -210,6 +210,36 @@ def test(row):
         assert not accepted, ('live inspection accepted overlapping explicit paths', accepted)
         assert path.read_bytes() == payload and (digest(separate), digest(shared)) == originals
         print('LIVE-INSPECTION-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
+        # Listing routes through the live claim after exported admission stops.
+        accepted = []
+        for surface in ('dataset', 'filesystem', 'volume'):
+            args = (surface, 'list', '--pool', pool, '--json')
+            named = json.loads(ctl(*args).stdout)
+            exact = json.loads(ctl(*args, '--devices', old, survivor).stdout)
+            assert named['ok'] is True and exact['ok'] is True, (named, exact)
+            assert [(r['name'], r['type'], r['mountpoint']) for r in named['items']] == (
+                [] if surface == 'volume' else [(pool, 'filesystem', str(mnt))]
+            ), named
+            assert exact['items'] == named['items'], (exact, named)
+            for paths in ((first, second), (second, first)):
+                proc = sp.run([cli, *args, '--devices', *paths],
+                              env=env, text=True, capture_output=True, timeout=30)
+                report = json.loads(proc.stdout)
+                if proc.returncode == 0:
+                    accepted.append((surface, paths, report.get('items')))
+                    continue
+                assert proc.returncode == 1 and not proc.stderr, proc
+                assert report['ok'] is False and report['command'] == f'{surface} list', report
+                assert 'items' not in report, report
+                assert 'overlapping Pool member media ranges' in report['error'], report
+                assert all(p in report['error'] for p in paths), report
+        assert not accepted, ('live dataset listing accepted overlapping explicit paths', accepted)
+        assert owner.poll() is None and os.path.ismount(mnt)
+        assert claim.read_bytes() == held and path.read_bytes() == payload
+        assert digest(merged) == before and (digest(separate), digest(shared)) == originals
+        print('LIVE-DATASET-LIST-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
         held_inode = claim.stat().st_ino
         for flags, paths in (((), (first, second)), (('--force',), (second, first))):
             proc = sp.run([cli, 'pool', 'export', pool, *flags, '--devices', *paths],

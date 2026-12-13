@@ -20,6 +20,9 @@ Explicit `pool status` and `pool integrity-check` also refuse the overlapping
 paths in either order, without reporting the owner's health, PID, or verifier
 result. Both commands still work by name or with the original disjoint paths.
 The recorded claim, file contents, and all three backing images stay unchanged.
+Dataset, filesystem, and volume listing apply the same check before falling
+back to live inventory. Overlapping explicit inputs return no inventory rows;
+name-only and original disjoint inputs return the same live rows.
 Explicit normal and forced `pool export` refuse the overlapping paths too,
 leaving the owner, mount, claim inode and contents, and all backing bytes
 unchanged. Export using the original disjoint paths stops the owner normally.
