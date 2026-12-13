@@ -17577,6 +17577,10 @@ Both cases kept the disjoint read pinned through `fsync`; cold imports
 verified the overwrite and, when changed, the quota. This is a carrier
 trace, not admission to write behind an arbitrary live pin.
 
+**Taken — snajpagent, cut the legacy parked owner before the quota tail.**
+Use the private singleton to distinguish recovery of the selected file
+from recovery of the separately stored legacy quota. No release change.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
