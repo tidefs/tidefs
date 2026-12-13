@@ -22172,10 +22172,17 @@ exact bytes, returned every surviving grant, and refused a new writer
 while quorum still reported the exact lost reader grant. The test did
 not reclaim the lost grant or qualify competitive performance.
 
-**Taken — Pool cache delivery:** expose the experimental block dataset's
-committed peer RAM charges through quorum-confirmed volume status. Check a
-charged reader, an uncharged reader and minority refusal without changing
-admission, grant return, or the data path.
+**Verified — quorum-confirmed status for experimental peer RAM charges.**
+[`tidefs/tidefs@ec79f49ba`](https://github.com/tidefs/tidefs/blob/ec79f49ba/validation/clustered-ublk-cut/README.md#observe-committed-block-cache-charges-through-quorum-recovery)
+checks the same direct Linux ublk workload with one 128 KiB allowance,
+zero allowances, and no configured cap. Writer and operator status
+identify the charged grant and the uncharged source grant. With two
+voters down, direct reads fail and status reports `unknown`, not zero.
+After quorum returns, the same grant still carries the charge. The total
+falls to zero only after the reader drains and returns that grant. An
+uncapped deployment keeps the existing status output. These are committed
+allowances, not resident bytes. The cap and new status remain experimental;
+this check does not qualify performance or change admission or reads.
 
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
