@@ -44,6 +44,8 @@ pub struct PackProgress {
     pub space_bypasses: u64,
     pub custody_bypasses: u64,
     pub peak_custody_bytes: u64,
+    pub node_custody: bool,
+    pub node_custody_bypasses: u64,
     pub readonly_bypasses: u64,
     pub anonymous_io_failures: u64,
     pub link_sync_failures: u64,
@@ -82,6 +84,7 @@ impl PackWorker {
         let mut report = self.progress()?;
         if let Some((owner, store)) = self.follow_custody.take() {
             report.peak_custody_bytes = store.peak_custody_bytes();
+            report.node_custody = store.has_node_custody();
             let mut retire = || -> Result<(), Error> {
                 if let Some(owner) = owner.upgrade() {
                     let copy = owner
@@ -413,7 +416,8 @@ impl CopyService {
                     r.has_more = true;
                     return Ok(r);
                 }
-                Err(error @ (Error::AnonymousPackCapacity(_) | Error::PackCustodyFull)) if self.follow => {
+                Err(error @ (Error::AnonymousPackCapacity(_) | Error::PackCustodyFull | Error::NodePackCustodyFull))
+                    if self.follow => {
                     let refused = plan.stamp();
                     self.stage_retry = Some(StageRetry::after_refusal(
                         self.stage_retry.as_ref(), refused, Instant::now(),
@@ -475,6 +479,8 @@ impl CopyService {
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     match &error {
                         Error::PackCustodyFull => p.custody_bypasses = p.custody_bypasses.saturating_add(1),
+                        Error::NodePackCustodyFull =>
+                            p.node_custody_bypasses = p.node_custody_bypasses.saturating_add(1),
                         Error::AnonymousPackCapacity(cause) if cause.raw_os_error() == Some(libc::ENOSPC) =>
                             p.space_bypasses = p.space_bypasses.saturating_add(1),
                         _ => p.quota_bypasses = p.quota_bypasses.saturating_add(1),
