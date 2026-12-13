@@ -807,6 +807,53 @@ the no-loss case. It models exact table operations, not their cost. The
 counterexample puts two racks in one site. Using the rack ID as the site
 ID would accept a share that fails the actual test.
 
+#### Keep existing shares safe when the roster grows
+
+**An addition can leave every byte safe but change which repairs are safe.**
+Start with disk 0 at site A, 2 at B and 3 at C. A mirror on 0 and 2
+promises one disk loss. On this roster that covers one site loss, so a
+clone requiring site protection can share it if the other checks pass.
+Add disk 1 at A. The old copies still span sites. Moving the copy on 2
+to 1 would meet the birth policy and strand the clone on loss of A.
+
+Keep the [per-subtree counts](#protect-what-makes-the-data-reachable) for
+**every** dependent policy revision, even when its loss cases add no work
+today. Never persist just the reduced set. Promotion or deletion of the
+source snapshot cannot erase the clone's requirement.
+
+1. **Unmoved data.** For a pure addition with unchanged old identities,
+   domain membership and placements, a single-domain loss removes either
+   an old domain or no old targets. Reuse that survival result without a
+   payload walk. Still check selection, access, capacity commitments and
+   the recovery route. A replacement, changed domain or combined loss
+   needs a fresh check of the affected dependencies before a planned change.
+2. **Moves.** On the projected roster, expand the pinned birth policy and
+   every retained requirement on the shared dependency. Check the proposed
+   final locations, **excluding** the copy to retire, against the birth
+   cases plus each required loss not contained in a single birth case.
+   Above, the only extra case is `{0,1}`. Moving 2 to 3 passes this check;
+   moving 2 to 1 fails. Apply the same rule to repair, spare activation,
+   evacuation and balancing. New shares still require admission.
+3. **Selection and reopen.** At `1ad2b90fc`, [Pool `add_device`](../crates/tidefs-local-object-store/src/pool/mod.rs)
+   bumps the placement epoch and refreshes labels and receipt authority.
+   For mixed protection, fence old work before exposing new targets. Check
+   the topology, selected reference counts, source receipt and predecessor
+   again at installation. After restart derive the checks from selected
+   bindings before allowing moves. A stale plan cannot retire the source.
+
+For single-domain policies, mark each conflicting destination domain in
+the [same scan](#compare-single-domain-losses-in-one-pass) instead of
+stopping at the first mismatch. Cache by policy pair and topology. When
+scratch is scarce, check all required cases directly within budget. If
+the obligations are incomplete or checking exceeds the bound, refuse the
+move. Do not copy every clone just to admit an unused disk.
+
+[CloneProtection.v](../proofs/local-root/CloneProtection.v) proves survival
+for unchanged paths after addition (`unchanged_after_add`) and equivalence
+of the reduced repair check to checking all cases (`exact_repair_check`).
+The latter assumes all candidate locations are on the projected roster.
+Neither proof establishes reference accounting or crash-safe selection.
+
 ### Finish a live upgrade without restarting the walk
 
 For the first one-copy to two-copy trial, pin the exact live root at prepare.

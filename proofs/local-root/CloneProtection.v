@@ -161,3 +161,67 @@ Example rack_is_not_site :
 Proof. repeat split; reflexivity. Qed.
 
 Print Assumptions one_pass_exact.
+
+(* Growing a roster does not move the old fragments. If existing members
+   keep their domains, a loss in the larger roster, restricted to old
+   targets, is either an old class loss or no loss. This says nothing
+   about a replacement that writes to one of the new members. *)
+Theorem unchanged_after_add level old added path :
+  on_roster old path -> protected path (one_loss level old) = true ->
+  protected path (one_loss level (old ++ added)) = true.
+Proof.
+  intros R P. eapply shared_after_repair; [|exact R|exact P].
+  unfold shareable, one_loss. apply forallb_forall.
+  intros need [<-|H]; apply existsb_exists.
+  - exists (by_members []). split; [now left|].
+    apply forallb_forall. intros m _. reflexivity.
+  - apply in_map_iff in H as [x [<- _]].
+    destruct (in_dec Nat.eq_dec (level x) (map level old)) as [Here|Absent].
+    + apply in_map_iff in Here as [y [Same Y]].
+      exists (class_loss level y). split; [right; now apply in_map|].
+      apply forallb_forall. intros m _. unfold class_loss. rewrite Same.
+      now destruct (level m =? level x).
+    + exists (by_members []). split; [now left|].
+      apply forallb_forall. intros m M. unfold class_loss.
+      destruct (level m =? level x) eqn:E; [|reflexivity].
+      exfalso. apply Absent. apply in_map_iff. exists m. split; [now apply Nat.eqb_eq|exact M].
+Qed.
+
+(* A move needs the entire projected roster. Rebuild both lists from the
+   selected policies: retained includes every live or pinned obligation
+   on this dependency, even those subsumed at the time of the clone. *)
+Definition extra_cases roster birth (retained_cases : list loss) :=
+  filter (fun c => negb (existsb (contains_cut roster c) birth)) retained_cases.
+
+Theorem exact_repair_check roster birth retained_cases path :
+  on_roster roster path ->
+  protected path (birth ++ extra_cases roster birth retained_cases) =
+  protected path (birth ++ retained_cases).
+Proof.
+  intro R. unfold protected, extra_cases. rewrite !forallb_app.
+  destruct (forallb (complete path) birth) eqn:B; simpl; [|reflexivity].
+  apply eq_true_iff_eq. rewrite !forallb_forall. split.
+  - intros Check c C. destruct (existsb (contains_cut roster c) birth) eqn:E.
+    + assert (S : shareable roster birth [c] = true).
+      { unfold shareable. simpl. now rewrite E. }
+      pose proof (shared_after_repair roster birth [c] path S R B) as Good.
+      unfold protected in Good. simpl in Good. now rewrite andb_true_r in Good.
+    + apply Check. apply filter_In. split; [exact C|]. now rewrite E.
+  - intros Check c C. apply filter_In in C. now apply Check, C.
+Qed.
+
+Example adding_a_disk_changes_the_next_repair :
+  let old := [0;2;3] in
+  let roster := old ++ [1] in
+  let disk := fun m : nat => m in
+  let site := fun m : nat => if m =? 1 then 0 else m in
+  shareable old (one_loss disk old) (one_loss site old) = true /\
+  shareable roster (one_loss disk roster) (one_loss site roster) = false /\
+  protected [shared_root] (disks ++ site_cases) = true /\
+  extra_cases roster disks site_cases = [by_members [0;1]] /\
+  protected adjacent disks = true /\
+  protected adjacent (disks ++ extra_cases roster disks site_cases) = false.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions unchanged_after_add.
+Print Assumptions exact_repair_check.

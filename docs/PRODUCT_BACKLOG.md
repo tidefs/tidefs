@@ -773,9 +773,13 @@ evidence that it used combined file preparation.
      conflict on the last member, outside the current copy set. Change
      its site before publication and require a fresh decision. Measure
      scratch, roster visits and clone latency with many shared roots.
-     **Taken — session six:** specify how a roster change keeps existing
-     shares safe during repair. Check the new-target case in the placement
-     contract and `CloneProtection` model. No runtime edits.
+     **Pool and repair:** [grow the roster after promotion](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-existing-shares-safe-when-the-roster-grows).
+     Pause a move, add a disk at the first site, then resume and reopen
+     on both sides of selection. Reject stale work and the same-site
+     move. Complete the cross-site move and read the promoted volume
+     through ublk after losing the first site. Check a site-protected
+     file snapshot through FUSE too. Count payload reads during addition.
+     Pin the old copy until selection and the last old user has drained.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
