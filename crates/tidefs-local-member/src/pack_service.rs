@@ -434,7 +434,7 @@ impl CopyService {
                                 InstalledPrefix::None
                             };
                             let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None)
-                                && (self.mirror.is_some() || !plan.refusal_only_adds_rows(&owner, count as usize))
+                                && !plan.refusal_only_adds_rows(&owner, count as usize)
                             {
                                 owner.take_stale_pack_after_capacity_refusal(&self.store)?
                             } else {
@@ -462,6 +462,8 @@ impl CopyService {
                     if !resume {
                         self.plan = None;
                     }
+                    // Keeping unchanged local rows does not renew their
+                    // old cut or give the incomplete view mirror work.
                     self.repairs.clear();
                     // Release the owner's reference outside its lock. Only
                     // the last pin can enqueue, and the kernel still owns

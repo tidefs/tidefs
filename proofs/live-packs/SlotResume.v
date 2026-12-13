@@ -119,6 +119,25 @@ Proof. intros H F [_ [_ D]]. exact (D _ _ _ H F). Qed.
 Print Assumptions growth_refusal_allows_an_earlier_hole.
 Print Assumptions rebuilding_a_resident_is_not_growth.
 
+(* Keeping the old placement for frame-by-frame local reads does not
+   advance its root or complete the new plan. A mirror from the old cut
+   still requires that exact root; the failed batch cannot supply a receipt. *)
+Definition keep_local_growth (resident : list (nat * nat)) installed_root live_root growth :=
+  if negb (Nat.eqb installed_root live_root) && growth
+  then Some (installed_root, resident) else None.
+
+Theorem retained_growth_does_not_authorize_mirroring resident current failed old live growth kept :
+  (growth = true -> growth_refusal resident current failed) ->
+  keep_local_growth resident old live growth = Some kept ->
+  fst kept <> live /\ snd kept = resident /\ growth_refusal resident current failed.
+Proof.
+  intros G. unfold keep_local_growth.
+  destruct (negb (Nat.eqb old live) && growth) eqn:E; [|discriminate]. intros [= <-].
+  apply andb_true_iff in E as [Different Growth].
+  apply negb_true_iff, Nat.eqb_neq in Different. auto.
+Qed.
+Print Assumptions retained_growth_does_not_authorize_mirroring.
+
 (* The accepted prefix owns whole checked pack receipts. A refusal supplies
    no rows. The live owner must still allow the exact cut after the charge
    check. The installed prefix cannot stand in for a complete copy. *)
