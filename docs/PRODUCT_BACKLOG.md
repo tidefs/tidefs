@@ -517,6 +517,12 @@ resumed, and served exact Linux block I/O. A new replacement still needs
 current credentials and both live probes; this does not rotate credentials
 or change quorum requirements.
 
+**Taken — session nine, clustered block Raft stream expiry:** verify that
+reusing an authenticated voter stream cannot count a voter after either
+endpoint's consensus certificate expires. Exercise a live rollover in
+the installed Linux block carrier without a clock change on the host.
+No change to the roster, grant return, or fencing policy.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
