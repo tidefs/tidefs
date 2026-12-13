@@ -1190,7 +1190,7 @@ fn handle_pool_import(
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         // The live owner does not open the requester's paths. Check their
         // geometry before it can return a receipt.
-        tidefs_pool_import::verify_live_import_members(&config.device_tree)
+        tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         let mut owner_args = live_args;
         if let Some(path) = &mountpoint {
@@ -2173,11 +2173,7 @@ fn verify_live_pool_member_inputs(
     tidefs_pool_import::verify_selected_device_classes(selected)?;
     tidefs_pool_import::verify_selected_pool_states(selected)?;
     tidefs_pool_import::verify_selected_pool_lifecycle(selected)?;
-    #[cfg(target_os = "linux")]
-    tidefs_pool_import::verify_import_member_ranges(&config.device_tree)?;
-    #[cfg(not(target_os = "linux"))]
-    let _ = config;
-    Ok(())
+    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
 }
 
 fn route_pool_property_devices<'a>(

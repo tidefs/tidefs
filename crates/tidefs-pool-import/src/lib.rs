@@ -1950,9 +1950,9 @@ fn verify_opened_member_capacities(tree: &DeviceType, devices: &mut [DeviceHandl
     Ok(())
 }
 
-/// Check the backing of an explicit roster before reusing a live import.
+/// Check the backing of an explicit roster before contacting a live owner.
 /// The owner answers from its own handles, not these read-only handles.
-pub fn verify_live_import_members(tree: &DeviceType) -> Result<(), ImportError> {
+pub fn verify_live_member_geometry(tree: &DeviceType) -> Result<(), ImportError> {
     let mut members = open_admitted_members(tree, &BTreeMap::new(), true)?;
     verify_opened_member_capacities(tree, &mut members)
 }

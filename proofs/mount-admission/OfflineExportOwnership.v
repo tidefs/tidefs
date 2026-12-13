@@ -146,39 +146,49 @@ Theorem admitted_missing_members_are_degraded :
 Proof. reflexivity. Qed.
 
 (* A reachable owner answers for the discovered Pool. It cannot authorize
-   unused inputs or overlapping media ranges among the selected members. *)
-Definition live_inspection_admitted supplied selected reachable disjoint :=
-  Nat.eqb supplied selected && reachable && disjoint.
+   unused inputs, overlapping ranges, or backing shorter than declared. *)
+Definition live_inspection_admitted supplied selected reachable disjoint capacity_fits :=
+  Nat.eqb supplied selected && reachable && disjoint && capacity_fits.
 
-Theorem live_inspection_refuses_unused_input supplied selected reachable disjoint :
-  selected < supplied -> live_inspection_admitted supplied selected reachable disjoint = false.
+Theorem live_inspection_refuses_unused_input supplied selected reachable disjoint capacity_fits :
+  selected < supplied -> live_inspection_admitted supplied selected reachable disjoint capacity_fits = false.
 Proof.
   intro H. assert (supplied <> selected) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
   apply Nat.eqb_neq in Different. now unfold live_inspection_admitted; rewrite Different.
 Qed.
 
-Theorem live_inspection_refuses_overlapping_ranges supplied selected reachable :
-  live_inspection_admitted supplied selected reachable false = false.
+Theorem live_inspection_refuses_overlapping_ranges supplied selected reachable capacity_fits :
+  live_inspection_admitted supplied selected reachable false capacity_fits = false.
+Proof. unfold live_inspection_admitted. now rewrite andb_false_r. Qed.
+
+Theorem live_inspection_refuses_short_members supplied selected reachable disjoint :
+  live_inspection_admitted supplied selected reachable disjoint false = false.
 Proof. unfold live_inspection_admitted; apply andb_false_r. Qed.
 
 Print Assumptions live_inspection_refuses_unused_input.
 Print Assumptions live_inspection_refuses_overlapping_ranges.
+Print Assumptions live_inspection_refuses_short_members.
 
 (* Forwarding export can stop a mounted owner. Its reachability does not
    waive feature or layout validation on the paths in the request. *)
-Definition live_export_admitted supplied selected reachable disjoint supported layout_valid :=
-  live_inspection_admitted supplied selected reachable disjoint && supported && layout_valid.
+Definition live_export_admitted supplied selected reachable disjoint capacity_fits supported layout_valid :=
+  live_inspection_admitted supplied selected reachable disjoint capacity_fits && supported && layout_valid.
 
 Theorem live_export_requires_selected_features_and_layouts
-    supplied selected reachable disjoint supported layout_valid :
-  live_export_admitted supplied selected reachable disjoint supported layout_valid = true ->
+    supplied selected reachable disjoint capacity_fits supported layout_valid :
+  live_export_admitted supplied selected reachable disjoint capacity_fits supported layout_valid = true ->
   supported = true /\ layout_valid = true.
 Proof.
   unfold live_export_admitted. rewrite !andb_true_iff. intros [[_ H] L]; auto.
 Qed.
 
+Theorem live_export_refuses_short_members supplied selected reachable disjoint supported layout_valid :
+  live_export_admitted supplied selected reachable disjoint false supported layout_valid = false.
+Proof. unfold live_export_admitted. now rewrite live_inspection_refuses_short_members. Qed.
+
 Print Assumptions live_export_requires_selected_features_and_layouts.
+Print Assumptions live_export_refuses_short_members.
 
 (* Count selected and opened members, not every path passed by the caller.
    A blank device cannot contribute to this count. *)
