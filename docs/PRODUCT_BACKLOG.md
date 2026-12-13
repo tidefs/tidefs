@@ -2935,6 +2935,12 @@ removed the unretained one; cold reopen verified the retained snapshot,
 the source and clone bytes, and exported labels. Clone commands and live
 snapshot operations are separate.
 
+**Taken — session e384, offline snapshot properties.** Let `snapshot get`
+inspect one committed snapshot on explicit exported members under the exact
+read-only Pool claim. Use the existing property rows. Require authentication
+for a filesystem snapshot and verify captured geometry for a volume snapshot.
+Live queries, inventories, and snapshot scrub are separate.
+
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
 import claim. Linux FUSE now verifies refusal under that claim and with a
