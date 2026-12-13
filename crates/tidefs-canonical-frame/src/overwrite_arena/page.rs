@@ -93,6 +93,39 @@ impl ExpectedPage {
     /// The caller obtains these bounds from a verified parent, never from
     /// this page. Returns only slots covered by the frame digest and fences.
     pub fn verify(self, frame: &[u8; FRAME_BYTES]) -> Result<VerifiedPage<'_>, PageError> {
+        self.check_reference()?;
+        let payload = crate::verify(&FrameRef {
+            key: self.frame_key(), payload_len: PAYLOAD as u32, digest: self.reference.digest,
+        }, frame).map_err(PageError::Authentication)?;
+        self.verify_payload(payload)
+    }
+
+    /// Encode a metadata candidate. The owner still has to place and seal
+    /// this exact frame before it can name the reference in a parent.
+    pub fn encode(self, slots: &[u8], frame: &mut [u8; FRAME_BYTES]) -> Result<ArenaRef, PageError> {
+        let width = if self.level == 0 { self.tree.leaf_bytes() } else { INTERNAL_BYTES };
+        if slots.len() % width != 0 || slots.len() > SLOT_LIMIT * width {
+            return Err(PageError::Header);
+        }
+        let mut payload = [0; PAYLOAD];
+        payload[..2].copy_from_slice(&1u16.to_le_bytes());
+        payload[2..4].copy_from_slice(&(self.tree as u16).to_le_bytes());
+        payload[4..6].copy_from_slice(&self.level.to_le_bytes());
+        payload[6..8].copy_from_slice(&((slots.len() / width) as u16).to_le_bytes());
+        payload[8..16].copy_from_slice(&self.reference.sequence.to_le_bytes());
+        if self.level != 0 && self.upper.is_none() {
+            payload[16..24].copy_from_slice(&OPEN_END.to_le_bytes());
+        }
+        payload[24..56].copy_from_slice(&self.lower);
+        payload[HEADER..HEADER + slots.len()].copy_from_slice(slots);
+        self.check_reference()?;
+        self.verify_payload(&payload)?;
+        let encoded = crate::encode_into(self.frame_key(), &payload, frame)
+            .map_err(PageError::Authentication)?;
+        Ok(ArenaRef { digest: encoded.digest, ..self.reference })
+    }
+
+    fn check_reference(self) -> Result<(), PageError> {
         if self.reference.slot >= ARENA_SLOTS || self.reference.epoch == 0
             || self.reference.sequence == 0 || self.level > MAX_LEVEL
             || (self.tree == Tree::Retirement && self.level > 1)
@@ -100,9 +133,10 @@ impl ExpectedPage {
         {
             return Err(PageError::Reference);
         }
-        let payload = crate::verify(&FrameRef {
-            key: self.frame_key(), payload_len: PAYLOAD as u32, digest: self.reference.digest,
-        }, frame).map_err(PageError::Authentication)?;
+        Ok(())
+    }
+
+    fn verify_payload(self, payload: &[u8]) -> Result<VerifiedPage<'_>, PageError> {
         let count = usize::from(u16_at(payload, 6));
         let flags = super::u64_at(payload, 16);
         let minimum = match (self.is_root, self.level) {
@@ -138,10 +172,14 @@ impl ExpectedPage {
         } else {
             let mut bound = Some(self.lower);
             for (i, row) in slots.chunks_exact(width).enumerate() {
-                let child = decode_child(row, flags == OPEN_END && i + 1 == count);
+                let open_end = flags == OPEN_END && i + 1 == count;
+                let child = decode_child(row, open_end);
                 if bound != Some(child.lower) || child.upper.is_some_and(|high| child.lower >= high)
                     || child.reference.slot >= ARENA_SLOTS || child.reference.epoch == 0
-                    || child.reference.sequence == 0 || child.reference == self.reference
+                    || child.reference.sequence == 0 || child.reference.slot == self.reference.slot
+                    || (open_end && row[32..64] != [0; 32])
+                    || slots[..i * width].chunks_exact(width)
+                        .any(|prior| super::u64_at(prior, 64) == child.reference.slot)
                 {
                     return Err(PageError::SlotOrder);
                 }
@@ -184,7 +222,8 @@ pub struct VerifiedPage<'a> {
 
 impl<'a> VerifiedPage<'a> {
     pub fn leaves(&self) -> impl Iterator<Item = &'a [u8]> {
-        self.slots.chunks_exact(self.width).filter(|_| self.expected.level == 0)
+        let slots = if self.expected.level == 0 { self.slots } else { &[] };
+        slots.chunks_exact(self.width)
     }
 
     pub fn children(&self) -> impl Iterator<Item = ExpectedPage> + '_ {
