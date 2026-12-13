@@ -25185,6 +25185,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, keep distinct starting pages for read retries.**
+Fit nearby files with different offsets into the mounted refusal
+history. Compare eight windows against the 196 measured losses at the
+Pool limit. Keep exact retry checks and the 128-byte history.
+
 **Pool status counts requests displaced from full refusal groups.**
 [Eight windows at different offsets](../validation/mounted-ram-admission/README.md#detect-refusal-history-losses)
 produced 200 deferrals and 196 history losses. The Pool and requesting
