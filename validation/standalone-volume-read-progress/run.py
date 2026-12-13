@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -961,6 +961,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     time.sleep(.01)
                 assert (encoding / 'paired').exists(), 'pair did not fill its slot'
                 start(serial)
+            if first_follower_during_sync:
+                offers = encoding / 'offers'
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and (not offers.exists() or offers.stat().st_size != 2):
+                    time.sleep(.01)
+                assert offers.exists() and offers.read_bytes() == b'oo', 'both requests must reach the ready slot'
             if encode_during_sync or overflow_during_sync:
                 fd = extra_sync_gate = os.open(encoding / 'release', os.O_RDWR | os.O_NONBLOCK)
                 deadline = time.monotonic() + 1.5
@@ -1014,6 +1020,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     os.close(fd)
                     extra_sync_gate = None
                 stage = ('third FLUSH packing' if overflow_during_sync else
+                         'first follower packing' if first_follower_during_sync else
                          'first FLUSH encoding' if first_pair else 'mirror leader packing')
                 print(stage + (' overlapped the held member sync' if overlap else ' waited'), flush=True)
                 if serial_credit:
@@ -1856,7 +1863,11 @@ if __name__ == "__main__":
                             help='check owner handoff after both mirror FLUSHes pack')
         parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap'),
                             help='hold a clean member sync through the standalone checkpoint timeout')
+        parser.add_argument('--first-follower-during-sync', action='store_true',
+                            help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
+        if args.first_follower_during_sync and not (args.encode_during_sync and args.first_flush_pair):
+            parser.error('--first-follower-during-sync needs --encode-during-sync --first-flush-pair')
         if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair or args.pair_mirror):
             parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3 or 4')
         if args.pair_map_level and not args.flush_pair:
@@ -2079,4 +2090,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync)
