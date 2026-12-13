@@ -47106,6 +47106,12 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, clustered FUSE edits that never reach send.**
+Stop a later `fsync` from submitting a failed edit when every route
+failed before the first send. Check the filesystem queue and edit RPC
+in `tidefs-pool-log` and test through `validation/clustered-filesystem`.
+Preserve exact recovery if any attempt could have reached a voter.
+
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.
 It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
