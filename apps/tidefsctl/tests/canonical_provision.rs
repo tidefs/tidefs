@@ -1622,13 +1622,17 @@ fn discover_labelled_members_without_claiming_recovery() {
             ],
         )
     };
-    let busy = scan();
-    assert!(!busy.status.success() && busy.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&busy.stderr).contains("MemberBusy"),
-        "{}",
-        String::from_utf8_lossy(&busy.stderr)
-    );
+    let scan_refusal = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).expect("JSON scan refusal");
+        let error = value["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{value}");
+        assert_eq!(value, serde_json::json!({
+            "ok": false, "command": "pool", "operation": "scan", "error": error,
+        }));
+    };
+    scan_refusal(scan(), "MemberBusy");
     drop(owner);
     let before = fs::read(&b).unwrap();
     let labels = report(scan());
@@ -1669,9 +1673,7 @@ fn discover_labelled_members_without_claiming_recovery() {
     let text = probe(false);
     assert!(text.status.success());
     assert!(String::from_utf8_lossy(&text.stdout).contains("roots not checked"));
-    let refused_path = probe(true);
-    assert!(!refused_path.status.success() && refused_path.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused_path.stderr).contains("non-UTF-8"));
+    scan_refusal(probe(true), "non-UTF-8");
     // Neither conflicting valid sectors nor identical invalid ones identify this file.
     let mut other = [0; 4096];
     fs::File::open(&a)
@@ -1680,11 +1682,7 @@ fn discover_labelled_members_without_claiming_recovery() {
         .unwrap();
     let raw = fs::OpenOptions::new().write(true).open(&b).unwrap();
     raw.write_all_at(&other, size - LABEL_AREA_BYTES).unwrap();
-    let refused = || {
-        let out = scan();
-        assert!(!out.status.success() && out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("LabelMismatch"));
-    };
+    let refused = || scan_refusal(scan(), "LabelMismatch");
     refused();
     // Two genuine matching labels from a larger member must not verify in
     // this file, even though their checksum and embedded IDs are correct.

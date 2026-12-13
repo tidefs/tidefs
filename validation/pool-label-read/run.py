@@ -28,6 +28,19 @@ def main():
         with path.open('rb') as image:
             return hashlib.file_digest(image, 'sha256').digest()
 
+    def refusal(result, as_json, stderr=''):
+        assert result.returncode == 1, result
+        if not as_json:
+            assert not result.stdout, result
+            return result.stderr
+        assert result.stderr == stderr, result
+        report = json.loads(result.stdout)
+        error = report['error']
+        assert isinstance(error, str) and error, report
+        assert report == {'ok': False, 'command': 'pool', 'operation': 'scan',
+                          'error': error}, report
+        return error
+
     with tempfile.TemporaryDirectory(prefix='tidefs-label-read-') as scratch:
         root = Path(scratch)
         hook = root / 'fault.so'
@@ -58,11 +71,11 @@ def main():
         invalid_paths[0].symlink_to(blank)
         invalid_paths[1].symlink_to(member)
         result = run('pool', 'scan', '--json', '--devices', member, invalid_paths[0])
-        assert result.returncode == 1 and not result.stdout, result
-        assert r'encoding-\xfe' in result.stderr.lower(), result
-        assert 'cannot represent a non-UTF-8 path in JSON' in result.stderr, result
+        error = refusal(result, True)
+        assert r'encoding-\xfe' in error.lower(), result
+        assert 'cannot represent a non-UTF-8 path in JSON' in error, result
         result = run('pool', 'scan', '--json', '--devices', *invalid_paths)
-        assert result.returncode == 1 and not result.stdout, result
+        assert 'cannot represent a non-UTF-8 path in JSON' in refusal(result, True), result
         assert (digest(blank), digest(member)) == before
 
         utf8_alias = root / 'encoding-\ufffd'
@@ -86,8 +99,7 @@ def main():
         for repeated in (member, member_alias, hard_link):
             for output in ((), ('--json',)):
                 result = run('pool', 'scan', *output, '--devices', blank, member, repeated)
-                assert result.returncode == 1 and not result.stdout, result
-                assert f'{member} and {repeated} name the same Pool member backing' in result.stderr, result
+                assert f'{member} and {repeated} name the same Pool member backing' in refusal(result, bool(output)), result
         assert healthy_scan() == expected_guid
         assert (digest(blank), digest(member)) == before
 
@@ -99,9 +111,9 @@ def main():
         for invalid_path in (fifo, fifo_alias, directory):
             for output in ((), ('--json',)):
                 result = run('pool', 'scan', *output, '--devices', member, invalid_path)
-                assert result.returncode == 1 and not result.stdout, result
-                assert f'I/O error on {invalid_path}: open:' in result.stderr, result
-                assert 'block device or regular file' in result.stderr, result
+                error = refusal(result, bool(output))
+                assert f'I/O error on {invalid_path}: open:' in error, result
+                assert 'block device or regular file' in error, result
         assert (digest(blank), digest(member)) == before
 
         for faulted, offset, operation in ((blank, 0, 'prefix'), (member, 0, 'prefix'),
@@ -113,10 +125,9 @@ def main():
                              LD_PRELOAD=str(hook), TIDEFS_TEST_MEMBER=str(faulted),
                              TIDEFS_TEST_LABEL_OFFSET=str(offset))
                 assert 'injected label read EIO\n' in result.stderr, result
-                assert result.returncode == 1 and not result.stdout, result
                 expected_error = (f'I/O error on {faulted}: read label {operation} '
                                   f'at label offset {label_offset}')
-                assert expected_error in result.stderr, result
+                assert expected_error in refusal(result, bool(output), 'injected label read EIO\n'), result
         assert (digest(blank), digest(member)) == before
 
         backup_offset = MEMBER_SIZE - LABEL_AREA
@@ -197,9 +208,8 @@ def main():
             unknown = (digest(blank), digest(member))
             for output in ((), ('--json',)):
                 result = run('pool', 'scan', *output, '--devices', blank, member)
-                assert result.returncode == 1 and not result.stdout, result
                 assert (f'unsupported label version 127 on {member} '
-                        f'at label offset {offsets[0]}') in result.stderr, result
+                        f'at label offset {offsets[0]}') in refusal(result, bool(output)), result
             assert (digest(blank), digest(member)) == unknown
             with member.open('r+b') as image:
                 for offset in offsets:
