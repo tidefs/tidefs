@@ -15288,9 +15288,12 @@ refuses anything else before selecting a source. Linux live and offline
 tests checked refusal without a destination file. Both supported formats
 and the VFSSEND1 default are unchanged.
 
-**Taken — snajpagent, snapshot send destination admission.**
-Refuse sends without an output destination before source discovery or owner
-routing. Keep the optional remote destination and local file output modes.
+**Snapshot send requires a destination before selecting its source.**
+The old offline CLI tried to open a missing member before reporting the
+missing destination. Linux tests now verify that offline and live sends
+without a destination fail immediately. Local file output still works. A
+remote-only destination still passes admission in the remote-enabled build;
+that test stops at source discovery and does not exercise transport.
 
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
