@@ -29351,6 +29351,28 @@ This does not change stock serial retirement or the native wire.
 Failure fixture and logs:
 `3fe154aee3f7c5a0a55047d42a51f55d1cf7fbd49a5a03fa5573e0d91f84866d`.
 
+**Private first concurrent refill passes; sustained refill remains open.**
+Selecting the updated volume together with four exact predecessor-only
+pairs restored all 61 files in the first refill. In fresh Strict and
+Writeback arms one named ublk descriptor completed 24 synced overwrites
+while FUSE replaced the files. Each arm checked the whole volume live and
+cold, verified the detached FUSE successor across the selector cut, then
+synced a new named block and verified both datasets on fresh opens. Strict
+also refused both damaged selected choices without writing. The new path
+requires that the advancing writer be the only semantic volume pin;
+the Pool still checks each physical receipt, birth and pin. Other roots
+or out-of-scope conditions retain the ordinary publication path.
+
+The longer Strict arm still finished pass three 128 KiB short in one
+file, despite 24 verified volume retirements and a complete pass two.
+The failed quote was again 24,576 bytes short of the recovery floor;
+no reserve was lowered. This is not a sustained concurrent pass or
+proof that the remaining shortfall is irreducible. The model checks the
+abstract pin and cut rules, not the implementation. Candidate
+`f1fc06182bb6520aa2a456b9921e862475ed307c93bab93055f840624e7b05a7`;
+source, proof, both passing two-pass arms and the longer failure:
+`2acd6ed52fb19c55e54750c07f30d7793b695f5ebd3d1f6ebf9a270243b82a60`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
