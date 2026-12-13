@@ -21117,6 +21117,10 @@ the owner served all 224 reused files from cache, up from zero. When
 hot and cold files alternated in groups, switching sets cost 31 extra
 misses on the first reuse of the new set.
 
+**Taken — session 1550, keep new fills through a change of working set.**
+Check the 31 misses on first reuse after an interleaved scan. Preserve
+hot rereads, victim accounting and Pool isolation during the switch.
+
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),
 the owner served all 256 original files from cache, up from zero. The
