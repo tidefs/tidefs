@@ -4692,6 +4692,11 @@ in either device order. The device-class refusal also works offline. An
 agreeing mirror still lists and places a hold; rejected requests leave the
 member images, import claim, and existing holds unchanged.
 
+**Taken — snajpagent 326b, Pool state and lifecycle before explicit snapshot routing.**
+Extend the existing ordinary snapshot preflight to refuse selected members
+that disagree on Pool state or lifecycle before looking up an owner or
+opening offline. Exercise explicit list and hold in both input orders.
+
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
 image. Both `dataset list` and `pool status` now refuse that image before
