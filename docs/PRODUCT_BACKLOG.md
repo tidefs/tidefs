@@ -945,6 +945,10 @@ evidence that it used combined file preparation.
    current quorum authority and no stale apply. Check both file and block
    writers before splitting groups. Measure independent traffic and confirm
    the steady path does not involve the entire cluster on each write.
+   - **Taken — session six:** specify when a local sync can finish without
+     waiting for another dataset's site. Check which common decisions
+     prevent independent progress in the mixed recovery design. No
+     election, transport or runtime changes.
    - Before claiming site availability, check [one complete recovery route](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-one-recovery-route-end-to-end).
      Start with the [small voter](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      and repeat the two-survivor restart through named block I/O. Rotate the
