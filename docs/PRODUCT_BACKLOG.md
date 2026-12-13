@@ -5072,6 +5072,9 @@ The [signed mixed mirror comparison on `tidefs/tidefs@2001ca6ca`](../validation/
 verified exact cold data and rollback in all three pairs. TideFS reached
 51.505 writes/s through export versus 403.779 for OpenZFS and missed
 the 5% stability bound. Recovery and performance are separate checks.
+The [isolated file syscall partition](../validation/sustained-mirror-zvol/README.md#where-the-isolated-file-writer-spent-its-time)
+put more than 99% of TideFS's consumer write interval inside `fsync`.
+It does not assign that cost to an internal stage.
 
 The default package passed the [bounded FUSE manifest receipt overlap
 check](#default-package-second-manifest-receipt) on `e05c7965`; repeat it

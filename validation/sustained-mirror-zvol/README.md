@@ -1716,6 +1716,33 @@ The checked diagnostic model covers disjoint logical updates, not I/O.
 | Diagnostic source manifest | `1d566a18aee6e26e079e1987ff18c2a7ac2f2d8c33fb5b4afd50d5dc7939cefa` |
 | Checked oracle | `ad1b3c3e147409a6dbd38ae261616daf0884132dd646716a861263b8b423ad3e` |
 
+### Where the isolated file writer spent its time
+
+One additional matched pair on the same signed `tidefs/tidefs@2001ca6cad48bc1e51466379ae3f103803f38f75`
+separately timed the application `pwrite` and `fsync` calls for the 1,536
+file overwrites. It kept the same saved views, kernel, VM and fresh-media
+geometry. Both arms exported and restarted, then verified the final live
+file, saved file, unchanged volume and clone.
+
+| Arm | In `pwrite` (s) | In `fsync` (s) | Outside both calls (s) | Writes/s through export |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 1.362 | 175.016 | 0.021 | 8.676 |
+| OpenZFS | 0.035 | 3.770 | 0.021 | 390.473 |
+
+More than 99% of TideFS's consumer write interval was inside `fsync`,
+not `pwrite` or the time between calls. This locates the cost at the
+application boundary, not at a particular lock, metadata operation, or
+member barrier. Use this isolated control to evaluate changes to the
+file durability path. Do not treat one pair as throughput acceptance.
+The checked `MixedMirrorTail.v` model covers disjoint, ordered timing
+intervals, not the filesystem or storage timing.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Matched syscall partition and cold recovery | `81ac20ea7478200b20fe7b815e9c017cbb976a1140894d8bb90b8ab40462b7bc` |
+| Diagnostic source manifest | `de8f5b62ab2806e05361e5d645fb14ac4e9fde2076f2a86a771b8c82363fdf9b` |
+| Checked model source | `5349a903a27236fcd8aea4b8e37e554f678f92933726c247b9d3f15af204591a` |
+
 ## Volume writer alone on the saved mixed mirror
 
 Three more matched pairs used the same signed CLI, both carriers, and
