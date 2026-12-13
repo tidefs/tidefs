@@ -2417,11 +2417,11 @@ impl PreparedMemberNodeWalk {
         Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
     }
 
-    /// Verify three direct children of an authenticated root under one pin.
-    pub fn read_three_children(
+    /// Verify up to the interior budget of direct children of an authenticated root under one pin.
+    pub fn read_direct_children(
         self,
-        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 3]>,
-    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 3])> {
+        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; Self::MAX_PATH_INTERIOR]>,
+    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; Self::MAX_PATH_INTERIOR])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
     }

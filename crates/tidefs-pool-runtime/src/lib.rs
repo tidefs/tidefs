@@ -4740,7 +4740,7 @@ pub struct PinnedLocalFlushMap {
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
     level: u8,
-    paths: [Option<u64>; 3],
+    paths: [Option<u64>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
 }
 
 #[must_use]
@@ -4770,14 +4770,14 @@ impl PinnedFlushPredecessor {
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
-        let [first, second, third] = self.paths;
-        if let Some(third) = third {
+        let [first, second, third, ..] = self.paths;
+        if third.is_some() {
             debug_assert_eq!(self.level, 1);
             let mut node = None;
-            let (root, observed) = self.read.read_three_children(|bytes| {
+            let (root, observed) = self.read.read_direct_children(|bytes| {
                 let root = decode_volume_map_at_level(bytes, 1).ok()?;
-                let references = [first?, second?, third].map(|index| {
-                    root.children.get(&volume_map_digit(index, 1)).copied()
+                let references = self.paths.map(|index| {
+                    index.and_then(|index| root.children.get(&volume_map_digit(index, 1)).copied())
                 });
                 // The rewrite would consume the same captured node twice.
                 for (i, reference) in references.iter().enumerate() {
@@ -6146,25 +6146,29 @@ impl PoolVolume {
             return Ok(None);
         }
         let level = self.root.geometry.map_level();
-        let paths = match level {
-            0 => [None, None, None],
-            1..=PreparedMemberNodeWalk::MAX_PATH_LEVEL if standalone || level <= 4 => {
-                let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf & !0xff);
-                let first = prefixes.next().expect("dirty range");
-                let second = prefixes.find(|&prefix| prefix != first);
-                let third = prefixes.find(|&prefix| Some(prefix) != second);
-                if third.is_some() && (!(standalone && level == 1) || prefixes.any(|prefix| Some(prefix) != third)) {
-                    return Ok(None);
-                }
-                // Include absent ancestors in the bound; admission may not do I/O.
-                let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
-                if map_interior_bound(level, first, second) > budget {
-                    return Ok(None);
-                }
-                [Some(first), second, third]
+        let mut paths = [None; PreparedMemberNodeWalk::MAX_PATH_INTERIOR];
+        if level != 0 {
+            if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || (!standalone && level > 4) {
+                return Ok(None);
             }
-            _ => return Ok(None),
-        };
+            // Count dirty prefixes even when the committed edge may be absent.
+            let width = if standalone && level == 1 { paths.len() } else { 2 };
+            let mut selected = paths[..width].iter_mut();
+            let mut last = None;
+            for prefix in self.dirty_ranges.keys().map(|leaf| leaf & !0xff) {
+                if last != Some(prefix) {
+                    let Some(slot) = selected.next() else { return Ok(None); };
+                    *slot = Some(prefix);
+                    last = Some(prefix);
+                }
+            }
+            if width == 2 {
+                let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
+                if map_interior_bound(level, paths[0].expect("dirty range"), paths[1]) > budget {
+                    return Ok(None);
+                }
+            }
+        }
         self.check_flush_predecessor(runtime, false)?;
         let map = self.root.map_root.expect("committed volume map");
         let Some(read) = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)
@@ -12297,35 +12301,35 @@ mod tests {
     }
 
     #[test]
-    fn prepared_committed_three_bottom_flush_rechecks_the_last_node() {
+    fn prepared_committed_bounded_bottom_flush_rechecks_the_last_node() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
         let branch = 256 * u64::from(BLOCKS);
-        owner.create_volume("vol", id, (4 * branch + 1) * BLOCK as u64, Vec::new(),
+        owner.create_volume("vol", id, (8 * branch + 1) * BLOCK as u64, Vec::new(),
                             DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = owner.open_volume_export("vol").unwrap();
-        for start in [0, branch, 2 * branch] {
+        for start in (0..6).map(|i| i * branch) {
             volume.write_blocks(&owner, start, &[1; BLOCK]).unwrap();
         }
         volume.flush(&mut owner).unwrap();
-        for start in [0, branch, 2 * branch] {
+        for start in (0..6).map(|i| i * branch) {
             volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
         }
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
         let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), 3);
-        let third = read.children[2].0.object_key;
+        assert_eq!(read.children.len(), 6);
+        let last = read.children[5].0.object_key;
         let prepared = read.prepare(&mut volume).unwrap();
-        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, third, b"other bytes").unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, last, b"other bytes").unwrap();
         let root = *owner.dataset_root(id).unwrap();
         let frontier = owner.pool().raw_member_next_records();
         assert!(matches!(prepared.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
         assert_eq!(*owner.dataset_root(id).unwrap(), root);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
-        assert_eq!(volume.dirty_ranges.len(), 3);
-        volume.write_blocks(&owner, 3 * branch, &[3; BLOCK]).unwrap();
+        assert_eq!(volume.dirty_ranges.len(), 6);
+        volume.write_blocks(&owner, 6 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 

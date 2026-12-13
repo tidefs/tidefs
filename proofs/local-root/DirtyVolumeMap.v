@@ -880,3 +880,17 @@ Proof.
   unfold three_bottom_flush. rewrite !andb_true_iff, Nat.eqb_eq.
   intros H. repeat split; try tauto; lia.
 Qed.
+
+(* One verified two-level root may name up to six touched bottom nodes.
+   The plan cannot use captured nodes after any observed birth changes. *)
+Definition bounded_bottom_flush standalone (level width : nat) distinct root births :=
+  standalone && (level =? 1) && (width <=? 6) && distinct && root && forallb (fun live => live) births.
+
+Theorem bounded_bottom_flush_checks_width_and_births standalone level width distinct root births :
+  bounded_bottom_flush standalone level width distinct root births = true ->
+  standalone = true /\ level = 1 /\ width <= 6 /\ distinct = true /\ root = true /\
+  (forall birth, In birth births -> birth = true).
+Proof.
+  unfold bounded_bottom_flush. rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le, forallb_forall.
+  tauto.
+Qed.
