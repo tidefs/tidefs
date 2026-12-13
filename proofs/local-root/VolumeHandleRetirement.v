@@ -744,7 +744,30 @@ Proof.
   apply (completed_pack_walk_excludes_dependency observed start root closed).
   intros key member target. exact (absent key target member).
 Qed.
+Theorem admitted_pack_roster_excludes_dependency
+    (observed : Key -> Prop) (roots : list Key) :
+  (forall key, In key roots -> observed key) ->
+  (forall key child, observed key -> In child (dependencies key) -> observed child) ->
+  (forall key, serving key -> ~ observed key) ->
+  forall start, In start roots -> ~ reaches_serving start.
+Proof.
+  intros seeded closed absent start member.
+  apply (admitted_pack_walk_excludes_dependency observed start);
+    [exact (seeded start member) | exact closed | exact absent].
+Qed.
 End PackGraph.
+
+Theorem charged_roster_and_walk_is_bounded budget roots edges left :
+  (exists remaining, charge_pack_edges budget roots = Some remaining /\
+    charge_pack_edges remaining edges = Some left) -> roots + edges + left = budget.
+Proof.
+  intros [remaining [roster walk]].
+  apply complete_pack_edge_walk_is_bounded in roster, walk. lia.
+Qed.
+
+Redirect "named-pack-graph-charge-roots" Eval vm_compute in "GRAPH_EDGES.checked_sub(nodes.len())"%string.
+Print Assumptions admitted_pack_roster_excludes_dependency.
+Print Assumptions charged_roster_and_walk_is_bounded.
 
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.

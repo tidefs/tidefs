@@ -5,7 +5,7 @@ use super::{ObjectKey, Pool, Result, StoreError};
 use rustix::fs::{self, AtFlags, CWD, FlockOperation, Mode, OFlags, ResolveFlags};
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,12 @@ pub(super) struct Directory {
 pub struct NamedPackDirectoryCandidate {
     path: PathBuf,
     dir: File,
+}
+
+impl AsFd for NamedPackDirectoryCandidate {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.dir.as_fd()
+    }
 }
 
 impl NamedPackDirectoryCandidate {

@@ -76,8 +76,7 @@ struct CheckedPackDirectory {
 impl CheckedPackDirectory {
     fn open(path: &Path) -> Result<Self, String> {
         let candidate = NamedPackDirectoryCandidate::open(path).map_err(|error| error.to_string())?;
-        let dev = candidate.device().map_err(|error| error.to_string())?;
-        let dependencies = block_dependencies(dev)
+        let dependencies = block_dependencies(&candidate)
             .map_err(|error| format!("inspect pack backing dependencies: {error}"))?;
         Ok(Self { candidate, dependencies })
     }
@@ -220,14 +219,21 @@ impl PoolVolumeBackend {
 
 // The operator must keep the mount and block graph stable. Anonymous
 // filesystems can hide dependencies that the block graph cannot describe.
-fn block_dependencies(dev: u64) -> io::Result<HashSet<PathBuf>> {
+fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<HashSet<PathBuf>> {
     const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
-    let mut pending = Vec::new();
-    if let Some(initial) = block_path(dev) {
-        pending.push(initial.canonicalize()?);
-    }
+    let (mut pending, mut remaining) = match tidefs_pool_scan::linux_btrfs_block_nodes(candidate, GRAPH_EDGES)? {
+        Some(nodes) => {
+            let remaining = include!("named_pack_graph_charge_roots.inc")
+                .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
+            (nodes, remaining)
+        }
+        None => {
+            let dev = candidate.device().map_err(io::Error::other)?;
+            let node = block_path(dev).map(|p| p.canonicalize()).transpose()?;
+            (node.into_iter().collect(), GRAPH_EDGES)
+        }
+    };
     let mut dependencies = HashSet::new();
-    let mut remaining = GRAPH_EDGES;
     while let Some(backing) = pending.pop() {
         if !dependencies.insert(backing.clone()) {
             continue;

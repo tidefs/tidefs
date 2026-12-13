@@ -180,6 +180,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-block-dependency', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_block_dependency.inc'),
             ('named-pack-graph-limit', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_graph_limit.inc'),
             ('named-pack-graph-charge', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_graph_charge.inc'),
+            ('named-pack-graph-charge-roots', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_graph_charge_roots.inc'),
             ('named-pack-instance', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_instance.inc')):
         emitted = Path(work, rule + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*', emitted)

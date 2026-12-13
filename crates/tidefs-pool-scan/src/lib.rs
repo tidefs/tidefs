@@ -2019,6 +2019,72 @@ fn linux_loop_status(file: &fs::File) -> std::io::Result<LoopInfo64> {
     Ok(info)
 }
 
+/// For a held Btrfs directory, collect its bounded set of kernel block nodes.
+/// Other filesystems have no Btrfs roster. The caller must keep the graph
+/// stable; foreign, absent or incomplete sysfs observations are errors.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn linux_btrfs_block_nodes(
+    dir: impl std::os::fd::AsFd,
+    limit: usize,
+) -> std::io::Result<Option<Vec<PathBuf>>> {
+    use rustix::ioctl::{ioctl, opcode, Opcode, Updater};
+    use std::fmt::Write as _;
+    use std::io::Error;
+
+    const BTRFS_SUPER_MAGIC: u32 = 0x9123_683e;
+    if rustix::fs::fstatfs(&dir)?.f_type as u32 != BTRFS_SUPER_MAGIC {
+        return Ok(None);
+    }
+
+    // BTRFS_IOC_FS_INFO reads the request flags as well as writing the result.
+    // Only the leading fields are needed; initialize the remaining UAPI bytes.
+    #[repr(C)]
+    struct FsInfo {
+        max_id: u64,
+        num_devices: u64,
+        fsid: [u8; 16],
+        unused: [u8; 992],
+    }
+    const BTRFS_IOC_FS_INFO: Opcode = opcode::read::<FsInfo>(0x94, 31);
+    const _: () = assert!(std::mem::size_of::<FsInfo>() == 1024);
+    let mut info = FsInfo { max_id: 0, num_devices: 0, fsid: [0; 16], unused: [0; 992] };
+    // SAFETY: this opcode reads and writes exactly the initialized UAPI argument.
+    unsafe { ioctl(&dir, Updater::<BTRFS_IOC_FS_INFO, FsInfo>::new(&mut info)) }?;
+    if info.num_devices == 0 || info.num_devices > limit as u64 {
+        return Err(Error::other("named-pack Btrfs device count outside dependency budget"));
+    }
+    let mut fsid = String::with_capacity(36);
+    for (index, byte) in info.fsid.into_iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            fsid.push('-');
+        }
+        write!(fsid, "{byte:02x}").expect("writing to String cannot fail");
+    }
+
+    // The ioctl binds the filesystem to the held descriptor. Use the kernel's
+    // sysfs links, not device paths that can name different disks in /dev.
+    let mut nodes = Vec::with_capacity(info.num_devices as usize);
+    for entry in fs::read_dir(Path::new("/sys/fs/btrfs").join(fsid).join("devices"))? {
+        if nodes.len() == info.num_devices as usize {
+            return Err(Error::other("unexpected device in named-pack Btrfs roster"));
+        }
+        let entry = entry?;
+        let node = entry.path().canonicalize()?;
+        if !entry.file_type()?.is_symlink()
+            || node.join("subsystem").canonicalize()? != Path::new("/sys/class/block")
+            || nodes.contains(&node)
+        {
+            return Err(Error::other("invalid block node in named-pack Btrfs roster"));
+        }
+        nodes.push(node);
+    }
+    if nodes.len() != info.num_devices as usize {
+        return Err(Error::other("incomplete named-pack Btrfs device roster"));
+    }
+    Ok(Some(nodes))
+}
+
 /// Format a byte count as a human-readable string.
 fn format_size(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
