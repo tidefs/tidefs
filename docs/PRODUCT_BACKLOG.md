@@ -898,13 +898,12 @@ evidence that it used combined file preparation.
      writes, split one copy and fail its last part. Check the affected
      reply and cold data. Compare direct and grouped submission at equal
      protection, including memory, barrier count and both writers' p95.
-   - **Taken — snajpagent 841f, missing selector evidence across attempts.**
-     Model how a torn update or stale witness from an aborted prepare can
-     affect the next attempt against the same parent. Keep the existing
-     three-member inspection rule and the separate recovery writer unchanged.
-   - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
-     to repeated prepares, sector tears, abort and witness reuse. Cut just
-     before and after the first activation. Hide that member on both boots.
+   - **Publication and import:** the [attempt evidence model](design/mixed-dataset-recovery.md#keep-pending-evidence-specific-to-one-attempt)
+     checks two-copy normalization, stale evidence and abort admission. The
+     durable encoding and freshness on crash remain open. On the real
+     publisher, cut during prepare and abort, then retry with stale pending
+     evidence. Cut just before and after the first activation. Hide that
+     member on both boots.
      Require the same refusal for a changed view, unchanged member images
      on read-only inspection, and the correct **different** choices after
      restoring the missing member. Never infer selection from a prepare.

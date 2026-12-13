@@ -91,3 +91,93 @@ Proof. reflexivity. Qed.
 Print Assumptions classification_exact.
 Print Assumptions no_total_election.
 Print Assumptions projection_exact.
+
+Module PrepareEvidence.
+(* Attempt identities are scoped to one pinned roster and bind the exact
+   parent and successor. A new attempt gets a fresh identity even for the
+   same edge. Clear is a positive, authenticated no-pending record, not a
+   missing witness. A torn copy either retains its value or is unreadable;
+   restoring an older authentic sector is outside this fault model. *)
+Inductive copy := Unreadable | Clear | Prepared (attempt : nat).
+Definition normalize attempt primary secondary :=
+  match primary, secondary with
+  | Clear, Clear => Some Closed
+  | Prepared i, Prepared j =>
+      if (i =? attempt) && (j =? attempt) then Some Armed else None
+  | _, _ => None
+  end.
+
+Theorem armed_requires_two_current_copies attempt primary secondary :
+  normalize attempt primary secondary = Some Armed <->
+  primary = Prepared attempt /\ secondary = Prepared attempt.
+Proof.
+  destruct primary as [| |i], secondary as [| |j]; simpl;
+    try (split; intuition discriminate).
+  destruct ((i =? attempt) && (j =? attempt)) eqn:E.
+  - apply andb_true_iff in E as [I J]. apply Nat.eqb_eq in I, J.
+    now subst.
+  - split; [discriminate|]. intros [I J]. inversion I; inversion J; subst.
+    now rewrite Nat.eqb_refl in E.
+Qed.
+
+(* Aborting requires a complete, verified no-selection observation after
+   all earlier I/O has become terminal. None is not a negative result. *)
+Definition may_clear terminal (a b c : option bool) :=
+  terminal && match a, b, c with
+              | Some false, Some false, Some false => true
+              | _, _, _ => false
+              end.
+
+Theorem clear_requires_full_negative terminal a b c :
+  may_clear terminal a b c = true <->
+  terminal = true /\ a = Some false /\ b = Some false /\ c = Some false.
+Proof.
+  unfold may_clear. rewrite andb_true_iff. destruct a as [[]|], b as [[]|],
+    c as [[]|]; simpl; intuition discriminate.
+Qed.
+
+Definition after_cut (intact : bool) value := if intact then value else Unreadable.
+
+(* Once the member has durably armed both copies, a tear cannot turn the
+   exact current prepare into Closed. Only a later authorized clear may
+   write Clear. Selector verification remains independent of this check. *)
+Lemma completed_prepare_survives_or_is_unknown attempt (p s : bool) :
+  normalize attempt (after_cut p (Prepared attempt))
+                    (after_cut s (Prepared attempt)) =
+  if p && s then Some Armed else None.
+Proof. destruct p, s; simpl; now rewrite ?Nat.eqb_refl. Qed.
+
+Definition inspect a b :=
+  match a, b with
+  | Some x, Some y => classify x y
+  | _, _ => Invalid
+  end.
+
+Theorem hidden_selection_never_looks_closed attempt (ap as_ bp bs : bool) :
+  inspect
+    (normalize attempt (after_cut ap (Prepared attempt)) (after_cut as_ (Prepared attempt)))
+    (normalize attempt (after_cut bp (Prepared attempt)) (after_cut bs (Prepared attempt))) =
+  if ap && as_ && bp && bs then Either else Invalid.
+Proof. rewrite !completed_prepare_survives_or_is_unknown. now destruct ap, as_, bp, bs. Qed.
+
+Example interrupted_prepare_is_not_closed :
+  normalize 2 Clear (Prepared 2) = None.
+Proof. reflexivity. Qed.
+
+Theorem stale_attempt_cannot_arm_a_retry old fresh primary secondary :
+  old <> fresh ->
+  (primary = Prepared old \/ secondary = Prepared old) ->
+  normalize fresh primary secondary = None.
+Proof.
+  intros Different Stale.
+  destruct primary as [| |i], secondary as [| |j]; simpl in *;
+    try reflexivity; try (intuition discriminate).
+  destruct Stale as [H|H]; injection H as H; subst;
+    apply Nat.eqb_neq in Different; now rewrite Different, ?andb_false_r.
+Qed.
+End PrepareEvidence.
+
+Print Assumptions PrepareEvidence.armed_requires_two_current_copies.
+Print Assumptions PrepareEvidence.clear_requires_full_negative.
+Print Assumptions PrepareEvidence.hidden_selection_never_looks_closed.
+Print Assumptions PrepareEvidence.stale_attempt_cannot_arm_a_retry.

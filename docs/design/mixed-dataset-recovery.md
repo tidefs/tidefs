@@ -352,6 +352,48 @@ and checks the read rule below. It assumes verified facts for this one
 transition, not a particular sector layout, a safe abort implementation,
 or the ability to infer a unique parent from arbitrary media.
 
+### Keep pending evidence specific to one attempt
+
+A retry may prepare the same successor from the same parent. Matching the
+edge is not enough: both control copies must bind the same fresh attempt
+identity to that edge and roster. Do not reuse the identity after a cut or
+an abort. A durable sequence that survives clearing the pending field is
+one way to provide freshness; the encoding and its recovery are still open.
+
+For inspection, establish Chosen under the existing selector and recovery
+rules. Pending evidence neither replaces the selector nor changes when
+its third sector can be used. Where the selector verifies the predecessor,
+classify two authenticated clear records as
+Closed, or two exact pending records for this attempt as Armed. Treat a
+torn copy, a mixed pair, or an older attempt as unknown. Do not let a
+missing pending record count as a clear one. Both copies on every member
+must be durable before any activation. To abort and clear them, first end
+all outstanding I/O, then verify no selection on all three original members
+under exclusive custody. An unreadable or missing selector does not prove
+that activation did not happen.
+
+`PrepareEvidence` in [MissingSelector.v](../../proofs/local-root/MissingSelector.v)
+checks the exact-match and abort rules. After the first activation, loss of
+a copy on either visible armed member yields unknown, not evidence for the
+predecessor. That deliberately trades some inspection availability for a
+simple rule. The model assumes a torn write yields an unchanged or
+unreadable copy, not an older authenticated sector, and relies on the
+ordinary selector to verify Chosen. It does not choose a sector layout or
+prove how to maintain attempt freshness after a crash.
+
+Put pending evidence in the existing prepare turn if its ordering permits.
+A separate barrier on every sync would add a round trip to the slowest
+member. Measure the complete sync and recovery, not just the evidence read.
+
+Test this on the real publisher before using it: cut between the two
+pending writes and between the two clear writes, then retry the same edge.
+Keep one or both pending copies from the first attempt and vary which
+member is absent. After all three members have prepared the retry, cut
+before and after its first selection. With the selecting member hidden,
+require the same refusal for a changed view. Restore the complete roster
+and require the two different exact outcomes. Do not add a separate log
+or a new selection path to make the inspection pass.
+
 ## Open only the proven view
 
 For each possible decision independently, verify the requested name and ID,
