@@ -647,6 +647,44 @@ fn foreground_import_refuses_a_fifo_at_the_writable_member_open() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn foreground_import_refuses_short_members_before_claiming_the_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-short");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(&uuid);
+    let short = work.path().join("short-member.img");
+    let full_size = fs::copy(&pool.member, &short).unwrap();
+    let short_size = full_size / 2;
+    File::options().write(true).open(&short).unwrap().set_len(short_size).unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&short).unwrap()).unwrap().finalize();
+    let before = digest();
+    let expected_error = format!("member has {short_size} bytes, label declares {full_size}");
+    for read_only in [None, Some("--read-only")] {
+        let trace_path = work.path().join("short-import.trace");
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s", "strace", "--kill-on-exit", "-f", "-P"])
+            .arg(lock_dir).arg("-P").arg(&claim).args(["-e", "trace=%file", "-o"]).arg(&trace_path)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl")).args(["pool", "import", &pool.name, "--foreground", "--no-mount"])
+            .args(read_only).arg("--devices").arg(&short).env(KEY, "42".repeat(32)).output().unwrap();
+        let trace = fs::read_to_string(trace_path).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}; trace: {trace}");
+        assert!(!trace.contains("/run/tidefs/import"), "touched import custody: {output:?}; trace: {trace}");
+        assert!(!claim.exists(), "{output:?}; trace: {trace}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(short.to_str().unwrap()) && diagnostic.contains(&expected_error), "{output:?}");
+        assert_eq!(digest(), before);
+    }
+
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(imported["pool_uuid"], uuid);
+    assert_eq!(imported["state"], "Active");
+    pool.export();
+    assert!(!claim.exists());
+}
+
+#[test]
 fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

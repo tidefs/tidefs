@@ -4086,13 +4086,16 @@ mod tests {
         POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE, POOL_LABEL_SIZE, POOL_LABEL_V1_EXT_WIRE_SIZE,
     };
 
+    // These synthetic configs must fit the backing used by the label-only fixtures.
+    const LABEL_FIXTURE_CAPACITY: u64 = POOL_LABEL_SIZE as u64;
+
     /// Build a minimal single-device PoolConfig for testing.
     fn make_single_device_config(device_path: PathBuf) -> PoolConfig {
         let tree = DeviceType::Leaf {
             device_path,
             device_guid: [0x01u8; 16],
             device_index: 0,
-            capacity_bytes: 1024 * 1024,
+            capacity_bytes: LABEL_FIXTURE_CAPACITY,
             device_class: DeviceClass::Hdd,
             health: DeviceHealth::Online,
             read_errors: 0,
@@ -4106,7 +4109,7 @@ mod tests {
             device_tree: tree,
             health: DeviceHealth::Online,
             state: PoolState::Active,
-            total_capacity_bytes: 1024 * 1024,
+            total_capacity_bytes: LABEL_FIXTURE_CAPACITY,
             allocated_bytes: 0,
             feature_flags: 0,
             topology_generation: 1,
@@ -4128,7 +4131,7 @@ mod tests {
                     device_path: dev0,
                     device_guid: [0x10u8; 16],
                     device_index: 0,
-                    capacity_bytes: 1024 * 1024,
+                    capacity_bytes: LABEL_FIXTURE_CAPACITY,
                     device_class: DeviceClass::Hdd,
                     health: DeviceHealth::Online,
                     read_errors: 0,
@@ -4139,7 +4142,7 @@ mod tests {
                     device_path: dev1,
                     device_guid: [0x11u8; 16],
                     device_index: 1,
-                    capacity_bytes: 1024 * 1024,
+                    capacity_bytes: LABEL_FIXTURE_CAPACITY,
                     device_class: DeviceClass::Hdd,
                     health: DeviceHealth::Online,
                     read_errors: 0,
@@ -4155,7 +4158,7 @@ mod tests {
             device_tree: tree,
             health: DeviceHealth::Online,
             state: PoolState::Active,
-            total_capacity_bytes: 2 * 1024 * 1024,
+            total_capacity_bytes: 2 * LABEL_FIXTURE_CAPACITY,
             allocated_bytes: 0,
             feature_flags: 0,
             topology_generation: 1,
