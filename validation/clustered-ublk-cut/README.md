@@ -964,6 +964,16 @@ must continue fetching exact bytes without retaining them. A fresh reader
 gets the allowance after the owner returns its grant. This is a node-local
 check; it does not exercise live slot-roster changes.
 
+### Change the host RAM slot count after drain
+
+Run `--same-dataset-peer-ram --peer-ram-change-count --blocks 3` with
+`--rxe-root`. A warm reader must block a count change and retain its
+cache. After it drains and returns, change the count to zero and back to
+one without replacing the slot inode. The bypassed contender remains
+attached and uncached. A successor reserves the restored slot and reads
+from RAM after its cold fetch. The final writer still needs committed
+returns from the surviving readers and sources.
+
 ### Check the host peer RAM slot ceiling
 
 Run the RXE fixture with `--blocks 2 --warm-minority-read

@@ -2388,6 +2388,82 @@ def isolated_activity(cli, scratch):
           'reimport reset only its own counters and charges', flush=True)
 
 
+def change_slot_count(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-count-', dir=scratch))
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'admitted', b'a'), Pool(cli, work / 'contender', b'b')
+        stack.callback(b.close)
+        stack.callback(a.close)
+        a.seed()
+        b.seed()
+        policy = configure('one')
+        limit, slot = policy / 'limit', policy / 'slot-0'
+        os.chown(limit, 0, 65534)
+        limit.chmod(0o640)
+        inode = slot.stat().st_ino
+        with limit.open('rb') as original:
+            def change(n, error=None):
+                old = limit.stat().st_ino, limit.read_bytes()
+                result = sp.run([cli, 'pool', 'cache-ram-slots', str(n)], capture_output=True, timeout=10)
+                if error is not None:
+                    assert result.returncode == 1 and error in result.stderr, result
+                    assert not result.stdout, result
+                    assert (limit.stat().st_ino, limit.read_bytes()) == old
+                    assert slot.stat().st_ino == inode
+                else:
+                    assert result.returncode == 0 and not result.stderr, result
+                    assert limit.read_bytes() == f'{n}\n'.encode() and slot.stat().st_ino == inode
+
+            a.mount('retained-first')
+            with ExitStack() as reads:
+                incumbent = a.read(reads, 'reserved')
+                change(0, b'policy is held')
+                assert_locked(slot, True)
+                assert os.pread(incumbent.fileno(), len(a.payload), 0) == a.payload
+                b.mount('bypassed-second')
+                with ExitStack() as other:
+                    second = b.read(other, 'bypassed')
+                    reads.close()
+                    a.export()
+                    assert_locked(slot, False)
+                    change(2, b'No such file')
+                    slot1 = policy / 'slot-1'
+                    slot1.touch()
+                    slot1_inode = slot1.stat().st_ino
+                    os.setxattr(limit, 'user.test-count', b'unchanged')
+                    change(0, b'limit has extended attributes')
+                    assert os.getxattr(limit, 'user.test-count') == b'unchanged'
+                    os.removexattr(limit, 'user.test-count')
+                    change(2)
+                    assert slot1.stat().st_ino == slot1_inode
+                    a.mount('two-slots')
+                    with ExitStack() as fresh:
+                        a.read(fresh, 'reserved')
+                        change(0, b'policy is held')
+                    a.export()
+                    change(0)
+                    assert limit.stat().st_gid == 65534 and limit.stat().st_mode & 0o777 == 0o640
+                    assert limit.stat().st_ino != os.fstat(original.fileno()).st_ino
+                    assert os.pread(second.fileno(), len(b.payload), 0) == b.payload
+                    b.assert_status('bypassed', False)
+            b.export()
+            a.mount('zero')
+            with ExitStack() as reads:
+                a.read(reads, 'bypassed')
+                assert_locked(slot, False)
+                change(1)
+                a.assert_status('bypassed', False)
+                b.mount('reenabled')
+                with ExitStack() as other:
+                    b.read(other, 'reserved')
+                    assert_locked(slot, True)
+            b.export()
+            a.export()
+        assert set(p.name for p in policy.iterdir()) == {'limit', 'slot-0', 'slot-1'}
+        assert_locked(slot, False)
+    print('PASS: live FUSE reservation refused count change; zero and restored count enforced on fresh mounts', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
@@ -2634,6 +2710,8 @@ if __name__ == '__main__':
                       help='verify strict missing names reserve no inode weight')
     mode.add_argument('--expired-names', action='store_true',
                       help='release expired positive name charges on an unrelated fill')
+    mode.add_argument('--change-slot-count', action='store_true',
+                      help='update the count only when the shared policy has no carrier reservation')
     mode.add_argument('--separate-pools', action='store_true',
                       help='check cache counters and retention on two admitted live Pools')
     mode.add_argument('--siblings', action='store_true',
@@ -2672,6 +2750,10 @@ if __name__ == '__main__':
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
+    if args.change_slot_count:
+        require_private_runtime()
+        change_slot_count(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+        raise SystemExit(0)
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
