@@ -77,8 +77,10 @@ a chunk boundary and holds the exact second predecessor on the peer.
 exact stored chunk instead. It checks the original hole with `SEEK_HOLE`
 and `SEEK_DATA`, then checks exact bytes after reopen.
 `overwrite-sync-grow-tail` stages 32 KiB at EOF after a 64 KiB stored
-partial chunk. It holds that old chunk's exact peer read. Run these cases
-on both builds with the same wait and overlap expectations.
+partial chunk. `overwrite-sync-grow-crossing` stages 32 KiB after a
+112 KiB tail and crosses into one new chunk. Both hold the exact peer
+read of the old tail. Run the new case on the baseline with `--expect-wait`
+and on the candidate with `--require-overlap`.
 
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
