@@ -26002,6 +26002,11 @@ retention report, deletion of an eligible snapshot, and preservation of a
 held snapshot. Ambiguous names and read-only mounts refuse without changes.
 Offline pruning still requires its own claim; scheduled pruning is unchanged.
 
+**Taken — session e384, report partial manual snapshot prune.**
+When a later deletion fails, report the snapshots whose deletion already
+completed; do not imply the remaining inventory is known before recovery.
+This covers manual root pruning, not scheduled pruning or atomic batches.
+
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
 returned the exact saved bytes on stdout or in a new output file. Tests
