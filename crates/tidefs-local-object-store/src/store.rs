@@ -308,6 +308,7 @@ use raw_member_wire::DESTROY_INTENT_OFFSET;
 const _: () = assert!(DESTROY_INTENT_OFFSET >=
     BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
 
+mod guarded_member_header;
 mod raw_framing_window;
 mod raw_inventory;
 mod raw_inventory_wire;
@@ -2190,6 +2191,17 @@ impl LocalObjectStore {
                 path: PathBuf::from("<block-device>"),
                 source,
             })?;
+        if guarded_member_header::recognizes(&encoded) {
+            guarded_member_header::validate(&encoded)
+                .map_err(|reason| StoreError::InvalidOptions { reason })?;
+            let capacity = file.seek(SeekFrom::End(0))
+                .map_err(|source| io_error("guarded_member_capacity", Path::new("<block-device>"), source))?;
+            guarded_member_header::guard_range(capacity)
+                .map_err(|reason| StoreError::InvalidOptions { reason })?;
+            return Err(StoreError::InvalidOptions {
+                reason: "guarded raw member format does not yet admit replay or mutation",
+            });
+        }
         Self::decode_block_format_header(&encoded)
     }
 
@@ -15663,6 +15675,74 @@ mod block_device_open_tests {
             corrupt_before,
             "corrupt-header refusal changed media"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recognized_guarded_raw_member_refuses_every_store_open() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_HEADER_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("guarded.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let identity = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, identity).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_eq!((&file).seek(SeekFrom::End(0)).unwrap(), capacity);
+        let options = StoreOptions::test_fast();
+        let key = ObjectKey::from_name(b"legacy object");
+        let bound = || LocalObjectStore::open_block_device_writable_existing_file(
+            file.try_clone().unwrap(), path.clone(), options.clone(), identity,
+        );
+        {
+            let mut store = bound().unwrap();
+            store.put(key, b"legacy body").unwrap();
+            store.sync_all().unwrap();
+        }
+        let guard = guarded_member_header::guard_range(capacity).unwrap();
+        file.write_all_at(&[0x5a; guarded_member_header::GUARD_BYTES as usize], guard.start).unwrap();
+        let header = guarded_member_header::encode_fixture(identity);
+        assert_eq!(raw_member_wire::decode(&header), Err("block-device store format header has invalid or retired magic"));
+        let image = || {
+            let mut hash = blake3::Hasher::new();
+            let mut block = [0; 64 << 10];
+            for offset in (0..capacity).step_by(block.len()) {
+                file.read_exact_at(&mut block, offset).unwrap();
+                hash.update(&block);
+            }
+            hash.finalize()
+        };
+        let mut bad = header;
+        bad[47] ^= 1;
+        for (bytes, expected) in [
+            (header, "guarded raw member format does not yet admit replay or mutation"),
+            (bad, "guarded raw member header checksum mismatch"),
+        ] {
+            file.write_all_at(&bytes, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            file.sync_all().unwrap();
+            let before = image();
+            let refuse = |result: Result<LocalObjectStore>| {
+                assert!(matches!(result, Err(StoreError::InvalidOptions { reason }) if reason == expected), "{result:?}");
+                assert_eq!(image(), before);
+            };
+            refuse(bound());
+            refuse(LocalObjectStore::open_block_device_writable_unbound(&path, options.clone()));
+            refuse(LocalObjectStore::open_block_device(&path, options.clone()));
+            let retry = LocalObjectStore::initialize_block_device_bootstrap(&path, identity);
+            assert!(matches!(retry, Err(StoreError::InvalidOptions { reason }) if reason == expected), "{retry:?}");
+            assert_eq!(image(), before);
+            eprintln!("{expected}; image unchanged {before}");
+        }
+        file.write_all_at(&raw_member_wire::encode(identity), BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(bound().unwrap().get(key).unwrap().as_deref(), Some(b"legacy body".as_slice()));
     }
 
     #[test]

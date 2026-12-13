@@ -551,6 +551,13 @@ round a misaligned label down or infer physical isolation from a path.
 Alignment does not make the guard write atomic; an invalid readback must
 still fence writers.
 
+Userspace now recognizes the `TFSBLK3` raw header at the existing format
+offset. It checks the fixed header length and version, checksum, nonzero
+identities and capacity-derived guard range, then refuses replay even if
+these checks pass. This does not read or interpret the guard sector, qualify
+physical alignment, or enable guarded creation. The legacy shared decoder
+still refuses the new magic.
+
 Derive one immutable geometry on the retained descriptor. Pass its data end
 to Store replay, span recovery and rollover, checkpoint inventory verification,
 record and stop-header writes, raw readback and compaction, and capacity

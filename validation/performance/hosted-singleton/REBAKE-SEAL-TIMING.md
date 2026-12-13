@@ -452,6 +452,20 @@ supplied `None` at those sites. No production code or retirement tests were
 changed in the delivered commit. QA log SHA-256:
 `b68338d254877689a0377213b37e858d1700e9b1d25a44781617a377a30c5010`.
 
+## Recognize the guarded raw header without replay
+
+On a regular file and a 64 MiB Linux loop device, the valid `TFSBLK3`
+header and a checksum-damaged copy both refused retained writable, unbound
+writable, and unbound read-only Store opens and bootstrap retry. Whole-image
+BLAKE3 hashes matched before and after each refusal. Restoring the legacy
+header recovered the exact object. The checked geometry test and legacy
+refusal controls passed. No guard was interpreted or written by the Store.
+
+The focused checks used `tidefs/tidefs@d2c1ed355` with the change applied.
+The QA copy supplied the missing argument at the same ten unrelated
+retirement test calls noted above. Log SHA-256:
+`a780b15ea131c97562ded1c97cef26dbad720c4dc1cd24e05974193fcc383a65`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
