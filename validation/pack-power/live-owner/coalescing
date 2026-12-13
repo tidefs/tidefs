@@ -35,7 +35,40 @@ write_coalescing() {
             packs coalesce 2 --instance "$inst" >/result 2>&1 &
             while :; do sleep 60; done;;
     esac
-    packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    if [ "$pack_case" = coalesce-late ]; then
+        touch /hold-pack-coalesce
+        if packs coalesce 2 --instance "$inst" >/tmp/timed-out 2>&1; then exit 61; fi
+        test -f /pack-coalesce-held
+        cat /tmp/timed-out
+        grep -q 'local-pack result unknown' /tmp/timed-out
+        touch /release-pack-coalesce
+        i=0
+        until packs status >/tmp/coalesced; do
+            i=$((i+1)); [ "$i" -lt 20 ]; sleep .05
+        done
+        [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
+        for victim in $(cat /tmp/victims); do
+            if ! grep -Fq "$victim" /tmp/coalesced; then
+                cat /tmp/coalesced
+                echo PACK-COALESCE-LATE-RESULT-MISSING
+                exit 62
+            fi
+        done
+        turn=$(sed -n 's/.*local-pack result unknown for coalescing turn \([0-9][0-9]*\);.*/\1/p' /tmp/timed-out)
+        [ -n "$turn" ]
+        grep -Fq "attachment $inst" /tmp/timed-out
+        [ "$(instance </tmp/coalesced)" = "$inst" ]
+        grep -q "\"coalescing_turn\":[[:space:]]*$turn[,]\{0,1\}$" /tmp/coalesced
+        grep -q '"coalescing_chunk":[[:space:]]*2,' /tmp/coalesced
+        grep -oE '[a-f0-9]{64}' /tmp/coalesced | sort >/tmp/recovered-keys
+        sort /tmp/victims | cmp -s - /tmp/recovered-keys
+        ctl block local-packs "$target" status >/tmp/status-text
+        grep -Fq "coalescing turn $turn (chunk 2)" /tmp/status-text
+        grep -Fq "Attachment instance: $inst" /tmp/status-text
+        echo "PACK-COALESCE-LATE-RECOVERED turn=$turn"
+    else
+        packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    fi
     for victim in $(cat /tmp/victims); do grep -q "$victim" /tmp/coalesced; done
     [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
     packs coalesce 2 --instance "$inst" | grep -q '"retirement_candidates":[[:space:]]*\[\]'

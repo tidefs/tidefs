@@ -18,7 +18,8 @@ int fsync(int fd)
     int saved = errno;
     if (rc) return rc;
     if (access("/arm-pack-seal", R_OK) && access("/arm-pack-stage", R_OK) &&
-        access("/arm-pack-retirement", R_OK) && access("/release-pack-seal", R_OK)) goto unarmed;
+        access("/arm-pack-retirement", R_OK) && access("/release-pack-seal", R_OK) &&
+        access("/hold-pack-coalesce", R_OK)) goto unarmed;
     char proc[64], actual[128], stage[32], key[65], path[192];
     snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
     ssize_t len = readlink(proc, actual, sizeof actual - 1);
@@ -42,6 +43,15 @@ int fsync(int fd)
     if (!strcmp(actual, "/backing/packs") && !unlink("/arm-pack-stage")) {
         errno = EIO;
         return -1;
+    }
+    // Hold only after the actual custody fsync completed.
+    if (!strcmp(actual, "/backing/packs/.selected") && !unlink("/hold-pack-coalesce")) {
+        int witness = creat("/pack-coalesce-held", 0600);
+        if (witness < 0 || close(witness)) _exit(79);
+        for (int i = 0; access("/release-pack-coalesce", R_OK); ++i) {
+            if (i == 500) _exit(80);
+            usleep(20000);
+        }
     }
     if (access("/arm-pack-retirement", R_OK)) goto unarmed;
     FILE *arm = fopen("/arm-pack-retirement", "re");

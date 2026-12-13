@@ -29,7 +29,7 @@ ctl() { /bin/tidefsctl "$@"; }
 packs() { ctl block local-packs "$target" --json "$@"; }
 attach() {
     case "$mode:$pack_case" in
-        write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name)
+        write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
@@ -136,8 +136,13 @@ cold)
             [ ! -e "/backing/packs/$key" ] && [ ! -e "/backing/packs/.selected/$key" ]
         done
         echo PACK-SUBSET-COLD-OK
-    elif [ "$pack_case" = coalesce ]; then
+    elif [ "$pack_case" = coalesce ] || [ "$pack_case" = coalesce-late ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
+        if [ "$pack_case" = coalesce-late ]; then
+            packs status >/tmp/status
+            grep -q '"coalescing_turn":[[:space:]]*null' /tmp/status
+            grep -q '"retirement_candidates":[[:space:]]*null' /tmp/status
+        fi
         echo PACK-COALESCE-COLD-OK
     elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ] ||
             [ "$pack_case" = shared-before ] || [ "$pack_case" = shared-after ] ||

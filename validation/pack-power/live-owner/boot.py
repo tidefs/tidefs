@@ -59,7 +59,9 @@ try:
             if pack_case == 'unbound':
                 assert 'PACK-UNBOUND-REFUSALS-OK' in log
                 assert re.search(r'PACK-UNBOUND-REUSE before=\d+ freed=\d+ after=\d+', log)
-            if pack_case == 'coalesce':
+            if pack_case == 'coalesce-late':
+                assert re.search(r'PACK-COALESCE-LATE-RECOVERED turn=\d+', log)
+            if pack_case in ('coalesce', 'coalesce-late'):
                 assert re.search(r'PACK-COALESCE before=\d+ freed=\d+ after=\d+', log)
                 assert len(re.findall(r'PACK-COALESCE-CHURN cycle=\d+', log)) == 3
             vm.kill()
@@ -100,7 +102,7 @@ try:
     rc = vm.wait(90)
     log = file.read_text(errors='replace').splitlines()
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
-    if pack_case == 'coalesce':
+    if pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
     elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'subset-before', 'subset-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
