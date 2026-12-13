@@ -769,6 +769,22 @@ Redirect "named-pack-graph-charge-roots" Eval vm_compute in "GRAPH_EDGES.checked
 Print Assumptions admitted_pack_roster_excludes_dependency.
 Print Assumptions charged_roster_and_walk_is_bounded.
 
+(* A loop source must be observed before the caller can charge its edge.
+   None is a refusal, not an empty set of dependencies. *)
+Definition pack_loop_edge {Key : Type} (source : option Key) : option (list Key) :=
+  match source with Some key => Some [key] | None => None end.
+
+Theorem completed_loop_edge_has_source {Key : Type} (source : option Key) edges :
+  pack_loop_edge source = Some edges ->
+  exists key, source = Some key /\ edges = [key].
+Proof.
+  destruct source as [key|]; simpl; intros done; inversion done.
+  now exists key.
+Qed.
+
+Redirect "named-pack-loop-source" Eval vm_compute in "block_path(loop_backing_device(&backing)?)"%string.
+Print Assumptions completed_loop_edge_has_source.
+
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
 

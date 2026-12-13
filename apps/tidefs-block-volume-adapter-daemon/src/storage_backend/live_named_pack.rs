@@ -253,9 +253,11 @@ fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<Has
                 follow(entry?.path())?;
             }
             if backing.join("loop").try_exists()? {
-                if let Some(source) = block_path(loop_backing_device(&backing)?) {
-                    follow(source)?;
-                }
+                // An anonymous backing filesystem may still depend on this
+                // attachment. Do not treat an unknown edge as a leaf.
+                let source = include!("named_pack_loop_source.inc")
+                    .ok_or_else(|| io::Error::other("loop backing has no block device identity"))?;
+                follow(source)?;
             }
         }
     }
