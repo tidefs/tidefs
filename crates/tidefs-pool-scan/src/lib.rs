@@ -3032,6 +3032,12 @@ mod tests {
         assert_eq!(offsets.len(), 2);
         assert!(!offsets.contains_key(&paths[0]));
         assert!(!entries[0].has_tidefs_label);
+        assert_eq!(entries[0].pool_guid, None);
+        assert_eq!(entries[0].device_guid, None);
+        assert_eq!(
+            entries[0].label_status,
+            "TideFS label excluded from selected Pool topology"
+        );
         assert_eq!(entries[0].device_path, paths[0]);
         for (index, entry) in entries[1..].iter().enumerate() {
             assert!(entry.has_tidefs_label);

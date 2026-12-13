@@ -16,13 +16,16 @@ parser.add_argument('--reference', type=Path, help='unchanged CLI expected to re
 parser.add_argument('--retire', type=int, choices=[0, 1], default=1)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--live', action='store_true', help='finish removal without interrupting the owner')
+mode.add_argument('--check-label-scan', action='store_true',
+                  help='check retired-member discovery after uninterrupted removal')
 mode.add_argument('--cut-projection', action='store_true', help='cut before the survivor stores the manifest')
 mode.add_argument('--cut-receipt', action='store_true', help='cut after a survivor receipt append flush')
 parser.add_argument('--chunks', type=int, choices=[40, 160], default=40)
 args = parser.parse_args()
 if args.cut_projection and args.retire != 0:
     parser.error('--cut-projection requires --retire 0')
-if args.live and args.reference:
+live_removal = args.live or args.check_label_scan
+if live_removal and args.reference:
     parser.error('--reference requires a pending removal')
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
@@ -47,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
     arm = scratch / 'armed'
     ready = scratch / 'held'
     interposer = scratch / 'hold.so'
-    if not args.live:
+    if not live_removal:
         sp.run(['cc', '-shared', '-fPIC', '-o', interposer, Path(__file__).with_name('hold.c'), '-ldl'],
                check=True, timeout=30)
         preload = dict(LD_PRELOAD=str(interposer), TIDEFS_WAVE_ARM=str(arm),
@@ -93,6 +96,12 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         assert child.wait(timeout=15) == 0
         assert not mounted()
 
+    def media():
+        def digest(path):
+            with path.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').digest()
+        return [digest(path) for path in members]
+
     def removal_markers():
         markers = []
         magic = b'TFSDRM3\0'
@@ -124,12 +133,6 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         before_stat = filename.stat()
         start = time.monotonic()
         if args.live:
-            def media():
-                def digest(path):
-                    with path.open('rb') as f:
-                        return hashlib.file_digest(f, 'sha256').digest()
-                return [digest(path) for path in members]
-
             def refuse(needle):
                 before = media()
                 p = sp.run([ctl, 'device', 'remove', name, target], env=env,
@@ -156,6 +159,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
                 cli('filesystem', 'umount', dataset)
             assert not os.path.ismount(sibling) and mounted()
             assert filename.read_bytes() == payload
+        if live_removal:
             start = time.monotonic()
             report = cli('device', 'remove', name, target)
             assert 'durable survivor topology commit' in report, report
@@ -207,6 +211,21 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         assert filename.read_bytes()==payload
         assert cli('snapshot','scrub',name+'@before','--json')['pass']
         export_pool()
+        if args.check_label_scan:
+            before = media()
+            status = 'TideFS label excluded from selected Pool topology'
+            text = cli('pool', 'scan', '--devices', *members)
+            assert f'  label: {status}' in text, text
+            scanned = cli('pool', 'scan', '--json', '--devices', *reversed(members))
+            rows = {Path(row['device_path']): row for row in scanned['devices']}
+            removed = rows[target]
+            assert removed['label_status'] == status, removed
+            assert not removed['label_valid'] and not removed['has_tidefs_label'], removed
+            assert removed['pool_guid'] is None and removed['device_guid'] is None, removed
+            remaining = rows[survivor]
+            assert remaining['pool_name'] == name and remaining['label_valid'], remaining
+            assert remaining['device_count'] == 1 and remaining['device_index'] == 0, remaining
+            assert media() == before
         active_members = [survivor]
         mount_pool('--read-only')
         assert filename.read_bytes() == payload
@@ -215,9 +234,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         assert cli('pool','scrub',name,'--json')['pass']
         assert cli('snapshot','scrub',name+'@before','--json')['pass']
         export_pool()
-        print(json.dumps({'binary':ctl.name, 'elapsed_ms': round(elapsed, 3), 'retired': args.retire, 'live': args.live,
+        print(json.dumps({'binary':ctl.name, 'elapsed_ms': round(elapsed, 3), 'retired': args.retire, 'live': live_removal,
                           'cut_projection': args.cut_projection, 'cut_receipt': args.cut_receipt,
-                          **({} if args.live else {'recovery_mount_ms': round(elapsed, 3)}),
+                          **({} if live_removal else {'recovery_mount_ms': round(elapsed, 3)}),
                           'verified_bytes_after_reopen':len(payload)}), flush=True)
     except Exception:
         if log.exists(): print(log.read_text(), flush=True)

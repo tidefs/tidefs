@@ -26,8 +26,12 @@ but before it writes the space-accounting manifest. The test checks for both
 physical record headers at the cut, then checks the same refusal and recovery
 paths. Use `--live` to verify that removal leaves both members unchanged
 when the root is detached or a second filesystem is mounted, then succeeds
-with only the writable root mounted. `--chunks 160` uses a 20 MiB file and
-two 256 MiB members.
+with only the writable root mounted. Use `--check-label-scan` to run a
+separate uninterrupted removal. After export, the label scan must report
+the retired member as excluded without publishing its old identity. The
+surviving label remains selected, and the scan changes neither image.
+Both modes verify the surviving file and snapshot on read-only reopen.
+`--chunks 160` uses a 20 MiB file and two 256 MiB members.
 
 To interrupt receipt publication, pass `--cut-receipt`. The fixture waits
 for the removal intent to sync on both members, then kills the owner after
