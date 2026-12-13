@@ -3971,6 +3971,22 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let synced = b"live owner remains readable";
     fs::write(&payload, synced).unwrap();
     File::open(&payload).unwrap().sync_all().unwrap();
+    let inspect = |operation: &str, path: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["pool", operation, &pool.name]);
+        if let Some(path) = path {
+            command.arg("--devices").arg(path);
+        }
+        command
+    };
+    let fingerprint = |path: &Path| {
+        let file = File::open(path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), modified)
+    };
+    let claim = Path::new("/run/tidefs/import")
+        .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let held = fs::read(&claim).unwrap();
     let unknown = "unsupported feature flags 0x8000000000000000";
     for (incompat, ro_compat, compat, reason) in [
         (1 << 63, 0, 0, unknown),
@@ -3996,6 +4012,26 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         assert_eq!(report["ok"], false, "{report}");
         assert!(report.get("pid").is_none() && report.get("already_owned").is_none());
         assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        if reason == unknown {
+            let before = [&pool.member, &altered].map(|path| fingerprint(path));
+            let [status, integrity] = ["status", "integrity-check"].map(|operation| {
+                inspect(operation, Some(&altered)).arg("--json").output().unwrap()
+            });
+            assert_eq!([status.status.code(), integrity.status.code()], [Some(1); 2],
+                "unsupported labels: status={status:?}, integrity={integrity:?}");
+            assert!(status.stderr.is_empty() && integrity.stderr.is_empty());
+            let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+            let integrity: Value = serde_json::from_slice(&integrity.stdout).unwrap();
+            assert_eq!(status["ok"], false, "{status}");
+            assert!(status.get("pid").is_none() && status.get("health").is_none(), "{status}");
+            assert_eq!(integrity["pass"], false, "{integrity}");
+            assert!(integrity.get("verifier").is_none(), "{integrity}");
+            for report in [status, integrity] {
+                assert!(report["error"].as_str().unwrap().contains("unsupported feature flags 0x8000000000000000"), "{report}");
+            }
+            assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
+            assert_eq!(fs::read(&claim).unwrap(), held);
+        }
         let mut found = vec![0; POOL_LABEL_SIZE];
         for offset in offsets {
             file.read_exact_at(&mut found, offset).unwrap();
@@ -4005,6 +4041,13 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let exact = json(&mut import(&pool.member));
     assert_eq!(exact["already_owned"], true);
     assert_eq!(exact["pid"], owner["pid"]);
+    for path in [None, Some(pool.member.as_path())] {
+        let status = json(&mut inspect("status", path));
+        assert_eq!(status["pid"], owner["pid"], "{status}");
+        let integrity = json(&mut inspect("integrity-check", path));
+        assert_eq!(integrity["state_source"], "live-owner", "{integrity}");
+        assert_eq!(integrity["pass"], true, "{integrity}");
+    }
     assert_eq!(fs::read(payload).unwrap(), synced);
     pool.export();
 }
