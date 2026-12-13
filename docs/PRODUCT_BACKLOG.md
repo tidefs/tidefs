@@ -1792,6 +1792,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     verified all three pairs. TideFS reached 8.911 file writes/s
     through export versus 417.192 for OpenZFS, without a volume
     writer. Fix the file service path in addition to shared scheduling.
+    The [same-build volume-only diagnostic](../validation/sustained-mirror-zvol/README.md#volume-writer-alone-on-the-saved-mixed-mirror)
+    verified all three pairs. TideFS reached 169.205 writes/s through
+    export versus 367.721 on OpenZFS. Volume p95 fell from
+    114.643 ms mixed to 6.653 ms alone. The serial volume path
+    and the mixed write interaction both still need work.
   - **Restore timely cold access after mixed writes.** The first
     [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
     Separate label import, shared owner recovery, FUSE readiness and both

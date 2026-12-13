@@ -1715,3 +1715,37 @@ The checked diagnostic model covers disjoint logical updates, not I/O.
 | Three matched file-only pairs | `cd3e9ffa1102e16b642914150099ed375d87812c027dde9f71f7a70ee05a5235` |
 | Diagnostic source manifest | `1d566a18aee6e26e079e1987ff18c2a7ac2f2d8c33fb5b4afd50d5dc7939cefa` |
 | Checked oracle | `ad1b3c3e147409a6dbd38ae261616daf0884132dd646716a861263b8b423ad3e` |
+
+## Volume writer alone on the saved mixed mirror
+
+Three more matched pairs used the same signed CLI, both carriers, and
+saved mirror layout as the file-only run. Only the volume issued writes:
+12,289 4 KiB writes including the new allocation at page 48, each followed
+by `fsync`. All six cold boots verified the final volume, untouched pages,
+the unchanged live and saved file, and the volume clone. Both stacks
+rolled the volume back to its saved snapshot and exported cleanly.
+
+| Arm and trial | Writes/s through export | Volume p95 (ms) | Import through exact file read (s) |
+| --- | ---: | ---: | ---: |
+| TideFS 1 | 168.981 | 6.860 | 5.295 |
+| TideFS 2 | 172.039 | 6.525 | 5.233 |
+| TideFS 3 | 169.205 | 6.653 | 5.153 |
+| OpenZFS 1 | 370.673 | 3.016 | 6.374 |
+| OpenZFS 2 | 352.757 | 3.140 | 6.404 |
+| OpenZFS 3 | 367.721 | 3.045 | 6.397 |
+| **TideFS median** | **169.205** | **6.653** | **5.233** |
+| **OpenZFS median** | **367.721** | **3.045** | **6.397** |
+
+Before drain, TideFS reached 170.549 volume writes/s alone
+versus 45.930 writes/s in the mixed run. Its p95 was 6.653 ms
+alone versus 114.643 ms mixed. These separate runs do not assign the
+increase in mixed latency to one lock or checkpoint. They show that the
+cost of the mixed path matters, and that removing the file writer still
+leaves TideFS at 46.0% of the OpenZFS
+through-export rate. Neither problem can substitute for the other. The
+mixed sustained gate remains a separate acceptance run.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Three matched volume-only pairs | `2f2012de9a92e371552035c1ca85eb31b3e78435f5b0013d80a3abae46f7a0eb` |
+| Same installed run including both single-writer profiles | `f3b5ecb06a67105f0ed2a116bc2c98f6b750167c82fdaf34e5d1a80415c586b0` |
