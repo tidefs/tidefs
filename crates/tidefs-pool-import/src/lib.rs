@@ -532,15 +532,8 @@ impl PoolImportOwner {
             })?;
             let leaves = self.imported.config.device_tree.collect_leaves();
             let guids = leaves.iter().map(|leaf| leaf.device_guid);
-            if let Some(roster) = decode_topology_roster_owned(label, &first.device_path)? {
-                if roster.iter().copied().ne(guids.clone()) {
-                    return Err(ImportError::Assembly {
-                        msg: "writable pool topology does not match the durable member roster".into(),
-                    });
-                }
-            }
-            tidefs_local_object_store::pool::validate_placement_replay_roster(guids)
-                .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+            let roster = decode_topology_roster_owned(label, &first.device_path)?;
+            verify_writable_replay_roster(roster.as_deref(), guids)?;
         }
         let OwnedLabels::PendingActivation { mut devices, recovery_commit_group, held_writer_generation } =
             std::mem::replace(&mut self.labels, OwnedLabels::Active)
@@ -687,6 +680,13 @@ impl PoolImportOwner {
 struct LabelAgreementReport {
     /// One entry per candidate member device supplied for import.
     members: Vec<LabelAgreementMember>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SuperblockAdmission {
+    Inspect,
+    DeferredCarrier,
+    ImmediateWriter,
 }
 
 /// Import-critical authority read from one candidate member label.
@@ -2819,10 +2819,16 @@ impl PoolImport {
         self.stats.read_only = read_only;
 
         self.open_devices(read_only)?;
-        let release_on_refusal = defer_label_activation
-            && !matches!(&claim, ImportClaim::RecoverCarrier(_));
+        let admission = if defer_label_activation {
+            SuperblockAdmission::DeferredCarrier
+        } else if read_only {
+            SuperblockAdmission::Inspect
+        } else {
+            SuperblockAdmission::ImmediateWriter
+        };
+        let release_on_refusal = !matches!(&claim, ImportClaim::RecoverCarrier(_));
         let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        if let Err(error) = self.verify_superblock_with_roster_check(defer_label_activation) {
+        if let Err(error) = self.verify_superblock_for_admission(admission) {
             // No labels changed. A takeover claim still protects Linux
             // carrier custody, even if the successor cannot open the Pool.
             if release_on_refusal {
@@ -2960,10 +2966,13 @@ impl PoolImport {
     /// device_count, pool-wide redundancy policy, feature flags, and
     /// commit_group.
     fn verify_superblock(&mut self) -> Result<(), ImportError> {
-        self.verify_superblock_with_roster_check(false)
+        self.verify_superblock_for_admission(SuperblockAdmission::Inspect)
     }
 
-    fn verify_superblock_with_roster_check(&mut self, check_roster: bool) -> Result<(), ImportError> {
+    fn verify_superblock_for_admission(
+        &mut self,
+        admission: SuperblockAdmission,
+    ) -> Result<(), ImportError> {
         // Gate: refuse import if pool state is Destroyed.
         if !self.pool_config.state.is_importable() {
             return Err(ImportError::BadPoolState {
@@ -2971,7 +2980,8 @@ impl PoolImport {
             });
         }
 
-        let deferred_singleton = check_roster && self.pool_config.device_count == 1;
+        let deferred = admission == SuperblockAdmission::DeferredCarrier;
+        let deferred_singleton = deferred && self.pool_config.device_count == 1;
         if deferred_singleton {
             // Discovery is not custody. Revalidate the chosen copy on the
             // open member before passing its bytes to the deferred writer.
@@ -3008,12 +3018,23 @@ impl PoolImport {
             }
         }
 
-        let report = build_label_agreement_report_for_devices(&mut self.devices, check_roster)?;
+        let report = build_label_agreement_report_for_devices(&mut self.devices, deferred)?;
         verify_label_agreement(&report)?;
-        if check_roster {
+        if admission != SuperblockAdmission::Inspect {
             verify_opened_roster(&self.pool_config, &report)?;
         }
         let first = &report.members[0];
+        if admission == SuperblockAdmission::ImmediateWriter {
+            if !self.pool_config.is_complete() {
+                return Err(ImportError::UnavailableDevices {
+                    missing: self.pool_config.missing_indices.clone(),
+                });
+            }
+            verify_writable_replay_roster(
+                first.topology_roster_v1.as_deref(),
+                report.members.iter().map(|member| member.member_uuid),
+            )?;
+        }
 
         if deferred_singleton && first.pool_state != self.pool_config.state {
             return Err(ImportError::Assembly {
@@ -3421,6 +3442,19 @@ fn verify_opened_roster(
         )?;
     }
     Ok(())
+}
+
+fn verify_writable_replay_roster(
+    durable: Option<&[[u8; 16]]>,
+    opened: impl Iterator<Item = [u8; 16]> + Clone,
+) -> Result<(), ImportError> {
+    if durable.is_some_and(|roster| roster.iter().copied().ne(opened.clone())) {
+        return Err(ImportError::Assembly {
+            msg: "writable pool topology does not match the durable member roster".into(),
+        });
+    }
+    tidefs_local_object_store::pool::validate_placement_replay_roster(opened)
+        .map_err(|error| ImportError::Assembly { msg: error.to_string() })
 }
 
 fn check_opened_roster_len(expected: usize, actual: usize) -> Result<(), ImportError> {
