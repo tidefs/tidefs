@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -904,6 +904,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     peer_offset.write_text(str(peer_node))
                     probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
                                       TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
+                    if short_mirror_map:
+                        short_peer = row / 'short-peer-map'
+                        probed_env['TIDEFS_TEST_SHORT_PEER_MAP'] = str(short_peer)
             if disjoint_pair_read:
                 allocation, _ = allocation_positions(image, payload('guard'))
                 node, _ = map_positions(image, allocation, bottom=True)
@@ -1232,6 +1235,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         synced(serial)
                     if queued:
                         synced(queued)
+            if short_mirror_map:
+                assert short_peer.is_file(), 'did not shorten the exact peer map read'
+                print('a short peer map read fell back to the guarded mirror', flush=True)
             if packed_pair_owner:
                 released = (row / 'owner-released').exists()
                 assert released == (packed_pair_owner != 'keep'), 'unexpected packed-pair owner handoff'
@@ -1975,6 +1981,8 @@ if __name__ == "__main__":
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated FLUSH pair')
+        parser.add_argument('--short-mirror-map', action='store_true',
+                            help='shorten the peer copy after holding the first mirror map')
         parser.add_argument('--disjoint-pair-read', choices=('shared-pin', 'separate-pins'),
                             help='hold a cold third map while both FLUSH predecessors are pinned')
         parser.add_argument('--pair-refused-reads', type=int, choices=(1, 2),
@@ -2001,6 +2009,8 @@ if __name__ == "__main__":
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
+        if args.short_mirror_map and (not args.pair_mirror or not args.hold_pair_map or args.pair_map_level):
+            parser.error('--short-mirror-map needs a flat mirror --hold-pair-map')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):
             parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
@@ -2226,4 +2236,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map)

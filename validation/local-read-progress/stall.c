@@ -205,6 +205,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 }
                 static atomic_uint reads = 0;
                 int matched = (unsigned long long)offset + start == wanted;
+                const char *short_peer = peer && member == peer ? getenv("TIDEFS_TEST_SHORT_PEER_MAP") : NULL;
+                static atomic_flag shortened_peer = ATOMIC_FLAG_INIT;
+                if (matched && short_peer && !atomic_flag_test_and_set(&shortened_peer)) {
+                    int marker = open(short_peer, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                    if (marker < 0 || close(marker)) _exit(197);
+                    return result - 1;
+                }
                 const char *trace = getenv("TIDEFS_TEST_VOLUME_NODE_READS");
                 if (matched && trace) {
                     int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
