@@ -7601,6 +7601,57 @@ impl FuseVfsAdapter {
         Ok(())
     }
 
+    // Runs under the same inode guard as capture and settlement. A flush
+    // can materialize bytes but does not acknowledge the final barrier.
+    fn prepare_file_sync_barrier(
+        &self,
+        ctx: &RequestCtx,
+        efh: &EngineFileHandle,
+        dirty: &FileSyncDirtyBoundary,
+    ) -> Result<(), Errno> {
+        // Move the selected bytes toward the engine without allowing this
+        // weaker flush stage to clean any adapter mirror.
+        {
+            let engine = self.engine.lock().unwrap();
+            crate::fuse_flush_fsync::flush_file_handle(&**engine, efh, ctx)?;
+        }
+
+        // Copy the snapshotted adapter ranges to the optional block-volume
+        // carrier, but retain their dirty ownership until the final engine
+        // barrier succeeds.
+        {
+            let mut bv_guard = self.block_volume.lock().unwrap();
+            if let Some(bv) = bv_guard.as_mut() {
+                let e = self.engine.lock().unwrap();
+                for &(start, end) in dirty.dirty_state.ranges() {
+                    let len = u32::try_from(end - start).map_err(|_| Errno::EFBIG)?;
+                    let data = e.read(efh, start, len, ctx)?;
+                    let entries = e.lookup_extents(efh.inode_id, start, len as u64);
+                    if entries.is_empty() {
+                        bv.write_bytes(start, &data)?;
+                    } else {
+                        for entry in entries {
+                            if entry.is_data() {
+                                let clip_start = entry.logical_offset.max(start);
+                                let clip_end = entry.end_offset().min(end);
+                                let clip_len = (clip_end - clip_start) as usize;
+                                if clip_len == 0 {
+                                    continue;
+                                }
+                                let data_offset = (clip_start - start) as usize;
+                                let chunk = &data[data_offset..data_offset + clip_len];
+                                let phys_off =
+                                    clip_start - entry.logical_offset + entry.locator_id.0;
+                                bv.write_bytes(phys_off, chunk)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn dispatch_fsync_file_handle(
         &self,
         ctx: &RequestCtx,
@@ -7617,46 +7668,7 @@ impl FuseVfsAdapter {
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
         let dirty = self.capture_file_sync_dirty(efh.inode_id);
         let sync_result = (|| {
-            // Move the selected bytes toward the engine without allowing this
-            // weaker flush stage to clean any adapter mirror.
-            {
-                let engine = self.engine.lock().unwrap();
-                crate::fuse_flush_fsync::flush_file_handle(&**engine, efh, ctx)?;
-            }
-
-            // Copy the snapshotted adapter ranges to the optional block-volume
-            // carrier, but retain their dirty ownership until the final engine
-            // barrier below succeeds.
-            {
-                let mut bv_guard = self.block_volume.lock().unwrap();
-                if let Some(bv) = bv_guard.as_mut() {
-                    let e = self.engine.lock().unwrap();
-                    for &(start, end) in dirty.dirty_state.ranges() {
-                        let len = u32::try_from(end - start).map_err(|_| Errno::EFBIG)?;
-                        let data = e.read(efh, start, len, ctx)?;
-                        let entries = e.lookup_extents(efh.inode_id, start, len as u64);
-                        if entries.is_empty() {
-                            bv.write_bytes(start, &data)?;
-                        } else {
-                            for entry in entries {
-                                if entry.is_data() {
-                                    let clip_start = entry.logical_offset.max(start);
-                                    let clip_end = entry.end_offset().min(end);
-                                    let clip_len = (clip_end - clip_start) as usize;
-                                    if clip_len == 0 {
-                                        continue;
-                                    }
-                                    let data_offset = (clip_start - start) as usize;
-                                    let chunk = &data[data_offset..data_offset + clip_len];
-                                    let phys_off =
-                                        clip_start - entry.logical_offset + entry.locator_id.0;
-                                    bv.write_bytes(phys_off, chunk)?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
 
             // The engine fsync/fdatasync is the final caller-visible durability
             // boundary. Its exact errno decides whether the snapshots below
@@ -38972,8 +38984,15 @@ mod tests {
             }
         }
 
-        let fixture = adapter_fixture();
-        let adapter = &fixture.adapter;
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        let owner = engine.shared_pool_owner();
+        let adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap();
         let ctx = root_ctx();
         let first = adapter
             .dispatch_create(&ctx, 1, b"original", 0o644, libc::O_RDWR as u32)
@@ -38986,14 +39005,30 @@ mod tests {
         let second = adapter.dispatch_open_entry(&ctx, alias.inode_id.get(), libc::O_RDWR as u32).unwrap();
         assert_ne!(first.file_handle(), second.adapter_fh);
         let unrelated = adapter.dispatch_create(&ctx, 1, b"unrelated", 0o644, libc::O_RDWR as u32).unwrap();
+        adapter.dispatch_fsync(&ctx, ino, first.file_handle()).unwrap();
+        owner.borrow_mut().set_auto_commit(false).unwrap();
         assert_eq!(adapter.dispatch_write(&ctx, unrelated.inode(), unrelated.file_handle(), 0, b"peer", 0), Ok(4));
 
         let mut slot = DirtyTicketSlot::default();
         assert_eq!(adapter.dispatch_write(&ctx, ino, first.file_handle(), 0, b"old!", 0), Ok(4));
+        let efh = adapter.resolve_file_handle(ino, second.adapter_fh, 0).unwrap();
         let capture = |slot: &mut DirtyTicketSlot| {
             let _guard = adapter.write_cache_reconciliation.lock(ino);
             let id = slot.capture(ino).unwrap();
-            (id, adapter.capture_file_sync_dirty(inode))
+            let dirty = adapter.capture_file_sync_dirty(inode);
+            let (selected, syncs) = {
+                let fs = owner.borrow();
+                (fs.committed_root_pointer(), fs.fsync_stats_snapshot().fsync_count)
+            };
+            adapter.prepare_file_sync_barrier(&ctx, &efh, &dirty).unwrap();
+            {
+                let fs = owner.borrow();
+                assert_eq!(fs.committed_root_pointer(), selected);
+                assert_eq!(fs.fsync_stats_snapshot().fsync_count, syncs);
+            }
+            assert!(adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+            assert!(dirty.worker.lock().unwrap().overlaps_range(ino, 0, 4));
+            (id, dirty)
         };
         let (old, first_dirty) = capture(&mut slot);
         assert!(slot.capture(unrelated.inode()).is_none());
@@ -39029,7 +39064,6 @@ mod tests {
         }
         let (exact, dirty) = capture(&mut slot);
         let _guard = adapter.write_cache_reconciliation.lock(ino);
-        let efh = adapter.resolve_file_handle(ino, second.adapter_fh, 0).unwrap();
         let barrier = adapter.engine.lock().unwrap().fsync(&efh, false, &ctx);
         assert!(barrier.is_ok());
         assert!(slot.collect(&exact, barrier.is_ok()));
@@ -39039,6 +39073,7 @@ mod tests {
         assert!(!first_dirty.worker.lock().unwrap().has_dirty_ranges(ino));
         assert!(adapter.dirty_state.lock().unwrap().contains_key(&unrelated.inode()));
         assert!(adapter.write_page_cache.has_dirty_pages_for_inode(unrelated.inode()));
+        assert_eq!(owner.borrow().read_file("/alias").unwrap(), b"late");
     }
 
     #[test]
