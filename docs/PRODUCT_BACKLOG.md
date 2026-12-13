@@ -22018,11 +22018,18 @@ This qualifies the reference workload, not a TideFS comparison or
 separate-host durability. The first attempt timed out mapping RBD; the
 passing run bypassed the udev wait and verified the device in sysfs.
 
-**Taken — Pool cache delivery:** test whether a managed block reader
-bypassed by the same dataset's node RAM reservation can retain verified
-bytes on the same ublk device after that reservation returns. Keep the
-pinned policy and hard cap, and do not add a per-read probe or change
-quorum or grant return. Compare bypass and promotion on Linux ublk/RXE.
+**Experimental — reuse node RAM on an already attached ublk reader.**
+On `experiment/peer-ram-live-admission` (`tidefs/tidefs@11f08025a`), an
+opt-in reader retried a conflicting dataset lock on the existing recall
+poll. It took a cell from the same host policy before retaining data. On
+Linux ublk with software RXE it kept the same disk sequence and socket.
+The first exact 4 KiB read still fetched; sixteen exact repeats sent no
+peer payload, versus 512 forward and 32 reverse datagrams with bypass.
+A third reader still bypassed, and a separate minority run refused the
+promoted warm read without publishing bytes. Clean return let the next
+writer verify exact I/O. The branch has the reproducer under
+`validation/clustered-ublk-cut`. Single batches do not qualify latency
+against kernel RBD; no runtime or cluster-wide accounting change landed.
 
 **Fixed — a recalled managed ublk reader releases node RAM before teardown.**
 Once authenticated recall closes read admission, the reader drops its retained
