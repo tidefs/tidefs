@@ -43594,6 +43594,12 @@ manifest read; the matched baseline waited. The plan applies only to
 bounded whole-chunk replacements with unchanged EOF. The final barrier
 and publication path are unchanged.
 
+**Taken — detach buffered positioned mirror admission for an overlapping one-chunk overwrite (snajpagent).**
+Try one ordinary FUSE overwrite of 4–128 KiB wholly inside one chunk and
+intersecting its only dirty extent at unchanged EOF. Verify the committed
+peer manifest outside the owner and recheck live geometry on reacquisition.
+Test unrelated sync during the exact hold and preserve final ordering.
+
 **A bounded mirrored FUSE overwrite verifies its admission manifest off-lock.**
 On mounted Linux, the root file synced while a child overwrite waited on
 the peer manifest read; the matched baseline waited. The plan verifies both
