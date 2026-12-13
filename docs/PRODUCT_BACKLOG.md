@@ -2823,10 +2823,12 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
-**Taken — snajpagent deeb, offline filesystem strategy mutations.** Keep
-exact member custody through `filesystem set-strategy --enable/--disable`.
-Validate the entire change under the authenticated read-only claim before
-writable recovery. Keep listing and live-owner handling separate.
+**Offline strategy mutations validate the whole edit before writer activation.**
+Previously an invalid class could initialize a fresh filesystem before the
+command refused. Linux checks now verify that a missing root, an invalid
+class, a rejected final edit, and a competing claim leave member bytes
+unchanged. Valid enable and disable operations survive separate reopens;
+success is reported after export. Listing and live routing are unchanged.
 
 **Offline filesystem upgrade holds the exact Pool claim through export.**
 The old CLI changed a fresh member even when the requested filesystem was
