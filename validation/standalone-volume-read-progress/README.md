@@ -49,6 +49,10 @@ Replace `--cross-leaf-receipt` with `--same-leaf-receipt` to test two
 allocations within one leaf. The reply must include the zero block between
 them. The second receipt and allocation get the same damage checks.
 
+Use `--absent-neighbor left` or `--absent-neighbor right` instead of
+`--cross-leaf-receipt` to check a hole beside a single allocation. The reply
+must put the zero block on the chosen side and preserve the data block.
+
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 
