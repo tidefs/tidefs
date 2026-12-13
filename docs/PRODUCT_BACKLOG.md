@@ -32809,6 +32809,26 @@ selected coverage, and refuses a checksummed foreign image at any cut.
 The tear was staged on detached scratch media, not by cutting device
 power. Evidence SHA-256: `b846ceb89f40ff3f39e6dcc843975cac06e8c8d51a6f28ddab8ef9ccb65308de`.
 
+The private admission now withholds space for one cold fold before
+issuing either image. On a 1,584 KiB Linux loop member, with a synced
+768 KiB FUSE file, both Strict and Writeback acknowledged two ublk
+overwrites through the ordinary checkpoint without writing either
+inline slot. At 832 KiB, the earlier candidate wrote both slot pairs;
+the new candidate wrote neither and still acknowledged both writes.
+Cold read-only and writable imports verified the full 8 MiB volume,
+the synced file and the separate FUSE guard. Read-only import left the
+member unchanged.
+
+With a 752 KiB synced file, the candidate used the inline path. The
+second checkpoint append passed its barrier, then the first selector
+write returned injected `EIO`. The test killed the owner. Cold
+read-only import recovered both overwrites without changing the member;
+cold writable import folded them and exported successfully. Both
+profiles verified the same full volume and unchanged FUSE files. This
+covers one cold fold, not repeated interruption of the fold, power loss
+or OpenZFS parity. Evidence SHA-256:
+`a6a5a7d98997453603b80fda84f9c509f5c67800663092b5ad9a70568649e026`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
