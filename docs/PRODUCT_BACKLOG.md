@@ -23333,6 +23333,13 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
+**Taken — session b851, reset a held write on ordinary named virtiofs.**
+Use an actual Linux virtiofs mount on the unchanged signed package. Hold a
+named file write at the member, overlap QMP reset, and check queue stop,
+owner fencing and fresh host recovery. Check replacement guest admission
+without reusing old completions. The pinned virtiofs reset is not a
+substitute for this named path.
+
 The signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
 package from the M2 and M3 runs passed six guest rows after import into an
 empty, disconnected Nix store. The installed CLI, virtiofs worker and Linux
