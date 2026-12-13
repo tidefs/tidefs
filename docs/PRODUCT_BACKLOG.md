@@ -621,6 +621,12 @@ evidence that it used combined file preparation.
      volume snapshots). Timing varied across pairs and does not establish
      a latency improvement. Console manifest SHA-256: `95b1cb105008f8de9a3a069e7b7f9954da798125106c0374340ee0230aa9dee6`.
 
+     The [offline-verified `dc725333`](../validation/offline-transfer/README.md#offline-verified-dc725333)
+     package repeated the 64-row comparison. All four cuts (two per arm)
+     recovered all acknowledged bytes and the exact catalog using the same
+     guest kernel and CLI bytes checked against each offline receiver.
+     Console manifest SHA-256: `b13d5bb5ee6f8b535617a143dcbdde73b050db7a8d8f3adf4bdf9bc573f98d56`.
+
      **Open:** compare an incremental check against the complete join.
      Prove that the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
      before relying on changed entries alone. This change does not qualify
