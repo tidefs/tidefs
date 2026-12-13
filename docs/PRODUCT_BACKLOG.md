@@ -10031,12 +10031,31 @@ queue. A first candidate must refuse those accesses at the originating
 kernel, not depend on a cooperative `O_DIRECT` caller. No runtime path
 or physical fence is established yet.
 
-**Taken — session b851, separate native rename live-set cost from raw history.**
-Use the installed `921ccfd9df` package and the same two held-directory
-paths. Compare fixed live entries with and without older FUSE edits to
-an unrelated binding, then compare fixed edit history with different
-live sets where feasible. Record selection/span changes and reader and
-writer CPU/I/O; do not extend the native edit surface or weaken barriers.
+**Live metadata, not these older transactions, dominates the tested rename cost.**
+The signed `921ccfd9df` install ran 33 durable cross-parent moves between
+vacant names per batch. FUSE first added either zero or 32 unrelated files
+and made either zero or 64 extra moves of a single binding in a third
+directory. Those extra moves restored the original names and bytes.
+
+| Extra live files | Older moves | Median wall ms/move | Median caller CPU ms/move |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 1.489 | 1.048 |
+| 0 | 64 | 1.596 | 1.092 |
+| 32 | 0 | 4.295 | 3.834 |
+| 32 | 64 | 4.300 | 3.908 |
+
+Each cell used three fresh Pools and seed, native, and cold FUSE boots
+(36 boots total). The matched-generation predecessors both started at
+77; the one with 32 extra live files used 3.51× as much caller CPU as
+the zero-extra-file predecessor with 64 older moves. Their receipt birth
+positions were close but not identical. Each batch used 99 member flushes,
+advanced selection once per move and did not rotate the span. The open
+descriptor kept its inode and bytes, and cold FUSE checked the final name,
+both parent sentinels, and all unrelated files. These measurements favor
+bounding authenticated live namespace work. They do not isolate the cost
+of individual checks, rule out history costs at other sizes, or close the
+matched performance gate. Guest b851 `m3-current-native-rename-history.4pVJ7d`
+evidence: `7c137c059898822529ee1587519cfd3c695d0c2f4373a46c7ddf4d1462f872b5`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
