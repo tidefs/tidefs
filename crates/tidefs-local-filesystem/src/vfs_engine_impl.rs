@@ -10244,6 +10244,37 @@ mod tests {
     }
 
     #[test]
+    fn live_prune_reports_only_deletions_completed_before_a_sync_failure() {
+        use crate::FilesystemCommitBoundary::TransactionObjectsWritten;
+
+        let (engine, _td) = temp_fs();
+        for name in ["first", "second", "third", "keep"] {
+            let created = live_snapshot_admin(
+                &engine, "create", json!({"target": format!("root@{name}")}), false,
+            );
+            assert_eq!(created["ok"], true, "{created}");
+        }
+        crate::persistence::inject_nth_sync_failure_after_boundary(TransactionObjectsWritten, 2);
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotPrune, "tank");
+        request.args.0.insert("keep_latest".into(), LivePoolAdminArg::U64(1));
+        let response = live_admin_response_to_assertion_json(
+            engine.handle_live_pool_admin_request(&request).unwrap(),
+        );
+        assert_eq!(response["exit_code"], 1, "{response}");
+        let names = engine.fs.borrow().list_snapshots().into_iter()
+            .map(|summary| summary.name).collect::<Vec<_>>();
+        assert!(!names.iter().any(|name| name == "first"), "{names:?}");
+        for name in ["second", "third", "keep"] {
+            assert!(names.iter().any(|current| current == name), "{names:?}");
+        }
+        let message = response["error"].as_str().unwrap();
+        assert!(message.contains("stopped at snapshot 'second'"), "{message}");
+        assert!(message.contains("completed deletions: first;"), "{message}");
+        assert!(message.contains("injected filesystem sync failure"), "{message}");
+        assert!(message.contains("inspect the snapshot inventory before retrying"), "{message}");
+    }
+
+    #[test]
     fn live_snapshot_targets_infer_catalog_type_and_refuse_wrong_sources_before_mutation() {
         let (engine, _td) = temp_fs();
         let mounted =

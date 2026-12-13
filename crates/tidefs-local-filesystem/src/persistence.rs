@@ -1192,13 +1192,19 @@ pub(crate) fn maybe_inject_sync_failure_after_boundary(
 
 #[cfg(test)]
 thread_local! {
-    static TEST_SYNC_FAILURE_AFTER_BOUNDARY: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static TEST_SYNC_FAILURE_AFTER_BOUNDARY: std::cell::Cell<Option<(FilesystemCommitBoundary, u32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn inject_next_sync_failure_after_boundary(boundary: FilesystemCommitBoundary) {
-    TEST_SYNC_FAILURE_AFTER_BOUNDARY
-        .with(|failure| failure.set(test_sync_failure_boundary_code(boundary)));
+    inject_nth_sync_failure_after_boundary(boundary, 1);
+}
+
+#[cfg(test)]
+pub(crate) fn inject_nth_sync_failure_after_boundary(boundary: FilesystemCommitBoundary, occurrence: u32) {
+    assert!(occurrence > 0);
+    TEST_SYNC_FAILURE_AFTER_BOUNDARY.with(|failure| failure.set(Some((boundary, occurrence))));
 }
 
 #[cfg(test)]
@@ -1206,13 +1212,13 @@ pub(crate) fn maybe_inject_sync_failure_after_boundary(
     store: &LocalObjectStore,
     boundary: FilesystemCommitBoundary,
 ) -> std::result::Result<(), StoreError> {
-    let expected = test_sync_failure_boundary_code(boundary);
     let should_fail = TEST_SYNC_FAILURE_AFTER_BOUNDARY.with(|failure| {
-        if failure.get() == expected {
-            failure.set(0);
-            true
-        } else {
-            false
+        match failure.get() {
+            Some((expected, count)) if expected == boundary => {
+                failure.set((count > 1).then_some((expected, count - 1)));
+                count == 1
+            }
+            _ => false,
         }
     });
     if should_fail {
@@ -1223,16 +1229,6 @@ pub(crate) fn maybe_inject_sync_failure_after_boundary(
         });
     }
     Ok(())
-}
-
-#[cfg(test)]
-const fn test_sync_failure_boundary_code(boundary: FilesystemCommitBoundary) -> u8 {
-    match boundary {
-        FilesystemCommitBoundary::TransactionObjectsWritten => 1,
-        FilesystemCommitBoundary::TransactionObjectsSynced => 2,
-        FilesystemCommitBoundary::RootCommitWritten => 3,
-        FilesystemCommitBoundary::RootCommitSynced => 4,
-    }
 }
 
 #[cfg(test)]
