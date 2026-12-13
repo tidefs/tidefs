@@ -937,12 +937,8 @@ fn pool_import_owned_inner(
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
-    if filesystem_mount
-        && label_agreement.members[0].features_incompat
-            & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT
-            != 0
-    {
-        return Err(ImportError::EncryptedFilesystemMountUnsupported);
+    if filesystem_mount {
+        verify_filesystem_label_transform(label_agreement.members[0].features_incompat)?;
     }
 
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
@@ -2513,6 +2509,22 @@ pub fn verify_selected_label_features(
     features: &tidefs_pool_scan::SelectedLabelFeatures,
 ) -> Result<(), ImportError> {
     ensure_supported_label_features(features.incompat, features.ro_compat, features.compat)
+}
+
+/// Apply userspace filesystem import's feature and transform rules to the
+/// selected copies before returning a live owner receipt.
+pub fn verify_selected_filesystem_label_features(
+    features: &tidefs_pool_scan::SelectedLabelFeatures,
+) -> Result<(), ImportError> {
+    verify_selected_label_features(features)?;
+    verify_filesystem_label_transform(features.incompat)
+}
+
+fn verify_filesystem_label_transform(incompat: u64) -> Result<(), ImportError> {
+    if incompat & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT != 0 {
+        return Err(ImportError::EncryptedFilesystemMountUnsupported);
+    }
+    Ok(())
 }
 
 fn ensure_supported_label_features(

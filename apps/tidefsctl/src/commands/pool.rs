@@ -1159,7 +1159,7 @@ fn handle_pool_import(
         );
     }
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
-        tidefs_pool_import::verify_selected_label_features(&selected.features)
+        tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         // The live owner does not open the requester's paths. Check the
         // same physical-range rule here before it can return a receipt.
