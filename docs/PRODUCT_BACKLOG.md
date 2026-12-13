@@ -40534,6 +40534,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify a standalone serial mirror FLUSH map outside the Pool lock (snajpagent).**
+Reuse both-copy verification for one bounded predecessor. A sibling write
+must sync during a held map read. Keep existing scratch admission, live
+birth and credit checks, and healthy-copy fallback.
+
 **Ready mirror FLUSH pairs verify bounded predecessor paths outside the Pool lock.**
 On Linux, a third export synced while the second bottom node at the 64 GiB
 split was held; the baseline waited. The pair still selected one generation
