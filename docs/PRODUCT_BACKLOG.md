@@ -4301,10 +4301,11 @@ comparison could change the backing bytes independently of either refused
 command. The fixture now compares those bytes first and still checks the
 witness contents, import claim, and retained hold. Three complete Linux runs passed.
 
-**Taken — session e384, refuse unsupported selected label features before snapshot routing.**
-Apply the same label feature rules as ordinary Pool import to explicit
-snapshot paths before contacting a live owner. Keep the existing opened
-roster checks and canonical paths unchanged.
+**Ordinary snapshots check selected label features before owner routing.**
+On Linux, unsupported incompatibility, read-only compatibility, and
+compatibility flags all refused explicit `snapshot list` and `snapshot hold`
+without changing the claim, live data, or hold count. Supported paths still
+worked. Canonical and opened-roster checks are unchanged.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
