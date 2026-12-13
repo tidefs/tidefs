@@ -140,6 +140,13 @@ flat map. The fixture checks that damage to both second-leaf copies
 refuses the whole read without changing its buffer, while the first
 leaf still reads correctly.
 
+For a payload hold, run `block-read-allocation-payload-serial --mirror`
+on the baseline and `block-read-allocation-payload-overlap --mirror` on
+the candidate. The fixture stalls the exact allocation offset on either
+member. It damages a byte outside the requested slice: one damaged copy
+must fall back to the peer, while damage to both must leave the caller
+buffer unchanged. It restores the bytes before export and exact reopen.
+
 ### FUSE connection abort
 
 Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in

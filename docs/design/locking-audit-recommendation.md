@@ -214,7 +214,14 @@ retry from the map under the owner. Mounted ublk uses the same verifier
 for clean reads of up to 64 KiB across up to two leaves, through up to
 five levels below the root. It drops both pins before taking the mounted
 owner again. Mounted singleton reads keep the flat-map and single-leaf
-limits. Payload reads remain under the owner on both carriers.
+limits.
+
+If a clean mirror range fits inside one plain allocation of at most
+64 KiB, the owner checks both current receipt copies and pins the first
+target. Outside the lock, recheck its receipt and verify the entire
+allocation before copying the requested slice. If the read refuses,
+drop the pin and retry through the ordinary guarded reader, which may
+select the peer. Keep cross-allocation and packed reads guarded.
 
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
