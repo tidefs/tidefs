@@ -1231,3 +1231,20 @@ Proof.
     Hcoverage (fun _ => Hempty) Hboth) as Hread.
   now rewrite app_nil_r, Nat.add_0_r in Hread.
 Qed.
+
+(* Only the standalone edit walk can spend the seventh slot. The result
+   is usable after the pin is released only if every observed birth holds. *)
+Definition edit_walk_budget (standalone : bool) := if standalone then 7 else 6.
+
+Theorem standalone_edit_seventh_slot_requires_current_path standalone used root branches leaves :
+  (used =? 7) && (used <=? edit_walk_budget standalone) && root &&
+    forallb (fun live => live) branches && forallb (fun live => live) leaves = true ->
+  standalone = true /\ used = 7 /\ root = true /\
+  (forall birth, In birth (branches ++ leaves) -> birth = true).
+Proof.
+  rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le, !forallb_forall.
+  intros [[[[Hused Hbudget] Hroot] Hbranches] Hleaves].
+  assert (standalone = true) by (destruct standalone; simpl in Hbudget; congruence || lia).
+  repeat split; auto.
+  intros birth Hin. apply in_app_or in Hin as [Hin|Hin]; auto.
+Qed.
