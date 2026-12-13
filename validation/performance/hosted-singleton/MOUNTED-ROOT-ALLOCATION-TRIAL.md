@@ -366,3 +366,25 @@ The combined READ/WRITE width fixture also passed with `--buffered-read`.
 The shared READ worker served A's buffered guard while the separate shared
 WRITE worker still held A's file sync. Both Pools reopened with exact bytes.
 Combined mounted log SHA-256: `973e32c3feefce9a72b1ff89f30022d40df30c5f0ba8fe396b39bc1e5336353e`.
+
+### Two buffered reads on one mount
+
+Run `--same-mount --buffered-read --read-width` at widths 1 and 2. The
+instrumented READ worker holds the exact slot for A. Both files live on the
+same member. At width one, B waited until A was released. At width two,
+the probe saw B's frame and B returned exact bytes while A was still held.
+A returned exact bytes after release. The carrier uses two bounded
+continuations and independent terminal descriptors, not another executor.
+
+The cross-Pool width, opposite-lane, and direct stale/timeout fixtures also
+passed with this CLI. A read that times out keeps its slot pin until its own
+transfer retires; completing B does not retire A. The width test does not
+establish a throughput improvement.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Linux implementation | `2c4c7d6264a362c3aede65a6af99d31caea5b132` |
+| Linux CLI | `4138484d5cdde759a854e6ff61c1a5458b374723cd59ffa54e9e3f567337c9a2` |
+| Linux READ probe | `d639305e3e35e0d12b4161d27f2daa3b9a944a304d54ff7e38e6ec51988003f9` |
+| Mounted runner | `65a6269991cf43882c4a4f69f781981ded4ea7f5c2e6175719f9e8884f6ab27b` |
+| Same-mount width log | `72f15caa57a0db78d10f1c9a34048242bf2b74ce86f7b173039cd4a5b57a5a2c` |

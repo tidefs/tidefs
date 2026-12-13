@@ -16,11 +16,13 @@ after = '''    if matches!(kind, FrameReadKind::File) {
         use std::os::fd::AsRawFd;
         let path = std::fs::read_link(format!("/proc/self/fd/{}", member.as_raw_fd()))?;
         let marker = |key| std::env::var_os(key).map(std::path::PathBuf::from);
-        if marker("QA_READ_MEMBER").as_ref() == Some(&path) {
+        let hold_at = std::env::var("QA_READ_OFFSET").ok().map(|value| value.parse::<u64>().expect("read offset"));
+        let same_member = marker("QA_READ_MEMBER").as_ref() == Some(&path);
+        if same_member && hold_at.is_none_or(|offset| offset == ranges[1].0) {
             std::fs::write(marker("QA_READ_HELD").expect("held marker"), ranges[1].0.to_string())?;
             File::open(marker("QA_READ_RELEASE").expect("release gate"))?.read_exact(&mut [0])?;
             if let Some(drained) = marker("QA_READ_RELEASED") { File::create(drained)?; }
-        } else if marker("QA_READ_PEER_MEMBER").as_ref() == Some(&path) {
+        } else if same_member || marker("QA_READ_PEER_MEMBER").as_ref() == Some(&path) {
             File::create(marker("QA_READ_PEER").expect("peer marker"))?;
         }
     }
