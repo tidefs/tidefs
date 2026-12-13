@@ -9656,6 +9656,11 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Taken — use the existing eight-descendant preparation bound for mounted singleton ublk FLUSH (snajpagent).**
+Hold the second bottom node on six-level maps at 64 GiB and 16 TiB.
+Require unrelated FUSE sync at both splits and waiting at 4 PiB. Keep
+credits, the two-path limit, and live publication checks unchanged.
+
 **Mounted singleton ublk FLUSH can verify six descendants without the Pool lock.**
 On Linux, unrelated FUSE sync finished while the second bottom node was
 held during a six-level, two-path FLUSH. The five-descendant baseline
