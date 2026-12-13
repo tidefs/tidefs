@@ -2904,10 +2904,14 @@ inventory in text or JSON or changing either image. Restoring the version
 restores the same inventory. This uses synthetic version bytes; it does
 not qualify a future format or change base-label checksum fallback.
 
-**Taken — snajpagent ba0690, corrupt topology-roster evidence in ordinary scan.**
-Stop discovery on recognized malformed or checksum-invalid topology roster
-evidence rather than skipping the copy. Verify the path, byte offset, and
-diagnostic in text and JSON, and keep base-label checksum fallback.
+**Ordinary Pool discovery refuses corrupt topology-roster evidence.** The
+previous Linux CLI ignored a checksum-invalid roster and reported both
+members as valid. Scan now refuses malformed, duplicate-GUID, checksum-invalid,
+and unsupported roster evidence on either copy when the base label is valid.
+The diagnostic names the path and label offset; neither text nor JSON publishes
+inventory rows, and neither image changes. Restoring the roster restores the
+same inventory. Base-label checksum fallback still passes. The checks use
+synthetic label damage on development files, not physical-media fault recovery.
 
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.

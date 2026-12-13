@@ -1116,15 +1116,18 @@ impl PoolLabelReader {
                     completed_evacuations,
                 }))
             }
-            // An unknown roster version cannot be treated as an absent copy:
-            // a known backup cannot establish that it still owns the topology.
-            Err(LabelError::UnsupportedTopologyRosterVersion(version)) => {
-                Err(ScanError::UnsupportedTopologyRosterVersion {
-                    path: device_path.to_path_buf(),
-                    offset,
-                    version,
-                })
-            }
+            // A valid base label with unusable roster evidence is not an
+            // absent copy. The other label cannot resolve that authority.
+            Err(
+                error @ (LabelError::BadTopologyRoster
+                | LabelError::TopologyRosterChecksumMismatch
+                | LabelError::DuplicateTopologyRosterGuid
+                | LabelError::UnsupportedTopologyRosterVersion(_)),
+            ) => Err(ScanError::InvalidTopologyRoster {
+                path: device_path.to_path_buf(),
+                offset,
+                error,
+            }),
             Err(
                 error @ (LabelError::ChecksumMismatch
                 | LabelError::NameTooLong
@@ -1536,14 +1539,14 @@ pub enum ScanError {
         /// Version read from the header.
         version: u32,
     },
-    /// A recognized topology roster has an unsupported version.
-    UnsupportedTopologyRosterVersion {
+    /// Topology roster evidence in a valid base label cannot be used.
+    InvalidTopologyRoster {
         /// Member containing the roster.
         path: PathBuf,
         /// Byte offset of the enclosing label copy.
         offset: u64,
-        /// Version read from the roster header.
-        version: u16,
+        /// Why the roster was rejected.
+        error: LabelError,
     },
     /// Two explicit paths name the same backing, not two members.
     DuplicateBacking {
@@ -1581,13 +1584,13 @@ impl std::fmt::Display for ScanError {
                 "unsupported label version {version} on {} at label offset {offset}",
                 path.display()
             ),
-            Self::UnsupportedTopologyRosterVersion {
+            Self::InvalidTopologyRoster {
                 path,
                 offset,
-                version,
+                error,
             } => write!(
                 f,
-                "unsupported topology roster version {version} on {} at label offset {offset}",
+                "{error} on {} at label offset {offset}",
                 path.display()
             ),
             Self::LabelEvidence { path, msg } => write!(

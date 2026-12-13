@@ -14,7 +14,8 @@ use tidefs_pool_import::{
 };
 use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
-    seal_label_with_all_extensions, POOL_LABEL_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE,
+    seal_label_with_all_extensions, POOL_LABEL_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE,
+    POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_MIN_WIRE_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET,
     POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
 };
@@ -176,7 +177,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
-fn pool_scan_refuses_an_unsupported_topology_roster_version() {
+fn pool_scan_refuses_invalid_topology_roster_evidence() {
     let work = tempfile::tempdir().unwrap();
     let (members, _) = fixture(work.path(), false);
     let scan = |json| {
@@ -190,26 +191,53 @@ fn pool_scan_refuses_an_unsupported_topology_roster_version() {
     let healthy = scan(true);
     assert!(healthy.status.success(), "{healthy:?}");
 
-    let file = File::options().write(true).open(&members[1]).unwrap();
-    // Keep the base label and the other copy valid; change only the
-    // recognized topology roster's version field on the tested copy.
-    let version = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET as u64 + 8;
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let start = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET as u64;
+    let checksum = POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
+        + members.len() * POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE;
     for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
-        file.write_all_at(&127u16.to_le_bytes(), offset + version).unwrap();
-        file.sync_all().unwrap();
-        let before = members.each_ref().map(|member| digest(member));
-        for json in [false, true] {
-            let refused = scan(json);
-            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-            assert!(refused.stdout.is_empty(), "{refused:?}");
-            let diagnostic = format!(
-                "unsupported topology roster version 127 on {} at label offset {offset}",
-                members[1].display()
-            );
-            assert!(String::from_utf8_lossy(&refused.stderr).contains(&diagnostic), "{refused:?}");
+        // The base label and the other copy remain valid in every case.
+        let mut original = vec![0; checksum + POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE];
+        file.read_exact_at(&mut original, offset + start).unwrap();
+        let mut bad_checksum = original.clone();
+        bad_checksum[checksum] ^= 1;
+        let mut bad_header = original.clone();
+        bad_header[20..24].fill(0); // Empty roster is invalid before checksum validation.
+        let mut duplicate = original.clone();
+        let first = POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE;
+        let second = first + POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE;
+        duplicate.copy_within(first..second, second);
+        let seal = blake3::hash(&duplicate[..checksum]);
+        duplicate[checksum..].copy_from_slice(seal.as_bytes());
+        let mut unsupported = original.clone();
+        unsupported[8..10].copy_from_slice(&127u16.to_le_bytes());
+        for (roster, detail) in [
+            (bad_checksum, "topology roster checksum mismatch"),
+            (bad_header, "bad topology roster"),
+            (duplicate, "duplicate topology roster device GUID"),
+            (unsupported, "unsupported topology roster version 127"),
+        ] {
+            file.write_all_at(&roster, offset + start).unwrap();
+            file.sync_all().unwrap();
+            let before = members.each_ref().map(|member| digest(member));
+            let diagnostic = format!("{detail} on {} at label offset {offset}", members[1].display());
+
+            let text = scan(false);
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+            assert!(text.stdout.is_empty(), "{text:?}");
+            assert!(String::from_utf8_lossy(&text.stderr).contains(&diagnostic), "{text:?}");
+
+            let json = scan(true);
+            assert_eq!(json.status.code(), Some(1), "{json:?}");
+            assert!(json.stderr.is_empty(), "{json:?}");
+            let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["operation"], "scan", "{report}");
+            assert!(report.get("devices").is_none(), "{report}");
+            assert_eq!(report["error"], diagnostic, "{report}");
+            assert_eq!(members.each_ref().map(|member| digest(member)), before);
         }
-        assert_eq!(members.each_ref().map(|member| digest(member)), before);
-        file.write_all_at(&1u16.to_le_bytes(), offset + version).unwrap();
+        file.write_all_at(&original, offset + start).unwrap();
         file.sync_all().unwrap();
         assert_eq!(scan(true).stdout, healthy.stdout);
     }
