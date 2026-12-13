@@ -645,6 +645,14 @@ readback at each boundary before issuing the next write group:
    genesis evidence match. Do not allow staging or ordinary writes just
    because a label became discoverable.
 
+`verify_guarded_store_genesis` checks the Store part of that sequence on the
+retained descriptor. It requires the exact identities, clear revision 1,
+initial selectors, no zeroing witness, and the complete uncompressed
+generation-zero marker frame followed by a full zero stop. It compares
+fixed ranges below the guard without replay or repair. A caller must still
+verify fixed-region roots and labels separately; the check grants no write
+authority and supplies no evidence about physical durability.
+
 On retry, a wholly blank observation can start. With an exact trailing
 label and blank leading label, fill only the leading label, and only after
 independently verifying the exact initial identity, geometry, clear guard,

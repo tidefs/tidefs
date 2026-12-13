@@ -25142,9 +25142,11 @@ Current and pre-guard userspace refused the exact feature and raw header on
 a Linux loop member without writing. Ordinary admission and guarded writes
 are still disabled; native and shipped-binary qualification remain open.
 
-**Taken — snajpagent, verify the exact initial guarded Store prefix read-only.**
-Check the initial guard, both span selectors, all receipt selectors, the
-generation-zero marker and the zero stop. No labels, roots, or write admission.
+**Read-only guarded genesis verification checks the exact Store prefix.**
+On a Linux loop member, verification accepted the initial guard, span
+and receipt selectors, generation-zero marker and full zero stop. A later
+clear revision or damaged prerequisite caused refusal without a write.
+This does not verify labels or Pool roots or grant write admission.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

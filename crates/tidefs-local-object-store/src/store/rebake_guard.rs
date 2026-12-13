@@ -12,7 +12,7 @@ const DIGEST_AT: usize = SECTOR_BYTES - 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum State {
-    Clear,
+    Clear { revision: u64 },
     Preparing,
     Armed,
 }
@@ -52,7 +52,7 @@ pub(super) fn decode(
     let attempt = u64::from_le_bytes(sector[24..32].try_into().unwrap());
     let has_digest = sector[32..64] != [0; 32];
     match sector[12] {
-        0 if revision != 0 && attempt == 0 && !has_digest => Ok(State::Clear),
+        0 if revision != 0 && attempt == 0 && !has_digest => Ok(State::Clear { revision }),
         1 if attempt >= 2 && attempt == revision && has_digest => Ok(State::Preparing),
         2 if attempt >= 2 && attempt.checked_add(1) == Some(revision) && has_digest => Ok(State::Armed),
         _ => Err("rebake guard has invalid phase, revision or attempt binding"),

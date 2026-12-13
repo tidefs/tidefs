@@ -582,6 +582,21 @@ Seven focused checks passed on the rebased change at
 The test does not detect loss of both signatures or qualify guard writes.
 Log SHA-256: `9e0b1fd9c255431a6eabb79648e6ffbef9b183b696e51afc237389cb646e534a`.
 
+## Verify the exact initial guarded Store prefix
+
+On a regular file and a 64 MiB Linux loop device, the retained-descriptor
+check verified the exact initial guard and Store bytes. A wrong identity,
+later clear revision, damaged span or receipt selector, zeroing witness,
+changed marker trailer, or nonzero final byte of the stop each caused
+refusal. Whole-member hashes matched after success and after each refusal.
+
+Fourteen focused checks passed at `tidefs/tidefs@2fde687f4` with this
+change applied. Rocq checked the required observations independently. The
+fixture seeded the marker through the legacy Store and encoded the guard
+separately. It did not publish labels, verify fixed-region roots, or run a
+guarded writer. Log SHA-256:
+`bc2e02dd3d86fe493106fd99a96e031d7a16493269f8f0cddc0712d5126d4aec`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

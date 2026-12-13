@@ -2221,10 +2221,10 @@ impl LocalObjectStore {
             file.read_exact_at(&mut sector, guard.start)
                 .map_err(|source| io_error("read_rebake_guard", Path::new("<block-device>"), source))?;
             let reason = match rebake_guard::decode(&encoded, guard.start, &sector) {
-                Ok(rebake_guard::State::Clear) if guarded_read_capacity.is_some() => {
+                Ok(rebake_guard::State::Clear { .. }) if guarded_read_capacity.is_some() => {
                     return Ok((BlockFormatHeaderState::Current(BlockFormatHeader { identity }), Some(guard.start)));
                 }
-                Ok(rebake_guard::State::Clear) => "guarded raw member has a clear guard; replay and mutation are not enabled",
+                Ok(rebake_guard::State::Clear { .. }) => "guarded raw member has a clear guard; replay and mutation are not enabled",
                 Ok(rebake_guard::State::Preparing) => "guarded raw member has a preparing rebake guard",
                 Ok(rebake_guard::State::Armed) => "guarded raw member has an armed rebake guard",
                 Err(reason) => reason,
@@ -2235,6 +2235,97 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions { reason: "guarded inspection requires a guarded raw member" });
         }
         Self::decode_block_format_header(&encoded).map(|header| (header, None))
+    }
+
+    /// Verify the initial guarded Store bytes on a retained, stable member.
+    /// Measuring capacity moves the descriptor's cursor.
+    /// This does not open a Store, verify labels or roots, or authorize writes.
+    pub fn verify_guarded_store_genesis(
+        file: &mut File,
+        path: &Path,
+        pool_guid: [u8; 16],
+        device_guid: [u8; 16],
+    ) -> Result<()> {
+        let capacity = file.seek(SeekFrom::End(0))
+            .map_err(|source| io_error("measure guarded Store genesis", path, source))?;
+        let guard = guarded_member_header::guard_range(capacity)
+            .map_err(|reason| StoreError::InvalidOptions { reason })?;
+        let id = BlockStoreIdentity { pool_guid, device_guid };
+        let mut header = [0; guarded_member_header::HEADER_BYTES];
+        file.read_exact_at(&mut header, BLOCK_DEVICE_DATA_REGION_OFFSET)
+            .map_err(|source| io_error("read guarded genesis identity", path, source))?;
+        let actual = guarded_member_header::validate(&header)
+            .map_err(|reason| StoreError::InvalidOptions { reason })?;
+        Self::validate_block_format_identity(BlockFormatHeader { identity: actual }, id)?;
+
+        let mut sector = [0; rebake_guard::SECTOR_BYTES];
+        file.read_exact_at(&mut sector, guard.start)
+            .map_err(|source| io_error("read guarded genesis sector", path, source))?;
+        let state = rebake_guard::decode(&header, guard.start, &sector)
+            .map_err(|reason| StoreError::InvalidOptions { reason })?;
+        if state != (rebake_guard::State::Clear { revision: 1 }) {
+            return Err(StoreError::InvalidOptions { reason: "guarded Store genesis requires the initial clear guard" });
+        }
+
+        let virgin_span = raw_span_wire::Selector::GENESIS.encode(id);
+        for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+            Self::verify_guarded_genesis_bytes(file, path, offset, &virgin_span,
+                "guarded Store genesis requires both initial span selectors")?;
+        }
+        let virgin_receipt = raw_receipt_wire::Choice::EMPTY.encode(id);
+        for offset in raw_receipt_wire::OFFSETS {
+            Self::verify_guarded_genesis_bytes(file, path, offset, &virgin_receipt,
+                "guarded Store genesis requires all initial receipt selectors")?;
+        }
+        Self::verify_guarded_genesis_bytes(file, path, DESTROY_INTENT_OFFSET, &[0; 32],
+            "guarded Store genesis contains a zeroing witness")?;
+
+        const MARKER_BYTES: usize = 64;
+        const PREFIX_BYTES: usize = RECORD_HEADER_LEN + MARKER_BYTES + RECORD_FOOTER_LEN
+            + INTEGRITY_TRAILER_V2_LEN + RECORD_HEADER_LEN;
+        let payload = crate::pool_keys_wire::encode_generation_high_water(pool_guid, 0);
+        let frame = encode_record_frame(RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: 1,
+            key: crate::pool_receipt_generation_high_water_key(),
+            payload_len: MARKER_BYTES as u64,
+            payload_checksum: checksum64(&payload),
+            compression_algorithm: 0,
+        }, &payload);
+        let start = raw_span::DATA_START;
+        if start.checked_add(PREFIX_BYTES as u64).is_none_or(|end| end > guard.start) {
+            return Err(StoreError::InvalidOptions { reason: "guarded Store genesis prefix does not fit below the guard" });
+        }
+        let mut prefix = [0; PREFIX_BYTES];
+        file.read_exact_at(&mut prefix, start)
+            .map_err(|source| io_error("read guarded genesis prefix", path, source))?;
+        let mut fields = prefix.as_slice();
+        for expected in [frame.header.as_slice(), frame.payload, &frame.footer, &frame.trailer] {
+            if !fields.starts_with(expected) {
+                return Err(StoreError::InvalidOptions { reason: "guarded Store genesis marker differs from the exact initial frame" });
+            }
+            fields = &fields[expected.len()..];
+        }
+        if fields != [0; RECORD_HEADER_LEN] {
+            return Err(StoreError::InvalidOptions { reason: "guarded Store genesis requires a complete zero stop" });
+        }
+        Ok(())
+    }
+
+    fn verify_guarded_genesis_bytes<const N: usize>(
+        file: &File, path: &Path, offset: u64, expected: &[u8; N], reason: &'static str,
+    ) -> Result<()> {
+        let mut bytes = [0; N];
+        file.read_exact_at(&mut bytes, offset)
+            .map_err(|source| io_error("read guarded genesis fixed bytes", path, source))?;
+        if &bytes != expected {
+            return Err(StoreError::InvalidOptions { reason });
+        }
+        Ok(())
     }
 
     /// Fence legacy label-only mutation of a guarded raw member. Inspect
@@ -15902,6 +15993,90 @@ mod block_device_open_tests {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guarded_genesis_verifies_exact_initial_store_without_writes() {
+        let dir = tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_GENESIS_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("guarded-genesis.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(
+            &path, StoreOptions::test_fast(), id,
+        ).unwrap();
+        let key = crate::pool_receipt_generation_high_water_key();
+        let marker = crate::pool_keys_wire::encode_generation_high_water(id.pool_guid, 0);
+        writer.put_pool_internal(key, &marker).unwrap();
+        let stop = writer.current_offset;
+        writer.current_file.sync_all().unwrap();
+        drop(writer);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let header = guarded_member_header::encode_fixture(id);
+        let guard = guarded_member_header::guard_range(capacity).unwrap();
+        let initial = rebake_guard::fixture(&header, guard.start, 0, 1, 0, [0; 32]);
+        disk.write_all_at(&header, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        disk.write_all_at(&initial, guard.start).unwrap();
+        disk.sync_all().unwrap();
+        let image = || {
+            let mut hash = blake3::Hasher::new();
+            let mut bytes = [0; 64 << 10];
+            for offset in (0..capacity).step_by(bytes.len()) {
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                hash.update(&bytes);
+            }
+            hash.finalize()
+        };
+        let mut reader = File::open(&path).unwrap();
+        let initial_image = image();
+        let verify = |file: &mut File| {
+            LocalObjectStore::verify_guarded_store_genesis(file, &path, id.pool_guid, id.device_guid)
+        };
+        verify(&mut reader).unwrap();
+        assert_eq!(image(), initial_image);
+        let refuse = |result: Result<()>, needle: &str, before| {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(needle), "expected {needle:?}: {error}");
+            assert_eq!(image(), before);
+        };
+        refuse(LocalObjectStore::verify_guarded_store_genesis(
+            &mut reader, &path, id.pool_guid, [0x93; 16],
+        ), "identity does not match", initial_image);
+
+        let later = rebake_guard::fixture(&header, guard.start, 0, 4, 0, [0; 32]);
+        disk.write_all_at(&later, guard.start).unwrap();
+        disk.sync_all().unwrap();
+        let before = image();
+        refuse(verify(&mut reader), "requires the initial clear guard", before);
+        disk.write_all_at(&initial, guard.start).unwrap();
+
+        for (offset, reason) in [
+            (raw_span::SELECTOR + raw_span::ALIGN, "requires both initial span selectors"),
+            (raw_receipt_wire::OFFSETS[2], "requires all initial receipt selectors"),
+            (DESTROY_INTENT_OFFSET, "contains a zeroing witness"),
+            (stop - 1, "marker differs from the exact initial frame"),
+            (stop + RECORD_HEADER_LEN_U64 - 1, "requires a complete zero stop"),
+        ] {
+            let mut byte = [0];
+            disk.read_exact_at(&mut byte, offset).unwrap();
+            disk.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+            disk.sync_all().unwrap();
+            let before = image();
+            refuse(verify(&mut reader), reason, before);
+            disk.write_all_at(&byte, offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        verify(&mut reader).unwrap();
+        assert_eq!(image(), initial_image);
     }
 
     #[cfg(target_os = "linux")]

@@ -115,3 +115,20 @@ Theorem either_guarded_format_identity_fences_legacy label_allows raw_allows :
 Proof. destruct label_allows; split; reflexivity. Qed.
 
 Print Assumptions either_guarded_format_identity_fences_legacy.
+
+(* Exact byte observations used for the raw and genesis prerequisites.
+   This is evidence, not the independent roots, labels or write custody. *)
+Definition initial_store_verified identity clear_one span receipt marker stop no_destroy :=
+  identity && clear_one && span && receipt && marker && stop && no_destroy.
+
+Theorem initial_store_requires_every_exact_observation
+    identity clear_one span receipt marker stop no_destroy :
+  initial_store_verified identity clear_one span receipt marker stop no_destroy = true ->
+  identity = true /\ clear_one = true /\ span = true /\ receipt = true /\
+  marker = true /\ stop = true /\ no_destroy = true.
+Proof.
+  destruct identity, clear_one, span, receipt, marker, stop, no_destroy;
+    simpl; intuition discriminate.
+Qed.
+
+Print Assumptions initial_store_requires_every_exact_observation.
