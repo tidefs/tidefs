@@ -20058,6 +20058,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show active read activity by dataset.**
+Attribute mounted read cache hits and misses to each charged dataset
+in text and JSON Pool status. Check sibling isolation and detach without
+adding work to the read path or changing Pool lifetime totals.
+
 **The owner reuses the completion time of a cache hit.** On 1,024
 [warm reads](../validation/mounted-ram-admission/README.md#one-completion-time-for-a-cache-hit)
 without access-time work, the owner made 1,024 fewer clock calls. Misses
