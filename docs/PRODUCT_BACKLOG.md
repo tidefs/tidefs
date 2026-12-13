@@ -18412,10 +18412,15 @@ reopen. The older CLI also passed the file-member case: the Pool can
 refuse an oversized reservation before the shared accounting check.
 These were source builds, not disconnected installs.
 
-**Taken — session four, installed local FUSE quota and capacity refusal.**
-Repeat clean export and inherited quota after owner loss on the offline
-`a2b1f21e` package. Check `EDQUOT`, `ENOSPC`, and exact retained bytes on
-both backing types. No allocation, quota, or clustered runtime changes.
+**The disconnected CLI preserved both refusal reasons.** Both arms on
+[offline-installed `a2b1f21e`](../validation/offline-transfer/README.md#offline-verified-a2b1f21e)
+kept `EDQUOT` for quota alone and `ENOSPC` when both limits blocked the same
+file's reservation. The unlimited sibling also returned `ENOSPC`.
+The file member reopened after export; the loop member reopened after
+owner `SIGKILL` and kept its inherited quota. Both recovered the exact
+1 MiB and repeated the quota refusal. These FUSE tests ran on Linux
+`6.8.0-147-generic`, not the packaged kernel. Each arm's log SHA-256:
+`08e5848ccd265db5dfd57b5d985af66a01b489d808ab5dd7ef1595e7a058b1ab`.
 
 <a id="mixed-file-grants-after-mirror-rebuild"></a>
 
