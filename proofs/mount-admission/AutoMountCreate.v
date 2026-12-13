@@ -124,6 +124,19 @@ Proof. reflexivity. Qed.
 Print Assumptions required_root_key_failure_reports_not_started.
 Print Assumptions unencrypted_unmounted_create_does_not_require_root_key.
 
+Definition admit_create_mountpoint (prepared : bool) (admitted : decision) :=
+  match admitted with
+  | Create true => if prepared then admitted else Refuse
+  | _ => admitted
+  end.
+
+Theorem failed_mount_preparation_reports_not_started :
+  report_create_preflight (admit_create_mountpoint false (Create true)) true =
+    CreateNotStartedJson.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_mount_preparation_reports_not_started.
+
 (* An exclusive envelope create is attempted after read-only member
    admission. Both envelope syncs must pass before any member write. *)
 Definition encrypted_member_writes preflight vacant file_synced dir_synced :=

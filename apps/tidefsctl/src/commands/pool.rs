@@ -840,10 +840,8 @@ fn handle_pool_create(
             .unwrap_or_else(|error| refuse(None, &error))
     });
     let mut automatic_mount = automatic_mount.map(|path| {
-        super::auto_mount::AutoMount::prepare(path).unwrap_or_else(|err| {
-            eprintln!("tidefsctl pool create: {err}");
-            process::exit(1);
-        })
+        super::auto_mount::AutoMount::prepare(path)
+            .unwrap_or_else(|error| refuse(Some("tidefsctl pool create"), &error))
     });
 
     // --- create the pool ---
