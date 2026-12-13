@@ -2032,11 +2032,11 @@ impl PoolRuntime {
         if let Some(candidate) = &self.pending_metadata {
             next.catalog = Arc::new(candidate.catalog.clone());
         }
-        next.dataset_roots
-            .retain(|id, _| next.catalog.get_by_id(id).is_some());
+        let catalog = CatalogRootJoin::new(&next.catalog)?;
+        next.dataset_roots.retain(|id, _| catalog.kind(*id).is_some());
         let mut encoded_updates = Vec::with_capacity(updates.len());
         for update in updates {
-            validate_catalog_dataset_type(&next.catalog, update.dataset_id, update.kind)?;
+            catalog.validate_kind(update.dataset_id, update.kind)?;
             if update.kind != DatasetRootKind::Filesystem && update.unwritten_bytes != 0 {
                 return Err(PoolRuntimeError::CorruptRoot(
                     "non-filesystem holds a file reservation",
@@ -2052,7 +2052,7 @@ impl PoolRuntime {
             encoded_updates.push((reference.object_key, update.bytes));
             next.dataset_roots.insert(update.dataset_id, reference);
         }
-        validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        catalog.validate_roots(&next.dataset_roots)?;
         if self.pending_metadata.is_some() {
             for id in self.root.file_reservations.bytes.keys() {
                 if !next.dataset_roots.contains_key(id) {
@@ -2061,7 +2061,7 @@ impl PoolRuntime {
             }
         }
         next.filesystem_reclaim_indexes
-            .retain(|id, _| next.catalog.get_by_id(id).is_some());
+            .retain(|id, _| catalog.kind(*id).is_some());
         let floor = next.file_reservations.total;
         if floor > self.root.file_reservations.total {
             // Do not install a new promise over a previously admitted writer.
@@ -7184,7 +7184,10 @@ fn validate_catalog_dataset_type(
     let (_, _, dataset_type, _, _, _) = catalog.get_by_id(&id).ok_or(
         PoolRuntimeError::CorruptRoot("typed root has no catalog entry"),
     )?;
-    let actual = DatasetRootKind::from_dataset_type(dataset_type);
+    validate_root_kind(id, kind, DatasetRootKind::from_dataset_type(dataset_type))
+}
+
+fn validate_root_kind(id: DatasetId, kind: DatasetRootKind, actual: DatasetRootKind) -> Result<()> {
     if actual != kind {
         return Err(PoolRuntimeError::WrongRootType {
             dataset_id: id,
@@ -7195,26 +7198,55 @@ fn validate_catalog_dataset_type(
     Ok(())
 }
 
-fn validate_catalog_root_types(
-    catalog: &DatasetCatalog,
-    roots: &BTreeMap<DatasetId, DatasetRootRef>,
-) -> Result<()> {
-    for (id, reference) in roots {
-        if *id != reference.dataset_id {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "dataset-root table key differs from record identity",
-            ));
+// A temporary projection of the candidate catalog, never an authority on
+// its own. Duplicate IDs make the catalog ambiguous even if kinds match.
+struct CatalogRootJoin(Vec<(DatasetId, DatasetRootKind)>);
+
+impl CatalogRootJoin {
+    fn new(catalog: &DatasetCatalog) -> Result<Self> {
+        let mut rows = Vec::with_capacity(catalog.len());
+        catalog.for_each_identity(|id, ty| rows.push((id, DatasetRootKind::from_dataset_type(ty))));
+        rows.sort_unstable_by_key(|row| row.0);
+        if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"));
         }
-        validate_catalog_dataset_type(catalog, *id, reference.kind)?;
+        Ok(Self(rows))
     }
-    for (_, id) in catalog.entries() {
-        if !roots.contains_key(&id) {
+
+    fn kind(&self, id: DatasetId) -> Option<DatasetRootKind> {
+        self.0.binary_search_by_key(&id, |row| row.0).ok().map(|pos| self.0[pos].1)
+    }
+
+    fn validate_kind(&self, id: DatasetId, kind: DatasetRootKind) -> Result<()> {
+        let actual = self.kind(id).ok_or(PoolRuntimeError::CorruptRoot("typed root has no catalog entry"))?;
+        validate_root_kind(id, kind, actual)
+    }
+
+    fn validate_roots(&self, roots: &BTreeMap<DatasetId, DatasetRootRef>) -> Result<()> {
+        for (id, reference) in roots {
+            if *id != reference.dataset_id {
+                return Err(PoolRuntimeError::CorruptRoot(
+                    "dataset-root table key differs from record identity",
+                ));
+            }
+            self.validate_kind(*id, reference.kind)?;
+        }
+        // Both keys are unique and every typed root is bound above, so equal
+        // counts exclude a catalog row that lacks a semantic root.
+        if self.0.len() != roots.len() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "catalog entry has no typed semantic root",
             ));
         }
+        Ok(())
     }
-    Ok(())
+}
+
+fn validate_catalog_root_types(
+    catalog: &DatasetCatalog,
+    roots: &BTreeMap<DatasetId, DatasetRootRef>,
+) -> Result<()> {
+    CatalogRootJoin::new(catalog)?.validate_roots(roots)
 }
 
 fn encode_volume_reclaim_plan(keys: &[ObjectKey]) -> Vec<u8> {

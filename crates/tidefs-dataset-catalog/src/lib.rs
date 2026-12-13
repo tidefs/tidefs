@@ -1438,6 +1438,11 @@ impl DatasetCatalog {
     // Iteration / introspection
     // ------------------------------------------------------------------
 
+    /// Visit each dataset's stable ID and kind without cloning its row.
+    pub fn for_each_identity(&self, mut visit: impl FnMut(DatasetId, DatasetType)) {
+        self.tree.for_each_ordered(|_, entry| visit(entry.dataset_id, entry.dataset_type));
+    }
+
     /// Return all entries in the catalog as `(path, DatasetId)` pairs.
     pub fn entries(&self) -> Vec<(String, DatasetId)> {
         self.tree
