@@ -291,3 +291,17 @@ Theorem userspace_mount_json_refuses_invalid_request range_writes path_expressib
 Proof. destruct range_writes, path_expressible; cbn; intuition discriminate. Qed.
 
 Print Assumptions userspace_mount_json_refuses_invalid_request.
+
+(* After device discovery selects the offline path, a valid key is needed
+   to open the filesystem for inspection. Refusal uses the requested format. *)
+Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.
+Definition offline_filesystem_property_key (valid_key json : bool) :=
+  if valid_key then InspectFilesystem
+  else if json then RefusePropertyJson else RefusePropertyText.
+
+Theorem invalid_offline_property_key_refuses_before_inspection json :
+  offline_filesystem_property_key false json =
+  (if json then RefusePropertyJson else RefusePropertyText).
+Proof. reflexivity. Qed.
+
+Print Assumptions invalid_offline_property_key_refuses_before_inspection.

@@ -848,7 +848,12 @@ fn read_dataset_properties(
             },
         )
     } else {
-        let root_auth_key = super::root_authentication_key_or_exit(surface);
+        let root_auth_key = if json {
+            super::required_root_authentication_key(surface)
+                .unwrap_or_else(|error| exit_dataset_error(surface, error, true))
+        } else {
+            super::root_authentication_key_or_exit(surface)
+        };
         tidefs_pool_import::with_exported_read_only_pool(
             devs,
             lock_dir,
