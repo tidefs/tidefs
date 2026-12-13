@@ -38243,6 +38243,11 @@ mapped blocks without filling holes, while discard removed the mapped tail.
 The map and reservation budgets, publication checks, and mounted and
 clustered admission are unchanged.
 
+**Taken — detach standalone ublk edits crossing the 64 GiB map boundary (snajpagent).**
+Use one extra interior-node slot only for standalone fresh-leaf edit
+capture. Check sibling sync during the second leaf read, damage refusal
+and same-descriptor retry. Leave read, mounted and FLUSH limits unchanged.
+
 **Standalone ublk writes can verify fresh leaves outside the Pool lock up to the 1 MiB request limit.**
 On Linux, a sibling write synced while the committed leaf read for a
 single 1 MiB overwrite was held. The baseline and the over-budget deep
