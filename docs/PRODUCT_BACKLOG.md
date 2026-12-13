@@ -3407,6 +3407,12 @@ changed the live worker setting. Both input orders now refuse with no report
 or change; member images and the import claim stay unchanged. Name-only and
 matching explicit requests still work.
 
+**Taken — snajpagent 1c37, feature agreement and device class before live Pool inspection and properties.**
+Check ordinary explicit status, integrity and properties when individually
+supported labels disagree on feature words or device class. Reject both
+mismatches without live results or changes; preserve valid explicit and
+name-only routes, and leave the import, export and dataset routes separate.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
