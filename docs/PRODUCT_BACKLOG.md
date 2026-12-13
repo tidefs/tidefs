@@ -2836,6 +2836,11 @@ activating a writer, and keep the admitted members through a valid resize and
 export. Check exact member bytes on refusal and committed geometry on success.
 Mounted resize, mapped-tail protection, and rename remain separate.
 
+**Taken — snajpagent bb61, offline filesystem destroy ownership.** Hold the
+exact import claim and member handles through `filesystem destroy --devices`.
+Check target and leaf admission before writable recovery; verify refusal and
+exact surviving data after clean export. Volume destroy is separate.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
