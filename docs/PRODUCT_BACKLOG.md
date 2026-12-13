@@ -6970,19 +6970,25 @@ These are focused VM checks, not the required medians, OpenZFS parity,
 physical power-loss evidence, or integrated package acceptance. Continue with
 [bounded foreground publication](design/bounded-metadata-publication.md#keep-native-foreground-work-proportional-to-the-change).
 
-**Taken — session b851, retain the native filesystem's checked raw frontier.**
-Within one exclusive native filesystem mount, use the exact publisher-confirmed
-index on the next namespace edit instead of scanning the same append history.
-The retained index decides no new authority: verify the current member, raw
-span, normal and witness selectors, and exact zero stop. Invalidate retained
-state before any independent range-log append; keep full admission for that
-transition, cold open, prepared recovery and checkpoints unless the caller
-can supply its own complete checked delta. A failed check fences the writer.
-This slice owns native VFS custody of the frontier, not the shared raw
-scanner, volume writer, retirement policy, or manifest encoding. Prove the
-retention and invalidation rules first. Test mounted create, rename, unlink,
-and write churn, rotation, changed boundary refusal and cold native and FUSE
-readback. Count raw rows per mutation and repeat unchanged `generic/001`.
+**Native filesystem reuses its checked raw frontier during exclusive custody.**
+After a confirmed non-rotating namespace edit, the next edit skips raw
+history replay. It checks the held member identity, both span selectors,
+the selected descriptor, all three receipt selectors, the selected receipt,
+Pool root, reservation marker and zero stop. A mismatch fences the writer.
+Cold open, prepared recovery, range appends, fold and rollover transitions
+still use full admission. The retained index is not a scrub or a replacement
+for the full signed filesystem check on either side of the edit.
+
+The Linux 7.3.8 modules passed 262 focused boots. Live damage to either
+selector returned `EUCLEAN`, then `EIO` on the next edit without changing the
+member. Cold native and FUSE both observed only the acknowledged edit.
+The unchanged `generic/001` passed in 119.30 s, down from 128.79 s. The
+row manifest is `de137bbd3df42b846f52bb2721d7623faa841422f5b79de5fc5eb1b7974bb688`;
+the regression manifest is
+`98d204531c0385fe96d85c9b5f02e1d247b3859ffefbc4164be019e36c3d3e3e`.
+The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
+authenticated incremental filesystem closure and repeated matched baselines
+remain open.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,

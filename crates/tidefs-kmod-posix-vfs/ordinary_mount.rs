@@ -198,11 +198,19 @@ fn verify_root_once(
     writable: bool,
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
-    mutation: Option<(Mutation<'_>, &mut bool)>,
+    mutation: Option<(Mutation<'_>, &mut bool, &mut Option<WriteBase>)>,
     resident: Option<&namespace::Namespace>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
-    let held = if writable {
+    let mut mutation = mutation;
+    let held = if let Some((_, started, Some(base))) = mutation
+        .as_mut()
+        .and_then(|(request, started, frontier)| Some((request, started, frontier.take())))
+    {
+        // A warm mismatch is an uncertain write boundary, not a miss.
+        base.recycle(member, pool)
+            .inspect_err(|_| **started = true)?
+    } else if writable {
         admit_filesystem_writer(member, pool)?
     } else {
         admit_pool_root(member, pool, false)?
@@ -261,7 +269,7 @@ fn verify_root_once(
         }
         return Ok(None);
     }
-    if let Some((request, started)) = mutation {
+    if let Some((request, started, frontier)) = mutation {
         if !owned || !writable || !ranges.is_empty() {
             return Err(ordinary::unsupported());
         }
@@ -290,6 +298,7 @@ fn verify_root_once(
             }
         }
         drop(state);
+        let previous_span = base.span;
         publish_graph(
             member,
             &mut base,
@@ -299,6 +308,11 @@ fn verify_root_once(
         )?;
         drop(graph);
         let (namespace, writer) = verify_published(member, &base, key, head, resident)?;
+        // Rebuild once after rotation; the inventory and append window have
+        // changed. A subsequent confirmed non-rotating write can retain again.
+        if base.span == previous_span {
+            *frontier = Some(base);
+        }
         return Ok(Some((namespace, write::Ranges::default(), Some(writer))));
     }
     if let Some((mode, started)) = fold {
@@ -400,6 +414,7 @@ struct Live {
     detached: RBTree<u64, Detached>,
     detached_bytes: usize,
     current: Option<namespace::Namespace>,
+    frontier: Option<WriteBase>,
     writer: write::Writer,
     target: KVVec<u8>,
     key: [u8; 32],
@@ -420,6 +435,7 @@ impl Live {
             detached: RBTree::new(),
             detached_bytes: 0,
             current: None,
+            frontier: None,
             writer,
             target: name,
             key: [0; 32],
@@ -460,6 +476,7 @@ impl Live {
 
     #[inline(never)]
     fn checkpoint(&mut self, member: &Member, mode: write::Checkpoint) -> Result<()> {
+        self.frontier = None;
         let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
         let mut started = false;
         let selected = verify_root(member, target, &self.key, true, true, (mode, &mut started));
@@ -707,7 +724,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     true,
                     true,
                     None,
-                    Some((Mutation::Create(&request), &mut started)),
+                    Some((Mutation::Create(&request), &mut started, &mut live.frontier)),
                     Some(resident),
                 )?
                 .filter(|_| started)
@@ -724,6 +741,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                 Ok(())
             })();
             if operation.is_err() && started {
+                live.frontier = None;
                 live.writer.fence();
             }
             operation
@@ -785,7 +803,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     true,
                     true,
                     None,
-                    Some((Mutation::Rename(&request), &mut started)),
+                    Some((Mutation::Rename(&request), &mut started, &mut live.frontier)),
                     Some(resident),
                 )?
                 .filter(|_| started)
@@ -810,6 +828,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                 Ok(())
             })();
             if operation.is_err() && started {
+                live.frontier = None;
                 live.writer.fence();
             }
             operation
@@ -863,7 +882,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                     true,
                     true,
                     None,
-                    Some((Mutation::Unlink(&request), &mut started)),
+                    Some((Mutation::Unlink(&request), &mut started, &mut live.frontier)),
                     Some(resident),
                 )?
                 .filter(|_| started)
@@ -881,6 +900,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                 Ok(())
             })();
             if operation.is_err() && started {
+                live.frontier = None;
                 live.writer.fence();
             }
             operation
@@ -1044,6 +1064,8 @@ unsafe extern "C" fn tidefs_ordinary_write(
             {
                 live.checkpoint(member, write::Checkpoint::Eligible)?;
             }
+            // The range publisher does not supply an index delta here.
+            live.frontier = None;
             live.writer.overwrite(
                 member,
                 live.current.as_ref().unwrap_or(&state.namespace),
@@ -1098,7 +1120,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                     true,
                     true,
                     None,
-                    Some((Mutation::Grow(&request), &mut started)),
+                    Some((Mutation::Grow(&request), &mut started, &mut live.frontier)),
                     Some(resident),
                 )?
                 .filter(|_| started)
@@ -1110,6 +1132,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                 Ok(())
             })();
             if operation.is_err() && started {
+                live.frontier = None;
                 live.writer.fence();
             }
             operation

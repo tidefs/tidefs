@@ -4,12 +4,13 @@ use super::{
     dirty,
     frame::Frame,
     object::{Index, Objects, MAX_RECORDS},
+    placement,
     placement_receipt_wire::{Prefix, ReceiptEncoder, Replay, ReplayTarget, Target},
     pool_keys_wire,
     pool_root_wire::{self, Dataset},
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth, WITNESS},
     raw_span_wire,
-    receipt::VerifiedPoolRoot,
+    receipt::{read_plain, read_selected_receipt, VerifiedPoolRoot, WriteCursor},
     record_wire as wire,
     replay_seal_wire::Seal,
     unsupported, Member,
@@ -100,6 +101,136 @@ impl WriteBase {
             epoch: self.placement_epoch,
             reserved: self.reserved,
         }
+    }
+
+    /// Re-enter admission without scanning historical records. Only a native
+    /// mount that still owns the same member may pass a confirmed successor.
+    /// Nothing but the publisher may have advanced this frontier since then.
+    #[inline(never)]
+    pub(crate) fn recycle<'a>(
+        self,
+        member: &'a Member,
+        pool: &str,
+    ) -> Result<VerifiedPoolRoot<'a>> {
+        self.check_frontier(member, pool)?;
+        Ok(VerifiedPoolRoot {
+            member,
+            id: self.id,
+            epoch: self.placement_epoch,
+            index: self.index,
+            end: self.member_end,
+            canonical_receipt_key: pool_keys_wire::placement_receipt_key(
+                pool_keys_wire::canonical_root_key(),
+            ),
+            reserved: self.reserved,
+            next: self.next,
+            bytes: self.pool_root,
+            write: Some(WriteCursor {
+                choice: self.choice,
+                window_epoch: self.window_epoch,
+                span: self.span,
+                stop: self.stop,
+                append_end: self.append_end,
+                space_end: self.space_end,
+                records: self.records,
+            }),
+            prepared: None,
+        })
+    }
+
+    #[inline(never)]
+    fn check_frontier(&self, member: &Member, pool: &str) -> Result<()> {
+        if member.clean_identity(pool)? != (self.id, self.placement_epoch, self.member_end) {
+            return Err(dirty());
+        }
+        let expected = self.span.encode(self.id);
+        let mut observed = [0; raw_span_wire::SELECTOR_LEN];
+        for at in [
+            raw_receipt_wire::SPAN_SELECTOR,
+            raw_receipt_wire::SPAN_SELECTOR + raw_receipt_wire::ALIGN,
+        ] {
+            member.read_exact(at, &mut observed)?;
+            if observed != expected {
+                return Err(dirty());
+            }
+        }
+        if self.span != raw_span_wire::Selector::GENESIS {
+            let mut chain = raw_span_wire::Chain::new(self.id, self.span, None, self.member_end);
+            let offset = chain
+                .descriptor_offset()
+                .map_err(|_| dirty())?
+                .ok_or_else(dirty)?;
+            let mut descriptor = [0; raw_span_wire::DESCRIPTOR_LEN];
+            member.read_exact(offset, &mut descriptor)?;
+            match chain.step(&descriptor).map_err(|_| dirty())? {
+                raw_span_wire::Step::Inventory { start, end, .. }
+                    if end == self.space_end && (start..end).contains(&self.stop) =>
+                {
+                    ()
+                }
+                _ => return Err(dirty()),
+            }
+        }
+        for slot in 0..raw_receipt_wire::OFFSETS.len() {
+            verify_copy(member, slot, self.id, self.choice)?;
+        }
+        zero_tail(member, self.stop)?;
+        self.check_receipt_and_reservation(member)
+    }
+
+    #[inline(never)]
+    fn check_receipt_and_reservation(&self, member: &Member) -> Result<()> {
+        let root_key = pool_keys_wire::canonical_root_key();
+        let key = pool_keys_wire::placement_receipt_key(root_key);
+        let birth = self.choice.receipt.ok_or_else(dirty)?;
+        let (receipt, range) = self
+            .index
+            .current(member, self.stop, key, key)?
+            .ok_or_else(dirty)?;
+        if range.end_offset != self.stop || birth.sequence.checked_add(1) != Some(self.next) {
+            return Err(dirty());
+        }
+        let (body, at) = read_selected_receipt(member, birth, key, receipt, range)?;
+        let (marker, location) = self
+            .index
+            .current(
+                member,
+                self.stop,
+                key,
+                pool_keys_wire::generation_high_water_key(),
+            )?
+            .ok_or_else(dirty)?;
+        let encoded = read_plain(member, marker, location, 64)?;
+        if pool_keys_wire::decode_generation_high_water(encoded.as_slice())
+            != Some((self.id.pool_guid, self.reserved))
+        {
+            return Err(dirty());
+        }
+        let authority = placement::decode(
+            &body,
+            root_key,
+            self.id.device_guid,
+            self.placement_epoch,
+            self.reserved,
+        )
+        .ok_or_else(dirty)?;
+        let (root, range) = self
+            .index
+            .current(member, self.stop, key, root_key)?
+            .ok_or_else(dirty)?;
+        if root.sequence.checked_add(1) != Some(birth.sequence)
+            || range.end_offset.checked_add(wire::RECORD_HEADER_LEN_U64) != Some(at)
+            || root.payload_len != authority.len
+        {
+            return Err(dirty());
+        }
+        let raw = read_plain(member, root, range, placement::MAX_ROOT_BYTES)?;
+        if raw.as_slice() != self.pool_root.as_slice()
+            || *blake3::hash(&raw).as_bytes() != authority.digest
+        {
+            return Err(dirty());
+        }
+        Ok(())
     }
 
     /// First new object receives this placement generation. Later objects

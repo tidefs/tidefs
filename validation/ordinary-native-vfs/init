@@ -219,6 +219,36 @@ preparebad)
     [ ! -e /sys/class/block/tidefs ]
     $bb sha256sum -c /before
     echo M3:ordinary-named-preparebad-verified;;
+frontier)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    $bb mkdir /native/frontier-first
+    echo M3:frontier-ready
+    read -r go
+    [ "$go" = damaged ]
+    # The disposable backing member was altered outside this VM. Drop its
+    # clean cached pages so the next native read observes that change.
+    echo 3 >/proc/sys/vm/drop_caches
+    if $bb mkdir /native/frontier-refused 2>/first-error; then exit 31; fi
+    $bb grep -F 'Structure needs cleaning' /first-error
+    if $bb mkdir /native/frontier-fenced 2>/second-error; then exit 32; fi
+    $bb grep -F 'Input/output error' /second-error
+    $bb umount /native
+    echo M3:ordinary-named-frontier-verified;;
+frontiercold)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    [ -d /native/frontier-first ]
+    [ ! -e /native/frontier-refused ] && [ ! -e /native/frontier-fenced ]
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    import
+    [ -d /child/frontier-first ]
+    [ ! -e /child/frontier-refused ] && [ ! -e /child/frontier-fenced ]
+    export_pool
+    echo M3:ordinary-named-frontiercold-verified;;
 write|cut|fault|partial)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

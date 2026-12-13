@@ -43,7 +43,7 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100):
+def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
@@ -82,7 +82,25 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
-        if marker is None:
+        if intervene is not None:
+            assert marker is None
+            with sp.Popen(args, stdin=sp.PIPE, stdout=f, stderr=sp.STDOUT) as vm:
+                try:
+                    deadline = time.monotonic() + seconds
+                    while time.monotonic() < deadline and vm.poll() is None:
+                        if b'M3:frontier-ready\r\n' in console.read_bytes():
+                            break
+                        time.sleep(0.02)
+                    else:
+                        raise RuntimeError(console.read_text(errors='replace')[-6000:])
+                    intervene()
+                    vm.communicate(b'damaged\n', timeout=seconds)
+                    assert vm.returncode == 0
+                finally:
+                    if vm.poll() is None:
+                        vm.kill()
+                        vm.wait(timeout=10)
+        elif marker is None:
             sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=seconds, check=True)
         else:
             with sp.Popen(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT) as vm:
@@ -570,6 +588,34 @@ def native_growth(seed):
     source.unlink()
 
 
+def native_retained_frontier(seed):
+    # Normal receipt selector and raw span selector are separate gates.
+    # Neither a cold retry nor another publication may follow a mismatch.
+    for tag, offset in [('receipt', 282624), ('span', 274432)]:
+        image = work / f'frontier-{tag}.raw'
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        with image.open('r+b', buffering=0) as media, mmap.mmap(media.fileno(), 0) as raw:
+            snapshot = None
+            saved = None
+
+            def damage():
+                nonlocal snapshot, saved
+                snapshot = hashlib.sha256(raw).digest()
+                saved = raw[offset]
+                raw[offset] ^= 0x80
+                raw.flush()
+                os.fsync(media.fileno())
+
+            boot(image, 'inline', 'frontier', f'frontier-{tag}-fence', intervene=damage)
+            assert saved is not None and raw[offset] == saved ^ 0x80
+            raw[offset] = saved
+            raw.flush()
+            os.fsync(media.fileno())
+            assert hashlib.sha256(raw).digest() == snapshot
+        boot(image, 'inline', 'frontiercold', f'frontier-{tag}-native-fuse')
+        image.unlink()
+
+
 def native_metadata_sync(seed):
     slots = (282624, 286720, 290816)
 
@@ -998,6 +1044,7 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_whole_fold(disk)
         native_live_fold(disk)
         native_metadata_sync(disk)
+        native_retained_frontier(disk)
         native_create(disk, 'directory')
         native_create(disk, 'regular')
         native_create(disk, 'regular', fill=4)
