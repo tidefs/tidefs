@@ -31139,6 +31139,27 @@ format private; removing one flush does not close the write amplification
 or equal-durability gap. Evidence SHA-256:
 `82d1daf8d58aa6420e62311f84201f99ef3b177ea164b750306812fc541da6a6`.
 
+The same binary kept all 61 complete files through six mixed refills and
+recovered exact acknowledged bytes after two owner kills. In a separate cut,
+both normal selectors were cleared on copies of the interrupted member.
+The intact witness reopened the filesystem guard and full block image, and
+writable recovery settled all copies to the witness. Damaging the witness's
+placement root refused both kinds of import without writing. This checks
+owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
+`2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
+`326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
+
+**Taken — session three, smaller self-contained shared-owner overwrite.**
+Compare the existing paired intent control with a three-sector inline
+record that can verify and reconstruct the exact update after one missing
+sector. Keep the current publisher for everything outside the trial. Bind
+each sector to the same Pool, dataset, selected base, slot and full write
+before accepting it. Check partial stores, stale sectors, and a second cut
+at reuse. First qualify on the disposable raw singleton path; this does not
+claim the standalone replayable or native writers, or the mirrored path.
+Do not change the durable reply until the mounted owner proves exact recovery
+and measures through drain against OpenZFS.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
