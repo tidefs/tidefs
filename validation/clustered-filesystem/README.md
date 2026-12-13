@@ -658,9 +658,8 @@ sampler sends no requests to the voters. `voted` reports a candidate.
 `elected` reports a committed vote. Check `log term` separately to see
 whether the new leader has committed a log entry.
 
-The 420–719 ms election timeout alone does not predict the first vote.
-With the [voter configuration](../../crates/tidefs-pool-log/src/voter.rs)
-and OpenRaft 0.9.24, `handle_tick_election` adds the 720 ms leader lease
+The original 420–719 ms election timeout alone did not predict the
+first vote. OpenRaft 0.9.24 adds the 720 ms leader lease
 when the last vote was committed. It checks elapsed time since the last
 vote update, not since the test killed the process. After a split vote,
 the candidate waits for its election timeout without that lease.
@@ -681,6 +680,29 @@ exact transition times or a failover guarantee. In an earlier set of
 eight trials that included sampler startup in the timed call, two writes
 failed. One failure came after a committed vote was visible but before
 either journal showed a newer log commit.
+
+### Repeat elections after a split
+
+With `--mounted --overwrite`, use `--write-election` or `--sync-election`
+to stop the current leader. Normally the test elects a replacement before
+mounting, so voter 1 tends to survive the cut. Add `--lose-slot-one` to
+skip that preliminary election. The test checks that voter 1 leads at the
+cut. Voters 2 and 3 must then recover together.
+
+On one Linux VM we alternated builds from `tidefs/tidefs@7a9d9abbf`
+with and without the [new voter timings](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#separate-repeated-filesystem-elections).
+Each build passed eight first writes. The original build passed one of
+two first syncs. In the failure, voters 1 and 2 each voted for themselves
+in terms 3 and 4. Neither journal showed a newer commit before `fsync`
+returned `EIO` at 2.565 seconds.
+
+With the new timings both syncs passed. One write followed a split
+between voters 1 and 3. Both journals showed a newer commit by 2.004
+seconds and the first write succeeded at 2.546 seconds. With voter 1
+stopped in four additional trials, both writes and both syncs passed.
+All successful runs checked minority refusal, exact edit history, cold
+readback and grant return. These elections do not establish a failure
+rate or a bound on failover time.
 
 ### Late observation recovery
 

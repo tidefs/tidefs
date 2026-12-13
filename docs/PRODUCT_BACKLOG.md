@@ -40013,16 +40013,14 @@ the three-second deadline and the same number of attempts. In the
 both overwrite and sync recovered after 2.2 seconds without repeating
 an edit. A longer outage delayed the failure but left no journal entry.
 
-**Taken — session 6952, repeated split votes after leader loss.**
-Check the fixed filesystem voters' campaign timing in `tidefs-pool-log`
-against the first mounted write in `validation/clustered-filesystem`.
-Keep the observation budget, quorum checks and block voter settings.
-
-Six of eight first
-writes succeeded. In both failures the surviving pair split its vote at
-least twice. The pair committed after the final check. The same descriptor
-recovered, but the first write still returned `EIO`. Investigate repeated
-collisions between voters without weakening quorum or extending the wait.
+**Clustered FUSE repeated elections.** Filesystem voters now stagger
+[repeat attempts](../openspec/changes/design-verified-tidefs/cluster-protocol.md#separate-repeated-filesystem-elections)
+after a split. The leader lease, majority checks and holder deadline are
+unchanged. In [alternating mounted trials](../validation/clustered-filesystem/README.md#repeat-elections-after-a-split),
+each build passed all eight first writes. The old build failed one of two
+first syncs after repeated splits. The new build passed both. In four
+additional trials, voters 2 and 3 recovered together after losing voter 1.
+A first call can still return `EIO` if the surviving pair commits too late.
 
 **Clustered FUSE replay accounting.** The [renewal model](../openspec/changes/design-verified-tidefs/cluster-protocol.md#replacing-a-replay-limit)
 checks the three offers against one generation and the exact edit history.

@@ -84,6 +84,8 @@ def main():
                           help='sync an acknowledged overwrite immediately after leader loss')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite an open file immediately after leader loss')
+    p.add_argument('--lose-slot-one', action='store_true',
+                   help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
     p.add_argument('--observe-window', action='store_true',
@@ -157,6 +159,8 @@ def main():
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
     cut_leader = args.sync_election or args.write_election
+    if args.lose_slot_one and not cut_leader:
+        p.error('--lose-slot-one requires --write-election or --sync-election')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
                        or args.mount_refused or args.interrupt_waiter):
         p.error('leader loss requires its own mounted overwrite')
@@ -415,13 +419,16 @@ def main():
         time.sleep(1)
         require(not reported(old, 'confirmed a fresh majority'), 'one voter reported majority')
         stop()
-        peers = tuple(i for i in SLOTS if i != old)
-        for i in peers:
-            start('cold', i)
-        wait_for(lambda: ready(term, peers), 'surviving pair did not elect a new leader')
-        start('cold', old)
-        wait_for(lambda: ready(term), 'all three journals did not catch up to the new term')
-        print('all three original journals recovered; a new term reached majority', flush=True)
+        # To test the other pair at the mounted cut, leave the original
+        # election intact instead of electing a replacement before mount.
+        if not args.lose_slot_one:
+            peers = tuple(i for i in SLOTS if i != old)
+            for i in peers:
+                start('cold', i)
+            wait_for(lambda: ready(term, peers), 'surviving pair did not elect a new leader')
+            start('cold', old)
+            wait_for(lambda: ready(term), 'all three journals did not catch up to the new term')
+            print('all three original journals recovered; a new term reached majority', flush=True)
     finally:
         stop()
     for _, (member, checksum) in seeded.values():
@@ -1337,6 +1344,8 @@ def main():
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             elif cut_leader:
                 leader, term = current_leader()
+                if args.lose_slot_one:
+                    require(leader == 1, f'wanted voter 1 as leader, got {leader}')
                 if args.sync_election:
                     mutate()
                 # Do not wait for an election or retry the original operation.
