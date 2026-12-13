@@ -3186,10 +3186,13 @@ or changing either image. Named-only and exact-device requests still reuse
 the same PID. A background startup still refuses a different Pool with the
 same name. Foreground admission and mountpoint cleanup are unchanged.
 
-**Taken — snajpagent bb61, overlapping ranges before background Pool import reuse.**
-Refuse explicit overlapping Linux member ranges with a JSON error before
-returning a live owner receipt. Verify with two labeled file-backed loop
-windows and a live owner on disjoint members.
+**Background Pool import refuses overlapping ranges before owner reuse.**
+On Linux, two valid labels on overlapping file-backed loop ranges previously
+returned `already_owned: true` for a Pool mounted on its original members.
+The [loop fixture](../validation/loop-import-overlap/README.md) now sees JSON
+refusal in both path orders, no owner receipt, and an unchanged claim and
+backing image. The original paths still return the live owner's PID, and
+fresh imports from adjacent ranges still recover the synced file.
 
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
