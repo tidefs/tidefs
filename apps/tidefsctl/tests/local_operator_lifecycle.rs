@@ -706,6 +706,51 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+fn offline_pool_set_honors_the_import_claim_before_any_publication() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-set-claim");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    let lock_dir = Path::new("/run/tidefs/import");
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let set = |assignment, key| {
+        ctl().args(["pool", "set", &pool.name, assignment, "--devices"])
+            .arg(&pool.member).env(KEY, key).output().unwrap()
+    };
+    let check_busy = || {
+        let before = digest();
+        tidefs_pool_import::with_exported_pool_inspection(
+            members, lock_dir, config.pool_uuid,
+            |_| {
+                let output = set("perf.write-workers=7", "42".repeat(32));
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert_eq!(digest(), before);
+            },
+        ).unwrap();
+    };
+    check_busy();
+    success(set("perf.write-workers=2", "42".repeat(32)));
+    let before = digest();
+    let wrong_key = set("perf.write-workers=7", "43".repeat(32));
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert_eq!(digest(), before);
+    check_busy();
+    let configured = || json(ctl()
+        .args(["pool", "get", &pool.name, "perf.write-workers", "--devices"])
+        .arg(&pool.member))["value"].clone();
+    assert_eq!(configured(), 2);
+    success(set("perf.write-workers=3", "42".repeat(32)));
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+    assert_eq!(configured(), 3);
+}
+
+#[test]
 fn offline_pool_property_reads_honor_the_import_claim() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-read-claim");
