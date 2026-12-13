@@ -22,6 +22,7 @@ const CANARY: u8 = 0x97;
 struct Guest {
     ram: MmapRegion<()>,
     base: u16,
+    priority: u16,
 }
 impl Guest {
     fn new() -> Result<(Self, FileQueueMemory), Box<dyn std::error::Error>> {
@@ -49,6 +50,7 @@ impl Guest {
             Self {
                 ram: map()?,
                 base: 0,
+                priority: 0,
             },
             mem,
         ))
@@ -64,7 +66,6 @@ impl Guest {
         data: &[u8],
         capacity: usize,
     ) -> Result<(i32, Vec<u8>), Box<dyn std::error::Error>> {
-        let v = self.ram.as_volatile_slice();
         let unique = u64::from(self.base) + 1;
         let mut h = [0; 40];
         h[..4].copy_from_slice(&((40 + arg.len() + data.len()) as u32).to_le_bytes());
@@ -73,12 +74,31 @@ impl Guest {
         h[16..24].copy_from_slice(&node.to_le_bytes());
         h[24..28].copy_from_slice(&OWNER.0.to_le_bytes());
         h[28..32].copy_from_slice(&OWNER.1.to_le_bytes());
+        let reply = self.submit(export, &h, arg, data, capacity)?;
+        Ok((
+            i32::from_le_bytes(reply[4..8].try_into()?),
+            reply[16..].to_vec(),
+        ))
+    }
+
+    fn submit(
+        &mut self,
+        export: &mut FileExport,
+        h: &[u8],
+        arg: &[u8],
+        data: &[u8],
+        capacity: usize,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        if h.len() != 40 || arg.len() > INPUT - ARG || data.len() > OUT - INPUT || capacity > 1024 {
+            return Err("packet exceeds file replay mapping".into());
+        }
+        let v = self.ram.as_volatile_slice();
         for (at, bytes) in [
-            (HEADER, h.as_slice()),
+            (HEADER, h),
             (ARG, arg),
             (INPUT, data),
             (OUT, &[CANARY; 16]),
-            (BODY, &[CANARY; 128]),
+            (BODY, &[CANARY; 1024]),
         ] {
             v.write_slice(bytes, at)?;
         }
@@ -106,7 +126,7 @@ impl Guest {
         v.write_slice(&0u16.to_le_bytes(), AV + 4 + 2 * slot)?;
         v.store(self.base.to_le(), AV + 2, Ordering::Release)?;
         let turn = export.service_turn()?;
-        assert_eq!(turn.hiprio, 0);
+        assert_eq!(turn.hiprio, self.priority);
         assert_eq!(turn.requests?, self.base);
         let idx: u16 = v.load(USED + 2, Ordering::Acquire)?;
         assert_eq!(u16::from_le(idx), self.base);
@@ -116,16 +136,101 @@ impl Guest {
         v.read_slice(&mut hdr, OUT)?;
         assert_eq!(&used[..4], &0u32.to_le_bytes());
         assert_eq!(used[4..], hdr[..4]);
-        assert_eq!(hdr[8..], unique.to_le_bytes());
+        assert_eq!(hdr[8..], h[8..16]);
         let n = u32::from_le_bytes(hdr[..4].try_into()?) as usize;
         assert!((16..=16 + capacity).contains(&n));
-        let mut body = [0; 128];
+        let mut body = [0; 1024];
         v.read_slice(&mut body, BODY)?;
         assert!(body[n - 16..].iter().all(|b| *b == CANARY));
-        Ok((
-            i32::from_le_bytes(hdr[4..8].try_into()?),
-            body[..n - 16].to_vec(),
-        ))
+        let mut reply = hdr.to_vec();
+        reply.extend_from_slice(&body[..n - 16]);
+        Ok(reply)
+    }
+
+    fn forget(
+        &mut self,
+        export: &mut FileExport,
+        packet: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if packet.len() != 48 {
+            return Err("replay expects a single FORGET".into());
+        }
+        let v = self.ram.as_volatile_slice();
+        let mut desc = [0; 16];
+        desc[..8].copy_from_slice(&(GPA + HEADER as u64).to_le_bytes());
+        desc[8] = 48;
+        v.write_slice(packet, HEADER)?;
+        v.write_slice(&desc, 128)?;
+        let slot = usize::from(self.priority % 4);
+        self.priority += 1;
+        v.write_slice(&[0; 2], 356 + 2 * slot)?;
+        v.store(self.priority.to_le(), 354, Ordering::Release)?;
+        let turn = export.service_turn()?;
+        assert_eq!(turn.hiprio, self.priority);
+        assert_eq!(turn.requests?, self.base);
+        let idx: u16 = v.load(626, Ordering::Acquire)?;
+        assert_eq!(u16::from_le(idx), self.priority);
+        let mut used = [1; 8];
+        v.read_slice(&mut used, 628 + slot * 8)?;
+        assert_eq!(used, [0; 8]);
+        Ok(())
+    }
+}
+
+/// The peer hands the unmodified FUSE packet to a second, file-backed
+/// ring pair. Mutations pass through the same clocked Join as recovery.
+pub(super) struct Attachment {
+    guest: Guest,
+    export: FileExport,
+}
+
+impl Attachment {
+    pub fn open(
+        sim: Simulator<'_>,
+        path: &std::path::Path,
+        member: MemberIdentity,
+        dataset: DatasetId,
+        root: RootStamp,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let (guest, mem) = Guest::new()?;
+        let (port, _) = PoolPort::new(sim, Failure::LostProducerRead, false)?;
+        let config = FilePortExportConfig {
+            path,
+            member,
+            dataset,
+            root,
+            grants: FileGrants::WRITE,
+            guest_owner: OWNER,
+            guest_open_abi: GuestOpenAbi::Strict,
+            max_nodes: 2,
+        };
+        let export = FileExport::open_with_file_port(config, mem, port)?;
+        Ok(Self { guest, export })
+    }
+
+    pub fn dispatch(
+        &mut self,
+        packet: &[u8],
+        capacity: usize,
+        priority: bool,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        if priority {
+            self.guest.forget(&mut self.export, packet)?;
+            return Ok(vec![]);
+        }
+        let (header, bytes) = packet.split_at_checked(40).ok_or("short FUSE request")?;
+        let (arg, data) = if header[4..8] == 16u32.to_le_bytes() {
+            bytes.split_at_checked(40).ok_or("short WRITE")?
+        } else {
+            (bytes, &[][..])
+        };
+        self.guest.submit(
+            &mut self.export,
+            header,
+            arg,
+            data,
+            capacity.checked_sub(16).ok_or("short FUSE grant")?,
+        )
     }
 }
 

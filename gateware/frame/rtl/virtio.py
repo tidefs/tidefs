@@ -6,7 +6,8 @@ from migen import C, Case, Cat, If, Mux, Signal
 
 from block import BlockService, StagedVolume
 from files import FileService
-from link import BlockLink
+from file_link import FileLink
+from link import StorageLink
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -124,7 +125,8 @@ class VirtioFunction(LiteXModule):
                          0x304: int.from_bytes(b'fs', 'little'), 0x324: 1})
 
         configured, drained = C(1, 1), C(1, 1)
-        failed, completion = C(0, 1), C(0, 1)
+        self.storage_fault = Signal()
+        failed, completion = self.storage_fault, C(0, 1)
         for number, r in enumerate(regs):
             protected = [] if block else regs[1 - number].ranges()
             q = SplitQueue(protected)
@@ -202,26 +204,27 @@ class VirtioCard(LiteXModule):
         # One aligned MiB. Prefixes 00 and 01 select separate 256 KiB
         # slots. Block traffic uses the last 128 KiB and cannot alias them.
         self.ddr_region = Signal(9)
-        stores = []
+        stores, services = [], []
         for number, (prefix, queue) in enumerate(zip(('hip', 'fs'), fs.queues)):
             q = FileService(queue, number == 0)
             self.submodules += q
             self.comb += q.store.extent.eq(Cat(C(number, 2), self.ddr_region))
             stores.append((prefix + '_ddr_', q.store))
-            for field in ('service_flush', 'service_idle', 'request_valid', 'request_ready',
-                          'request_data', 'request_size', 'request_last', 'input_bytes',
-                          'capacity', 'reply_valid', 'reply_ready', 'reply_length', 'reply_status',
-                          'output_valid', 'output_ready', 'output_size', 'output_data'):
-                setattr(self, prefix + '_' + field, getattr(q, field))
+            services.append(q)
+        self.file_link = files = FileLink(self.cold_reset, *services)
+        self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
         self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated)
         self.staging = staging = StagedVolume(volume)
         self.vol_serial = volume.serial
-        self.link = link = BlockLink(volume, staging, self.flush_negotiated)
-        for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                      'minimum_generation', 'generation', 'online', 'fenced',
-                      'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
-                      'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
-            setattr(self, 'net_' + field, getattr(link, field))
+        self.link = link = StorageLink(b'TIDEBLK1')
+        link.connect_volume(volume, staging, self.flush_negotiated)
+        self.net_generation = link.generation
+        for prefix, port in (('net_', link), ('file_', files)):
+            for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
+                          'minimum_generation', 'online', 'fenced',
+                          'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
+                          'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
+                setattr(self, prefix + field, getattr(port, field))
         self.comb += staging.store.extent.eq(Cat(C(7, 3), self.ddr_region))
         for prefix, store in stores + [('ddr_', staging.store)]:
             for field in ('cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',

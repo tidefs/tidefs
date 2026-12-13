@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Execute the storage operations issued by the clocked virtio-blk device.
-#[path = "card_volume/peer.rs"]
+//! Execute the storage operations issued by the clocked dual-function card.
+#[path = "file_peer.rs"]
+mod file_peer;
+#[path = "peer.rs"]
 mod peer;
+use super::{guest, Simulator};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use tidefs_guest_ring::{Reply, Request};
 use tidefs_guest_volume::{stable_request, volume_serial};
 use tidefs_local_member::{
-    AttachedVolume, DatasetId, LocalPool, MemberIdentity, ReadOnlyVolume, RootExpectation,
-    LABEL_AREA_BYTES,
+    AttachedNamespace, AttachedVolume, DatasetId, LocalPool, MemberIdentity, ReadOnlyVolume,
+    RootExpectation, LABEL_AREA_BYTES,
 };
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run(
+    join: Simulator<'_>,
+    card: &std::ffi::OsStr,
+) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
     let id = MemberIdentity {
@@ -37,8 +43,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let serial = volume_serial(id.pool, vol);
     let mut peer = peer::Peer::default();
+    let files = tmp.path().join("files");
+    let fs = DatasetId([31; 16]);
+    let owner = MemberIdentity {
+        pool: [11; 16],
+        member: [13; 16],
+    };
+    let mut pool = LocalPool::create_new(&files, owner, 2 * LABEL_AREA_BYTES + 128 * 4096)?;
+    pool.create_filesystem(fs)?;
+    let root = pool.create_file(fs, b"file", b"initial")?;
+    drop(pool);
+    let mut file_peer = file_peer::Peer::default();
+    let mut takeovers = 0u64;
     let mut sim = Command::new("vvp")
-        .arg(std::env::args_os().nth(1).ok_or("expected VVP image")?)
+        .arg(card)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -90,7 +108,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 writeln!(input, "bound {generation:x}")?;
                 continue;
             }
-            let ["packet", cut, hex] = &fields[..] else {
+            if let ["mount", session] = &fields[..] {
+                file_peer.detach();
+                let mut recovered = AttachedNamespace::read_only(&files, owner, fs, 0)?;
+                let current = recovered.barrier(None)?;
+                drop(recovered);
+                // A writable takeover publishes a root even when it reuses
+                // the allocator. Check every handoff, not just the final one.
+                let delta = takeovers + file_peer.writes as u64;
+                assert_eq!(
+                    current.generation,
+                    root.generation.checked_add(delta).unwrap()
+                );
+                let export = guest::Attachment::open(join, &files, owner, fs, current)?;
+                takeovers += 1;
+                file_peer.bind(session.parse()?, current.generation.get(), export);
+                writeln!(input, "mounted {:x}", current.generation.get())?;
+                continue;
+            }
+            let [kind @ ("packet" | "file"), cut, hex] = &fields[..] else {
                 println!("{line}");
                 continue;
             };
@@ -102,8 +138,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .rev()
                 .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut response = peer.exchange(&mut disk, serial, &bytes)?.to_vec();
-            peer::alter(&mut response, cut);
+            let response = if *kind == "file" {
+                file_peer.exchange(&bytes, cut)?
+            } else {
+                let mut response = peer.exchange(&mut disk, serial, &bytes)?.to_vec();
+                peer::alter(&mut response, cut);
+                response
+            };
             let mut text = String::from("frame ");
             for b in response.iter().rev() {
                 write!(text, "{b:02x}")?;
@@ -141,6 +182,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !status.success() {
         return Err("card simulation failed".into());
     }
+    file_peer.detach();
+    assert_eq!(file_peer.writes, 1);
+    assert_eq!(file_peer.syncs, 1);
+    assert_eq!(file_peer.forgets, 1);
+    assert_eq!(file_peer.repeats, 2);
+    let mut view = AttachedNamespace::read_only(&files, owner, fs, 0)?;
+    let node = view.lookup(b"file")?;
+    let written: Vec<_> = (0..513).map(|i| (i * 13 + 19) as u8).collect();
+    assert_eq!(view.read(node, 0, 1024)?, written);
+    assert_eq!(
+        view.barrier(None)?.generation,
+        root.generation.checked_add(takeovers + 1).unwrap()
+    );
+    println!("PASSED file-backed FUSE write, sync, forget, retry and reopen");
     drop(disk);
     let reopened = ReadOnlyVolume::open(&path, id, vol, tip.generation.get())?;
     let mut expected = vec![0; 8192];

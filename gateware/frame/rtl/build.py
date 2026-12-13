@@ -10,6 +10,7 @@ from migen import ClockDomain, Signal
 
 from block import BlockControl, BlockPlan, VolumeControl
 from dram import DramControl, DramFrame
+from file_link import FileExchange, FrameChoice
 from files import FileControl, FileHeader
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
@@ -20,7 +21,8 @@ from virtio import FunctionState, VirtioCard
 from virtqueue import BlockSpan, FileSpan, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(file_control=FileControl, file_header=FileHeader,
+TOPS = dict(frame_choice=FrameChoice, file_exchange=FileExchange,
+            file_control=FileControl, file_header=FileHeader,
             link_control=LinkControl, mac_capture=MacCapture,
             payload_control=PayloadControl, payload_store=PayloadStore,
             file_payload_store=lambda: PayloadStore(file_frame=True), volume_control=VolumeControl,

@@ -42949,40 +42949,48 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: serve both virtio-fs queues over a storage link.**
-Replace scripted filesystem replies in the LiteX BAR replay with a
-file-backed TideFS attachment. Check request and reply bounds, priority
-progress, reset and recovery through the MAC, DDR and guest rings. Keep
-changes in `gateware` and the corresponding control models in `proofs`.
+**Taken — FPGA gateware maintainer: accept split block headers and shared status spans.**
+Remove the block queue's dependence on descriptor boundaries. Check the
+byte counts, limits and guest-visible results in `gateware/frame` and
+`proofs/guest-queue`. Keep the separate block and filesystem storage links.
+
+The [dual-function card](../gateware/frame/README.md#connect-the-virtio-functions)
+now serves three queues over two MACs with three LiteDRAM ports. The
+[filesystem replay](../gateware/frame/README.md#connect-the-filesystem-mac)
+ran against a file-backed export with a clocked Join port. After a lost
+write acknowledgment the card retried the same frame and the owner wrote
+once. A forget completed while the ordinary sync reply and a block DMA
+return were both stalled. Losing both replies to a later INIT fenced the
+session. The new session rejected a delayed acknowledgment and read all
+513 written bytes back through the card. The replay checked the root at
+every takeover. It doesn't boot a guest or exercise a production server.
+
+Yosys 0.33 mapped the card to 95 RAMB36E1 blocks, 21,109 flip-flops and an
+estimated 39,959 logic cells for `xc7`. The replay ran on generated RTL,
+not the mapped card. Clock closure and board qualification remain open.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR
 replay rejected an inconsistent input length, a wrong reply ID and damage
 to either DDR pass without writing the guest reply. Reset waited for the
-outstanding return. The file service in this replay still supplies scripted
-replies. The standalone bank withheld every byte when the final word of
-a 132 KiB packet was damaged.
+outstanding return. The standalone bank withheld every byte when the final
+word of a 132 KiB packet was damaged.
 
 The [queue engine](../gateware/frame/README.md#own-a-guest-split-ring)
 accepted a 64-byte `BATCH_FORGET` split across 64 descriptors on generated
 RTL and mapped `xc7` logic. A 65th span failed before payload DMA. The
 standalone engine mapped to 1,173 flip-flops, 28 RAM64M cells and an
-estimated 2,263 logic cells. The source BAR replay split both input headers
-and a scripted reply, left unused bytes intact and refused a 15-byte grant.
+estimated 2,263 logic cells. The source BAR replay split the input and
+reply headers, left unused bytes intact and refused a 15-byte grant.
 
-The [storage MAC replay](../gateware/frame/README.md#connect-the-storage-mac)
+The [block MAC replay](../gateware/frame/README.md#connect-the-storage-mac)
 passed on generated RTL. Dropping the first write reply caused an identical
 retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-2,362 clocks for write and 2,451 for read, including the injected delays.
+2,361 clocks for write and 2,453 for read, including the injected delays.
 The simulated peer runs between clock edges. These aren't latency estimates.
-
-Yosys mapped the card with the block link to 29 RAMB36E1 blocks, 10,007
-flip-flops and an estimated 19,312 logic cells on `xc7`. The test assumes
-trusted session setup and an exclusive owner. Filesystem replies are still
-scripted. Neither post-map replay of this card nor board timing is established.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)
 passed the file-backed BAR replay on generated RTL. Damaged readback

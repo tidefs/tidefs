@@ -232,7 +232,8 @@ compares the transferred bytes and injects faults at the native port.
 These checks assume truthful transfer events and hash verdicts. The
 [BAR replay](../../gateware/frame/rtl/card_tb.sv) exercises the connections,
 including a damaged return, a wrong ID and a reset with unread DDR data.
-Neither the controls nor the replay establish remote filesystem semantics.
+The controls don't establish remote filesystem semantics. The replay
+checks the storage effects through a file-backed attachment.
 
 ### Storage link
 
@@ -243,7 +244,8 @@ Neither the controls nor the replay establish remote filesystem semantics.
   Success requires the last sector. An expired reply cannot advance the
   ordinal. A second expiry, loss during an operation or cancellation of
   an active exchange fences the session until cold reset. A stalled
-  packet prevents a new admission.
+  packet prevents a new admission. Admission allows up to 256 sectors for
+  block data and 264 for file packets.
 - `capture_step` tracks the 64-bit words of a frame. Completion requires
   the expected length and a good final beat. If capture starts while
   busy or a beat is incomplete, the controller discards through `last`.
@@ -257,3 +259,19 @@ don't prove the hash datapath, peer persistence, session provisioning or
 liveness. The [MAC replay](../../gateware/frame/README.md#connect-the-storage-mac)
 compares tags with Rust BLAKE3, injects validly tagged but mismatched
 replies and compares the member's operation history and reopened bytes.
+
+### Filesystem link
+
+`card.sh` runs [FileLink.ys](FileLink.ys) on the generated LiteX controls.
+[FileLink.sv](FileLink.sv) checks reset and one inductive step for each:
+
+- `frame_choice` checks the transmitter owner on contention, stalled
+  offers and accepted frame boundaries. It assumes each owner retains
+  its own offer. Progress requires the MAC to accept all words.
+- `exchange_step` checks the operation number, upload, acknowledgment
+  and fetch. A transfer failure, a response outside the grant or reset
+  after admission fences the session. A forget must not start a fetch.
+
+The [filesystem MAC replay](../../gateware/frame/README.md#connect-the-filesystem-mac)
+checks the packet bytes, dispatch count, guest memory and recovered roots.
+It is not a proof of the peer, timeout budget or physical link.

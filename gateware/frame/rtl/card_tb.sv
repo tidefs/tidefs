@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 `timescale 1ns/1ps
-// Decoded endpoint, host memory, a live volume and scripted filesystem replies.
+// Decoded endpoint, host memory and independent MAC links to the two file-backed owners.
 module file_ddr #(parameter [1:0] SLOT=0) (
     input clk, cold_reset, hold, damage, input [8:0] region,
     input cmd_valid, cmd_we, input [23:0] cmd_addr, output cmd_ready,
@@ -48,11 +48,11 @@ module card_test;
   reg [63:0] sectors;
   reg blk_flr=0, fs_flr=0;
   wire blk_irq, fs_irq, blk_reset_done, fs_reset_done, flush_negotiated;
-  wire [2:0] offer, writing, flush, request, last, reply_ready;
+  wire [2:0] offer, writing;
   wire [63:0] address[0:2];
-  wire [4:0] size[0:2], bytes[0:2];
-  wire [127:0] data[0:2], payload[0:2];
-  reg [2:0] ack=0, idle=7, reply=0, hold_dma=0, hold_service=0;
+  wire [4:0] size[0:2];
+  wire [127:0] data[0:2];
+  reg [2:0] ack=0, hold_dma=0;
   reg [127:0] response[0:2];
   reg [159:0] vol_serial;
   wire [47:0] net_mac_local=48'h010000000002, net_mac_peer=48'h020000000002;
@@ -85,11 +85,19 @@ module card_test;
   reg [24:0] held;
   reg [8*1480-1:0] line;
   integer extent_words=16;
-  wire [4:0] grant_size[1:2];
-  wire [2:1] grant_ready;
-  reg [127:0] file_reply=0;
-  localparam [127:0] DESTROY_REPLY={64'd1,32'd0,32'd16};
-  reg file_hold=0, file_damage=0, wrong_id=0, bad_error=0;
+  wire [47:0] file_mac_local=48'h030000000002, file_mac_peer=48'h040000000002;
+  wire [63:0] file_attachment=64'h43;
+  reg [63:0] file_session=0, file_minimum_generation;
+  wire [255:0] file_key={32{8'h64}};
+  reg [31:0] file_timeout=4096;
+  reg file_online=0, file_tx_ready=0, file_rx_valid=0, file_rx_last=0, file_rx_good=1;
+  wire [7:0] file_rx_keep=255;
+  reg [63:0] file_rx_data;
+  wire file_fenced, file_tx_valid, file_tx_last;
+  wire [63:0] file_tx_data;
+  wire [7:0] file_tx_keep;
+  reg [64:0] file_held;
+  reg file_stalled=0, file_hold=0, file_damage=0, expect_refusal=0;
 `define MEMORY(p,slot,stall,fault) \
   wire p``_cmd_valid, p``_cmd_ready, p``_cmd_we, p``_wdata_valid, p``_wdata_ready; \
   wire p``_rdata_valid, p``_rdata_ready; \
@@ -107,28 +115,19 @@ module card_test;
   .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
   .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
   .p``_ack_valid(ack[i]), .p``_ack_failed(1'b0), .p``_ack_data(response[i])
-`define PORT(p,i) `DMA(p,i), \
-  .p``_service_idle(idle[i]), .p``_service_flush(flush[i]), \
-  .p``_request_valid(request[i]), .p``_request_ready(!hold_service[i]), \
-  .p``_request_last(last[i]), .p``_request_size(bytes[i]), .p``_request_data(payload[i]), \
-  .p``_reply_valid(reply[i]), .p``_reply_ready(reply_ready[i]), \
-  .p``_reply_length(i==1 ? 18'd0 : 18'd16), .p``_reply_status(8'd0), \
-  .p``_capacity(), .p``_input_bytes(), .p``_output_ready(grant_ready[i]), \
-  .p``_output_size(grant_size[i]), .p``_output_valid(i==2), .p``_output_data(file_reply)
-  tidefs_virtio_card dut(`DMA(blk,0), `PORT(hip,1), `PORT(fs,2), .*);
-`undef PORT
+  tidefs_virtio_card dut(`DMA(blk,0), `DMA(hip,1), `DMA(fs,2), .*);
 `undef DMA
 
   reg [7:0] ram[0:12287];
   reg [2:0] pending=0, store, admitted=0;
   reg [127:0] value[0:2];
-  integer offset[0:2], count[0:2], received[0:2], releases[0:2];
+  integer offset[0:2], count[0:2], releases[0:2];
   integer resets=0, cycles=0;
   task tick;
     integer q,j,a;
     begin
       cycles=cycles+1;
-      if(cycles>60000) $fatal(1,"card timeout DDR %0d/%0d %0d/%0d",stored,issued,returned,reads);
+      if(cycles>150000) $fatal(1,"card timeout DDR %0d/%0d %0d/%0d",stored,issued,returned,reads);
       ddr_cmd_ready=cycles%5!=1;
       ddr_wdata_ready=stored<issued && cycles%4!=3;
       ddr_rdata_valid=returned<reads && cycles%3!=2 && !(hold_return && returned==extent_words-1);
@@ -185,26 +184,18 @@ module card_test;
             $fatal(1,"unowned DMA queue %0d addr %h",q,address[q]);
           offset[q]=a; count[q]=size[q]; value[q]=data[q]; store[q]=writing[q];
         end
-        if(q!=0 && request[q] && !hold_service[q]) begin
-          if(flush[q]) $fatal(1,"request during reset");
-          for(j=0;j<bytes[q];j=j+1)
-            if(payload[q][8*j+:8]!==ram[4096*q+768+received[q]+j]) $fatal(1,"service data");
-          received[q]=received[q]+bytes[q];
-          if(last[q] && received[q]!=(q==1?48:40)) $fatal(1,"service length");
-        end
       end
+      if(expect_refusal && offer[2] && writing[2]) $fatal(1,"file fault leaked guest bytes");
+      if(file_stalled && (!file_tx_valid || {file_tx_last,file_tx_data}!==file_held))
+        $fatal(1,"changed stalled file frame");
+      file_stalled=file_tx_valid && !file_tx_ready;
+      file_held={file_tx_last,file_tx_data};
       if(tx_stalled && (!net_tx_valid || {net_tx_last,net_tx_data}!==tx_held))
         $fatal(1,"changed stalled TX");
       tx_stalled=net_tx_valid && !net_tx_ready;
       tx_held={net_tx_last,net_tx_data};
       pending=cold_reset ? 0 : (pending & ~ack) | offer;
-      if(reply[2] && reply_ready[2]) file_reply<={64'd1 ^ {63'd0,wrong_id},bad_error ? 32'hfffffe00 : 32'd0,32'd16};
-      if(grant_ready[2]) file_reply<=file_reply>>(8*grant_size[2]);
       clk=1;
-      for(q=1;q<3;q=q+1) begin
-        if(flush[q] || (reply[q] && reply_ready[q])) begin reply[q]<=0; received[q]=0; end
-        else if(request[q] && !hold_service[q] && last[q]) reply[q]<=1;
-      end
       #1; clk=0; ack=0; #1;
     end
   endtask
@@ -255,7 +246,7 @@ module card_test;
   task setup(input integer q);
     integer a,j;
     begin
-      a=q*4096; received[q]=0; releases[q]=0;
+      a=q*4096; releases[q]=0;
       for(j=0;j<4096;j=j+1) ram[a+j]=0;
       put(a+258,2,1); put(a,8,BASE+a+768);
       put(a+8,4,q==0 ? 16 : 7);
@@ -264,15 +255,15 @@ module card_test;
         put(a+12,4,32'h10001); put(a+16,8,BASE+1024);
         put(a+24,4,1); put(a+28,2,2); ram[1024]=8'hff;
       end else begin
-        put(a+768,4,q==1?48:40); put(a+772,4,q==1?2:38); // FORGET / DESTROY
-        put(a+776,8,1); put(a+784,8,9); put(a+808,8,1);
+        put(a+258,2,0);
         put(a+12,4,32'h10001); put(a+16,8,BASE+a+775);
-        put(a+24,4,q==1 ? 41 : 33);
-        if(q==2) begin
-          put(a+28,4,32'h20001); put(a+32,8,BASE+a+1024);
+        if(q==1) begin
+          put(a+768,4,48); put(a+772,4,2); put(a+808,8,1);
+          put(a+24,4,41);
+        end else begin
+          put(a+28,4,32'h20001); put(a+32,8,BASE+a+2048);
           put(a+40,4,5); put(a+44,4,32'h30003);
-          put(a+48,8,BASE+a+1040); put(a+56,4,16); put(a+60,4,2);
-          for(j=0;j<32;j=j+1) ram[a+1024+j]='hcd;
+          put(a+48,8,BASE+a+2064); put(a+60,4,2);
         end
       end
     end
@@ -473,6 +464,117 @@ module card_test;
       rebind;
     end
   endtask
+  // Split both headers. Never derive a guest reply from the request.
+  localparam FS=8192, IN=FS+768, OUT=FS+2048;
+  reg [63:0] node, fh;
+  integer unique_id;
+  task mount_files;
+    begin
+      file_online=1; file_session=file_session+1;
+      $display("mount %d",file_session); $fflush();
+      if(!$fgets(line,32'h80000000) || $sscanf(line,"mounted %h",file_minimum_generation)!=1)
+        $fatal(1,"no file attachment");
+    end
+  endtask
+  task prepare_file(input integer op, input integer n, input integer capacity);
+    integer j;
+    begin
+      for(j=0;j<600;j=j+1) begin ram[IN+j]=0; ram[OUT+j]='hcd; end
+      unique_id=releases[2]+1;
+      put(FS+24,4,n-7); put(FS+56,4,capacity-5);
+      put(IN,4,n); put(IN+4,4,op); put(IN+8,8,unique_id);
+      put(IN+24,4,1033); put(IN+28,4,2949);
+      case(op)
+        26: begin put(IN+40,4,7); put(IN+44,4,41); end
+        1: begin put(IN+16,8,1); put(IN+40,4,32'h656c6966); end
+        14: begin put(IN+16,8,node); put(IN+40,4,2); end
+        15,16,20: begin
+          put(IN+16,8,node); put(IN+40,8,fh);
+          if(op!=20) begin put(IN+56,4,513); put(IN+72,4,2); end
+          if(op==16) for(j=0;j<513;j=j+1) ram[IN+80+j]=j*13+19;
+        end
+      endcase
+      put(FS+258,2,unique_id);
+    end
+  endtask
+  task file_packet(input integer op, input integer part, input bit hip, input [127:0] cut);
+    integer i, n, start;
+    begin
+      start=cycles; n=op==1 ? 84 : 20; packet=0;
+      while(!file_tx_valid) begin
+        if(cycles-start>8000 || fs_irq || file_fenced) $fatal(1,"file offer %0d:%0d at %0d",op,part,cycles);
+        tick;
+      end
+      repeat(3) tick;
+      for(i=0;i<n;i=i+1) begin
+        file_tx_ready=0; if(i%11==3) tick;
+        file_tx_ready=1; #1;
+        if(file_tx_valid!==1 || file_tx_keep!==255 || file_tx_last!==(i==n-1))
+          $fatal(1,"invalid file MAC offer at %0d",i);
+        packet[64*i+:64]=file_tx_data; tick;
+      end
+      file_tx_ready=0;
+      if(packet[496+:8]!==op || packet[480+:16]!==part || (packet[160+:8]==8'h48)!==hip)
+        $fatal(1,"wrong file wire command");
+      if(op==1) $display("file %0s %01344h",cut,packet);
+      else $display("file %0s %0320h",cut,packet[1279:0]);
+      $fflush();
+      if(!$fgets(line,32'h80000000) || $sscanf(line,"frame %h",answer)!=1)
+        $fatal(1,"lost file result");
+    end
+  endtask
+  task return_file(input [5375:0] response_frame, input integer n);
+    integer i;
+    begin
+      file_rx_valid=1;
+      for(i=0;i<n;i=i+1) begin
+        file_rx_last=i==n-1; file_rx_data=response_frame[64*i+:64]; tick;
+      end
+      file_rx_valid=0; file_rx_last=0; repeat(3) tick;
+    end
+  endtask
+  function automatic [63:0] reply_word(input integer at);
+    integer j;
+    for(j=0;j<8;j=j+1) reply_word[j*8+:8]=ram[OUT+at+j+(at+j<5 ? 0 : 11)];
+  endfunction
+  task finish_file(input integer n);
+    integer j, start;
+    begin
+      start=cycles;
+      while(releases[2]!=unique_id) begin
+        if(cycles-start>4000 || fs_irq || file_fenced) $fatal(1,"file completion %0d at %0d",unique_id,cycles);
+        tick;
+      end
+      repeat(12) tick; rd(1,'h200,ram[FS+256]==1 ? 0 : 1);
+      if(reply_word(0)!==n || reply_word(8)!==unique_id)
+        $fatal(1,"FUSE header got %h id %h want %d/%d",reply_word(0),reply_word(8),n,unique_id);
+      for(j=5;j<16;j=j+1) if(ram[OUT+j]!=='hcd) $fatal(1,"changed grant gap");
+      for(j=n+11;j<600;j=j+1) if(ram[OUT+j]!=='hcd) $fatal(1,"overwrote reply tail");
+      if({ram[FS+521+8*(unique_id-1)],ram[FS+520+8*(unique_id-1)]}!==n)
+        $fatal(1,"file used length");
+    end
+  endtask
+  task file_call(input integer op, input integer n, input integer capacity);
+    integer j, start;
+    begin
+      start=cycles;
+      prepare_file(op,n,capacity); wr(1,'h104,3,1);
+      for(j=0;j*512<n;j=j+1) begin
+        file_packet(1,j,0,"valid");
+        if(op==16 && j==1) begin
+          // A lost terminal acknowledgment must not duplicate the write.
+          original=packet; prior=answer; file_timeout=1024;
+          file_packet(1,j,0,"valid");
+          if(packet!==original || answer!==prior) $fatal(1,"unstable file retry");
+          file_timeout=4096;
+        end
+        return_file(answer,20);
+      end
+      for(j=0;j*512<capacity;j=j+1) begin file_packet(0,j,0,"valid"); return_file(answer,84); end
+      finish_file(capacity);
+      $display("FUSE op=%0d input=%0d reply=%0d clocks=%0d",op,n,capacity,cycles-start);
+    end
+  endtask
   integer saved;
   initial begin
     if(!$fgets(line,32'h80000000) || $sscanf(line,"attach %h %h %h",sectors,net_minimum_generation,vol_serial)!=3)
@@ -517,82 +619,41 @@ module card_test;
     if(resets!=saved+1 || passes!=6) $fatal(1,"lost DDR drain");
     setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
     volume(2,CANCEL);
-    rebind; wr(0,'h100,3,0); volume(2,STALE);
-    // A held block retirement cannot prevent hiprio progress.
+    mount_files; rebind; wr(0,'h100,3,0); volume(2,STALE);
+    admitted[2:1]=3; wr(1,20,1,15);
+    file_call(26,104,80); file_call(1,45,144); node=reply_word(16);
+    file_call(14,48,32); fh=reply_word(16);
+    file_call(16,593,24); if(reply_word(16)!==513) $fatal(1,"write count");
+    file_call(15,80,529);
+    for(saved=0;saved<513;saved=saved+1)
+      if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"read byte %0d",saved);
+    // Withhold the ordinary FSYNC acknowledgment and a block DMA retirement.
+    // The guest must still be able to return the reference from LOOKUP.
     hold_dma[0]=1; wr(0,'h100,3,0); while(!pending[0]) tick;
     saved=resets; wr(0,20,1,0); rd(0,20,15);
-    hold_service[2]=1; wr(1,20,1,15); admitted[2:1]=3;
-    wr(1,'h104,3,1); wr(1,'h100,3,0);
+    prepare_file(20,56,16); wr(1,'h104,3,1); file_packet(1,0,0,"valid"); prior=answer;
+    put(4096+784,8,node); put(4096+258,2,1); wr(1,'h100,3,0);
+    file_packet(1,0,1,"valid"); return_file(answer,20);
     while(!fs_irq) tick;
-    if(hip_ddr.passes!=1 || fs_ddr.passes!=1) $fatal(1,"missing file DDR staging");
-    if(releases[1]!=1 || releases[2]!=0 || !request[2] || resets!=saved || blk_irq)
+    if(hip_ddr.passes!=1 || fs_ddr.passes!=11) $fatal(1,"missing file DDR staging");
+    if(releases[1]!=1 || releases[2]!=5 || resets!=saved || blk_irq || ram[4096+520]!==0)
       $fatal(1,"hiprio or function isolation");
     rd(1,'h200,1); rd(1,'h200,0);
     hold_dma[0]=0; repeat(8) tick; rd(0,20,0); admitted[0]=0;
     if(resets!=saved+1 || flush_negotiated) $fatal(1,"bad reset completion");
-    ram[8192+256]=1; hold_service[2]=0;
-    while(releases[2]==0) begin
-      if(fs_irq) $fatal(1,"split ordinary request faulted");
-      tick;
-    end
-    repeat(12) tick; rd(1,'h200,0); // suppression sampled after publish
-    for(saved=0;saved<32;saved=saved+1) begin
-      if(saved<5) begin
-        if(ram[9216+saved]!==DESTROY_REPLY[saved*8+:8]) $fatal(1,"split reply prefix");
-      end else if(saved>=16 && saved<27) begin
-        if(ram[9216+saved]!==DESTROY_REPLY[(saved-11)*8+:8]) $fatal(1,"split reply tail");
-      end else if(ram[9216+saved]!=='hcd) $fatal(1,"overwrote unused grant");
-    end
-    if(ram[8192+520]!==16 || ram[4096+520]!==0) $fatal(1,"file used lengths");
+    ram[FS+256]=1; return_file(prior,20);
+    file_packet(0,0,0,"valid"); return_file(answer,84); finish_file(16);
+    ram[FS+256]=0; file_call(38,40,16);
     // An input alias of the live hiprio table must fault before service.
-    put(8192+258,2,2); put(8192,8,BASE+4096); wr(1,'h104,3,1);
+    put(FS+258,2,8); put(FS,8,BASE+4096); wr(1,'h104,3,1);
     while(!fs_irq) tick;
     rd(1,'h200,2); rd(1,20,32'h1004f);
-    if(releases[2]!=1 || blk_irq) $fatal(1,"cross-ring alias");
+    if(releases[2]!=7 || blk_irq) $fatal(1,"cross-ring alias");
     fs_flr=1; tick; fs_flr=0; repeat(4) tick;
     rd(1,20,0); rd(1,28,0);
-    // Five plus ten writable bytes cannot hold even the reply header.
-    // Reject the final span before reading the guest request.
-    setup(1); setup(2); put(8192+56,4,10);
-    negotiate(1); ring(1,0,1); ring(1,1,2);
-    wr(1,20,1,15); wr(1,'h104,3,1);
-    while(!fs_irq) begin
-      if(request[2] || (offer[2] && address[2]>=BASE+8192+768))
-        $fatal(1,"serviced a short FUSE grant");
-      tick;
-    end
-    rd(1,'h200,2); rd(1,20,32'h1004f);
-    if(releases[2]!=0) $fatal(1,"released short FUSE grant");
-    fs_flr=1; tick; fs_flr=0; repeat(4) tick;
-    $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
-    // Refuse inconsistent FUSE lengths and IDs, or a corrupt DDR word,
-    // without publishing an element or changing any guest reply byte.
-    for(saved=0;saved<7;saved=saved+1) begin
-      setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
-      if(saved==0) put(8192+768,4,32'h40028);
-      if(saved==5) put(8192+772,4,36); // FUSE_INTERRUPT on the ordinary queue
-      bad_error=saved==6; // -512 is not a userspace FUSE errno
-      wrong_id=saved==1; file_damage=saved==2; file_hold=saved==4;
-      wr(1,20,1,15); wr(1,'h104,3,1);
-      if(file_hold) begin
-        while(fs_ddr.reads!=2) tick;
-        fs_flr=1; tick; fs_flr=0;
-        repeat(8) begin if(fs_reset_done) $fatal(1,"file reset before drain"); tick; end
-        rd(1,20,32'h1000f); file_hold=0; repeat(12) tick;
-      end else begin
-        while(!fs_irq) begin
-          if(request[2] && (saved==0 || saved==2 || saved==5)) $fatal(1,"unchecked file request");
-          if(saved==3 && grant_ready[2]) file_damage=1;
-          if(writing[2] && offer[2]) $fatal(1,"file fault leaked guest bytes");
-          tick;
-        end
-        rd(1,'h200,2); rd(1,20,32'h1004f);
-        fs_flr=1; tick; fs_flr=0; repeat(6) tick;
-      end
-      if(releases[2]!=0 || ram[9216]!=='hcd) $fatal(1,"published a rejected reply");
-      rd(1,20,0);
-    end
-    $display("PASSED file DDR staging, wrong ID, corruption and reset drain");
+    if(!file_fenced) $fatal(1,"function reset reused a file session");
+    $display("PASSED FUSE MAC retry and forget while ordinary and block queues stalled");
+    file_online=0;
     // A guest declining FLUSH is still owed a stable completion.
     enable_flush=0; setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
     if(flush_negotiated) $fatal(1,"flush unexpectedly enabled");
@@ -622,6 +683,76 @@ module card_test;
     rd(0,'h200,2); rd(0,20,79);
     if(releases[0]!=0) $fatal(1,"published oversize request");
     if(passes!=11) $fatal(1,"wrong number of DDR passes: %0d",passes);
+    // Retire each old session, read its root and bind a fresh owner.
+    blk_flr=1; tick; blk_flr=0; repeat(8) tick; rd(0,20,0);
+    net_online=0; net_session=0; blk_limit=BASE+4096; admitted=3'b110;
+    for(saved=0;saved<10;saved=saved+1) begin
+      mount_files; cold_reset=1; tick; cold_reset=0;
+      setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
+      if(file_fenced) $fatal(1,"file recovery");
+      prepare_file(26,104,80);
+      if(saved==0) put(IN,4,32'h40068);
+      if(saved==5) put(IN+4,4,36); // FUSE_INTERRUPT on the ordinary queue
+      if(saved==8) put(FS+56,4,10); // short final grant
+      file_damage=saved==2; file_hold=saved==4; expect_refusal=1;
+      wr(1,20,1,15); wr(1,'h104,3,1);
+      if(file_hold) begin
+        while(fs_ddr.reads!=4) tick;
+        fs_flr=1; tick; fs_flr=0;
+        repeat(8) begin if(fs_reset_done) $fatal(1,"file reset before drain"); tick; end
+        rd(1,20,32'h1000f); file_hold=0; repeat(12) tick;
+      end else begin
+        if(saved==9) begin
+          file_timeout=1024;
+          file_packet(1,0,0,"valid"); original=packet; prior=answer;
+          file_packet(1,0,0,"valid");
+          if(packet!==original || answer!==prior) $fatal(1,"changed file retry");
+          // Drop both acknowledgments. Never fetch the saved reply.
+        end
+        if(saved==1 || saved==3 || saved==6 || saved==7) begin
+          if(saved==7) file_packet(1,0,0,"too-large"); else file_packet(1,0,0,"valid");
+          return_file(answer,20);
+          if(saved!=7) begin
+            if(saved==1) file_packet(0,0,0,"wrong-id");
+            else if(saved==6) file_packet(0,0,0,"bad-error");
+            else file_packet(0,0,0,"valid");
+            if(saved==3) file_damage=1;
+            return_file(answer,84);
+          end
+        end
+        while(!fs_irq) begin
+          if(file_tx_valid || (saved==8 && offer[2] && address[2]>=BASE+IN))
+            $fatal(1,"serviced a rejected file request");
+          tick;
+        end
+        rd(1,'h200,2); rd(1,20,32'h1004f);
+        fs_flr=1; tick; fs_flr=0; repeat(6) tick;
+      end
+      if(releases[2]!=0 || ram[OUT]!=='hcd) $fatal(1,"published a rejected reply");
+      if(saved==9 && !file_fenced) $fatal(1,"lost both file replies without a fence");
+      rd(1,20,0); expect_refusal=0;
+    end
+    // A delayed terminal reply to the retired session has the same
+    // operation number and length as the fresh INIT. It must not advance.
+    mount_files; cold_reset=1; tick; cold_reset=0;
+    setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
+    wr(1,20,1,15); prepare_file(26,104,80); wr(1,'h104,3,1);
+    file_packet(1,0,0,"valid"); return_file(prior,20);
+    repeat(220) begin
+      if(file_tx_valid || fs_irq || file_fenced) $fatal(1,"accepted retired file acknowledgment");
+      tick;
+    end
+    return_file(answer,20); file_packet(0,0,0,"valid"); return_file(answer,84); finish_file(80);
+    file_call(1,45,144); node=reply_word(16);
+    file_call(14,48,32); fh=reply_word(16);
+    file_call(15,80,529);
+    for(saved=0;saved<513;saved=saved+1)
+      if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"reopened byte %0d",saved);
+    file_call(38,40,16);
+    fs_flr=1; tick; fs_flr=0; repeat(6) tick; rd(1,20,0);
+    $display("PASSED file fence, stale response and recovered read through both MAC and DDR");
+    $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
+    $display("PASSED file DDR staging, wrong ID, corruption and reset drain");
     $display("PASSED block DDR staging, corruption and reset drain");
     $display("PASSED MAC retry, stale and damaged frames, ordering and fence");
     $display("PASSED link loss after a write prefix and partial read staging");

@@ -56,6 +56,31 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Carry both file queues over one additional MAC
+
+Use the second link for one exclusive filesystem session. One credit per
+queue lets a forget finish while the ordinary request awaits its reply.
+Keep the credits, packet buffers, counters and hash contexts independent.
+Share the transmitter at frame boundaries, alternating on contention.
+Lock the choice on the first offer, not the first accepted beat. Broadcast
+received frames to the two decoders. Use different authenticated protocol
+identifiers so neither queue can accept the other's reply.
+
+Send a checked FUSE packet as a train of zero-padded sectors. Bind the
+exact byte length, reply capacity, session and operation to every sector.
+The peer dispatches only after the final sector. Its final acknowledgment
+carries the exact size of the saved reply. Fetch that reply under the
+same operation number. A forget ends at the acknowledgment. Retrying a
+frame must return cached bytes, not run the operation a second time.
+A completed dispatch is not a storage barrier. The filesystem owner owes
+the FUSE operation's actual result, including any required sync.
+
+If a function reset discards a live session, retain the fence until a
+fresh binding. Do not retry on a new owner after an ambiguous outcome.
+Exercise write, sync, forget, lost replies and reopened bytes through a
+file-backed owner. Keep the existing block traffic and refusal cases.
+This design does not implement a MAC, endpoint or cluster protocol.
+
 ### Stage one FUSE packet per queue
 
 The queue at `724f4ff7d` admits 128 KiB of data plus up to 4 KiB of

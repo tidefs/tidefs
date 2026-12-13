@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""One exclusive block attachment across a 64-bit 10 GbE MAC client port."""
+"""Authenticated sectors across a 64-bit 10 GbE MAC client port."""
 
 from litex.gen import LiteXModule
 from migen import Array, C, Cat, If, Memory, Mux, Signal
@@ -13,6 +13,7 @@ class LinkControl(LiteXModule):
 
     def __init__(self):
         self.cold_reset, self.cancel, self.request = Signal(), Signal(), Signal()
+        self.file_frame = Signal()
         self.configured, self.online, self.op, self.count = Signal(), Signal(), Signal(3), Signal(9)
         self.put, self.take, self.packet_idle, self.sent = (Signal() for _ in range(4))
         self.accepted, self.expired, self.result_ready = Signal(), Signal(), Signal()
@@ -28,7 +29,8 @@ class LinkControl(LiteXModule):
         live = run & self.online & ~self.fenced
         active = (phase != idle) & (phase != good) & (phase != bad)
         valid = Mux(self.op == FLUSH, self.count == 0,
-                    (self.op < FLUSH) & (self.count != 0) & (self.count <= 256))
+                    (self.op < FLUSH) & (self.count != 0) &
+                    (self.count <= Mux(self.file_frame, 264, 256)))
         writing = self.kind == WRITE
         ack = self.listen & self.accepted & ~self.expired
         finished = self.source_valid & self.take & (self.beat == 31)
@@ -127,10 +129,10 @@ def word_at(value, index):
     return Array(value[i:i+64] for i in range(0, len(value), 64))[index]
 
 
-class BlockLink(LiteXModule):
+class StorageLink(LiteXModule):
     """Session configuration is trusted, dedicated and fixed until cold reset."""
 
-    def __init__(self, volume, staging, negotiated):
+    def __init__(self, domain):
         self.control = ctrl = LinkControl()
         self.capture = rx = MacCapture()
         self.auth = auth = PacketHash()
@@ -143,26 +145,25 @@ class BlockLink(LiteXModule):
         self.rx_valid, self.rx_last, self.rx_good = rx.valid, rx.last, rx.good
         self.rx_keep, self.rx_data = Signal(8), Signal(64)
 
-        blk = volume.control
-        cold = blk.cold_reset
-        command, sector, length, flush = Signal(64), Signal(64), Signal(18), Signal()
+        file_frame = domain != b'TIDEBLK1'
+        self.operation, self.address, self.length = Signal(64), Signal(64), Signal(18)
+        self.serial, self.flush = Signal(160), Signal()
+        self.sink_data, self.source_data = Signal(128), Signal(128)
+        self.response = Signal(32)
+        cold = ctrl.cold_reset
+        self.result_id = command = Signal(64)
+        self.result_bytes = length = Signal(18)
+        sector, flush = Signal(64), Signal()
         writable = ctrl.kind == WRITE
         reading = ctrl.kind == READ
         self.sync += If(ctrl.first,
-            command.eq(blk.command_id), sector.eq(volume.sector), length.eq(blk.length),
-            flush.eq(negotiated))
+            command.eq(self.operation), sector.eq(self.address), length.eq(self.length),
+            flush.eq(self.flush))
         self.comb += [
-            ctrl.cold_reset.eq(cold), ctrl.cancel.eq(blk.cancel), ctrl.op.eq(blk.op),
+            ctrl.file_frame.eq(int(file_frame)), ctrl.count.eq(self.length[9:]),
             ctrl.configured.eq((self.session != 0) & (self.attachment != 0) & (self.key != 0) &
                                (self.generation != 0) & (self.mac_local != self.mac_peer) &
                                (self.timeout >= 512)),
-            ctrl.count.eq(blk.length[9:]), ctrl.request.eq(staging.route.offer),
-            staging.command_ready.eq(ctrl.admit), staging.storage_idle.eq(ctrl.idle),
-            ctrl.put.eq(staging.sink_valid), staging.sink_ready.eq(ctrl.sink_ready),
-            ctrl.take.eq(staging.source_ready), staging.source_valid.eq(ctrl.source_valid),
-            ctrl.result_ready.eq(staging.route.receive), staging.result_valid.eq(ctrl.result_valid),
-            staging.result_id.eq(command), staging.result_bytes.eq(length),
-            staging.result_ok.eq(ctrl.success), staging.result_stable.eq(ctrl.success & ~reading),
         ]
 
         # Keep the request sector intact through retry, including while a
@@ -187,7 +188,7 @@ class BlockLink(LiteXModule):
                 if writing:
                     self.comb += [
                         wp.we.eq(ctrl.sink_ready & ctrl.put), wp.adr.eq(ctrl.beat),
-                        wp.dat_w.eq(staging.sink_data[64*high:64*high+64]),
+                        wp.dat_w.eq(self.sink_data[64*high:64*high+64]),
                         rp.adr.eq((position - 16)[1:6]),
                     ]
                 else:
@@ -196,10 +197,10 @@ class BlockLink(LiteXModule):
                         wp.adr.eq((rx.position - 16)[1:6]), wp.dat_w.eq(self.rx_data),
                         rp.adr.eq(Mux(phase == verify, (auth.index - 16)[1:6], ctrl.beat)),
                     ]
-        self.comb += staging.source_data.eq(Cat(*rx_halves))
+        self.comb += self.source_data.eq(Cat(*rx_halves))
 
-        # Reconstruct the expected reply header. Only the generation comes
-        # from RX. Compare all other bytes before checking its keyed tag.
+        # Reconstruct the expected reply. The generation and the terminal
+        # file response length must be covered by the same tag as the data.
         def header(reply):
             dest, src = self.mac_peer, self.mac_local
             if reply:
@@ -207,11 +208,12 @@ class BlockLink(LiteXModule):
             flags = Cat(C(int(reply), 1), ctrl.terminal & ~reading if reply else C(0, 1),
                         flush, C(0, 5))
             return Cat(dest, src, C(0xb588, 16), C(1, 8), C(2 if reply else 1, 8),
-                       C(int.from_bytes(b'TIDEBLK1', 'little'), 64), self.session,
+                       C(int.from_bytes(domain, 'little'), 64), self.session,
                        self.attachment, command, sector, length, C(0, 14), ctrl.ordinal,
                        C(0, 7), ctrl.kind, C(0, 5), flags,
                        request_tag if reply else previous_tag,
-                       generation if reply else self.generation, volume.serial, C(0, 32))
+                       generation if reply else self.generation, self.serial,
+                       self.response if reply and file_frame else C(0, 32))
 
         tx_header, reply_header = header(False), header(True)
         assert len(tx_header) == len(reply_header) == 1024
@@ -236,6 +238,14 @@ class BlockLink(LiteXModule):
         version_ok = Mux((reading & (ctrl.ordinal != 0)) | (writable & ~ctrl.terminal),
                          self.rx_data == self.generation, self.rx_data >= self.generation)
         matches = Mux(rx.position == 12, version_ok, self.rx_data == expected)
+        if file_frame:
+            # File lanes share an immutable export generation. Only a
+            # terminal upload acknowledgment may announce a reply length.
+            announces = writable & ctrl.terminal
+            matches = Mux(rx.position == 15,
+                          (self.rx_data[:32] == expected[:32]) & (announces | (self.rx_data[32:] == 0)),
+                          Mux(rx.position == 12, self.rx_data == self.generation, self.rx_data == expected))
+            self.sync += If(rx.store & (rx.position == 15), self.response.eq(self.rx_data[32:]))
         self.comb += [
             rx.cold_reset.eq(cold), rx.listen.eq(ctrl.listen & ~ctrl.expired & (phase == idle)),
             rx.long_frame.eq(reading), rx.full_word.eq(self.rx_keep == 255),
@@ -271,3 +281,19 @@ class BlockLink(LiteXModule):
             phase.eq(idle), If(ctrl.accepted, self.generation.eq(generation)))
         self.sync += If(ctrl.first, previous_tag.eq(0))\
             .Elif(ctrl.next_sector, previous_tag.eq(request_tag))
+
+    def connect_volume(self, volume, staging, negotiated):
+        ctrl, blk = self.control, volume.control
+        self.comb += [
+            ctrl.cold_reset.eq(blk.cold_reset), ctrl.cancel.eq(blk.cancel), ctrl.op.eq(blk.op),
+            self.flush.eq(negotiated), self.serial.eq(volume.serial),
+            self.operation.eq(blk.command_id), self.address.eq(volume.sector), self.length.eq(blk.length),
+            ctrl.request.eq(staging.route.offer), staging.command_ready.eq(ctrl.admit),
+            staging.storage_idle.eq(ctrl.idle), self.sink_data.eq(staging.sink_data),
+            ctrl.put.eq(staging.sink_valid), staging.sink_ready.eq(ctrl.sink_ready),
+            ctrl.take.eq(staging.source_ready), staging.source_valid.eq(ctrl.source_valid),
+            staging.source_data.eq(self.source_data), ctrl.result_ready.eq(staging.route.receive),
+            staging.result_valid.eq(ctrl.result_valid), staging.result_id.eq(self.result_id),
+            staging.result_bytes.eq(self.result_bytes), staging.result_ok.eq(ctrl.success),
+            staging.result_stable.eq(ctrl.success & (ctrl.kind != READ)),
+        ]

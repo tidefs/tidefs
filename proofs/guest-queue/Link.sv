@@ -3,7 +3,7 @@
 // Stop-and-wait: only a complete validated frame can advance the ordinal.
 // A timeout retries the same immutable buffer once. A cancelled packet
 // transmitter must drain independently before the attachment becomes idle.
-module link_step(input clk, cold_reset, cancel, request, configured, online,
+module link_step(input clk, cold_reset, cancel, request, configured, online, file_frame,
     input [2:0] op, input [8:0] count,
     input put, take, packet_idle, sent, accepted, expired, result_ready,
     output invariant, transition);
@@ -21,10 +21,10 @@ module link_step(input clk, cold_reset, cancel, request, configured, online,
     wire ack = listen && accepted && !expired;
     wire advance = live && !terminal && ((phase==WAITING && ack && kind==1) ||
                         (phase==DATA && take && final_word));
-    wire valid_op = op==2 ? count==0 : op<2 && count!=0 && count<=256;
+    wire valid_op = op==2 ? count==0 : op<2 && count!=0 && count<=(file_frame ? 264 : 256);
     assign invariant = idle==(phase==IDLE && packet_idle) && admit==(idle && run) &&
         first==(admit && request) && terminal==(ordinal+1==total) &&
-        (!(active || phase==GOOD) || (kind<=2 && ordinal<total && total<=256 && !fenced &&
+        (!(active || phase==GOOD) || (kind<=2 && ordinal<total && total<=264 && !fenced &&
             (kind!=2 || total==1))) && (phase!=BAD || fenced) &&
         (phase!=FILL || kind==1) && (phase!=DATA || kind==0) &&
         (phase!=GOOD || terminal) && (phase==DATA || phase==FILL || beat==0) &&

@@ -249,6 +249,9 @@ fn unwind_after_credit(
 #[path = "block.rs"]
 mod block;
 
+#[path = "card.rs"]
+pub(super) mod card;
+
 #[path = "guest.rs"]
 mod guest;
 

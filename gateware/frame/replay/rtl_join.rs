@@ -979,8 +979,11 @@ fn lost_completion(
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let usage =
-        || io::Error::other("usage: rtl_join {COMPILED_VVP | --native PROGRAM} [--handoff-only]");
+    let usage = || {
+        io::Error::other(
+            "usage: rtl_join {COMPILED_VVP | --native PROGRAM} [--handoff-only | --card CARD_VVP]",
+        )
+    };
     let first = args.next().ok_or_else(usage)?;
     let program;
     let sim = if first == "--native" {
@@ -991,6 +994,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let handoff_only = match args.next() {
         None => false,
+        Some(arg) if arg == "--card" => {
+            let image = args.next().ok_or_else(usage)?;
+            if args.next().is_some() {
+                return Err(usage().into());
+            }
+            return pool::card::run(sim, &image);
+        }
         Some(arg) if arg == "--handoff-only" && args.next().is_none() => true,
         _ => return Err(usage().into()),
     };

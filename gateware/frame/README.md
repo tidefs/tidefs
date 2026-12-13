@@ -120,8 +120,8 @@ checks the handshakes independently of the memory contents.
 [The LiteX card front end](rtl/virtio.py) drives one virtio-blk queue on
 function 0 and two virtio-fs queues on function 1. Filesystem queue 0 handles
 priority requests and queue 1 handles ordinary requests. The [BAR replay](rtl/card_tb.sv)
-drives all three engines through the decoded PCIe interface. Block requests
-reach a file-backed volume. Filesystem replies are scripted.
+drives all three engines through the decoded PCIe interface. Two MAC
+interfaces carry the packets to separate file-backed TideFS owners.
 
 To elaborate the front end in a scratch directory, run:
 
@@ -170,13 +170,13 @@ same attachment before enabling the function. The card returns the
 negotiated flush policy before issuing a storage command. Invalid requests
 return an error status. Invalid descriptor chains fence the function.
 
-The card sends checked writes and flushes to the [storage peer](replay/card_volume/peer.rs).
+The card sends checked writes and flushes to the [storage peer](replay/rtl_join/peer.rs).
 It accepts read sectors into DDR only after authentication. It publishes
 read data only after the whole request passes the DDR check. A timeout
 can mean that a write committed and the reply was lost.
 
 Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
-[volume replay](replay/card_volume.rs) compares local decisions with
+[volume replay](replay/rtl_join/card.rs) compares local decisions with
 `stable_request` and exchanges Ethernet frames with an exclusive
 `AttachedVolume`. It checks the entire 8 KiB volume on reopen, including
 a write whose two replies never reached the card and a write that stopped
@@ -185,7 +185,7 @@ no bytes. This tests a file-backed member, not physical power loss.
 
 ### Connect the storage MAC
 
-Connect [BlockLink](rtl/link.py) to a 64-bit 10 GbE client interface
+Connect [StorageLink](rtl/link.py) to a 64-bit 10 GbE client interface
 modelled on Xilinx PG072 v15.1. Use the card clock for the following
 signals. Supply clock crossing, MAC, FCS insertion and removal, PHY and
 transceiver outside the card logic.
@@ -210,7 +210,8 @@ transceiver outside the card logic.
   starts after the last TX beat. A stuck TX offer needs the MAC to drain
   or a reset of the whole path. A timeout cannot withdraw that offer.
 
-One request frame permits one reply. Each frame has a 128-byte header,
+The block port uses the following wire format. One request frame permits
+one reply. Each frame has a 128-byte header,
 zero or one 512-byte sector, then a 32-byte keyed BLAKE3 tag covering
 all preceding bytes. Only write requests and read replies include sector
 data. Integers after the Ethernet header are little-endian.
@@ -240,6 +241,54 @@ old session, drain the MAC and memory, check the recovered root and supply
 a fresh session before `cold_reset`. Don't reuse a session after a peer
 restart. A peer exception stops the replay rather than simulating recovery.
 
+### Connect the filesystem MAC
+
+Connect `file_*` to a second MAC with the same stream handshakes as
+`net_*`. Provision a distinct key, session, attachment and address pair.
+Set `file_minimum_generation` to the root admitted by the exclusive owner
+before writable takeover. Keep this value fixed. It identifies the export,
+not the latest write. Set `file_timeout` to cover the longest dispatch,
+including sync and the peer's handling of both queues.
+
+[FileLink](rtl/file_link.py) alternates between ready queues at frame
+boundaries. It holds the selected frame across stalls, including a stalled
+first beat. Each queue has its own counter, retry buffer and tag checker.
+Both decoders see the same RX stream. The authenticated protocol identifier
+selects the queue. Neither queue waits for the other's reply.
+
+Use the block frame format with these changes:
+
+| Bytes | File interpretation |
+| --- | --- |
+| 16–23 | `TIDEFUS1` for the request queue or `TIDEHIP1` for priority |
+| 40–47 | Operation number within this queue, shared by upload and fetch |
+| 48–55 | Exact request length and writable capacity, 4 bytes each |
+| 56–59 | Length of this transfer rounded up to 512 bytes, at most 264 sectors |
+| 62–63 | Upload 1 or fetch 0. Bit 0 of the flags marks a reply. Bit 1 confirms dispatch on the last upload reply. No other flags. |
+| 96–123 | Export generation and the tag `tidefs` padded to 20 bytes with zeros |
+| 124–127 | Exact FUSE response length on the last upload reply. Zero elsewhere. |
+
+Send request sectors in order, zero-filling the last sector. The peer must
+validate the entire request before dispatch. It must save the result and
+return the same answer to an identical retry. The card fetches the saved
+reply in sectors under the same operation number. The first request of
+each direction starts a fresh tag chain. A priority forget ends at the
+upload acknowledgment, with no fetch. Confirmation means the peer handled
+the request. It does not imply success or replace a FUSE sync operation.
+
+An invalid length, a failed transfer or a function reset after admission
+fences the file session. Wait for DMA, DDR and the MAC to drain. Retire
+both file queues and the peer's handles. Reopen at a checked root and bind
+a fresh session before `cold_reset`. This is a card-wide reset: retire
+block traffic too. A function reset alone cannot clear `file_fenced`.
+
+The [test peer](replay/rtl_join/file_peer.rs) passes the unmodified FUSE
+bytes through a private ring pair to `FileExport::open_with_file_port`.
+It uses a second simulator for the Join port on the storage side. The
+card itself fetches the guest descriptors and publishes the used rings.
+The replay covers a single `FORGET` and a small set of ordinary operations
+on a 4 KiB peer mapping. It is not a production server or a mounted guest.
+
 ### Connect the three DDR ports
 
 Reserve one aligned MiB of DDR. Set `ddr_region` to the upper 9 bits of
@@ -262,19 +311,14 @@ read pass and allow all three ports to make progress.
 
 [FileService](rtl/files.py) packs each request across descriptor boundaries,
 zero-fills the last DDR word and checks the full readback before sending a
-byte to the service. On `hip_*` and `fs_*`, accept `request_size` bytes per
-handshake through `request_last`. The service sees the exact packet size
-and writable capacity, not guest addresses. It must check the arguments,
-permissions, session and storage outcome.
+byte to the MAC. The storage owner sees the exact packet size and writable
+capacity, not guest addresses. It must check the arguments, permissions,
+session and storage outcome.
 
-Return the packet length with `reply_valid`. Use `reply_status` zero for
-a valid packet, even for a FUSE error. A nonzero status indicates transport
-failure. Supply `output_size` bytes per handshake for an ordinary reply.
 The card checks the returned copy, length, error field and request ID
-before writing guest memory. A forget takes a zero-length acknowledgment
-and no reply data. A framing or verification failure fences the function
-without a used-ring entry. It does not undo a remote operation. Drain both
-services on `service_flush` and assert `service_idle` before reattachment.
+before writing guest memory. A valid FUSE error has a 16-byte header
+and no body. A framing or verification failure stops the function without
+a used-ring entry. It does not undo a remote operation.
 
 ### Stage block payloads in DDR
 
