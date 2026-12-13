@@ -95,6 +95,7 @@ pub enum Error {
     InvalidPack,
     StalePackCopy,
     AnonymousPackCapacity(io::Error),
+    PackCustodyFull,
     AnonymousPackIo(io::Error),
     ReadOnlyPackCreate(io::Error),
     UnconfirmedPackRetirement,
@@ -283,6 +284,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
+            Self::PackCustodyFull => f.write_str("auxiliary pack custody byte limit reached"),
             Self::AnonymousPackIo(e) => write!(f, "write or sync unnamed auxiliary pack: {e}"),
             Self::ReadOnlyPackCreate(e) => write!(f, "create anonymous auxiliary pack: {e}"),
             Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),
