@@ -674,8 +674,27 @@ With the CLI built from `tidefs/tidefs@c82224dfb`, losing the recall reply
 left all three journals with one recall and no release. With the return
 fix in `tidefs/tidefs@e6b82cce6`, both cases passed twice on a single Linux
 VM. Each successor read the synced bytes while the old leader was down.
-These tests keep the original holder alive. They do not test recovery
-after losing the holder process or evicting the receipt.
+The original holder stayed alive to finish the return.
+
+#### Stop the holder before the return reply
+
+Add `--stop-holder` to `--return-cut recall` or `--return-cut release`.
+The fixture kills the holder while the relay withholds the reply, stops
+all three voters, and restarts only the two followers. Before a different
+writer tries to mount, both followers must agree with the stopped
+leader’s committed return history.
+
+- After recall alone, the new mount must fail. Its diagnostic must name
+  the old holder and grant with `recall-requested=true`. Only the refused
+  attempt may advance the commit index.
+- After release, the new holder must mount, read the synced bytes, and
+  return its own grant. Neither the old leader nor the original holder
+  can help it finish.
+
+Both cases passed twice with the same CLI on a single Linux VM. The two
+edits and all three member files stayed unchanged. Killing a process
+is not a power cut. The test does not evict receipts or recover a grant
+that the original holder never released.
 
 ### Sync during a leader election
 

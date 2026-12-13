@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from queue import Empty, Queue
 import runpy
+import signal
 import socket
 import struct
 import subprocess as sp
@@ -121,6 +122,8 @@ def main():
                           help='overwrite an open file immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
                           help='lose voters before unmount or withhold a recall or release reply')
+    p.add_argument('--stop-holder', action='store_true',
+                   help='kill the writer with a return reply withheld and restart only the followers')
     p.add_argument('--lose-slot-one', action='store_true',
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
@@ -205,6 +208,8 @@ def main():
         p.error('--measure-read requires a plain mounted overwrite')
     if args.read_siblings and not args.measure_read:
         p.error('--read-siblings requires --measure-read')
+    if args.stop_holder and args.return_cut not in RETURN_REPLIES:
+        p.error('--stop-holder requires --return-cut recall or release')
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
@@ -444,6 +449,67 @@ def main():
         print(f'both survivors recorded a newer commit by {time.monotonic() - started:.3f}s',
               flush=True)
 
+    def check_blocked_writer(slots, *, recalled):
+        floor = max(boundary(s)['committed']['index'] for s in slots)
+        wait_for(lambda: all(boundary(s)['committed']['index'] == floor for s in slots),
+                 'voters did not settle before the replacement attempt')
+        target, argv = mount_cmd(2)
+        refused = lab.run(*argv, check=False)
+        diagnostic = (f'outstanding reservations at applied index {floor + 1}:'
+                      f' holder={"aa" * 16} incarnation=1 grant=1 mode=write '
+                      f'recall-requested={str(recalled).lower()};')
+        require(refused.returncode == 1 and not target.is_mount()
+                and b'filesystem writer is blocked' in refused.stderr and diagnostic.encode() in refused.stderr,
+                f'wrong reservation after unmount: {refused.stderr!r}')
+        wait_for(lambda: all(boundary(s)['committed']['index'] == floor + 1 for s in slots),
+                 'replacement proposed something besides the Busy attempt')
+        print(diagnostic, flush=True)
+
+    def cut_return(leader, term):
+        detach = ['umount', '-c', mount]
+        if hold:
+            cutting.set()
+            detaching = time.monotonic()
+            sp.run(detach, timeout=10, check=True)
+            slot, size = dropped.get(timeout=6)
+            require(slot == leader and size > 68 and client.poll() is None,
+                    f'no protected return reply from leader {leader}: {slot}, {size} bytes')
+            print(f'withheld {size} bytes from voter {slot}', flush=True)
+        if args.stop_holder:
+            client.kill()
+            require(client.wait(timeout=5) == -signal.SIGKILL and time.monotonic() - detaching < 3,
+                    'holder did not die within the first return RPC')
+            stop()
+            cutting.clear()
+            hold.resume.set()
+            pair = tuple(s for s in SLOTS if s != leader)
+            for s in pair:
+                start('return-cold', s)
+            print(f'holder killed before {args.return_cut} reply; restarted voters {pair}', flush=True)
+            return pair
+
+        with trace_election(leader, term) as (pair, started):
+            if hold:
+                # Stay inside the three-second per-RPC bound. A
+                # slow test cannot claim it cut the first reply.
+                require(started - detaching < 3 and client.poll() is None,
+                        'holder may have retried before leader loss')
+                cutting.clear()
+                hold.resume.set()
+            else:
+                # No path canonicalization between leader loss and detach.
+                sp.run(detach, timeout=10, check=True)
+            status = client.wait(timeout=32)
+            print(f'unmounted after losing voter {leader}: holder exit {status} '
+                  f'in {time.monotonic() - started:.3f}s: {log.read_text().strip()}', flush=True)
+        if args.return_cut == 'minority':
+            require(status != 0 and 'unconfirmed' in log.read_text(),
+                    'isolated holder did not report an unconfirmed return')
+            start('restore', pair[1])
+        else:
+            require(status == 0, 'old holder did not confirm its return')
+        return pair
+
     def return_history(slot, after):
         # The first holder owns grant 1. Before its successor starts, the
         # only possible normal commands after the writes are recall/release.
@@ -463,6 +529,14 @@ def main():
         recall = args.return_cut == 'recall'
         require([p[5] for _, _, p in original] == ([5] if recall else [5, 6])
                 and all(t == term for t, _, _ in original), 'wrong return boundary on stopped leader')
+        if args.stop_holder:
+            # Both followers have already committed in a newer term. No
+            # process survived to renew a recall or finish the old return.
+            require(all(return_history(s, after) == original for s in pair),
+                    'cold pair changed the old return history')
+            if recall:
+                print(f'cold pair retained recall {original[0][1]} without release', flush=True)
+                return
         # Wait for the second member of the pair to publish the commit.
         complete = []
         def settled():
@@ -1481,21 +1555,7 @@ def main():
                     wait_for(lambda: ready(0) and all(
                         boundary(i)['committed']['index'] >= previous + 1 for i in SLOTS),
                         'no fresh majority after holder loss')
-                    floor = max(boundary(i)['committed']['index'] for i in SLOTS)
-                    wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
-                             'cold voters did not settle')
-                    target, argv = mount_cmd(2)
-                    refused = lab.run(*argv, check=False)
-                    require(refused.returncode == 1 and not target.is_mount()
-                            and b'filesystem writer is blocked' in refused.stderr,
-                            f'replacement grant was not blocked: {refused.stderr!r}')
-                    diagnostic = (f'outstanding reservations at applied index {floor + 1}:'
-                                  f' holder={"aa" * 16} incarnation=1 grant=1 mode=write recall-requested=false;')
-                    require(diagnostic.encode() in refused.stderr,
-                            f'exact old reservation not reported: {refused.stderr!r}')
-                    wait_for(lambda: all(boundary(i)['committed']['index'] == floor + 1 for i in SLOTS),
-                             'inspection proposed something besides the Busy attempt')
-                    print(diagnostic, flush=True)
+                    check_blocked_writer(SLOTS, recalled=False)
                     # Busy is a decided acquisition, not a return or a mutation.
                     require(all(fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                             'replacement attempt rewrote the sealed filesystem')
@@ -1540,46 +1600,16 @@ def main():
                              'not all voters applied the synced writes')
                     before = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
                     require(current_leader() == (leader, term), 'leader changed before unmount')
-                    detach = ['umount', '-c', mount]
-                    if hold:
-                        cutting.set()
-                        detaching = time.monotonic()
-                        sp.run(detach, timeout=10, check=True)
-                        slot, size = dropped.get(timeout=6)
-                        require(slot == leader and size > 68 and client.poll() is None,
-                                f'no protected return reply from leader {leader}: {slot}, {size} bytes')
-                        print(f'withheld {size} bytes from voter {slot}', flush=True)
-                    with trace_election(leader, term) as (pair, started):
-                        if hold:
-                            # Stay inside the three-second per-RPC bound. A
-                            # slow test cannot claim it cut the first reply.
-                            require(started - detaching < 3 and client.poll() is None,
-                                    'holder may have retried before leader loss')
-                            cutting.clear()
-                            hold.resume.set()
-                        else:
-                            # No path canonicalization between leader loss and detach.
-                            sp.run(detach, timeout=10, check=True)
-                        status = client.wait(timeout=32)
-                        print(f'unmounted after losing voter {leader}: holder exit {status} '
-                              f'in {time.monotonic() - started:.3f}s: {log.read_text().strip()}', flush=True)
-                    if args.return_cut == 'minority':
-                        require(status != 0 and 'unconfirmed' in log.read_text(),
-                                'isolated holder did not report an unconfirmed return')
-                        start('restore', pair[1])
+                    pair = cut_return(leader, term)
                     wait_for(lambda: ready(term, pair), 'pair did not commit a new term after unmount')
                     if hold:
                         check_return_reply(leader, term, pair, edits[-1][0])
-                    if args.return_cut == 'minority':
-                        target, argv = mount_cmd(2)
-                        refused = lab.run(*argv, check=False)
-                        old = f'holder={"aa" * 16} incarnation=1 grant=1 mode=write'.encode()
-                        require(refused.returncode == 1 and not target.is_mount() and old in refused.stderr,
-                                f'minority lost the old reservation: {refused.stderr!r}')
+                    recalled = args.stop_holder and args.return_cut == 'recall'
+                    if args.return_cut == 'minority' or recalled:
+                        check_blocked_writer(pair, recalled=recalled)
                     else:
                         replacement, owner, log2 = start_mount(2)
                         mounted.append((replacement, owner, log2))
-                        require(status == 0, 'old holder did not confirm its return')
                         require((replacement / 'source').read_bytes() == expected, 'handback lost synced data')
                         sp.run(['umount', replacement], timeout=10, check=True)
                         require(owner.wait(timeout=32) == 0, f'second return failed: {log2.read_text()}')

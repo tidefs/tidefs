@@ -40662,10 +40662,11 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. The controlled leader loss below reproduces an early barrier
 failure, but does not establish the cause of the failure at write 61.
 
-**Taken — session 6952, clustered FUSE holder loss during return.**
-In `validation/clustered-filesystem`, stop the holder before it gets
-the recall or release reply. Verify the committed boundary, restart
-voters from disk and check whether a different writer can mount.
+**Clustered FUSE holder loss during return.** In [four cold restart trials](../validation/clustered-filesystem/README.md#stop-the-holder-before-the-return-reply),
+the two original followers recovered the grant state without the old
+holder or leader. A recall alone blocked a new writer. A committed
+release allowed it to mount and read the synced bytes. This tests
+process loss, not power loss or a way to clear a stranded grant.
 
 **Lost clustered FUSE return replies.** The [mounted return tests](../validation/clustered-filesystem/README.md#lose-the-recall-or-release-reply)
 now distinguish two cases. After a lost recall reply, the surviving pair
