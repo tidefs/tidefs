@@ -731,7 +731,9 @@ The same-size edit across 64 GiB requires ten objects. Run
 `plan-wide-committed-leaf-six-level-over-budget-serial` on the nine-object
 baseline, and `plan-wide-committed-leaf-six-level-outer-overlap` on the
 ten-object candidate. `plan-wide-committed-leaf-six-level-deep-serial`
-crosses 16 TiB and still waits. All rows check FUSE and ublk bytes after
+crosses 16 TiB and waits on the ten-object build. Use the corresponding
+`-deep-overlap` mode on the eleven-object build. Its `-top-serial` control
+crosses 4 PiB and must still wait. All rows check FUSE and ublk bytes after
 reopen.
 
 With the same gate, use `plan-cross-serial` on the baseline and
