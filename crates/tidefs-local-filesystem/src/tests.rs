@@ -663,7 +663,7 @@ fn mirror_buffered_append_rechecks_live_tail_geometry() {
     fs.stop_background_scheduler();
     let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
     let grain = content_chunk_size();
-    let first = vec![0x52; grain as usize / 4];
+    let first = vec![0x52; 3 * grain as usize / 4];
     let second = vec![0x63; grain as usize / 2];
     let mut expected = vec![0x31; 2 * grain as usize];
     fs.write_file_by_inode(inode, 0, &expected).unwrap();
@@ -681,7 +681,9 @@ fn mirror_buffered_append_rechecks_live_tail_geometry() {
         let retained = fs.mounted_content_reader().prepare_mirror_write_manifest(base).unwrap()
             .unwrap().read().unwrap().unwrap();
         assert!(fs.mirror_append_fits_buffered_tail(base, &live, second.len(), grain));
-        assert!(!fs.mirror_append_fits_buffered_tail(base, &live, grain as usize, grain));
+        let remaining = 2 * grain as usize - first.len();
+        assert!(fs.mirror_append_fits_buffered_tail(base, &live, remaining, grain));
+        assert!(!fs.mirror_append_fits_buffered_tail(base, &live, remaining + 1, grain));
 
         // The committed manifest is still current, but a second dirty range
         // takes this inode out of the narrow buffered-tail route.

@@ -57,12 +57,19 @@ APPEND_ADMISSION = {
     "append-small-crossing": MANIFEST_PATCH[:2048],
     "append-enospc": MANIFEST_PATCH,
     "append-buffered": MANIFEST_PATCH,
+    "append-buffered-crossing": MANIFEST_PATCH,
     "append-buffered-small": MANIFEST_PATCH[:2048],
 }
-BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
+BUFFERED_APPEND = ("append-buffered", "append-buffered-small", "append-buffered-crossing")
 MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", *BUFFERED_APPEND,
                        "append-mirror-conflict", "append-mirror-crossing-tail", "append-small-crossing")
-FIRST_APPEND = PREFIX[:4096]
+def first_append(kind):
+    if kind == "append-buffered-crossing":
+        # The second append fills the remaining 16 KiB, then adds a new tail.
+        return PREFIX[:CHUNK - len(MANIFEST_PATCH) // 2]
+    return PREFIX[:4096]
+
+
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
 SHRINK_OWNER_LOSS = "shrink-cold-owner-loss"
@@ -237,7 +244,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("written", flush=True)
             elif kind in BUFFERED_APPEND:
                 assert sys.stdin.buffer.read(1) == b"g"
-                assert f.write(FIRST_APPEND) == len(FIRST_APPEND)
+                first = first_append(kind)
+                assert f.write(first) == len(first)
                 print("staged", flush=True)
             elif kind in (*BUFFERED_OVERWRITE, PUNCH_SHORT_TAIL_BUFFERED):
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -1077,7 +1085,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 if overwrite_admission in APPEND_ADMISSION and not pressure:
                     if overwrite_admission in BUFFERED_APPEND:
-                        expected_read += FIRST_APPEND
+                        expected_read += first_append(overwrite_admission)
                     expected_read += APPEND_ADMISSION[overwrite_admission]
                     if append_conflict:
                         expected_read += UPDATE
