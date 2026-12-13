@@ -970,12 +970,17 @@ impl PoolVolumeBackend {
                 admit_standalone_volume_edit(runtime, |runtime| zero.stage_under_owner(runtime))
             }
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let zero = volume.plan_standalone_zero(start_block, block_count, preserve_mappings);
+                let zero = volume.plan_bounded_local_zero(start_block, block_count, preserve_mappings);
                 apply_standalone_volume_edit(runtime, zero)
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
-                let zero = plan_zero(volume, start_block, block_count, preserve_mappings);
-                apply_mounted_volume_edit(owner, zero, self.clustered_authority.is_none(), "zero Pool volume blocks")
+                let local = self.clustered_authority.is_none();
+                let zero = if local {
+                    volume.plan_bounded_local_zero(start_block, block_count, preserve_mappings)
+                } else {
+                    plan_zero(volume, start_block, block_count, preserve_mappings)
+                };
+                apply_mounted_volume_edit(owner, zero, local, "zero Pool volume blocks")
             }
         }
     }

@@ -6501,8 +6501,8 @@ impl PoolVolume {
         self.plan_local_range_zero(start_block, block_count, true, ClassifiedVolumeWrite::SMALL_BLOCKS)
     }
 
-    /// Plan standalone zero or discard up to the carrier's existing write limit.
-    pub fn plan_standalone_zero(
+    /// Plan local zero or discard up to the carrier's existing write limit.
+    pub fn plan_bounded_local_zero(
         &mut self, start_block: u64, block_count: u64, preserve_mappings: bool,
     ) -> PlannedLocalVolumeEdit<'_, 'static> {
         self.plan_local_range_zero(start_block, block_count, preserve_mappings, ClassifiedVolumeWrite::STANDALONE_BLOCKS)
@@ -10056,9 +10056,9 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             assert!(!volume.plan_local_zero(start, boundary).can_capture_fresh_leaves());
             assert!(!volume.plan_local_zero_mapped(start, boundary).can_capture_fresh_leaves());
-            assert!(!volume.plan_standalone_zero(start, boundary + 1, preserve).can_capture_fresh_leaves());
+            assert!(!volume.plan_bounded_local_zero(start, boundary + 1, preserve).can_capture_fresh_leaves());
             let LocalVolumeLeafAdmission::Pinned(pinned) = volume
-                .plan_standalone_zero(start, boundary, preserve).pin_fresh_leaves(&pool).unwrap()
+                .plan_bounded_local_zero(start, boundary, preserve).pin_fresh_leaves(&pool).unwrap()
             else { panic!("expected a bounded two-leaf zero"); };
             pinned.read().finish(&pool).unwrap().stage_under_owner(&pool).unwrap();
             volume.flush(&mut pool).unwrap();

@@ -1167,6 +1167,19 @@ Proof.
   destruct H as (A & B & C & LR). apply andb_true_iff in LR. tauto.
 Qed.
 
+(* The local zero/discard plan spans at most a leaf's worth of blocks,
+   even when starting inside a leaf. It can therefore use two paths. *)
+Definition bounded_volume_zero (offset count leaf : nat) :=
+  (offset <? leaf) && (0 <? count) && (count <=? leaf).
+
+Theorem bounded_volume_zero_touches_at_most_two_leaves offset count leaf :
+  bounded_volume_zero offset count leaf = true ->
+  0 < count /\ offset + count <= 2 * leaf.
+Proof.
+  unfold bounded_volume_zero.
+  rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. lia.
+Qed.
+
 (* Padding is supplied only by a checked absent edge, never a failed
    read. A verified allocation retains its position in the reply. *)
 Definition absent_leaf_payload_reply current absent payload_ok (hole_first : bool) blocks (payload : list nat) :=
