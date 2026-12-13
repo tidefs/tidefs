@@ -542,9 +542,13 @@ evidence that it used combined file preparation.
      without a second decrement. Contrast a cut before the handoff sync
      and a missing receipt on the rebuilt pair. Neither permits treating
      the queue as clean. Compare the quote with physical writes and reuse.
-     **Taken — session six:** specify how to distinguish a necessary
-     capacity shortfall from an avoidable refusal in mixed refills. Model
-     and design only. Session three retains the allocator and Linux trial.
+     **Pool diagnostics:** [explain the first refusal](design/pool-writeback-and-reuse.md#explain-a-refill-refusal)
+     in the 256 MiB concurrent FUSE and named ublk refill. Compare pass two
+     with pass three at the same file offset and volume sync count. For each
+     refusal retain a capacity bound, an alternative verified placement or
+     the missing evidence. Repeat with a held reader and after its release.
+     Check the reserve, both datasets cold and the cost of capture. The
+     private 24 KiB deficit is not yet a proven capacity limit.
   5. **Recurring page:** [resolve a split retirement](design/foreground-storage-redesign.md#reuse-an-immutable-page-after-a-split-retirement)
      before publishing the same page again. Extend the [mirror inventory
      cut](../validation/power-cut/README.md#physical-reuse-after-mounted-named-volume-release)

@@ -504,6 +504,63 @@ space each cycle. On a small host cap the batch and planning memory. With
 many writers measure time waiting for the common publisher. Faster price
 lookups do not help if each deletion still holds it across device I/O.
 
+#### Explain a refill refusal
+
+In the private concurrent refill reported in `3a99ec82a`, one file stopped
+128 KiB short on pass three. The proposed placement needed 24 KiB more to keep the
+recovery floor. The first number measures missing file data. The second
+measures one plan's deficit. Neither says how much more disk would help.
+
+At the first clean refusal, retain the failed request, plan and prices from
+**one** Pool revision. Include both writers' outstanding grants, member and
+range identities, usable runs, selector and receipt frontiers, pins and
+recovery floor. Record the last verified release, not just how many objects
+retired. A retried quote after a reader closes tests a different state.
+Keep the original outcome and error. The analysis below never grants space.
+
+1. Pick a phase every legal plan must survive, such as staging before
+   selection. Split the physical space into disjoint ranges. Give each an
+   **upper** bound on usable bytes at this phase. Exclude only bytes that
+   must still be held. For this impossibility test alone, allow any release
+   that might already have happened by then. Never spend it in admission.
+2. List the obligations that must coexist there. Use a **lower** bound on
+   each cost, not the admission ceiling. Count each required physical copy
+   once, even when shared. Never charge the recovery floor as a row if it
+   already reduced capacity. Do not sum mutually exclusive outcomes.
+   Give each row every range it could use, even if the picker
+   skipped it. If unsure, widen the choices or omit the row. A marker on
+   every member is mandatory only if every plan crosses that frontier.
+3. Pick a set of ranges `S`. Sum the minimum bytes for rows whose choices
+   lie entirely in `S`. Subtract the sum of the capacity bounds in `S`.
+   A positive result proves a shortage **in that set** for this request and
+   phase. With the rows and choices unchanged, adding space elsewhere cannot
+   help. Overlapping sets can expose the same shortage. Never add their
+   deficits. A bound for one layout does not rule out a different layout.
+
+For example, A has eight free pages and B has six. Eight pages must stay
+free in A for recovery. Quoting six new pages in A fails by 24 KiB at 4 KiB
+per page. If the new pages require A, `S = {A}` proves all six are missing.
+If B is eligible, all six fit there in this example. If B consists of two
+three-page holes, the byte test still passes but a single contiguous
+six-page record cannot fit. [RefillCut.v](../../proofs/local-root/RefillCut.v)
+checks the bound and the first two cases even when rows can split by byte.
+It assumes sound inputs. It does not reconstruct the Linux run.
+
+Start with the failed range, its member and the complete local grant. With
+constant-time set membership each test costs one pass over the ranges,
+rows and eligibility edges. At scale, use existing domain groups or a
+[flow search](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#when-a-count-cannot-decide)
+off the owner to suggest sets. Recheck each against the original choices.
+Bound capture memory and analysis time. A partial trace, a stale grant or
+an incomplete remote roster cannot prove that the pool is full.
+
+If no set proves a shortage, try another exact placement and order on the
+same frozen input. Verify the actual frames, runs, all recovery branches
+and following workspace. A valid plan demonstrates an avoidable refusal.
+Otherwise report what remains unresolved, including fragmentation or an
+exhausted search budget. Do not infer success from the byte test, reduce
+the floor or retry indefinitely on either carrier.
+
 #### Keep both append windows usable after replacement
 
 A file reservation can stall long after a blank replacement has caught up.
