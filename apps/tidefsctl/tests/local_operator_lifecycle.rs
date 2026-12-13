@@ -4373,12 +4373,12 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     for (member, copy) in members.into_iter().zip(&copied) {
         fs::copy(member, copy).unwrap();
     }
-    let mut original = vec![0; POOL_LABEL_SIZE];
+    let mut first = vec![0; POOL_LABEL_SIZE];
     let mut second = vec![0; POOL_LABEL_SIZE];
-    File::open(&copied[0]).unwrap().read_exact_at(&mut original, 0).unwrap();
+    File::open(&copied[0]).unwrap().read_exact_at(&mut first, 0).unwrap();
     File::open(&copied[1]).unwrap().read_exact_at(&mut second, 0).unwrap();
-    let first_layout = decode_device_layout_v1_bytes(&original).unwrap();
-    let original = decode_label(&original).unwrap();
+    let first_layout = decode_device_layout_v1_bytes(&first).unwrap();
+    let original = decode_label(&first).unwrap();
     let label = decode_label(&second).unwrap();
     assert_eq!(label.commit_group, original.commit_group);
     assert_eq!(label.features_compat, original.features_compat);
@@ -4531,6 +4531,10 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
 
     // Both records are well formed and name the same roster. Rewrite both
     // redundant copies so no complete lifecycle family can win selection.
+    let first_member = File::options().read(true).write(true).open(&copied[0]).unwrap();
+    let first_tail = first_member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+    let mut original_tail = vec![0; POOL_LABEL_SIZE];
+    first_member.read_exact_at(&mut original_tail, first_tail).unwrap();
     let second_label = decode_label(&second).unwrap();
     let member_guids = [original.device_guid, second_label.device_guid];
     for (index, (label, layout)) in [(original, first_layout), (second_label, layout)].into_iter().enumerate() {
@@ -4548,6 +4552,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         member.sync_all().unwrap();
     }
     refuse("pool_lifecycle_v1");
+    // The exported snapshot check below changes only the second member.
+    first_member.write_all_at(&first, 0).unwrap();
+    first_member.write_all_at(&original_tail, first_tail).unwrap();
+    first_member.sync_all().unwrap();
+    write_second_label(decode_label(&second).unwrap());
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
