@@ -16136,11 +16136,12 @@ the same descriptor committed the exact overwrite without another
 write. Both cold reopen modes matched the selected root, queue, and
 file bytes. Production dispatch was unchanged.
 
-**Taken — snajpagent, isolate replayed inode cache entries on parked failure.**
-Force a provisional inode into the owner cache during the private mounted
-checkpoint, then require a fresh read of the restored inode after a
-preselection error. Keep provisional reads out of the public mount and
-leave production dispatch unchanged.
+**Parked checkpoint rollback discards provisional inode cache entries.**
+The [mounted cache regression](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#discard-provisional-inode-cache-entries-on-rollback)
+forced a replayed inode into the owner cache. After checksum failure and
+kernel interruption, the next owner read returned the restored bytes.
+The retry retired the durable intent and both cold reopens matched.
+The private mount still does not expose the provisional inode to FUSE.
 
 **A failed parked checkpoint kept its replayable intent.**
 In the [private mounted trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#retry-a-parked-checkpoint-that-folded-a-durable-intent),

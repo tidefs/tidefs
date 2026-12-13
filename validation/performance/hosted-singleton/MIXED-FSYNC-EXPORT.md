@@ -148,14 +148,24 @@ inode version and bytes and keeps the original durable intent. Another
 Both writable and read-only reopen verify the file bytes and exact queue.
 The intent case passed twice (tidefs/tidefs@10cff5a9d).
 
-The fixture reads the provisional inode through its exact record without
-populating the live inode cache. It exposes only the independent read
-view while parked. Before exposing any replayed inode during a parked
-commit, qualify cache and view rollback as well as root rollback. The
-fixture also bypasses the production adapter's dirty-file sync callback.
-The interrupt trial above does not fold an intent. Adapter dirty ranges,
-export while held, and untraced performance remain separate gates.
-Production dispatch stays synchronous.
+### Discard provisional inode cache entries on rollback
+
+The negative control cached the provisional replayed inode through an
+owner path read. After the checksum failure, the state held the restored
+inode version but another path read still returned the replayed bytes.
+The commit attempt now evicts the affected inode cache entries when it
+restores that state, as it already does when it installs a selected root.
+
+The mounted test primes the cache again before a separate kernel
+interrupt. After both `EIO` and `EINTR`, the next owner read returns the
+restored bytes and the on-disk intent remains. Retrying `fsync` selects
+both writes, retires the intent, and returns exact bytes on both cold
+reopens. The test passed twice.
+
+The fixture still does not expose a provisional inode through FUSE.
+Adapter cache visibility, dirty-range cleanup, export while held, and
+untraced performance need separate checks. Production dispatch stays
+synchronous.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -178,6 +188,15 @@ On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
 an empty scratch directory. The intent run log SHA-256 is
 `0252790e47a17751a371797970874282a49e70d15ed19beeabefc32b5fd8c4fb`.
+
+For the inode cache regression, use
+`mounted_checked_reclaim_page_discards_provisional_inode_cache` and a
+fresh empty scratch directory.
+
+| Run | SHA-256 |
+| --- | --- |
+| Stale-cache negative control | `7b7872ecb4238f08cf2e5ca4ff7ad9c9244eb6a17604ef26742e2445b8423512` |
+| Mounted cache regression and controls | `a2d5329514c07e9f4deb1a3263fe927b552ec9f0a5f88b4a2a299e929883383e` |
 
 ## Next design check
 
