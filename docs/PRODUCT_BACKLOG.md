@@ -13793,11 +13793,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, one bounded write at parked FUSE ingress.**
-Use the existing test-only parked reclaim carrier to admit an ordinary
-write to a disjoint preopened file for whole-request preparation by a
-shared host worker. The successor stays out of the Pool until settlement.
-Test exact process cuts; this does not change production dispatch.
+**A later FUSE write reached the shared worker before selection.**
+The [private ingress fixture](../validation/mounted-successor-ingress/README.md)
+prepared one 64 KiB write while the first checkpoint was held. A second
+Pool used the same worker and synced before release. Three process cuts
+recovered the exact selected images. Production routing, writable replay
+qualification, and matched throughput remain open.
 
 **The shared per-chunk codec handoff did not earn its cost.**
 Two mounted Pool owners reached one worker service. They recovered exact

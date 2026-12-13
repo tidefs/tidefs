@@ -163,14 +163,15 @@ handoff and owner-side decode cost more than local encoding. Trial a
 bounded request handoff at ingress, not another per-chunk round trip at
 close. A primitive worker is not the foreground write producer.
 
-The first held test must show both ordinary request ingress and terminal
-work in the shared lane before releasing the first barrier. An aborted
-unselected commit must leave the acknowledged predecessor recoverable.
-After the first successful sync and before the second, owner loss must
-recover the first file and its guard; no successor may be acknowledged
-from the first seal. Exercise the second sync and a subsequent exact cold
-reopen before comparing throughput, file p95, publication count and
-remaining drain work with current FUSE and matched OpenZFS. If there is no
+A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
+showed that a shared worker could finish a later ordinary write's byte
+preparation before a parked reclaim check let the first checkpoint select.
+The later write stayed outside the Pool until then. Repeat the three cold
+cuts on the production route, including writable recovery. Either the
+worker or the first checkpoint can finish first; retain the exact lease
+until both succeed, or refuse it without changing the selected image.
+Measure throughput, file p95, publication count and remaining drain work
+against current FUSE and matched OpenZFS. If there is no
 same-mount progress, or moving preparation leaves the cost in serial
 allocation and publication, do not widen the worker path.
 
