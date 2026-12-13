@@ -8316,11 +8316,23 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
-**Taken — session b851, full M3 host handoffs on the signed pending-alias package.**
-Use the exact signed `tidefs/tidefs@149c5fa8f` closure for the full ordinary
-native VFS matrix, the native-block-to-ublk flush and cold reopen, and FUSE
-and ublk failure and reattach after owner loss. Keep the matched performance
-gate separate. This does not claim changes to the manifest or publishers.
+**The signed `149c5fa8f` package passes the ordinary M3 host handoffs.**
+An empty, disconnected Nix store installed the same signed package as the
+expanded M2 run. The ordinary native VFS matrix passed 504 guest boots.
+It reopened FUSE-created filesystems without conversion, checked held
+inode identity through rename, and verified the selected bytes and names
+through native VFS and FUSE after cuts. Damaged required records produced
+explicit refusal. The native block case refused a live writer and then
+acknowledged a flush; after a VM cut, ublk reopened the same volume and
+verified all 2,048 blocks. After owner loss, the pending FUSE `fsync`
+returned `ECONNABORTED` and the pending ublk write returned `EIO`. Fresh
+attachments recovered prior synced bytes, and the failed ublk write left
+a hole.
+
+This is the ordinary host integration matrix, not full POSIX coverage,
+physical power-loss evidence, or a pass on the matched performance gate.
+Guest b851 `m3-signed-pending-alias-host.LlrZHR` evidence manifest:
+`6391937cfd95ca4cdc822a00b140139197b552773da97dbf7d64bfa693e53af4`.
 
 **Signed install passes native alias unlink with an acknowledged overwrite.**
 The exact `tidefs/tidefs@149c5fa8f` package installed all 28 closure
