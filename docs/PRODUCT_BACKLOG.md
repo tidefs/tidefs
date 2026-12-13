@@ -29244,8 +29244,8 @@ publisher makes that test fail at FLUSH with `PublicationOutcomeUncertain`.
 Rocq checked the abstract retained-set and recovery arithmetic rules, not
 the Rust closure reader, selector or device. The trial rewalks the named
 volume on each affected publication; it is not bounded for large
-volumes. Keep it private: no mixed concurrent writer, sustained refill,
-native or OpenZFS qualification follows from these runs.
+volumes. Keep it private: no mixed concurrent writer, native or OpenZFS
+qualification follows from these runs.
 
 | Private 256 MiB Linux evidence | SHA-256 |
 | --- | --- |
@@ -29254,6 +29254,18 @@ native or OpenZFS qualification follows from these runs.
 | Writeback two cuts | `d8a51c7631b3c1a3100fd02c542d3ab89f629684b4eac09add5efeaaf5a407ab` |
 | Sibling exclusion test | `17fd06f97c00883126c295d303f640c82783a5c89b6395aa1b48516215a31c3c` |
 | Separate named publisher positive and mutation | `0b3ef71efd1ac9c4dba714ab12f8e5fd473b4b0c65196c7f1b0cd4fef910f752` |
+| Strict and Writeback six-pass run | `f9b64d3caef7829efd2597828c0f8e534a4c05681a57b3db6d2061c864a8cb2d` |
+
+A fresh six-pass run on the same CLI completed 61 full files on every
+pass in both profiles (256,770,048 bytes first, then 257,687,552 on each
+refill). The per-file length and metadata checks passed through each
+refill; the entire final cohort was compared warm and cold. Each profile
+then passed the second selector cut and the synced named-volume handoff.
+Strict again rejected both damaged choices without writing, and the
+original selected detached bytes remained in place through ublk. This
+qualifies this one serial handoff workload, not large sibling closure
+cost, independent reproduction, concurrent writers, native, power-loss
+recovery or throughput at equal durability.
 
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
