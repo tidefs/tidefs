@@ -710,6 +710,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 if receipt_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                                        TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(row / 'receipt-offset'))
+                    if mirror:
+                        mounted_env['TIDEFS_TEST_STALL_RECEIPT_MEMBER'] = members[1]
                 if clean_error:
                     mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
                 if mixed_read:
@@ -1429,7 +1431,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 for name, allocation_at in zip(('allocation-offset', 'peer-allocation-offset'), allocations):
                     (row / name).write_text(str(allocation_at))
             if receipt_hold:
-                allocation, receipt = allocation_positions(image)
+                allocation, receipt = allocation_positions(images[1] if mirror else image)
                 (row / 'receipt-offset').write_text(str(receipt))
             if saturated:
                 third = start('third', disks['third'])
@@ -1619,7 +1621,19 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             if payload_hold:
                 check_volume_node(members, disks['volume'], allocations, 'payload', 0)
             if receipt_hold:
-                check_allocation_damage(member, disks['volume'], allocation, receipt)
+                if mirror:
+                    with open(members[1], 'r+b', buffering=0) as backing, open(disks['volume'], 'rb', buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_DIRECT)) as disk:
+                        try:
+                            assert os.pwrite(backing.fileno(), b'!', receipt) == 1
+                            os.fsync(backing.fileno())
+                            block_io(disk.fileno(), 3 * BLOCK, SPAN[BLOCK:5 * BLOCK])
+                        finally:
+                            assert os.pwrite(backing.fileno(), b'T', receipt) == 1
+                            os.fsync(backing.fileno())
+                        block_io(disk.fileno(), 3 * BLOCK, SPAN[BLOCK:5 * BLOCK])
+                    print('unreadable peer receipt: guarded range exact; restored range exact', flush=True)
+                else:
+                    check_allocation_damage(member, disks['volume'], allocation, receipt)
             export()
             mount('reopen')
             for volume, disk in disks.items():
@@ -1946,7 +1960,9 @@ if __name__ == '__main__':
             parser.error('--read-split requires a clean leaf hold')
         if args.read_map_level and not args.mode.startswith('block-read-node-'):
             parser.error('--read-map-level requires a clean map or leaf hold')
-        if args.mirror and args.mode not in ('block-read-allocation-payload-serial',
+        if args.mirror and args.mode not in ('block-read-allocation-receipt-serial',
+                                              'block-read-allocation-receipt-overlap',
+                                              'block-read-allocation-payload-serial',
                                               'block-read-allocation-payload-overlap',
                                               'block-read-node-map-serial',
                                               'block-read-node-map-overlap',

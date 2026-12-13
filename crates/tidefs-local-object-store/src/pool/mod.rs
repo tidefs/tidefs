@@ -28110,14 +28110,15 @@ mod tests {
         pool.put_with_receipt(IoClass::Data, key, &current).unwrap();
         let digest = digest32(&current);
         assert!(pool.prepare_mirror_payload_read(key, digest, 4095).unwrap().is_none());
-        assert!(pool.prepare_mirror_payload_read(key, digest32(&original), 4096).unwrap().is_none());
+        assert!(pool.prepare_mirror_payload_read(key, digest32(&original), 4096).unwrap().unwrap().read().is_none());
         let plan = pool.prepare_mirror_payload_read(key, digest, 4096).unwrap().unwrap();
-        assert_eq!(pool.devices.iter().filter(|member| member.store().raw_read_pins_active()).count(), 1);
-        assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), current);
+        assert!(pool.devices.iter().all(|member| member.store().raw_read_pins_active()));
+        assert_eq!(plan.read().unwrap(), current);
         assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
 
         pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &prior_receipt.encode().unwrap()).unwrap();
-        assert!(pool.prepare_mirror_payload_read(key, digest, 4096).is_err());
+        assert!(pool.prepare_mirror_payload_read(key, digest, 4096).unwrap().unwrap().read().is_none());
+        assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
         assert_eq!(pool.get(IoClass::Data, key).unwrap().unwrap(), current);
     }
 

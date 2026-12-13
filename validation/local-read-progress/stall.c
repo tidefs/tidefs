@@ -188,6 +188,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         int leaf = !strcmp(manifest, "volume-leaf");
         if (map || leaf || second_receipt || !strcmp(manifest, "receipt")) {
             const char *path = getenv((map || leaf) ? "TIDEFS_TEST_STALL_MAP_OFFSET" : "TIDEFS_TEST_STALL_RECEIPT_OFFSET");
+            const char *receipt_member = getenv("TIDEFS_TEST_STALL_RECEIPT_MEMBER");
+            if (!(map || leaf) && receipt_member) member = receipt_member;
             const char *peer = (map || leaf) ? getenv("TIDEFS_TEST_STALL_MAP_PEER") : NULL;
             if (peer && exact_member(fd, peer)) {
                 member = peer;
