@@ -24065,10 +24065,17 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** hold an idle paired frame source's recall
-poll across an uncached read. Check whether it delays TLS, then separate
-recall monitoring from demand only if fresh pair and send checks still
-exclude recalled grants. Leave successor route storage and writer I/O alone.
+**Experimental — a pending recall poll no longer blocks frame acceptance.**
+The source trace recorded 3-second recall calls to unavailable voters
+before the source accepted peer connections. In `tidefs/tidefs@772a0f734`,
+a pending poll no longer prevents accepting a socket, and a ready recall
+takes priority. The source still checks a fresh pair, an exact witness and
+the send gate. Linux ublk/RXE served exact uncached reads and returned the
+grants in all four candidate runs that reached a restored majority. The
+source-return regression still refused cold reads and allowed writer
+takeover after drain. A run in each arm timed out before confirming the
+restored majority. The deterministic check covers socket ordering, not a
+held poll across a live RXE demand. No runtime change landed on `master`.
 
 **Diagnosed — the uncached recovery read stalled before a receive was posted.**
 On the diagnostics branch `tidefs/tidefs@5185c0fcb`, two Linux ublk/RXE
