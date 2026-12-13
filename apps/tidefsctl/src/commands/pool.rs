@@ -1401,7 +1401,25 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
             "pool status requires every supplied device to be a selected Pool member",
         );
     }
-    route_live_device_pool_owner_with_format("status", &pool_name, &config, json);
+    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
+        "pool",
+        "status",
+        &pool_name,
+        config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active,
+        json,
+        || {
+            // A live status reply does not open the caller's member ranges.
+            #[cfg(target_os = "linux")]
+            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+                .unwrap_or_else(|error| {
+                    exit_offline_status_error(
+                        &pool_name, Some(config.pool_uuid), json, &error.to_string(),
+                    )
+                });
+            LivePoolAdminArgs::default()
+        },
+    );
 
     // A read-only owner leaves EXPORTED labels behind while holding its import
     // claim. Report only labels and ranges selected under local import exclusion.
@@ -1495,23 +1513,6 @@ fn ensure_device_pool_name(pool: &str, operation: &str, config: &tidefs_pool_sca
         eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
     });
-}
-
-fn route_live_device_pool_owner_with_format(
-    operation: &str,
-    pool_name: &str,
-    config: &tidefs_pool_scan::PoolConfig,
-    json: bool,
-) {
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
-        "pool",
-        operation,
-        pool_name,
-        config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active,
-        json,
-        LivePoolAdminArgs::default(),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1645,14 +1646,23 @@ fn handle_pool_integrity_check(
             "pool integrity-check requires every supplied device to be a selected Pool member",
         );
     }
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "pool",
         "integrity-check",
         &pool,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
-        live_args,
+        || {
+            #[cfg(target_os = "linux")]
+            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+                .unwrap_or_else(|error| {
+                    exit_offline_integrity_error(
+                        &pool, device_paths.len(), json, &error.to_string(),
+                    )
+                });
+            live_args
+        },
     );
 
     let root_authentication_key =

@@ -100,19 +100,24 @@ Theorem admitted_missing_members_are_degraded :
 Proof. reflexivity. Qed.
 
 (* A reachable owner answers for the discovered Pool. It cannot authorize
-   an input that discovery did not select as a present member. *)
-Definition live_inspection_admitted supplied selected reachable :=
-  Nat.eqb supplied selected && reachable.
+   unused inputs or overlapping media ranges among the selected members. *)
+Definition live_inspection_admitted supplied selected reachable disjoint :=
+  Nat.eqb supplied selected && reachable && disjoint.
 
-Theorem live_inspection_refuses_unused_input supplied selected reachable :
-  selected < supplied -> live_inspection_admitted supplied selected reachable = false.
+Theorem live_inspection_refuses_unused_input supplied selected reachable disjoint :
+  selected < supplied -> live_inspection_admitted supplied selected reachable disjoint = false.
 Proof.
   intro H. assert (supplied <> selected) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
   apply Nat.eqb_neq in Different. now unfold live_inspection_admitted; rewrite Different.
 Qed.
 
+Theorem live_inspection_refuses_overlapping_ranges supplied selected reachable :
+  live_inspection_admitted supplied selected reachable false = false.
+Proof. unfold live_inspection_admitted; apply andb_false_r. Qed.
+
 Print Assumptions live_inspection_refuses_unused_input.
+Print Assumptions live_inspection_refuses_overlapping_ranges.
 
 (* Count selected and opened members, not every path passed by the caller.
    A blank device cannot contribute to this count. *)
