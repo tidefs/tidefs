@@ -443,3 +443,57 @@ Proof.
 Qed.
 Print Assumptions joined_adjacent_ranges.
 Print Assumptions adjacent_pair_hit_is_exact.
+
+(* One table lookup yields a copy. A direct-I/O read must not become
+   buffered because a later release makes its flags unavailable. *)
+Record open_read := OpenRead { opened_inode : nat; engine_id : nat; direct_io : bool }.
+Definition resolve_read (row : option open_read) inode (owner : nat) :=
+  match row with
+  | Some r => if opened_inode r =? inode
+              then Some (engine_id r, owner, direct_io r) else None
+  | None => None
+  end.
+
+Theorem one_read_handle_supplies_both row inode owner id applied direct :
+  resolve_read row inode owner = Some (id, applied, direct) ->
+  row = Some (OpenRead inode id direct) /\ applied = owner.
+Proof.
+  destruct row as [[ino fh flag]|]; simpl; [|discriminate].
+  destruct (ino =? inode) eqn:Same; [|discriminate].
+  apply Nat.eqb_eq in Same. intro Match. inversion Match. now subst.
+Qed.
+
+Theorem direct_read_cannot_resolve_as_buffered inode id owner id' owner' :
+  resolve_read (Some (OpenRead inode id true)) inode owner <>
+    Some (id', owner', false).
+Proof. simpl. rewrite Nat.eqb_refl. discriminate. Qed.
+Print Assumptions one_read_handle_supplies_both.
+Print Assumptions direct_read_cannot_resolve_as_buffered.
+
+(* An empty lookup or any pending extent needs the engine. A pending
+   extent is not an unwritten reservation, even in a mixed range. *)
+Inductive read_placement := FinalData | Reservation | PendingData.
+Definition readable_on_volume (entry : read_placement) :=
+  match entry with PendingData => false | _ => true end.
+Definition placement_read (live : file_view) offset size (mapping : list read_placement)
+    (mapped : list nat) :=
+  match mapping with
+  | [] => range (bytes live) offset size
+  | _ => if forallb readable_on_volume mapping then mapped
+         else range (bytes live) offset size
+  end.
+
+Theorem unplaced_read_preserves_data_and_eof live offset size mapping mapped :
+  mapping = [] \/ In PendingData mapping ->
+  let result := placement_read live offset size mapping mapped in
+  result = range (bytes live) offset size /\
+  length result = Nat.min size (length (bytes live) - offset).
+Proof.
+  intro Missing. unfold placement_read. destruct mapping as [|first rest].
+  - simpl. split; [reflexivity|]. unfold range. now rewrite length_firstn, length_skipn.
+  - destruct (forallb readable_on_volume (first :: rest)) eqn:All.
+    + destruct Missing as [Bad|Pending]; [discriminate|].
+      rewrite forallb_forall in All. specialize (All _ Pending). discriminate.
+    + split; [reflexivity|]. unfold range. now rewrite length_firstn, length_skipn.
+Qed.
+Print Assumptions unplaced_read_preserves_data_and_eof.

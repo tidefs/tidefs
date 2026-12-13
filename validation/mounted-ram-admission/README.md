@@ -418,6 +418,31 @@ still beat the fastest TideFS batch. These are end-to-end single-reader
 results, not isolated cache lookup times. They do not establish parity,
 compare Ceph or qualify a native mount.
 
+### Single handle lookup
+
+The same command and guest settings above compared `tidefs/tidefs@e737dcb33`
+with the single-lookup and pending-data fixes on that base. Each release
+build ran four alternating pairs against OpenZFS. The previous build ran
+first. The changes removed a lock acquisition but showed no speedup.
+On the advised reads, TideFS went from 11,328 to 10,716 reads/s and
+from 97.3 to 108.6 µs p95. The run ranges overlapped. All 4,096 reads
+per batch still hit the owner. The normal warm case did not reach it.
+
+| Build, case | Filesystem | Batch ms, runs 1–4 | Reads/s, runs 1–4 | p95 µs, runs 1–4 | Median reads/s | Median p95 µs |
+|---|---|---|---|---|---:|---:|
+| Before, warm | TideFS FUSE | 307.759, 266.366, 278.108, 279.726 | 212946, 246038, 235650, 234287 | 5.698, 4.326, 4.781, 4.068 | 234968.5 | 4.553 |
+| Before, warm | OpenZFS | 678.470, 767.337, 634.310, 617.152 | 96594, 85407, 103318, 106191 | 18.261, 19.515, 16.635, 9.956 | 99956.0 | 17.448 |
+| Before, advised | TideFS FUSE | 360.619, 373.995, 362.539, 335.141 | 11358, 10952, 11298, 12222 | 95.781, 110.974, 98.915, 86.158 | 11328.0 | 97.348 |
+| Before, advised | OpenZFS | 46.668, 43.843, 41.209, 42.603 | 87769, 93424, 99396, 96143 | 15.507, 17.443, 8.656, 18.690 | 94783.5 | 16.475 |
+| After, warm | TideFS FUSE | 227.927, 243.705, 230.184, 260.614 | 287530, 268915, 284711, 251468 | 2.331, 2.435, 2.324, 4.515 | 276813.0 | 2.383 |
+| After, warm | OpenZFS | 584.394, 573.580, 558.476, 601.749 | 112143, 114258, 117348, 108909 | 15.944, 9.488, 15.470, 15.782 | 113200.5 | 15.626 |
+| After, advised | TideFS FUSE | 442.129, 391.686, 373.220, 336.982 | 9264, 10457, 10975, 12155 | 128.989, 110.348, 106.754, 87.831 | 10716.0 | 108.551 |
+| After, advised | OpenZFS | 47.286, 51.606, 39.845, 38.785 | 86621, 79371, 102799, 105607 | 14.368, 19.353, 14.275, 11.385 | 94710.0 | 14.322 |
+
+Relative to OpenZFS, advised throughput went from 0.120× to 0.113×
+and p95 from 5.91× to 7.58×. Warm throughput went from 2.35× to
+2.45× and p95 from 0.26× to 0.15×. Neither case isolates lock cost.
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

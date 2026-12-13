@@ -207,6 +207,34 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Resolve the read handle and its cache flags together
+
+At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock
+twice before probing the daemon cache. If release removed the entry
+between lookups, the second lookup could lose the direct-I/O flag.
+Resolve the engine handle, inode check, request lock owner and FUSE
+flags from one table entry. Drop the lock before planning the read.
+A missing or mismatched entry still fails with `EBADF`. Release after
+resolution cannot change the cache decision for that read.
+
+This removes a lookup and lock acquisition. It does not remove a FUSE
+round trip. Check direct-I/O bypass, write-only writeback fills, stale
+handles and the two-range workload against the previous owner.
+
+### Pending data is not a hole
+
+At `tidefs/tidefs@e737dcb33`, the block-volume read path returned 35
+zeros for a 35-byte file with a pending data extent. That reply also
+matched the size check for a whole-file cache fill. A pending extent
+has no finalized block copy. The engine still owns the file bytes.
+
+If any part of a request needs pending data, read the whole request
+from the engine, including any short read at EOF. Use the same fallback
+for an empty lookup: the default VFS engine supplies no extent metadata.
+Keep the existing size and generation checks before caching. Finalized
+ranges still use the block volume, with zeros for unwritten extents and
+internal holes. Check flushed data at the mapped physical offset.
+
 ### Reuse a verified read window without claiming EOF
 
 At `tidefs/tidefs@72910b120`, `dispatch_read` sent all 256 repeated

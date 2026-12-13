@@ -1660,12 +1660,18 @@ impl AdapterFileHandleTable {
         state
     }
 
+    fn resolve_with_flags(
+        &self,
+        ino: u64,
+        fh: u64,
+        lock_owner: u64,
+    ) -> Result<(EngineFileHandle, u32), Errno> {
+        let handle = self.handles.get(&fh).copied().ok_or(Errno::EBADF)?;
+        Ok((handle.engine_handle(ino, lock_owner)?, handle.fuse_open_flags))
+    }
+
     fn resolve(&self, ino: u64, fh: u64, lock_owner: u64) -> Result<EngineFileHandle, Errno> {
-        self.handles
-            .get(&fh)
-            .copied()
-            .ok_or(Errno::EBADF)?
-            .engine_handle(ino, lock_owner)
+        self.resolve_with_flags(ino, fh, lock_owner).map(|(handle, _)| handle)
     }
 
     fn remove(&mut self, ino: u64, fh: u64, lock_owner: u64) -> Result<EngineFileHandle, Errno> {
@@ -5923,7 +5929,13 @@ impl FuseVfsAdapter {
         lock_owner: Option<u64>,
     ) -> Result<Vec<u8>, Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
-        let resolved_engine_fh = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0))?;
+        // Release can remove the table entry after resolution. Read the
+        // cache flags from the same entry as the validated engine handle.
+        let (resolved_engine_fh, fuse_flags) = self
+            .file_handles
+            .lock()
+            .unwrap()
+            .resolve_with_flags(ino, fh, lock_owner.unwrap_or(0))?;
         let resolved_allows_read =
             open_flags_allow_read(resolved_engine_fh.open_flags).unwrap_or(false);
         let resolved_allows_write =
@@ -5947,12 +5959,7 @@ impl FuseVfsAdapter {
         // cache entirely. POSIX O_DIRECT is stricter than FUSE direct_io,
         // so alignment is enforced only when the original Linux open flags
         // requested O_DIRECT.
-        let fuse_flags = {
-            let fht = self.file_handles.lock().unwrap();
-            fht.handles.get(&fh).map(|h| h.fuse_open_flags)
-        };
-        let fuse_direct_io =
-            fuse_flags.is_some_and(|flags| (flags & fuser::consts::FOPEN_DIRECT_IO) != 0);
+        let fuse_direct_io = (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) != 0;
         let posix_direct_io = (resolved_engine_fh.open_flags & libc::O_DIRECT as u32) != 0;
 
         // ── direct-I/O alignment validation ──────────────────────────────
@@ -5968,9 +5975,7 @@ impl FuseVfsAdapter {
         // metadata for a fill. The authoritative read path is the same.
         let retain = self.retain_payload && !fuse_direct_io && !writeback_write_only_cache_fill;
         let through_eof = retain
-            && fuse_flags.is_some_and(|flags| {
-                self.retains_local_buffered_read(resolved_engine_fh.open_flags, flags)
-            });
+            && self.retains_local_buffered_read(resolved_engine_fh.open_flags, fuse_flags);
         // A sparse extension beyond the request replaces its old EOF too.
         let (fence_start, fence_len) = if through_eof {
             (0, u64::MAX)
@@ -7155,7 +7160,7 @@ impl FuseVfsAdapter {
     /// Consult the engine's extent map.  DATA extents encode the physical
     /// offset in their locator; holes and UNWRITTEN extents become
     /// [`ResolvedBlockExtent::Hole`].  Gaps between entries are filled as
-    /// holes so the returned sequence always covers `[offset, offset+size)`.
+    /// holes. Missing placement or pending data leaves the read to the engine.
     fn resolve_read_extents(
         &self,
         ino: u64,
@@ -7172,10 +7177,21 @@ impl FuseVfsAdapter {
             e.lookup_extents(InodeId::new(ino), offset, size as u64)
         };
 
+        // An engine without placement information also returns no entries.
+        // It must supply the bytes and EOF before a whole-file cache fill.
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let mut result = Vec::new();
         let mut cursor = offset;
 
         for entry in entries {
+            // Pending data lives in the engine, not on the volume. Defer
+            // the entire request rather than zeroing or caching that span.
+            if entry.is_pending_data() {
+                return Ok(Vec::new());
+            }
             if entry.logical_offset > cursor {
                 let hole_len = (entry.logical_offset - cursor) as usize;
                 result.push(ResolvedBlockExtent::Hole { length: hole_len });
@@ -12303,6 +12319,31 @@ mod tests {
             .expect("read dispatch");
 
         assert_eq!(data, b"tidefs");
+    }
+
+    #[test]
+    fn vfs_adapter_dispatch_read_keeps_resolved_direct_flag_through_release() {
+        let fixture = adapter_fixture();
+        let (inode, fh) = create_file_with_data_and_open(
+            &fixture,
+            b"read-flags.txt",
+            b"data",
+            libc::O_RDONLY as u32,
+        );
+        let ino = inode.get();
+        let mut table = fixture.adapter.file_handles.lock().unwrap();
+        // FUSE can request direct I/O independently of POSIX O_DIRECT.
+        table.handles.get_mut(&fh).unwrap().fuse_open_flags = fuser::consts::FOPEN_DIRECT_IO;
+        assert!(matches!(table.resolve_with_flags(ino + 1, fh, 7), Err(Errno::EBADF)));
+        let (resolved, flags) = table.resolve_with_flags(ino, fh, 7).unwrap();
+        let released = table.remove(ino, fh, 9).unwrap();
+        assert!(matches!(table.resolve_with_flags(ino, fh, 7), Err(Errno::EBADF)));
+        drop(table);
+        fixture.adapter.engine.lock().unwrap().release(&released).expect("release engine handle");
+        assert_eq!(resolved.lock_owner, 7);
+        assert_eq!(released.lock_owner, 9);
+        assert_eq!(resolved.open_flags & libc::O_DIRECT as u32, 0);
+        assert_eq!(flags, fuser::consts::FOPEN_DIRECT_IO);
     }
 
     #[test]
@@ -28773,7 +28814,9 @@ mod tests {
 
     #[test]
     fn vfs_adapter_dispatch_read_falls_back_to_engine_when_bv_fails() {
-        let fixture = adapter_fixture();
+        let mut fixture = adapter_fixture();
+        fixture.adapter.retain_local_read_cache = true;
+        fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
         let ctx = root_ctx();
         let payload = b"fallback test data for bv read path";
         let (ino, fh) = create_file_with_data_and_open(
@@ -28783,6 +28826,8 @@ mod tests {
             libc::O_RDONLY as u32,
         );
 
+        let extents = fixture.adapter.engine.lock().unwrap().lookup_extents(ino, 0, payload.len() as u64);
+        assert!(extents.iter().any(|entry| entry.is_pending_data()));
         let (m, _log) = MockBV::new();
         fixture
             .adapter
@@ -28797,6 +28842,16 @@ mod tests {
             .expect("dispatch_read with BV fallback");
 
         assert_eq!(data, payload);
+        let cached = fixture.adapter.page_cache.lock().unwrap().sample();
+        assert_eq!(serde_json::to_value(cached.residency).unwrap()["whole_files"], 1);
+        let reread = fixture.adapter.dispatch_read(&ctx, ino.get(), fh, 0, 4096, None).unwrap();
+        assert_eq!(reread, payload);
+        let after = fixture.adapter.page_cache.lock().unwrap().sample();
+        let hits = |stats| serde_json::to_value(stats).unwrap()["hits"].as_u64().unwrap();
+        assert_eq!(hits(after.activity), hits(cached.activity) + 1);
+        fixture.adapter.page_cache.lock().unwrap().clear();
+        let eof = fixture.adapter.dispatch_read(&ctx, ino.get(), fh, 0, 4096, None).unwrap();
+        assert_eq!(eof, payload);
     }
 
     #[test]
@@ -33118,8 +33173,15 @@ mod tests {
             .expect("fsync");
         // Verify block volume received the data (at physical offsets).
         {
+            let extents = fixture.adapter.engine.lock().unwrap().lookup_extents(
+                inode, 0, payload.len() as u64,
+            );
+            assert_eq!(extents.len(), 1);
+            let entry = &extents[0];
+            assert!(entry.is_data());
+            assert_eq!(entry.logical_offset, 0);
             let bv_guard = bv.lock().unwrap();
-            let stored = bv_guard.stored(0, payload.len() as u64);
+            let stored = bv_guard.stored(entry.locator_id.0, payload.len() as u64);
             assert_eq!(stored, payload, "block volume must hold the flushed data");
         }
         // Read back through the clean path.

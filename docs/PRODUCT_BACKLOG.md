@@ -19543,10 +19543,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, resolve mounted read cache policy with its handle.**
-Use one file-handle lookup for the engine handle and the FUSE direct-I/O
-flags. Check release, invalid handles, writeback page fills and the warm
-read workload. No change to cache limits or direct-I/O eligibility.
+**Mounted reads resolve the cache flags and file handle together.**
+Release can no longer erase the direct-I/O decision between lookups.
+The [release comparison](../validation/mounted-ram-admission/README.md#single-handle-lookup)
+showed no speedup. Median owner throughput fell from 11,328 to 10,716
+reads/s, with overlapping run ranges.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
@@ -19556,10 +19557,11 @@ TideFS owner cache. Ordinary warm reads were faster on TideFS but did
 not enter the owner. Reduce the cost of a FUSE hit before adding more
 retention to this path.
 
-**Taken — session 1550, keep pending data out of zero-filled replies.**
-The block-volume fallback regression returned zeros for a pending extent.
-Use engine data and EOF when placement is missing or pending, verify the
-cached reread, and check flushed data at its mapped physical offset.
+**Block-volume reads no longer cache zeros for pending data.**
+The adapter asks the engine for bytes and EOF when placement is missing
+or pending. The 35-byte regression returned the file contents on the
+first read, a cached reread and a larger cold request. The writeback
+check now compares the flushed bytes at the mapped physical offset.
 
 **A mounted read can span two adjacent windows.** In the
 [mounted check](../validation/mounted-ram-admission/README.md), a single
