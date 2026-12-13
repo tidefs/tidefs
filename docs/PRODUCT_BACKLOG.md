@@ -21318,10 +21318,14 @@ but raised bytes read from 166 to 178 KiB. Packed reads still checked
 roots and bindings. The builder also read, wrote, synced, and verified
 its copy. No runtime or placement policy changed.
 
-**Taken — Pool cache delivery:** compare fresh canonical auxiliary packs,
-member-only ublk, and an OpenZFS zvol on the same guest. Measure the
-same 128 KiB workload from read readiness and separately under sustained
-load. Preserve exact reads, synced seed data, and clean teardown.
+**Fresh auxiliary packs still missed the OpenZFS gate.** In the
+[six-order Linux ublk and zvol comparison](../validation/auxiliary-pack-zvol/README.md#compare-fresh-packs-with-a-reopened-zvol),
+the pack reached 43% of zvol sustained throughput at 2.02× its read p95.
+It improved caller wait and p95 in both paced windows in only one of six
+trials against member-only ublk. All 184,320 measured 128 KiB reads were
+exact. The zvol exceeded the 5% variation allowance, so this is not a
+performance qualification. Keep member service as the default. No runtime
+or admission policy changed.
 
 **Fresh auxiliary packs did not earn automatic admission for this trace.**
 In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),

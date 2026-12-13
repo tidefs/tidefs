@@ -114,6 +114,54 @@ cost imposed on a competing reader or repair operation. They compare two
 routes on the same TideFS build, not a durable tier move or a matched
 OpenZFS or Ceph run.
 
+#### Compare fresh packs with a reopened zvol
+
+The fresh pack did not improve sustained reads over member-only ublk or
+meet the OpenZFS gate on this 512 KiB working set. To reproduce, use the
+same isolated Linux guest and ext4 scratch as the warm comparison:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -IBu validation/auxiliary-pack-zvol/fresh-zvol.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+Each trial reads the same synced data in three ways: member-only ublk,
+ublk with an empty pack directory, and a freshly imported OpenZFS zvol.
+All six arm orders run once. Starting at device readiness, each arm
+receives 2,048 aligned 128 KiB direct reads 1.5 ms apart, without an
+explicit warm-up or a wait for pack creation. A separate sustained
+phase measures 8,192 reads after the same warm-up pass; the pack arm
+waits for its pack files before this phase. The runner records attach or
+import time and detach or export time separately. It checks all read
+bytes and independently reopens both carriers after timing.
+
+Linux `7.0.0-44-generic`, four guest vCPUs and 4 GiB RAM, OpenZFS tools
+`2.2.2-0ubuntu9.5` and module `2.4.1-1ubuntu5.1`. All three arms used the
+same ext4 scratch disk: the canonical member and packs were regular
+files; the zvol used a loop vdev with 4 KiB volume blocks, checksums on,
+compression off and normal sync. The optimized CLI came from
+`tidefs/tidefs@9b0822b2a`, SHA-256
+`720d0c4d6f1f2e5c001414496d3524d882c989b20aa88d81c0944a0244c6780c`.
+
+| Arm | Sustained IOPS by trial | Sustained read p95 by trial (ms) | Median IOPS / p95 | Median paced caller wait (ms, summed over all 2,048 reads) |
+| --- | --- | --- | --- | ---: |
+| Member only | 1,714 / 1,693 / 1,575 / 1,677 / 1,578 / 1,664 | 0.639 / 0.639 / 0.800 / 0.681 / 0.838 / 0.669 | 1,671 / 0.675 ms | 1,741 |
+| Fresh pack | 1,609 / 1,641 / 1,630 / 1,575 / 1,671 / 1,658 | 0.683 / 0.654 / 0.675 / 0.728 / 0.684 / 0.694 | 1,636 / 0.683 ms | 1,821 |
+| Reopened zvol | 3,821 / 3,795 / 3,813 / 3,466 / 3,832 / 3,581 | 0.314 / 0.307 / 0.326 / 0.356 / 0.351 / 0.369 | 3,804 / 0.338 ms | 1,126 |
+
+All 184,320 measured reads were exact. The pack arms recorded more than
+335,000 frame hits each and no pack fallbacks. Only one of six trials
+with a pack lowered both caller wait and p95 in both paced windows
+versus the member-only arm. The pack reached 43% of zvol sustained
+throughput at 2.02× its p95. The reference deviated up to 8.9% in
+throughput and 9.2% in p95, above the 5% allowance, despite guest CPU
+steal staying below 0.12%. The zvol import alone took a median 3.246 s;
+that time is not included in caller wait or throughput. These results
+do not justify automatic pack creation or establish physical NVMe,
+cold-media, or Ceph performance. Full console SHA-256:
+`1e20c7ffe2a793d46d58f376720757a627d006b691f39001d11dc956dea43420`.
+
 #### Attribute the I/O a fresh pack leaves on the read path
 
 The fresh-pack trace cut serving-thread positioned reads from about 38.5
