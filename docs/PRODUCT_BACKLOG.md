@@ -29657,6 +29657,16 @@ floor. Without a caller flush, immediate owner loss still recovered
 every synced file and the exact 8 MiB volume on new attachments.
 Evidence: `dd0a40d68d11104a083aaec5c3c24c51c562edcaadecc2e5da3ddc02e44d92bb`.
 
+Two matched process cuts interrupted the fallback inside `pwrite`, not
+on a later flush. Both calls failed without acknowledging the new bytes.
+Strict, interrupted before the first normal selector write, recovered
+the old volume (normal records at 219; witness at 220). Writeback,
+interrupted before the second, recovered the new volume (one normal
+record and the witness at 220). Fresh imports verified every synced
+file and all 8 MiB of each recovered volume. The test did not simulate
+power loss. Evidence:
+`8c95f4eb03463ad53bf5a6593854999b8c76f4da8c09aedf6b1404a8aa51feb7`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
