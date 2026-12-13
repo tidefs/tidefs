@@ -15393,11 +15393,6 @@ parity result. Matched run log SHA-256:
 
 **The mounted path that rebake would share misses the OpenZFS gate.**
 
-**Taken — snajpagent, split the mixed singleton write and export costs.**
-Repeat the mounted 128 KiB read and durable 4 KiB overwrite pairs without
-changing the acknowledgment boundary. Separate write, `fsync`, and export
-to locate the next bottleneck; report any backing-medium change.
-
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
 128 KiB positioned read and a separate file's 4 KiB overwrite plus
 `fsync`. Three alternating pairs used fresh 512 MiB file-backed singleton
@@ -15417,9 +15412,17 @@ batch; export is timed separately and charged in the last row. Correct
 readback does not establish parity, a physical power-loss guarantee,
 or timed xfstests coverage. There is no mounted release caller for the
 signed filesystem rebake primitives, and no new entry point was added.
-Separate `fsync` and clean-export costs before changing the shared path;
-do not treat detached validation as a remedy for those costs. Run log
-SHA-256: `22b1c33e68dce679d15dc6d0f5c8b490335d4299c48d53cc49f9b050d8a155fc`.
+Run log SHA-256:
+`22b1c33e68dce679d15dc6d0f5c8b490335d4299c48d53cc49f9b050d8a155fc`.
+
+**The repeat puts the largest absolute gap inside file `fsync`.**
+On `tidefs/tidefs@a50621d2b`, mixed throughput was 190 vs 1,035 ops/s
+against OpenZFS. All six clean reopens returned exact bytes. `fsync`
+accounted for 613 ms of the 673 ms TideFS median batch before export.
+Clean export added 136 ms. A separate trace found hundreds of member
+barriers and tens of thousands of member reads during the batch.
+[Identify those reads before changing the acknowledgment path](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md).
+The mounted performance gate is still closed.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
