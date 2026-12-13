@@ -23286,6 +23286,104 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn volume_reclaim_turn_advances_past_protected_batch_before_checking_handoff() {
+        for damage in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let members = [root.path().join("member-a"), root.path().join("member-b")];
+            for path in &members {
+                std::fs::File::create(path).unwrap().set_len(64 << 20).unwrap();
+            }
+            let open = |policy| {
+                let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                    root.path(), &members, "tidefs", PoolRedundancyPolicy::Replicated { copies: 2 },
+                    StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+                ).unwrap();
+                fs.stop_background_scheduler();
+                fs
+            };
+            let mut fs = open(RecoveryPolicy::default());
+            fs.enable_idle_reclaim();
+            fs.create_file("/keep", 0o644).unwrap();
+            fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+            fs.sync_all().unwrap();
+            let keyspace = fs.object_keyspace();
+            let keys = prepared_idle_reclaim_keys(&mut fs);
+            let protected = ReclaimObjectKey(*keys.iter().min().expect("retained file keys").as_bytes());
+            let absent = ReclaimObjectKey([0xff; 32]);
+            assert!(protected < absent && !keys.contains(&ObjectKey::from_bytes(absent.0)));
+            let queue = Arc::clone(&fs.filesystem.reclaim_queue);
+            let exact = {
+                let mut queue = queue.lock().unwrap();
+                queue.clear();
+                for key in [protected, absent] {
+                    queue.insert(ReclaimQueueEntry::new(key, -1, QueueFamily::Extent));
+                }
+                reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue)
+                    .unwrap().unwrap().persist(&mut fs.store, keyspace).unwrap();
+                queue.entries()
+            };
+            fs.store.pool_mut().sync_all().unwrap();
+            let keys = prepared_idle_reclaim_keys(&mut fs);
+            assert!(keys.contains(&ObjectKey::from_bytes(protected.0)));
+            let index = fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().unwrap();
+            if damage {
+                let (_, digest) = tidefs_pool_runtime::filesystem_reclaim_index::rows(&index)
+                    .unwrap().next().unwrap();
+                let page = tidefs_pool_runtime::filesystem_reclaim_index::page_key(
+                    keyspace.dataset_id(), digest,
+                );
+                assert!(fs.store.pool_mut().delete_unreachable_data(page).unwrap());
+                fs.store.pool_mut().sync_all().unwrap();
+            }
+            let generation = fs.store.generation();
+            let frontier = fs.store.pool().raw_member_next_records();
+            // Start beyond the last key so nomination must wrap before it
+            // finds the protected row. Exercise the file-drain turn, not
+            // a competing inventory or mounted-volume release.
+            fs.filesystem.mounted_reclaim_cursor = Some(absent);
+            fs.filesystem.idle_reclaim_turn_owed = true;
+            let mut withdrawals = 0;
+            let result = fs.idle_reclaim_slice_with_barrier(
+                1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
+                || withdrawals += 1,
+            ).unwrap();
+            assert_eq!(result.entries_drained, 0);
+            assert_eq!(withdrawals, 0);
+            assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(protected));
+            assert_eq!(fs.store.generation(), generation);
+            assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+            assert_eq!(queue.lock().unwrap().entries(), exact);
+            assert_eq!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().as_ref(), Some(&index));
+            fs.filesystem.idle_reclaim_turn_owed = true;
+            let result = fs.idle_reclaim_slice_with_barrier(
+                1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
+                || withdrawals += 1,
+            );
+            assert_eq!(withdrawals, 1);
+            if damage {
+                assert!(matches!(result, Err(FileSystemError::MutationRequiresReopen { .. })));
+                assert!(matches!(fs.filesystem.idle_reclaim_error, Some(FileSystemError::CorruptState {
+                    reason: "selected mounted reclaim page is missing",
+                })));
+                assert_eq!(fs.store.generation(), generation);
+                assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                assert_eq!(fs.filesystem.mounted_reclaim_cursor, Some(protected));
+                assert_eq!(queue.lock().unwrap().entries(), exact);
+                fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            } else {
+                assert_eq!(result.unwrap().entries_drained, 1);
+                assert_eq!(queue.lock().unwrap().entries(), exact[..1]);
+                let expected = exact[..1].to_vec();
+                fs.recovery_policy = RecoveryPolicy::ReadOnly;
+                drop(fs);
+                let cold = open(RecoveryPolicy::ReadOnly);
+                assert_eq!(reclaim_persistence::load(&cold.store, keyspace).unwrap().entries(), expected);
+                assert_eq!(cold.read_file("/keep").unwrap(), &[0x35; 4096]);
+            }
+        }
+    }
+
+    #[test]
     fn mounted_idle_reclaim_reports_fault_and_requires_reopen() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
