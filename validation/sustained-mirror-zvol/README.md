@@ -1292,6 +1292,37 @@ member frames and the ordered barrier and readback frames before reporting.
 | Write console | `3ad5420b9345f88c90105d41ac8e61c9a367486a00568aadc4b4294bdd381f34` |
 | Cold recovery console | `9216e14f71833f04d9b8a36f94498c286decfd2b099962ccedc51f39e8756390` |
 
+#### Time in member sync system calls
+
+Add `--mounted-prepare-sync` to the joined preparation diagnostic. On the
+same signed `tidefs/tidefs@6c4eb1c3` CLI, all 12,289 Linux volume syncs
+paired with callbacks, and exact data survived export and cold recovery.
+After the last file sync, 11,077 volume syncs took 62.152 s; 11,013 joined
+preparations issued one successful `fdatasync` per member and no member
+`fsync`. Intervals below count overlap between workers once.
+
+| Tail volume sync phase | Wall seconds |
+| --- | ---: |
+| Member barrier routines | 26.601 |
+| In those routines, inside member `fdatasync` calls | 23.851 |
+| In those routines, outside the calls | 2.750 |
+
+The call interval includes kernel work and scheduling; it is not device
+flush time. Most of the barrier routine time, but less than half of total
+volume sync time, was inside the calls. This measurement changes no
+barrier, witness, or write policy and does not qualify performance.
+[`MirrorSyncWall.v`](../../proofs/local-root/MirrorSyncWall.v) checks the
+partition given ordered, contained intervals. The parser verifies the
+successful entry/exit pairs on the actual member threads before reporting.
+
+| Member syscall evidence | SHA-256 |
+| --- | --- |
+| Rocq check log | `9838d0c507cf50c4a10ababebad74ebc62434b73781b7ca3e81328478b95062b` |
+| Parsed trace run | `3ed3c4a8a9635f12a485c6ead29ea4066561d7cf8ec7780ee403d621b84628b5` |
+| Compressed trace | `b21d52b94990144e93fb24d44bc204a450525e6bd27038c75c48ec9fdabe466f` |
+| Write console | `0a334c520d1d60473e9807373842663432a18673333bf99be9a9d08290f08e3e` |
+| Cold recovery console | `52863f4f570d33854e02b4b1aa9acc9d1254442b2ae24cb77f3ded35b80bd66c` |
+
 | Published install evidence | SHA-256 |
 | --- | --- |
 | Signed transfer manifest | `2718838ea91c06f03d91907ab57995bfa38286769ffd9248757c5b91d4574a6a` |
