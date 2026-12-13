@@ -3843,6 +3843,11 @@ labels remained `ACTIVE`. Read-only reopen authenticated the named filesystem
 and recovered the volume's requested capacity and zeroed first block. This
 does not certify a clean export or change recovery before commit.
 
+**Taken — snajpagent deeb, filesystem parents for nested offline dataset creation.**
+Match live creation by rejecting a volume as the parent of a new named
+filesystem or volume before writable open. Leave top-level creation and
+explicit default-root initialization unchanged.
+
 **Offline dataset creation checks the catalog before writing.** The previous
 `filesystem create --devices` wrote to a member even when the parent was
 missing. On Linux, filesystem and volume creation now refuse absent parents
