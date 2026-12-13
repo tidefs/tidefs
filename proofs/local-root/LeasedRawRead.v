@@ -967,6 +967,17 @@ Proof. intro H. inversion H; subst; simpl; auto with arith. Qed.
 
 Print Assumptions no_pin_turnover_during_reserved_turn.
 
+(* A verified hole reply is terminal: it carries neither another member
+   read nor another pin, and validates the current map under the owner. *)
+Definition completed_hole_during_drain exact_owner exact_root exact_births hole len :=
+  if exact_owner && exact_root && exact_births && hole
+  then Some (repeat 0 len) else None.
+
+Theorem completed_hole_requires_current_absence owner root births hole len bytes :
+  completed_hole_during_drain owner root births hole len = Some bytes ->
+  owner = true /\ root = true /\ births = true /\ hole = true /\ bytes = repeat 0 len.
+Proof. now destruct owner, root, births, hole; simpl; intros E; inversion E. Qed.
+
 (* An expired reservation may be withdrawn, but not install or revoke.
    The initiating writer makes at most one new admission after its turn. *)
 Definition expire_turn (g : nat) (pins : pin_state) := (OpenTurn, (g, pins)).

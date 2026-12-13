@@ -4922,6 +4922,25 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         path
     }
 
+    /// Finish an all-hole singleton read without admitting another media stage.
+    #[must_use]
+    pub fn current_single_leaf_hole_len(&self, runtime: &PoolRuntime) -> Option<usize> {
+        let ResolvedVolumePath::Singleton(path) = &self.path else { return None; };
+        let end = self.within + self.len;
+        if end > VOLUME_CHUNK_SIZE
+            || path.leaves[0].as_ref().is_some_and(|(_, spans)| {
+                !overlapping_volume_spans(spans, self.within, end).is_empty()
+            })
+            || self.volume.claim.check_owner(runtime, self.volume.dataset_id).is_err()
+            || runtime.publication_requires_reopen()
+            || runtime.dataset_root(self.volume.dataset_id) != Some(&self.volume.committed_reference)
+            || !path.is_current(|node| node.is_current(runtime.pool()))
+        {
+            return None;
+        }
+        Some(self.len)
+    }
+
     /// No pin remains. Recheck the same import and exact current frame
     /// identities before using verified spans or verified absence.
     pub fn finish(

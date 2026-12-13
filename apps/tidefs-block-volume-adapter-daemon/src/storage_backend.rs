@@ -1050,6 +1050,16 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     {
                         drop(guard);
                         let map = map.read_with_release(|| admission.read_stage_finished());
+                        if admission.closed() {
+                            if let Some(map) = &map {
+                                let owner = lock_pool_runtime(runtime)?;
+                                let hole_len = map.current_single_leaf_hole_len(&owner);
+                                drop(owner);
+                                if let Some(len) = hole_len {
+                                    break 'local vec![0; len];
+                                }
+                            }
+                        }
                         guard = lock_standalone_media(runtime)?;
                         if let Some(map) = map {
                             if let Ok(Some(read)) = map.finish(&guard, true) {
