@@ -607,6 +607,11 @@ evidence that it used combined file preparation.
     2,542 receipts each. Cold checks passed on both carriers, including
     the saved file, clone and volume rollback. This covers the current
     publisher after success. The isolated pre-selection cut remains open.
+    **Taken — session 926a, isolated survivors after durable mirror prepare.**
+    Cut the ordinary mirror before either normal selector is written.
+    Remove the original mate; test each survivor against the exact prior
+    choice, including the snapshot, through read-only import and rebuild.
+    Keep the acknowledged control and performance gate separate.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
