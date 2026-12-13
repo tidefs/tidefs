@@ -581,6 +581,28 @@ result but retains import custody until collection. Cancellation after
 publication starts cannot make a posted selector or final barrier unissued;
 settle it or require reopen. Suppress only the cancelled reply.
 
+The worker's `FsyncBoundaryToken` does not cover the adapter's other
+dirty mirrors. In the Linux adapter test, a later write to the same
+four bytes left the range snapshot unchanged. The worker's boundary
+preserved the later write, but the old range subtraction and whole-inode
+page-cache cleanup removed its dirty markers. Keep the synchronous
+reconciliation guard until the parked path has a replacement.
+
+For the first trial, use one conservative dirty incarnation for the
+inode across its adapter mirrors. Advance it for every change that can
+make an old cleanup unsafe, including a same-range overwrite, resize,
+or a replacement mirror. Capture it under the reconciliation guard and
+match it again under that guard before cleaning any mirror. If an
+eligible writer or background path cannot participate in this check,
+do not park that inode. Do not equate identical intervals with identical
+dirty state, or reuse a version after eviction or counter exhaustion.
+If the incarnation changes before selection, discard the attempt. If it
+changes after the barrier covered the captured request, leave the current
+mirrors dirty; the old barrier cannot clean the later write. This first
+trial may retain some already-durable dirty bytes rather than tracking a
+version per region and page. Measure the extra work before making that
+coarser guard permanent.
+
 [MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
 the distinct stale, failed and cancelled outcomes and protects later dirty
 versions under these assumptions. It does not model dispatch or durable media.

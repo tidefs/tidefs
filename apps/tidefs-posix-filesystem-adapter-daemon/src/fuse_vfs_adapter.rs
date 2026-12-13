@@ -38655,6 +38655,48 @@ mod tests {
     }
 
     #[test]
+    fn parked_fsync_cannot_reuse_the_unversioned_mirror_cleanup() {
+        let engine = AclMockEngine::new()
+            .with_root(1)
+            .with_attr(0, 0, 0o666)
+            .with_no_acl()
+            .with_open_ok()
+            .with_write_ok(4);
+        let adapter = make_adapter(engine);
+        let ino = 1;
+        let ctx = root_ctx();
+        let open = adapter.dispatch_open_entry(&ctx, ino, libc::O_RDWR as u32).unwrap();
+        let write = |bytes| adapter.dispatch_write(&ctx, ino, open.adapter_fh, 0, bytes, 0);
+        assert_eq!(write(b"old!"), Ok(4));
+
+        let (worker, boundary, snapshot) = {
+            let _guard = adapter.write_cache_reconciliation.lock(ino);
+            let (worker, boundary) = adapter.take_worker_dirty_boundary();
+            let snapshot = adapter.dirty_state.lock().unwrap().get(&ino).unwrap().clone();
+            (worker, boundary, snapshot)
+        };
+        assert!(snapshot.contains(0, 4));
+
+        // The private parked route would return to dispatch here. The real
+        // adapter write dirties the same range and mirror page again.
+        assert_eq!(write(b"late"), Ok(4));
+        let _guard = adapter.write_cache_reconciliation.lock(ino);
+        assert_eq!(adapter.dirty_state.lock().unwrap().get(&ino), Some(&snapshot));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+
+        assert_eq!(worker.lock().unwrap().clear_until_boundary(ino, boundary), 0);
+        assert!(worker.lock().unwrap().overlaps_range(ino, 0, 4));
+
+        // Isolate what would happen if the old barrier's ordinary cleanup
+        // ran after the late overwrite. Do not change the dispatch path.
+        adapter.retire_dirty_state_snapshot(ino, &snapshot);
+        adapter.retire_page_cache_mirrors(ino);
+        assert!(!adapter.dirty_state.lock().unwrap().contains_key(&ino));
+        assert!(!adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+        assert!(worker.lock().unwrap().overlaps_range(ino, 0, 4));
+    }
+
+    #[test]
     fn successful_flush_preserves_dirty_ownership_for_final_barrier() {
         let shared_tracker = Arc::new(Mutex::new(
             tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker::new(),

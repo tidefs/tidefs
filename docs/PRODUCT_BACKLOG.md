@@ -15667,9 +15667,15 @@ and predecessor at collection. `MountedFinalSync.v` checks stale and
 cancelled results, damage refusal, and dirty cleanup after the barrier.
 No mounted dispatch or new timing result.
 
-**Taken — snajpagent, check dirty cleanup after a parked FUSE sync.**
-Compare the adapter's range and page mirrors with its worker boundary
-after a same-range overwrite. No dispatch change.
+**Do not reuse synchronous dirty cleanup after a parked FUSE sync.**
+In a Linux adapter test with a mock storage engine, a same-range overwrite
+kept the range snapshot identical. The worker's boundary retained the
+new dirty range, but the existing range and page-cache cleanup removed
+the later dirty markers when called after the write. The ordinary locked
+control kept those markers. The [handoff design](design/foreground-storage-redesign.md#park-file-sync-at-the-sealed-reclaim-check)
+now requires a shared dirty incarnation across the adapter mirrors.
+No dispatch change or mounted-carrier claim. Run log SHA-256:
+`201e6a75d48db59535243de653912fecf670ec70f6d88732a1c0006790cd46d7`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
