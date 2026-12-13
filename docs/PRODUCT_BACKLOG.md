@@ -493,15 +493,15 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
-- **Taken — session two, recover a split receipt reservation through the mounted owner.**
-  Extend the [interrupted
-  reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
-  to ordinary mounted import with a synced file, directory and named volume.
-  Check read-only reopen without a single media change, then cut writable
-  repair and verify both datasets and a successor write. Compare the import
-  claims and [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
-  If admission differs for equivalent evidence, fix the shared decision,
-  not the transport. Keep missing or contradictory evidence fail-closed.
+- **A mounted owner now recovers the same interrupted reservation as ublk.**
+  The access probe and service use the members verified at import. Only a
+  complete mirror with the same selected root and a proven marker-only
+  extension can pass the [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
+  Read-only opens keep the old limit. A writable import must finish the
+  reservation before serving. The [two-cut test](../validation/power-cut/README.md#recover-the-same-interrupted-reservation-through-a-mounted-owner)
+  checked unchanged members after both read-only exports, then recovered
+  files and the named volume after a cut during repair. It also checked
+  successor writes after export and cold import.
 - **Use one physical admission decision for files and volumes.** Implement
   the [per-member budget](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
   in this order, coordinating with [grant recovery](#mixed-file-grants-after-mirror-rebuild)

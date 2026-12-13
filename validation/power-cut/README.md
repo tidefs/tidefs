@@ -1042,6 +1042,28 @@ unchanged before running the writable recovery and successor checks.
 `mirror-ceiling-readonly-refusal` tests an older CLI that cannot serve the
 read-only volume at this boundary.
 
+### Recover the same interrupted reservation through a mounted owner
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings mirror-ceiling-mounted
+```
+
+This adds two synced files and a directory sync before the failed `O_DSYNC`
+write. After the first cut, standalone ublk reads a read-only sibling. A new
+guest then imports the same mirror read-only through FUSE and attaches the
+**original** volume through that owner. It checks both files, the full 8 MiB
+volume, and refusal of a create and a block write. The host compares SHA-256
+hashes of both whole members after each export against the first cut.
+
+The next boot imports writable. The injector waits for the lagging member's
+receipt marker header before holding its sync, so a label sync cannot trigger
+the second cut. Neither the mount nor the disk may be visible at that cut.
+After a fresh import the guest checks both files and the entire old volume,
+syncs a new file, its parent and two new volume pages, and exports. The last
+boot verifies all three files and both new pages. This tests VM loss, not
+physical power loss or a concurrent change to the roster.
+
 <a id="standalone-ublk-admin-close"></a>
 
 ### Keep the Pool claim until standalone admin I/O stops
