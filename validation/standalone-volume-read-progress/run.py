@@ -122,17 +122,27 @@ def actor(label, path, length, offset, mode):
                 print("synced", flush=True)
                 return
             if mode.startswith('edit'):
-                buf[:] = edit_bytes(length)
-                if mode == 'edit-fault':
+                operation = mode.removeprefix('edit').strip('-').removesuffix('-fault')
+                ioctl = {'zero': 0x127f, 'discard': 0x1277}.get(operation)  # BLKZEROOUT, BLKDISCARD
+                if ioctl is None:
+                    buf[:] = edit_bytes(length)
+
+                def apply_edit():
+                    if ioctl is None:
+                        assert os.pwritev(fd, [buf], offset) == length
+                    else:
+                        fcntl.ioctl(fd, ioctl, struct.pack('=QQ', offset, length))
+
+                if mode.endswith('-fault'):
                     try:
-                        os.pwritev(fd, [buf], offset)
+                        apply_edit()
                     except OSError as error:
                         assert error.errno == errno.EIO, error
                     else:
-                        raise AssertionError('write used a damaged leaf')
+                        raise AssertionError('edit used a damaged leaf')
                     print('refused', flush=True)
                     assert sys.stdin.buffer.read(1) == b'g'
-                assert os.pwritev(fd, [buf], offset) == length
+                apply_edit()
                 os.fsync(fd)
                 print('synced', flush=True)
                 return
@@ -1103,9 +1113,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_SYNC_RELEASE=str(sync_release), TIDEFS_QA_LEAF_WAKE=str(row))
         devices = attach(probed_env, "probe")
         wide_edit = edit_primary and primary_blocks > 64
+        edit_fault = edit_primary and edit_primary.endswith('fault')
+        zero_edit = edit_primary and edit_primary.split('-')[0] in ('zero', 'discard')
         if wide_edit:
             block = Path('/sys/class/block') / devices['primary'].name
-            assert int((block / 'queue/max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
+            queue = block / 'queue'
+            if zero_edit:
+                limit = 'discard_max_bytes' if edit_primary.startswith('discard') else 'write_zeroes_max_bytes'
+                assert int((queue / limit).read_text()) >= primary_blocks * BLOCK
+            else:
+                assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
             trace_path = Path('/sys/kernel/tracing/instances') / row.name
             trace_path.mkdir()
             write_trace = trace_path
@@ -1124,7 +1141,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if absent_neighbor:
             primary_mode = f'absent-{absent_neighbor}-read'
         if edit_primary:
-            primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
+            primary_mode = 'edit' if edit_primary == 'write' else f'edit-{edit_primary}'
         if hold_edit_decode:
             primary_mode = 'edit'
         first = start_actor("primary", devices["primary"], primary_blocks, offset, primary_mode)
@@ -1187,7 +1204,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                                  'write' if write_sibling else 'read')
         verified = b"synced\n" if write_sibling else b"verified\n"
         operation = 'synced write' if write_sibling else 'read'
-        if fault_flush_map or edit_primary == 'fault':
+        if fault_flush_map or edit_fault:
             # Damage the named node, but keep the fixture's magic recognizable.
             before = raw_selector(image)
             assert before is not None
@@ -1366,7 +1383,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
         os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
-        if fault_flush_map or edit_primary == 'fault':
+        if fault_flush_map or edit_fault:
             assert first.stdout.readline() == b'refused\n'
             if fault_flush_map:
                 assert raw_selector(image) == before, 'failed FLUSH changed the selected Pool'
@@ -1390,10 +1407,15 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             writes = []
             for line in (write_trace / 'trace').read_text().splitlines():
                 fields = line.partition('block_rq_issue: ')[2].split()
-                if len(fields) >= 3 and fields[0] == dev and fields[1].startswith('W') and int(fields[2]):
-                    writes.append(int(fields[2]))
-            assert writes == [primary_blocks * BLOCK] * (2 if edit_primary == 'fault' else 1), writes
-            print(f'ublk data request sizes: {writes}', flush=True)
+                if len(fields) < 7 or fields[0] != dev:
+                    continue
+                op = fields[1]
+                matches = (op.startswith('D') if edit_primary.startswith('discard') else
+                           'Z' in op if zero_edit else op.startswith('W'))
+                if matches and fields[5] == '+' and int(fields[6]):
+                    writes.append((op, int(fields[6]) * 512))
+            assert [size for _, size in writes] == [primary_blocks * BLOCK] * (2 if edit_fault else 1), writes
+            print(f'ublk edit requests: {writes}', flush=True)
         if not overlap:
             assert select([second.stdout], [], [], 15)[0]
             assert second.stdout.readline() == verified
@@ -1428,7 +1450,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if flush_primary or edit_primary:
             length = primary_blocks * BLOCK
             start = offset - primary_seed_at
-            expected[start:start + length] = edit_bytes(length) if edit_primary else payload('primary-overwrite')[:length]
+            expected[start:start + length] = (bytes(length) if zero_edit else edit_bytes(length)
+                                              if edit_primary else payload('primary-overwrite')[:length])
         if staged_receipt:
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
@@ -1446,6 +1469,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if write_sibling:
             direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
         stop(devices)
+        if zero_edit:
+            if edit_primary.startswith('zero'):
+                ok('volume', 'resize', targets['primary'], '--size', str(ALLOCATION), '--devices', member)
+                shrink = ctl('volume', 'resize', targets['primary'], '--json', '--size', str(offset), '--devices', member)
+                report = json.loads(shrink.stdout)
+                assert shrink.returncode == 1 and not report['ok'] and 'mapped tail' in report['error'], report
+                print('zeroout preserved mapped blocks and left the tail hole unmapped', flush=True)
+            else:
+                ok('volume', 'resize', targets['primary'], '--size', str(offset), '--devices', member)
+                print('discard removed the mapped tail', flush=True)
         print(
             f"standalone sibling {operation} completed during held {held_read}"
             if overlap else f"standalone sibling {operation} waited behind the Pool owner during held {held_read}",
@@ -1562,8 +1595,8 @@ if __name__ == "__main__":
                             help='run a dedicated FLUSH probe on two mirrored raw members')
         parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
-        parser.add_argument('--edit-primary', choices=('write', 'fault'),
-                            help='hold a fresh overwrite during the committed leaf read')
+        parser.add_argument('--edit-primary', choices=('write', 'fault', 'zero', 'zero-fault', 'discard', 'discard-fault'),
+                            help='hold an edit during the committed leaf read')
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
         bottom_hold = parser.add_mutually_exclusive_group()
@@ -1674,6 +1707,9 @@ if __name__ == "__main__":
             parser.error('the bottom-node probe requires a standalone hold with --flush-map-level')
         if args.flush_map_level and not args.flush_primary:
             parser.error('--flush-map-level requires --flush-primary')
+        if (args.edit_primary and args.edit_primary.split('-')[0] in ('zero', 'discard')
+                and (args.primary_blocks != 256 or pair_boundary or args.edit_map_level)):
+            parser.error('zero and discard probes need a 1 MiB edit on the default map')
         if args.primary_blocks > 64 and (not args.edit_primary or not args.hold_volume_leaf or pair_boundary):
             parser.error('large requests require the single-leaf overwrite probe')
         if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
