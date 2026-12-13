@@ -162,3 +162,51 @@ still misses the OpenZFS gate.
 | CLI | `4138484d5cdde759a854e6ff61c1a5458b374723cd59ffa54e9e3f567337c9a2` |
 | 32 untraced rows | `45216b997b707b164fe0bfefce25abec9ab6e3b630209beddc097b29a1cc30a2` |
 | 18 diagnostic rows | `5653bda71e5b70d46c61d5ca26618f3bf561f152eb89e2db23593e259871a02c` |
+
+## Share the detached body and parent barrier
+
+The owner now joins the exact worker transfer and keeps its slot reserved
+while staging the immutable parent on the same member. The parent's
+existing barrier persists both writes. The owner still verifies the body
+and parent independently before the Pool can select the file and allocation
+root. An existing parent receipt cannot substitute for the barrier.
+
+The mounted `parent-cut` test exits the owner after the barrier and before
+readback. `parent-damage` changes one byte at that boundary, and the ongoing
+write returns `EIO`. Both tests preserve the two selector copies as they
+stood after B's completed `fsync`. Read-only import returns B's exact bytes
+and A's empty predecessor. These are process and damage tests, not physical
+power-loss tests. The previous width, interrupt, timeout, owner loss, and
+scrub checks passed on the same runtime.
+
+Each of three diagnostic repeats at each client count transferred all 16
+hosted writes. The owner used one fewer `fdatasync` per write: 80 instead of
+96 at one client and 48 instead of 64 at two. Selector writes stayed at 32
+and 16 respectively. Ordinary TideFS still used fewer member barriers (64
+and 40).
+
+| Two-client median | Ordinary TideFS | Inline detached | Hosted detached | OpenZFS |
+| --- | ---: | ---: | ---: | ---: |
+| Durable writes, MiB/s | 18.07 | 14.76 | 16.91 | 52.51 |
+| Durable writes, p95 ms | 15.832 | 19.184 | 15.968 | 11.377 |
+| First buffered reads, MiB/s | 148.27 | 139.93 | 116.66 | 480.18 |
+| First buffered reads, p95 ms | 2.219 | 2.223 | 2.783 | 0.804 |
+
+All 32 untraced runs passed exact readback. The barrier reduction is a
+measured operation count. The old and new implementations did not alternate
+as benchmark arms, so the two batches do not establish a paired speedup.
+The candidate still misses the OpenZFS target.
+
+To reproduce the fault tests, compile `detached-parent-barrier-fault.c`
+with `cc -Wall -Wextra -Werror -fPIC -shared ... -ldl`. Pass the absolute
+path of that library as `--shim` to `mounted-detached-file-allocation.py`,
+with `--write-ingress parent-cut` or `--write-ingress parent-damage` and
+the instrumented WRITE provider used in the existing width test.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Barrier implementation | `37d9fcb6ef9c2c933398107be53954362d5c8c1c` |
+| CLI | `3c0b4e1a979731589c7a9ee5e1cac517ecd0b79b6164c7da7290784820db5f2a` |
+| Mounted barrier faults | `bf11a4c45495ba14fa5030a2001cd5c38c70d2e40828d09b464e4f6611952c56` |
+| 18 diagnostic rows | `d0b65b389a395763bb84810edb988874955b201c0bcd6212d2079c056470f31e` |
+| 32 untraced rows | `34644cf5088e8c6356081e5f069e749b910ffa23a325197226290f98a1a5c7ed` |

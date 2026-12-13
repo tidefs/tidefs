@@ -170,3 +170,21 @@ Proof.
 Qed.
 
 Print Assumptions timed_out_read_remains_pinned_after_peer_completion.
+
+(* One member barrier covers both writes only after the worker transfers
+   the body and the owner stages the parent on the same member. The exact
+   readbacks are separate from that shared witness. *)
+Definition seal_body_and_parent custody same_member parent_staged barrier body_exact parent_exact :=
+  check_write custody (same_member && parent_staged && barrier) (body_exact && parent_exact).
+
+Theorem new_root_requires_both_readbacks old next custody member staged barrier body parent current binding select :
+  publish_write old next (seal_body_and_parent custody member staged barrier body parent)
+    current binding select <> old ->
+  (custody = Terminal \/ custody = Verified) /\
+  (custody = Terminal -> member = true /\ staged = true /\ barrier = true /\ body = true /\ parent = true).
+Proof.
+  destruct custody, member, staged, barrier, body, parent, current, binding, select;
+    cbv [publish_write seal_body_and_parent check_write andb]; intuition congruence.
+Qed.
+
+Print Assumptions new_root_requires_both_readbacks.

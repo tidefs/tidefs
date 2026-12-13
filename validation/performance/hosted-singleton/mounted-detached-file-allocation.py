@@ -93,7 +93,7 @@ if len(sys.argv) == 5 and sys.argv[1] == '--ingress-actor':
         count = write(fd, data, len(data))
         if count == -1:
             error = ctypes.get_errno()
-            expected = {'owner-loss': disconnected, 'timeout': (errno.EIO,), 'interrupt': (errno.EINTR,)}
+            expected = {'owner-loss': disconnected, 'timeout': (errno.EIO,), 'interrupt': (errno.EINTR,), 'parent-cut': disconnected, 'parent-damage': (errno.EIO,)}
             assert error in expected.get(mode, ()), (mode, error)
             print(f'error {errno.errorcode[error]}', flush=True)
             sys.exit(1)
@@ -105,7 +105,7 @@ if len(sys.argv) == 5 and sys.argv[1] == '--ingress-actor':
         try:
             os.close(fd)
         except OSError as error:
-            assert mode in ('timeout', 'owner-loss') and error.errno in disconnected, error
+            assert mode in ('timeout', 'owner-loss', 'parent-cut', 'parent-damage') and error.errno in disconnected, error
     sys.exit(0)
 
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
@@ -117,14 +117,14 @@ cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout', 'progress'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
-cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
 parser.add_argument('--buffered-read', action='store_true')
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
-if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
-    parser.error('--cut requires an absolute --shim path to the selector interposer')
+if (args.cut or args.write_ingress in ('parent-cut', 'parent-damage')) and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
+    parser.error('fault cases require an absolute --shim path to the interposer')
 if (args.held_read or args.read_width or args.held_write or args.write_ingress) and not args.provider:
     parser.error('hosted cases require --provider')
 if args.buffered_read and not (args.held_read or args.read_width):
@@ -156,11 +156,11 @@ def ctl(*args):
 def mounted():
     return any(s.split()[4] == str(point) for s in Path('/proc/self/mountinfo').read_text().splitlines())
 
-def mount(phase, *options, inject=False):
+def mount(phase, *options, inject=False, extra_env=None):
     global owner
     assert not mounted() and owner is None
     log = root / (phase + '.log')
-    owner_env = dict(env)
+    owner_env = dict(env, **(extra_env or {}))
     if inject:
         owner_env.update(LD_PRELOAD=str(args.shim), TIDEFS_SELECTOR_QA_MEMBER=str(member),
                          TIDEFS_SELECTOR_QA_ARM=str(root / 'arm'), TIDEFS_SELECTOR_QA_MODE=args.cut)
@@ -373,7 +373,11 @@ def hosted_ingress(first, A, B, C):
         until((runtime / 'append-write').is_socket, worker)
         env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(runtime)
         env['TIDEFS_QA_DETACHED_WRITE_INGRESS'] = '1'
-        mount('hosted-ingress')
+        fault = args.write_ingress in ('parent-cut', 'parent-damage')
+        arm = root / 'parent-arm'
+        mount('hosted-ingress', extra_env=dict(LD_PRELOAD=str(args.shim), QA_PARENT_ARM=str(arm),
+              QA_PARENT_MEMBER=str(member), QA_PARENT_OFFSET=str(a_offset), QA_PARENT_MODE=args.write_ingress)
+              if fault else None)
         baseline = selectors()
         waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
         a = actor(point / 'target', 'b', args.write_ingress)
@@ -418,6 +422,22 @@ def hosted_ingress(first, A, B, C):
             os.write(gate, b'g')
             until(lambda: bool(locations(B)), worker)
             assert selectors() == selected_b
+        elif fault:
+            selected_b = selectors()
+            arm.touch(exist_ok=False)
+            os.write(gate, b'g')
+            if args.write_ingress == 'parent-cut':
+                assert owner.wait(timeout=5) == 197
+            else:
+                line(a, b'error EIO')
+                assert 'QA_PARENT_DAMAGED_AFTER_BARRIER' in (root / 'hosted-ingress.log').read_text()
+                owner.kill()
+                assert owner.wait(timeout=5) == -9
+            owner = None
+            assert a.wait(timeout=5) == 1 and not arm.exists() and selectors() == selected_b
+            if mounted():
+                sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+            print('parent barrier fault did not select A:', args.write_ingress, flush=True)
         elif args.write_ingress == 'interrupt':
             import signal
             a.send_signal(signal.SIGUSR1)
@@ -452,7 +472,7 @@ def hosted_ingress(first, A, B, C):
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
         mount('ingress-reopen', '--read-only')
         assert (point / 'file').read_bytes() == A
-        assert (point / 'target').read_bytes() == (b'' if args.write_ingress in ('owner-loss', 'timeout', 'interrupt') else B)
+        assert (point / 'target').read_bytes() == (b'' if args.write_ingress in ('owner-loss', 'timeout', 'interrupt', 'parent-cut', 'parent-damage') else B)
         assert (point / 'other').read_bytes() == C
         export()
         print('exact cold root and payloads:', args.write_ingress, flush=True)
