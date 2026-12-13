@@ -1022,9 +1022,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
     pre-write checkpoint call. The first cold FUSE boot timed out; a
     separate boot of the resulting active members verified exact content
     and rollback. Import readiness still missed its original bound.
-    **Taken — session four:** separate time spent preparing the checkpoint
-    from time selecting it. Preserve recovery barriers and coordinate the
-    result with the serial overwrite design.
+    A [second installed trace](../validation/sustained-mirror-zvol/README.md#file-reclaim-dominated-the-traced-checkpoint)
+    spent 173.866 of 185.909 s in the foreground checkpoint draining
+    queued file reclaim; the retirement selector did not run on the write
+    worker. Cold reopen and rollback passed in 15.391 s to the first
+    verified read. This does not erase the earlier timeout or meet speed.
+    **Taken — session four:** isolate why the file reclaim drain repeats
+    so much work and remove redundant work at the mounted Pool owner.
+    Coordinate with session six's separate shared checkpoint deferral
+    model; keep existing barriers, reclaim reservations and admission.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit

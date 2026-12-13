@@ -937,6 +937,50 @@ compressed capture and any failed trial's console and member images.
 | Cold retry refusal on active labels | `0bb1802ac0466badbb59e306a9df375a1dea1185e2a03dc4e5c2dcc539304e83` |
 | Exact active-member recovery and rollback | `63feaf6369794ba0acb46987170a4c4797f2d6a5c5cfcf0dcfc867c065fe2e97` |
 
+### File reclaim dominated the traced checkpoint
+
+On the same installed CLI, `--mounted-checkpoint-phases` attributed
+**173.866 of 185.909 seconds** of the foreground checkpoint to draining
+queued file reclaim after the last file `fsync`. There were 190.811 s of
+volume `pwrite` and 65.484 s of volume `fsync` left in that interval.
+The 256 MiB mirror completed all 12,289 volume and 1,536 file syncs.
+Cold reopen passed the original bound: the first verified file read took
+15.391 s. The live file and volume, saved file and clone, volume after
+rollback, and clean export all passed. This does not resolve the earlier
+cold readiness timeout. This run is not an OpenZFS comparison.
+
+| Call on the mounted volume write worker | Calls (whole run) | Wall seconds (after last file sync) |
+| --- | ---: | ---: |
+| Drain queued file reclaim | 7,726 | 173.866 |
+| Advance file reclaim protection | 38,623 | 4.998 |
+| Volume retirement checkpoint | 7,726 | 5.166 |
+| ↳ Walk selected raw predecessor ancestry | 7,726 | 0.737 |
+| ↳ Select the prepared retirement inventory | 0 | 0.000 |
+| Other foreground checkpoint work | — | 1.878 |
+
+The nested rows are part of the 5.166 s, not additional costs. This trace
+measures elapsed time inside calls, not physical I/O. It rules out the
+probed retirement selector as the dominant cost on this worker, not
+selector work in other paths. Removing only the measured file drain
+would still leave 82.575 s of the 256.441 s post-file tail in this run.
+Retain reclaim service, space reservation and all durable barriers while
+reducing the file queue cost; do not treat skipping that work as a fix.
+
+Add `--mounted-checkpoint-phases` alongside `--mounted-write-trace`
+only for the recorded CLI. The digest guard binds offsets to that ELF;
+the compiler emitted several distinct retirement specializations. The
+parser retained 172,774 of 172,774 events and attributes nested calls on
+the volume worker only. [CheckpointPhaseTrace](../../proofs/local-root/CheckpointPhaseTrace.v)
+checks the disjoint interval sum and its complement; it does not prove
+that the compiled probe targets match the source or that reclaim is safe.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Complete compressed phase trace | `f5eb8af2c6d9af96a7d55fdcee58db3a139e6c1b9b095a77ac460ed3637b498e` |
+| Cold reopen and rollback console | `ff8dc4ec974c2e3cc8946dc2dc18dce305608c3da2fba30219e7c1a43b3647fb` |
+| Runner output | `e4328aa18e2250b0f0b061b3f720a1cc0ab1af4943c34bf635dc8852ff4e3711` |
+| Checked model log | `f8165659d248dce3d74a71d766be497ae1b5b3049fbe2ac997717e84ef969ecb` |
+
 
 ## Adjacent normal selector write trial
 
