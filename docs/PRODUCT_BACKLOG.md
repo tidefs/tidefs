@@ -723,6 +723,9 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
+     **Taken — session six:** compare installed offline and live `pool
+     status` with the actual check of a damaged mirror copy. Specify the
+     scope of status versus dataset protection. No runtime edits.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
