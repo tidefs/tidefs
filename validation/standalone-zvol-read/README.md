@@ -184,6 +184,40 @@ live space accounting, or physical media traffic.
 | Timing summary | `0ada7e08233c2789e03610933794a4f43fd191298e65aa7f399e8b93fd4a55ec` |
 | Integrity and trace summary | `a518ff5583b0b42ca289dc44fcc8ea7899abf6efbc97430134ba3ce201fca05c` |
 
+## Compare verification units in a sealed named pack
+
+On the experimental branch, run `pack-ranges.py CLI SHA256 NEW_SCRATCH
+--zvol-id ZVOL_ID` as root in an isolated Linux mount namespace. Use
+an ext4 filesystem with fs-verity and a guest with ublk and OpenZFS.
+The runner uses the same binary for the ordinary move and `move --page-ranges`.
+Both seal one 256 KiB pack with the same bytes. Only the authenticated
+leaf rows differ. The timed arms reopen each device and warm the same
+working set before 4,096 exact direct reads per size in each of six orders.
+Separate `range-whole` and `range-pages` cases in `pack-power/live-owner`
+trace the pack reads and check full live and snapshot recovery after a cut.
+
+| Layout | 4 KiB median IOPS / p95 | 64 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Whole ranges | 2,804 / 0.513 ms | 2,322 / 0.582 ms |
+| Page ranges | 3,328 / 0.446 ms | 1,198 / 0.993 ms |
+| OpenZFS zvol | 4,837 / 0.311 ms | 3,846 / 0.356 ms |
+
+All 147,456 measured reads returned exact bytes. Both sizes missed the
+OpenZFS target, and run-to-run variation exceeded 5%. The traces counted
+one pack read for a 4 KiB request in either layout, but the page layout
+requested 4 KiB instead of 64 KiB. For a 64 KiB request it made sixteen
+reads instead of one, for the same total bytes. Splitting one 64 KiB span
+also adds 1,080 bytes of leaf rows before record framing. These are counts
+of requested pack bytes and encoded metadata, not media traffic or
+resident memory. Keep the existing layout as the default.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux CLI | `2d266ba80cb7af21d198e2ec121b86c6237c293149ed1c1ad2795ae19ff5c950` |
+| Timing console and per-run results | `e513de3cf5d44de5b7bb1cdfa1e031fcbc52c8b749508fa4ad633fec2d373ce7` |
+| Whole-range trace and recovery | `147a42b8bf8bd287e78d22e0b2ffd2d548a92a46d8483c111a0d0e225c96bc7e` |
+| Page-range trace and recovery | `13ab21611ad35d2cae4b7b353ac1659862e28d6beac916d589b6b0b2d17c439f` |
+
 ## Compare adjacent allocation and receipt reads
 
 The standalone experiment at `tidefs/tidefs@e2136a796` reads a published
