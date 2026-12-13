@@ -937,3 +937,14 @@ Theorem full_write_mask_matches_payload first second third fourth index :
              map classify_volume_block third ++ map classify_volume_block fourth) index =
   option_map classify_volume_block (nth_error (first ++ second ++ third ++ fourth) index).
 Proof. rewrite <- !map_app. apply nth_error_map. Qed.
+
+(* A planned zero decides occupancy from the same live logical base as
+   guarded admission. Extending the size bound does not allocate holes. *)
+Definition zero_keeps_mapping preserve mapped := preserve && mapped.
+
+Theorem full_standalone_zero_matches_guarded start count preserve captured live :
+  start < 256 -> count <= 256 -> captured = live ->
+  start + count <= 2 * 256 /\
+  zero_keeps_mapping preserve captured = zero_keeps_mapping preserve live /\
+  zero_keeps_mapping false live = false /\ zero_keeps_mapping true live = live.
+Proof. intros Hstart Hcount ->. repeat split; lia. Qed.

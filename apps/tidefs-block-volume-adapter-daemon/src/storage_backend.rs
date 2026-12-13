@@ -957,7 +957,7 @@ impl PoolVolumeBackend {
                 admit_standalone_volume_edit(runtime, |runtime| zero.stage_under_owner(runtime))
             }
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let zero = plan_zero(volume, start_block, block_count, preserve_mappings);
+                let zero = volume.plan_standalone_zero(start_block, block_count, preserve_mappings);
                 apply_standalone_volume_edit(runtime, zero)
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {

@@ -4183,14 +4183,14 @@ impl<'volume, 'data> CapturedLocalVolumeEdit<'volume, 'data> {
 #[derive(Clone, Copy)]
 enum VolumeEdit<'a> {
     Data(ClassifiedVolumeWrite<'a>),
-    Zero { count: u64, preserve_mappings: bool },
+    Zero { count: u64, preserve_mappings: bool, bounded: bool },
 }
 
 impl VolumeEdit<'_> {
     fn bounded_block_count(&self) -> Option<u64> {
         match self {
             Self::Data(data) => data.nonzero.map(|_| (data.payload.len() / volume_ranges::BLOCK) as u64),
-            Self::Zero { count, .. } if *count <= ClassifiedVolumeWrite::SMALL_BLOCKS as u64 => Some(*count),
+            Self::Zero { count, bounded: true, .. } => Some(*count),
             Self::Zero { .. } => None,
         }
     }
@@ -4325,6 +4325,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             VolumeEdit::Zero {
                 count,
                 preserve_mappings,
+                ..
             } => {
                 self.volume
                     .admit_zero(runtime, self.start_block, count, preserve_mappings, planned)
@@ -5673,20 +5674,27 @@ impl PoolVolume {
     pub fn plan_local_zero(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedLocalVolumeEdit<'_, 'static> {
-        self.plan_local_range_zero(start_block, block_count, false)
+        self.plan_local_range_zero(start_block, block_count, false, ClassifiedVolumeWrite::SMALL_BLOCKS)
     }
 
     /// Plan a Linux no-unmap zeroout without turning holes into allocations.
     pub fn plan_local_zero_mapped(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedLocalVolumeEdit<'_, 'static> {
-        self.plan_local_range_zero(start_block, block_count, true)
+        self.plan_local_range_zero(start_block, block_count, true, ClassifiedVolumeWrite::SMALL_BLOCKS)
+    }
+
+    /// Plan standalone zero or discard up to the carrier's existing write limit.
+    pub fn plan_standalone_zero(
+        &mut self, start_block: u64, block_count: u64, preserve_mappings: bool,
+    ) -> PlannedLocalVolumeEdit<'_, 'static> {
+        self.plan_local_range_zero(start_block, block_count, preserve_mappings, ClassifiedVolumeWrite::STANDALONE_BLOCKS)
     }
 
     fn plan_local_range_zero(
-        &mut self, start_block: u64, block_count: u64, preserve_mappings: bool,
+        &mut self, start_block: u64, block_count: u64, preserve_mappings: bool, limit: usize,
     ) -> PlannedLocalVolumeEdit<'_, 'static> {
-        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings };
+        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings, bounded: block_count <= limit as u64 };
         let planned = self.plan_private_volume_changes(start_block, &operation);
         PlannedLocalVolumeEdit {
             volume: self,
@@ -5798,7 +5806,7 @@ impl PoolVolume {
         if len == 0 {
             return Ok(None);
         }
-        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings };
+        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings, bounded: false };
         self.admit_edit(runtime, offset, len, operation, planned).map(Some)
     }
 
@@ -9135,6 +9143,38 @@ mod tests {
         drop(volume);
         let pool = reopen(pool);
         assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, boundary - 1, 2).unwrap(), [0; 2 * BLOCK]);
+    }
+
+    #[test]
+    fn planned_standalone_full_zero_keeps_only_the_requested_mappings() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let boundary = u64::from(BLOCKS);
+        for preserve in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut pool = runtime(dir.path());
+            create_volume(&mut pool, "vol", 5);
+            let mut volume = pool.open_volume_export("vol").unwrap();
+            let start = boundary - 1;
+            volume.write_blocks(&pool, start, &[1; BLOCK]).unwrap();
+            volume.write_blocks(&pool, boundary + 1, &[2; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+            assert!(!volume.plan_local_zero(start, boundary).can_capture_fresh_leaves());
+            assert!(!volume.plan_local_zero_mapped(start, boundary).can_capture_fresh_leaves());
+            assert!(!volume.plan_standalone_zero(start, boundary + 1, preserve).can_capture_fresh_leaves());
+            let LocalVolumeLeafAdmission::Pinned(pinned) = volume
+                .plan_standalone_zero(start, boundary, preserve).pin_fresh_leaves(&pool).unwrap()
+            else { panic!("expected a bounded two-leaf zero"); };
+            pinned.read().finish(&pool).unwrap().stage_under_owner(&pool).unwrap();
+            volume.flush(&mut pool).unwrap();
+            drop(volume);
+            let pool = reopen(pool);
+            let volume = pool.open_volume("vol").unwrap();
+            let leaf = |index| decode_fresh_volume_leaf(volume.load_fresh_leaf_bytes(pool.pool(), index).unwrap()).unwrap();
+            assert_eq!(leaf(0).contains_base(BLOCKS - 1), preserve);
+            assert_eq!(leaf(1).contains_base(1), preserve);
+            assert!(!leaf(1).contains_base(0));
+            assert_eq!(volume.read_blocks(&pool, start, boundary).unwrap(), vec![0; BLOCKS as usize * BLOCK]);
+        }
     }
 
     #[test]
