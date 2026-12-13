@@ -3620,11 +3620,14 @@ import claim remains, both labels stay `ACTIVE`, and a read-only reopen
 finds the new property on the same volume. The old CLI left a stale import
 record. No-op edits remain read-only; resize and live routes are unchanged.
 
-**Taken — snajpagent 841f, nonwriting offline mapped-tail shrink refusal.**
-Check the selected volume map on the read-only roster before starting
-writable recovery. Recheck on the writer and keep the existing diagnostic.
-Use the Linux mirror to confirm no member writes on refusal and a valid
-shrink once the mapped tail is discarded. Leave live resize unchanged.
+**An offline shrink checks the mapped tail before opening a writer.** With
+explicit members, `volume resize` checks the selected map on the retained
+read-only roster and again after writable recovery. The Linux mirror test
+placed data at the first block a shrink from 8 MiB to 4 MiB would remove.
+Refusal left both member hashes unchanged and produced no modification
+events; a cold reopen preserved the capacity and both written blocks.
+After unmapping the tail, shrink succeeded and the prefix survived reopen.
+Live resize is unchanged. This test did not simulate power loss.
 
 **Taken — snajpagent deeb, final label export after offline volume resize.**
 After committed growth, release the stopped claim if final label export
