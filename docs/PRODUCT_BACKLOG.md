@@ -3997,9 +3997,14 @@ publishing no standalone disk record. Exact-device and name-only requests
 still reach the owner. The guest verified refusal ordering, not a successful
 native ublk attachment.
 
-**Taken — snajpagent bb61, overlapping member ranges before block attach.**
-Reject overlapping explicit Linux member ranges before the live owner route
-or standalone recovery. Test against a real owner on disjoint members.
+**Block attach refuses overlapping ranges before owner routing or recovery.**
+On Linux, overlapping file-backed loop ranges with valid member labels
+previously reached the mounted owner's ublk preflight. The
+[loop fixture](../validation/loop-import-overlap/README.md) now sees refusal
+in both orders with the Pool mounted and after export. The live claim and
+backing images stay unchanged, and no standalone disk record appears.
+Name-only and disjoint-path controls still reach the owner. The guest
+verified refusal ordering, not a successful native ublk attach.
 
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
