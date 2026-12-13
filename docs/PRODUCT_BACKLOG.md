@@ -14009,11 +14009,13 @@ file and member-alias refusal, stdout extraction, and local live and offline
 send still pass. This does not qualify directory durability after power loss
 or cleanup of staging files left by a killed process.
 
-**Taken — snajpagent, snapshot extraction onto the same FUSE mount.**
-Complete `snapshot extract -o` when its destination is served by the same
-Pool owner. Separate the retained snapshot read from output publication so
-host writes do not run under the FUSE engine lock. Check the exact file and
-no-clobber behavior; leave snapshot send and offline export separate.
+**Snapshot extraction can write back into the same mounted Pool.** The
+Linux regression timed out on the old build: the owner held the FUSE engine
+lock while opening the destination on that engine's mount. The owner now
+captures the retained bytes under the Pool borrow, then releases it before
+publishing the output. The same-mount extract and no-clobber retry finish,
+and both the retained output and the changed live file survive read-only
+reopen after sync and export. Snapshot send and offline export are unchanged.
 
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
