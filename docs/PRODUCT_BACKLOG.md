@@ -580,6 +580,9 @@ evidence that it used combined file preparation.
      collision refusal and unrelated native opens after cold reopen. The
      fixture now takes `--rename-boundary mounted` or `--rename-boundary
      offline`. The catalog guard and both installed Linux runs remain open.
+     **Taken — session six:** run both boundary cases on installed Linux
+     and localize any disagreement with the catalog contract. This is a
+     dataset rename, not the mounted POSIX file rename.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
