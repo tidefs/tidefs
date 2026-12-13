@@ -112,7 +112,8 @@ impl PayloadClaim {
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
         next: u64,
     ) -> Result<()> {
-        let growth = next.saturating_sub(self.reserved_bytes());
+        let held = self.reserved_bytes();
+        let growth = next.saturating_sub(held);
         let protected = if growth == 0 {
             0
         } else {
@@ -121,7 +122,19 @@ impl PayloadClaim {
                 .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?;
             runtime.file_append_floor(logical)?
         };
-        self.resize(runtime, protected, next, growth, next != 0)
+        // Admission prices the entire replacement claim. This caller asks
+        // for its growth, so an error must report headroom beyond the held
+        // prefix. The shared runtime borrow keeps this claim's root price
+        // fixed across the quote and resize.
+        self.resize(runtime, protected, next, growth, next != 0).map_err(|error| match error {
+            PoolRuntimeError::PhysicalNoSpace { requested_bytes, available_bytes } => {
+                PoolRuntimeError::PhysicalNoSpace {
+                    requested_bytes,
+                    available_bytes: available_bytes.saturating_sub(held),
+                }
+            }
+            other => other,
+        })
     }
 
     pub(super) fn resize(
