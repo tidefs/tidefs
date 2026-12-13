@@ -10089,6 +10089,21 @@ impl Pool {
                 }
                 direct_member_frontier = self.direct_raw_dependency_frontier();
             } else {
+                if class == IoClass::Data
+                    && !publishing_root
+                    && self.properties.low_watermark_bytes != 0
+                {
+                    // Price all fresh copies before even a ceiling refill. The
+                    // watermark counts live payloads; the separate member
+                    // budgets above cover framing, receipts and the marker.
+                    let growth = planned.iter().try_fold(0u64, |sum, (_, _, _, placement)| {
+                        placement.policy.target_payload_len(placement.payload_len)
+                            .checked_mul(placement.targets.len() as u64)
+                            .and_then(|bytes| sum.checked_add(bytes))
+                            .ok_or(StoreError::NoSpace)
+                    })?;
+                    self.check_write_admission(class, growth)?;
+                }
                 if shared.is_none() {
                     self.reserve_placement_receipt_generations(count)?;
                 }
@@ -10119,19 +10134,14 @@ impl Pool {
                 };
                 let mut stage_error = None;
                 for (key, payload, payload_checksum, placement) in planned {
-                    let result = (|| {
-                        if class == IoClass::Data && !publishing_root {
-                            self.check_write_admission(class, payload.len() as u64)?;
-                        }
-                        self.put_preflighted_absent_pool_wide(
-                            key,
-                            payload,
-                            payload_checksum,
-                            &authority_indices,
-                            placement,
-                            &mut before_rollback,
-                        )
-                    })();
+                    let result = self.put_preflighted_absent_pool_wide(
+                        key,
+                        payload,
+                        payload_checksum,
+                        &authority_indices,
+                        placement,
+                        &mut before_rollback,
+                    );
                     match result {
                         Ok((_stored, receipt)) => {
                             expected_receipts.insert(key, receipt);
