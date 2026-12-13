@@ -3011,9 +3011,11 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
-**Taken — snajpagent bb61, JSON refusals from canonical Pool status.**
-Return the existing offline status failure object when canonical member
-or root verification fails. Keep text and verified status reports unchanged.
+**Canonical Pool status preserves JSON on refusal.** On Linux, a missing
+member or a failed root verification now returns the offline status failure
+object under `--json`, without inventory or a verified generation. The
+canonical provisioning tests covered mismatched roots at the same
+generation, damaged retained data, and unchanged media and text diagnostics.
 
 **Early offline dataset refusals preserve JSON output.** A missing or blank
 member, or a member that belongs to a different Pool, now returns the existing
