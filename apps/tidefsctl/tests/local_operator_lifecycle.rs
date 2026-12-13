@@ -3934,6 +3934,77 @@ fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-label-features");
+    json(pool.create().arg("--no-mount"));
+    let altered = work.path().join("member-with-unknown-feature.img");
+    // Keep the live owner's actual member untouched. Supply a separate member
+    // image with the same Pool identity and checksummed feature bits.
+    fs::copy(&pool.member, &altered).unwrap();
+    let file = File::options().read(true).write(true).open(&altered).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap();
+    let roster = decode_topology_roster_v1(&original).unwrap().map(|roster| {
+        (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+    });
+    let lifecycle = decode_pool_lifecycle_v1(&original).unwrap();
+    let offsets = [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64];
+
+    let import = |path: &Path| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).arg(path)
+            .arg("--mountpoint").arg(&pool.mount);
+        command
+    };
+    fs::create_dir(&pool.mount).unwrap();
+    let owner = json(&mut import(&pool.member));
+    let payload = pool.mount.join("data");
+    let synced = b"live owner remains readable";
+    fs::write(&payload, synced).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    for (incompat, ro_compat, compat) in [(1 << 63, 0, 0), (0, 1 << 63, 0), (0, 0, 1 << 63)] {
+        let mut label = decode_label(&original).unwrap();
+        label.features_incompat |= incompat;
+        label.features_ro_compat |= ro_compat;
+        label.features_compat |= compat;
+        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        for offset in offsets {
+            file.write_all_at(&bytes, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        let output = import(&altered).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none());
+        assert!(report["error"].as_str().unwrap().contains("unsupported feature flags 0x8000000000000000"), "{report}");
+        let mut found = vec![0; POOL_LABEL_SIZE];
+        for offset in offsets {
+            file.read_exact_at(&mut found, offset).unwrap();
+            assert!(found == bytes, "import changed the label at {offset}");
+        }
+    }
+    let exact = json(&mut import(&pool.member));
+    assert_eq!(exact["already_owned"], true);
+    assert_eq!(exact["pid"], owner["pid"]);
+    assert_eq!(fs::read(payload).unwrap(), synced);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_import_starts_the_root_owner_and_reopens_data() {
     use std::os::unix::ffi::OsStrExt;
 
