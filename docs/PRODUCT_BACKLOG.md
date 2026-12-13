@@ -15878,6 +15878,10 @@ both cold reopen modes recovered the exact queue and file data. Mounted
 publication still checks predecessor pages synchronously. Run log SHA-256:
 `3fca92fb94356d444198108f1158596e71a4d7a33d348ff3cce35c6421ab4f5a`.
 
+**Taken — snajpagent, bind a parked checkpoint to its own reclaim result.**
+Exercise mismatched, stale, cancelled, and current results without
+changing mounted dispatch.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
