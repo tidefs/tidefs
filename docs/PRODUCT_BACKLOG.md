@@ -1294,6 +1294,13 @@ write that the unmoved control refused, and verified live and snapshot
 bytes in a new guest. This does not reclaim packs left by failures after
 admission or make the path operator-accessible.
 
+**Taken — session 926a, serial mirror preparation headroom.**
+Use the retained `generic/047` trace and the ordinary named ublk path to
+bound how much of a flush could overlap useful work on an earlier write.
+Separate time before the data write from the interval before the journal's
+ordered commit write. Keep both publication barriers. This does not claim
+mounted filesystem overwrite batching, mixed load, or a new format.
+
 **Retire a sealed staging pack left by a failed live move.**
 On a writable raw singleton, the named ublk owner can retire the exact
 Pool-bound key without a custody name. It refuses an unsealed file, an
