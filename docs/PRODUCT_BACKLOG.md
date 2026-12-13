@@ -873,6 +873,10 @@ evidence that it used combined file preparation.
      original fields, including identical repetitions and a valid value
      after a malformed one. Keep the unrelated volume write payable
      through every refusal and reopen.
+     **Taken — session six:** check where file and volume payloads land
+     after reopening owner-created datasets with unbound placement text.
+     Record the Linux comparison in the local dataset identity check and
+     placement contract. No runtime changes.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange
