@@ -889,12 +889,16 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     };
     let before = digest();
     for (flag, value, reason) in [
-        ("--lock-dir", &custom_lock, "standard /run/tidefs/import lock directory"),
-        ("--encryption-envelope", &envelope, "device-level encryption is not supported"),
+        ("--lock-dir", Some(&custom_lock), "standard /run/tidefs/import lock directory"),
+        ("--encryption-envelope", Some(&envelope), "device-level encryption is not supported"),
+        ("--range-writes", None, "--range-writes requires --owner kernel"),
     ] {
         for explicit in [false, true] {
             let mut cmd = ctl();
-            cmd.args(["pool", "import", &pool.name, "--json", flag]).arg(value);
+            cmd.args(["pool", "import", &pool.name, "--json", flag]);
+            if let Some(value) = value {
+                cmd.arg(value);
+            }
             if explicit {
                 cmd.arg("--devices").arg(&pool.member);
             }
@@ -907,10 +911,15 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
             assert!(output.stderr.is_empty(), "{output:?}");
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["ok"], false, "{report}");
-            assert!(report.get("pid").is_none(), "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
         }
     }
+    let text = ctl().args(["pool", "import", &pool.name, "--range-writes", "--devices"])
+        .arg(&pool.member).output().unwrap();
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert_eq!(text.stderr, b"tidefsctl pool import: --range-writes requires --owner kernel\n");
     assert!(!custom_lock.exists() && !envelope.exists());
     assert_eq!(digest(), before);
     let blank = work.path().join("unused.img");
