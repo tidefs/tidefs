@@ -1981,10 +1981,11 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
     let device_paths = match devices {
         Some(d) if !d.is_empty() => d,
         _ => {
-            super::live_owner::route_with_args(
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "pool",
                 "export",
                 &pool_name,
+                false,
                 pool_export_live_args(force),
             );
         }
