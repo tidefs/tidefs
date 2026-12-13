@@ -3446,6 +3446,12 @@ class. All five commands now refuse either disagreement in both input orders,
 without changing the property, member images or claim. Matching explicit and
 name-only requests still work.
 
+**Taken — snajpagent 1c37, state and lifecycle agreement before live Pool inspection and properties.**
+Check ordinary explicit status, integrity and properties when selected mirror
+labels disagree on Pool state or lifecycle records. Reject either mismatch
+before returning live results or changing properties. Keep name-only and
+matching members working; leave import, export and datasets separate.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
