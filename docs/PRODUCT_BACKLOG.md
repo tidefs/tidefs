@@ -4097,10 +4097,10 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — snajpagent deeb, exact catalog kind for live dataset rename and destroy.**
-Refuse filesystem commands targeting a volume and vice versa at the mounted
-owner before a renamed or destroyed entry can publish. Offline and file
-namespace operations are separate.
+**Taken — snajpagent deeb, filesystem parents for dataset rename.**
+Reject a volume as the destination parent before the ordinary offline or
+live catalog can move a dataset there. The live dispatcher already checks
+that the requested source kind matches the catalog entry.
 
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
