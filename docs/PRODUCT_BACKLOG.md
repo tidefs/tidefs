@@ -21010,6 +21010,10 @@ After a [scan of 127 files](../validation/mounted-ram-admission/README.md#scan-a
 the owner served all 127 original files from cache, up from zero. The
 next pass admitted all 127 competing files at the same charge.
 
+**Taken — session 1550, keep hot reads beside one-time reads.**
+Check the effect of a whole-file scan on a mixed cache. Protect repeated
+reads without freezing cold entries or blocking the next working set.
+
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),
 the owner served all 256 original files from cache, up from zero. The
