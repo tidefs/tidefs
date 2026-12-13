@@ -3106,6 +3106,11 @@ with the exact counts. The mounted FUSE control preserved holds through
 owner loss. This does not qualify an offline power-loss cut or change
 bookmark mutations, pruning, or live routing.
 
+**Taken — session e384, offline root snapshot mutation recovery handoff.**
+Apply the exact ordinary claim handoff to uncertain writable root operations
+after local I/O stops. Test a mirrored offline hold failure without changing
+bookmark preflight, no-op pruning, or live behavior.
+
 **Taken — snajpagent 841f, bookmark preflight before offline recovery.**
 For `snapshot bookmark create` and `delete` with explicit members, reject
 missing sources, occupied destinations, and missing or wrong-kind delete
