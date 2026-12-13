@@ -982,3 +982,18 @@ Proof.
   unfold bounded_volume_walk_current. rewrite !andb_true_iff, Nat.leb_le, forallb_forall.
   tauto.
 Qed.
+
+(* The two-path plan is a refinement only when both leaves and all their
+   observed ancestors are current. Otherwise the guarded reader decides. *)
+Definition two_leaf_payload_admission used budget root interior left right :=
+  bounded_volume_walk_current used budget root (left && right) interior.
+
+Theorem two_leaf_payload_admission_requires_both_leaves used budget root interior left right :
+  two_leaf_payload_admission used budget root interior left right = true ->
+  used <= budget /\ root = true /\ (forall node, In node interior -> node = true) /\
+  left = true /\ right = true.
+Proof.
+  unfold two_leaf_payload_admission. intros H.
+  apply bounded_volume_walk_checks_all_observed_births in H.
+  destruct H as (A & B & C & LR). apply andb_true_iff in LR. tauto.
+Qed.

@@ -4388,6 +4388,7 @@ pub enum LocalExportBlockRead<'a> {
 pub struct PreparedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
     chunk: u64,
+    second_chunk: Option<u64>,
     level: u8,
     within: usize,
     len: usize,
@@ -4401,7 +4402,7 @@ pub struct ResolvedVolumeMapRead<'a> {
     interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
     within: usize,
     len: usize,
-    leaf: Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>,
+    leaves: [Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>; 2],
 }
 
 impl<'a> PreparedVolumeMapRead<'a> {
@@ -4411,26 +4412,34 @@ impl<'a> PreparedVolumeMapRead<'a> {
 
     /// Signal the pin release before decoding the owned span leaf.
     pub fn read_with_release(self, released: impl FnOnce()) -> Option<ResolvedVolumeMapRead<'a>> {
-        let select = |bytes: &[u8], level| {
-            let child = select_volume_map_child(bytes, level, volume_map_digit(self.chunk, level)).ok()?;
+        let select = |bytes: &[u8], level, chunk| {
+            let child = select_volume_map_child(bytes, level, volume_map_digit(chunk, level)).ok()?;
             Some(child.map(|child| (child.object_key, child.digest)))
         };
-        let observed = if self.level == 0 {
-            self.read.read(|bytes| select(bytes, 0))
-                .map(|(root, leaf)| (root, std::array::from_fn(|_| None), leaf))
+        let observed = if self.level == 0 && self.second_chunk.is_none() {
+            self.read.read(|bytes| select(bytes, 0, self.chunk))
+                .map(|(root, leaf)| (root, std::array::from_fn(|_| None), [leaf, None]))
         } else {
-            // The existing walk has a fixed node budget; select only one path.
-            self.read.read_two_paths(self.level, |bytes, level, _, _| {
-                Some([select(bytes, level)?, None])
-            }).map(|(root, interior, [leaf, _])| (root, interior, leaf))
+            let chunks = [Some(self.chunk), self.second_chunk];
+            self.read.read_two_paths(self.level, |bytes, level, active, _| {
+                let mut children = [None; 2];
+                for ((child, chunk), active) in children.iter_mut().zip(chunks).zip(active) {
+                    if let Some(chunk) = chunk.filter(|_| active) {
+                        *child = select(bytes, level, chunk)?;
+                    }
+                }
+                Some(children)
+            })
         };
         released();
-        let (map, interior, child) = observed?;
-        let leaf = match child {
-            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),
-            None => None,
-        };
-        Some(ResolvedVolumeMapRead { volume: self.volume, map, interior, within: self.within, len: self.len, leaf })
+        let (map, interior, observed) = observed?;
+        let mut leaves = [None, None];
+        for (leaf, observed) in leaves.iter_mut().zip(observed) {
+            if let Some((birth, bytes)) = observed {
+                *leaf = Some((birth, volume_ranges::decode(&bytes).ok()?));
+            }
+        }
+        Some(ResolvedVolumeMapRead { volume: self.volume, map, interior, within: self.within, len: self.len, leaves })
     }
 }
 
@@ -4448,12 +4457,20 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         {
             return Ok(None);
         }
-        let Some((leaf, spans)) = self.leaf else {
-            return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
-        };
-        if !leaf.is_current(pool) {
+        if self.leaves.iter().flatten().any(|(node, _)| !node.is_current(pool)) {
             return Ok(None);
         }
+        let [left, right] = self.leaves;
+        let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
+        if first_len != self.len {
+            let (Some((_, left)), Some((_, right))) = (left, right) else { return Ok(None); };
+            return self.volume.prepare_two_leaf_payload(
+                pool, self.within, self.len - first_len, [&left, &right], [None, None], defer_pair_receipt,
+            ).map(|plan| plan.map(LocalExportBlockRead::Detached));
+        }
+        let Some((_, spans)) = left else {
+            return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
+        };
         self.volume
             .select_clean_export_spans(pool, &spans, self.within, self.len, true, defer_pair_receipt)
             .map(Some)
@@ -4907,26 +4924,33 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Admit one small, clean range within one map leaf under the local Pool owner.
+    /// Admit one small, clean range within the local map budget under the local Pool owner.
     /// Unsupported geometry or an unavailable shared pin stays guarded.
     pub fn prepare_volume_map_read(
         &self,
         runtime: &PoolRuntime,
         start_block: u64,
         block_count: u64,
-        allow_interior: bool,
+        standalone: bool,
     ) -> Result<Option<PreparedVolumeMapRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
+        if len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
+            return Ok(None);
+        }
         let within = offset % VOLUME_CHUNK_SIZE;
-        let chunk = offset / VOLUME_CHUNK_SIZE;
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let second_chunk = (within + len > VOLUME_CHUNK_SIZE).then_some(chunk + 1);
         let pool = runtime.pool();
         let level = self.root.geometry.map_level();
-        let max_level = if allow_interior { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 0 };
+        let max_level = if standalone { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 0 };
         if self.export_pin.is_none() || level > max_level
-            || len == 0 || len > PAYLOAD_BLOCKS * BLOCK || within + len > VOLUME_CHUNK_SIZE
-            || self.dirty_ranges.contains_key(&(chunk as u64)) || pool.mutation_requires_reopen()
+            || (!standalone && second_chunk.is_some())
+            || self.dirty_ranges.contains_key(&chunk)
+            || second_chunk.is_some_and(|second| self.dirty_ranges.contains_key(&second))
+            || map_interior_bound(level, chunk, second_chunk) > PreparedMemberNodeWalk::MAX_PATH_INTERIOR
+            || pool.mutation_requires_reopen()
         {
             return Ok(None);
         }
@@ -4934,7 +4958,7 @@ impl PoolVolume {
         let Some(read) = pool.prepare_published_member_node_walk(map.object_key, map.digest)? else {
             return Ok(None);
         };
-        Ok(Some(PreparedVolumeMapRead { volume: self, chunk: chunk as u64, level, within, len, read }))
+        Ok(Some(PreparedVolumeMapRead { volume: self, chunk, second_chunk, level, within, len, read }))
     }
 
     /// Select one standalone export block under the owner. If a member pin
@@ -5279,6 +5303,34 @@ impl PoolVolume {
             }));
         }
 
+        let right_len = len - first_len;
+        let mut right_edits = self.dirty_ranges.get(&(chunk + 1)).into_iter()
+            .flat_map(|leaf| leaf.edits.range(..(right_len / BLOCK) as u16));
+        let right_edit = right_edits.next();
+        if right_edits.next().is_some() {
+            return Ok(None);
+        }
+        let Some(next) = self.export_read_spans(pool, chunk + 1)? else { return Ok(None); };
+        let left_patch = left_edit.map(|edit| StagedReplacement::from_edit(start, edit));
+        let right_patch = right_edit.map(|edit| {
+            let mut patch = StagedReplacement::from_edit(0, edit);
+            patch.offset += first_len;
+            patch
+        });
+        self.prepare_two_leaf_payload(pool, within, right_len, [&spans, &next],
+                                      [left_patch, right_patch], defer_receipt)
+    }
+
+    fn prepare_two_leaf_payload<'a>(
+        &'a self,
+        pool: &Pool,
+        within: usize,
+        right_len: usize,
+        [spans, right_spans]: [&[volume_ranges::Span]; 2],
+        [left_patch, right_patch]: [Option<StagedReplacement<'a>>; 2],
+        defer_receipt: bool,
+    ) -> Result<Option<PreparedLocalVolumeRead<'a>>> {
+        use volume_ranges::BLOCK;
         let Some(left) = spans.last() else { return Ok(None); };
         let left_end = usize::from(left.end()) * BLOCK;
         if left_end <= within || usize::from(left.start) * BLOCK > within {
@@ -5289,15 +5341,7 @@ impl PoolVolume {
         if left_gap > MAX_LEAF_GAP {
             return Ok(None);
         }
-        let right_len = len - first_len;
-        let mut right_edits = self.dirty_ranges.get(&(chunk + 1)).into_iter()
-            .flat_map(|leaf| leaf.edits.range(..(right_len / BLOCK) as u16));
-        let right_edit = right_edits.next();
-        if right_edits.next().is_some() {
-            return Ok(None);
-        }
-        let Some(next) = self.export_read_spans(pool, chunk + 1)? else { return Ok(None); };
-        let Some(right) = next.first() else { return Ok(None); };
+        let Some(right) = right_spans.first() else { return Ok(None); };
         let right_start = usize::from(right.start) * BLOCK;
         let gap = left_gap + right_start;
         if gap > MAX_LEAF_GAP || right_start >= right_len || usize::from(right.end()) * BLOCK < right_len
@@ -5305,19 +5349,14 @@ impl PoolVolume {
         {
             return Ok(None);
         }
-        if left_edit.is_some_and(|(block, _)| {
-            left_end - within == BLOCK && usize::from(*block) * BLOCK < left_end
-        }) || right_edit.is_some_and(|(block, _)| {
-            right_len - right_start == BLOCK && usize::from(*block) * BLOCK >= right_start
+        let first_len = VOLUME_CHUNK_SIZE - within;
+        if left_patch.as_ref().is_some_and(|patch| {
+            left_end - within == BLOCK && patch.offset < left_end - within
+        }) || right_patch.as_ref().is_some_and(|patch| {
+            right_len - right_start == BLOCK && patch.offset >= first_len + right_start
         }) {
             return Ok(None);
         }
-        let left_patch = left_edit.map(|edit| StagedReplacement::from_edit(start, edit));
-        let right_patch = right_edit.map(|edit| {
-            let mut patch = StagedReplacement::from_edit(0, edit);
-            patch.offset += first_len;
-            patch
-        });
         let edit = match (left_patch, right_patch) {
             (Some(first), second) => Some(StagedReadEdit::Replace { first, second, third: None }),
             (None, Some(first)) => Some(StagedReadEdit::Replace { first, second: None, third: None }),
@@ -11420,7 +11459,10 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
         assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
-        assert!(volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true).unwrap().is_none());
+        // A missing second leaf needs the guarded cross-leaf path, not a hole reply.
+        let missing = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(missing.finish(&pool, true).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().unwrap().read().unwrap();
         assert_eq!(map.interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
