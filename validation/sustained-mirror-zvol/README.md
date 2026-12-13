@@ -667,6 +667,42 @@ CLI SHA-256: `acb02cc77e6f51ba9440b2588050914eca479359723c4efa3441a63441b94189`.
 Timing and console manifest SHA-256:
 `64d479df2d2dd9d834148c44030977b667b18d7e0cdc6641075d2e85039b239b`.
 
+## Which stage the serial mirror waits for
+
+The existing bounded two-member publisher used its ordinary prepare and
+selection for 12,224 of 12,288 direct 4 KiB writes, each followed by
+`fdatasync`. The remaining 64 attempts did not enter those stages. The
+private timing build (`9053b098005821f32ff9b3366a21086d086f7646`, based on
+`tidefs/tidefs@6a32b959f`) did not change writes or acknowledgements.
+
+| Observed scope | Calls | Wall time in scope |
+| --- | ---: | ---: |
+| Prepare, including both members | 12,224 | 124.709 s |
+| Selection, including both members | 12,224 | 81.344 s |
+| Full Pool barrier | 128 | 0.799 s |
+| Receipt refill | 15 | 0.173 s |
+
+Every ordinary prepare and selection span contained two positioned Store
+`fdatasync` calls, one per member. The union of the two Pool stages was
+206.053 of 270.605 elapsed seconds (76.1%). The union of all 48,896 traced
+Store `fdatasync` intervals was 173.932 seconds; count overlapping member
+calls once. These intervals include time waiting for the OS and guest.
+They do not measure physical device flushes and the Store probe does not
+count calls outside that positioned I/O path. The full-barrier and refill
+spans together accounted for less than one second; eliminating only their
+observed time would not close the gap.
+
+Linux `7.0.0-44-generic` served both disposable raw members. After the
+write loop and trace collection, the host killed QEMU with the writer's
+ublk descriptor still open. A fresh guest with both original members
+verified all 16,384 pages. This was an instrumented, single-arm diagnostic
+under variable host load, not a timed acceptance run, single-survivor
+rebuild or a physical power cut. No durability stage was removed.
+
+CLI SHA-256: `3740659928f85e035d01f44e755ff384a5ed2a6ae287f8f0e5f551027a0809a5`.
+Timing and console manifest SHA-256:
+`b566adf6e9189a011ee213501b56bdc3f8052bb73d69e074d91149e286b00a27`.
+
 <a id="offline-verified-0c350861"></a>
 
 ## Offline repeat after paired FLUSH and standalone read changes

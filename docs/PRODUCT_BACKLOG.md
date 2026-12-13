@@ -601,12 +601,14 @@ evidence that it used combined file preparation.
     do not pursue another shrinking of the same two-stage graph as the
     parity fix. Standalone durability, recovery from either member and
     timed xfstests remain open for a faster publisher.
-  - **Taken — session 926a, standalone mirrored sync waits:** identify which
-    prepare, selection and fallback barriers the current serial 4 KiB ublk
-    workload actually pays, including inventory and span transitions.
-    Bracket their wall time and check cold bytes on the same pair; remove
-    a wait only if the existing durability and recovery contract permits it.
-    No mounted or mixed-workload changes, kernel ABI or format changes.
+  - **Ordinary mirror waits dominate the serial write.** The [sustained stage
+    trace](../validation/sustained-mirror-zvol/README.md#which-stage-the-serial-mirror-waits-for)
+    observed the ordered prepare and selection on 12,224 of 12,288 writes.
+    The two stages accounted for 206 of the 271 measured seconds; traced
+    fallback barriers and receipt refills together accounted for less than
+    one second. Both members reopened with exact live bytes after the VM
+    cut. Do not tune the rare fallback as the parity fix or remove a
+    durability stage without equivalent recovery evidence.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any
