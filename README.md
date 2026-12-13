@@ -328,6 +328,13 @@ files per mount, the daemon remembers misses on the header and up to
 three interior ranges of the same length. A fifth file can displace the
 oldest hint without evicting any payload.
 
+For 4 KiB reads, each hint can also track up to eight distinct interior
+pages in one aligned 256 KiB region. On the first pass through those
+pages the daemon records the offsets. On the second pass it can retain
+the bytes. A ninth distinct page or a change of region starts a new
+sample. These misses don't count as `window_history_misses` unless the
+owner remembers displacing the page.
+
 Two disjoint ranges of equal length can share one entry. For two
 interior ranges, their start offsets must be at most 65,535 pages
 apart (4 KiB per page). This distance limit doesn't apply if one range
@@ -356,7 +363,7 @@ forgets these offsets when the entry leaves the cache or the hint,
 generation or request length changes. A one-pass scan adds no offsets
 to this history.
 
-When a displaced page returns, an entry can grow from three to eight
+For repeated or displaced pages, an entry can grow from three to eight
 4 KiB pages within one aligned 256 KiB region. Each new page needs room
 in both budgets. The fourth page also needs eight bytes for a bitmap
 that tracks which pages the entry holds. Without that room, the daemon

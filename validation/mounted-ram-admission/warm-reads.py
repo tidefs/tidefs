@@ -126,18 +126,29 @@ def compare(pool, other, non_root):
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
-def compare_cycle(pool, other, expect_hits):
+def compare_cycle(pool, other, mode):
+    wide = mode in ('cold', 'loop')
+    expect_hits = mode in ('cache', 'loop')
     offsets = (*OFFSETS, 61 * PAGE)
+    if wide:
+        offsets += tuple(p * PAGE for p in (12, 31, 57, 14, 33))
     expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in offsets)
+    width = len(offsets)
     with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
         readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
         for _, fd in readers:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
-            with reader_identity(True):
-                read_batch(fd, True, 6, offsets, expected)
-        windows = 3 if expect_hits else 0
-        pool.activity(window_fills=windows, window_hits=0, misses=6)
-        pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
+        for turn in range(2):
+            for _, fd in readers:
+                with reader_identity(True):
+                    read_batch(fd, True, width, offsets, expected)
+            windows = width if turn and expect_hits else 0
+            pool.activity(window_fills=windows, window_hits=0, misses=width * (turn + 1))
+            now = pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
+            if wide:
+                pool.activity(window_history_misses=0, window_displacements=0)
+                assert now['cluster_windows'] == windows, now
+                assert now['cluster_entries'] == int(windows != 0), now
         for run in range(4):
             for name, fd in readers[::1 if run % 2 == 0 else -1]:
                 before = pool.activity() if name == 'fuse' else arc()
@@ -153,6 +164,19 @@ def compare_cycle(pool, other, expect_hits):
                     assert after['demand_data_hits'] - before['demand_data_hits'] == 384
                 changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
                 print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
+        if wide:
+            # Scan different pages once. None should displace the loop.
+            scan = tuple(p * PAGE for p in range(64, 256))
+            data = tuple(PAYLOAD[pos:pos + PAGE] for pos in scan)
+            before = pool.activity()
+            with reader_identity(True):
+                read_batch(tide.fileno(), True, len(scan), scan, data)
+            pool.activity(misses=before['misses'] + len(scan), fills=windows,
+                          window_displacements=0, window_history_misses=0)
+            pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
+            with reader_identity(True):
+                read_batch(tide.fileno(), True, width, offsets, expected)
+            pool.activity(window_hits=before['window_hits'] + windows, fills=windows)
     with pool.file.open('r+b', buffering=0) as writer:
         assert os.pwrite(writer.fileno(), b'new', offsets[1]) == 3
         os.fsync(writer.fileno())
@@ -325,7 +349,7 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
             return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
-            compare_cycle(pool, other, cycle == 'cache')
+            compare_cycle(pool, other, cycle)
             return
         if reopen:
             compare_reopens(pool, other, reopen == 'owner')
@@ -342,8 +366,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
-    mode.add_argument('--cycle', choices=('engine', 'cache'),
-                      help='check three interior ranges as UID/GID 65534')
+    mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop'),
+                      help='check three (engine/cache) or eight (cold/loop) pages as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

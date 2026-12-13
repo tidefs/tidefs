@@ -472,6 +472,21 @@ keeping the two most recent distinct starting pages. The eight-page cap
 bounds a growth copy at 32 KiB plus index. No new table slot or queue
 node. An incompatible request keeps the ordinary replacement path.
 
+At `tidefs/tidefs@8e663887b`, cycling through four to eight cold pages
+could miss forever. The owner remembered only the last three interior
+misses until it had displaced a resident page. Track up to eight 4 KiB
+starts in a single aligned 256 KiB region using one extra word per hint
+(32 fixed bytes per adapter). Reset the sample on the ninth distinct
+start, a region change or the first displacement. A repeated bit can
+confirm demand for the page whose bytes the engine must still verify.
+It cannot return bytes or count as a hit on displacement history.
+
+Use the existing generation, inode and length fences, full-reply rule,
+and Pool and dataset credit checks for each fill. Keep the two- and
+three-range paths for wider spacing. Compare cold loops after two passes,
+check the first pass retains nothing and verify a single scan across
+several regions. No bitmap work on payload hits.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

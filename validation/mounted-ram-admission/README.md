@@ -766,6 +766,35 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Eight pages from a cold start
+
+After two passes through eight pages, the owner served all 3,072 timed
+reads from one entry. At `tidefs/tidefs@8e663887b` it missed all 3,072.
+Median throughput rose from 1,525 to 11,936.5 reads/s and median batch
+p95 fell from 722 to 91 µs. OpenZFS reached 88,803 reads/s alongside
+the new build.
+
+Use the [three-window setup](#three-interior-windows) with
+`warm-reads.py --cycle cold` for the previous release build and
+`--cycle loop` for the new build. Repeat in reverse order with fresh
+Pools. The reader visits pages 23, 37, 61, 12, 31, 57, 14 and 33. The
+first eight requests fill nothing. The next eight still miss, but the
+new owner keeps 32 KiB of payload and an eight-byte bitmap. Its four
+fixed demand hints cost 32 additional bytes per adapter in total.
+
+After four timed batches of 384 reads per filesystem, the script reads
+pages 64 through 255 once on TideFS. It checks for 192 misses, no new
+fills or displacements, then reads the original eight pages again. All
+eight still hit on the new build. The script checks invalidation and
+reimport after overwriting part of page 37.
+
+| Build | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1525.0 | 722.3185 | 252.953, 252.290, 255.204, 276.137, 251.124, 248.578, 241.801, 251.311 | 1518, 1522, 1505, 1391, 1529, 1545, 1588, 1528 | 727.613, 717.024, 737.611, 1004.683, 696.369, 705.694, 687.130, 735.133 |
+| Before | OpenZFS | 90252.0 | 19.1765 | 5.186, 4.298, 4.406, 4.011, 4.242, 4.021, 4.267, 4.200 | 74045, 89337, 87150, 95744, 90517, 95497, 89987, 91428 | 20.800, 20.147, 19.756, 11.486, 19.711, 8.097, 15.493, 18.642 |
+| After | TideFS FUSE | 11936.5 | 90.8550 | 31.520, 31.410, 32.526, 37.391, 33.249, 31.821, 30.795, 40.010 | 12183, 12225, 11806, 10270, 11549, 12067, 12469, 9598 | 86.216, 89.890, 91.820, 112.992, 96.472, 88.891, 83.663, 163.409 |
+| After | OpenZFS | 88803.0 | 19.5445 | 4.430, 4.332, 4.469, 4.337, 4.304, 4.224, 4.183, 4.316 | 86691, 88635, 85925, 88541, 89229, 90902, 91796, 88971 | 20.238, 19.753, 20.147, 19.733, 15.736, 14.042, 18.253, 19.356 |
+
 ### Retaining returning pages
 
 The owner missed 30 times instead of 586 in 2,880 reads of 4 KiB each.
