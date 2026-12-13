@@ -1091,6 +1091,9 @@ evidence that it used combined file preparation.
      append, restore the byte and retry. Verify every debit and the
      older grant through reopen. Compare the remainder index with a
      full scan under both frequent queries and frequent debits.
+     **Taken — session six:** measure build, update and query costs for
+     this index against a scan. Specify when to switch under repeated
+     receipt charges in the placement contract. No Runtime changes.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
