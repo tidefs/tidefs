@@ -45,3 +45,20 @@ Proof.
   unfold observation, query. rewrite map_app, map_map. cbn [map]. rewrite self_exhausts.
   f_equal. apply map_ext_in. intros n N. apply in_seq in N. apply chain_exact; lia.
 Qed.
+
+(* The adapter passes the target to storage as bytes. The target stays
+   unchanged if it passes the existing nonempty and no-NUL checks. *)
+Definition store_target (target : list nat) :=
+  match target with
+  | [] => None
+  | _ => if existsb (Nat.eqb 0) target then None else Some target
+  end.
+
+Theorem readlink_preserves_target_bytes target :
+  target <> [] -> existsb (Nat.eqb 0) target = false ->
+  store_target target = Some target.
+Proof.
+  destruct target as [|byte rest].
+  - intros nonempty. contradiction.
+  - intros _ no_nul. unfold store_target. now rewrite no_nul.
+Qed.

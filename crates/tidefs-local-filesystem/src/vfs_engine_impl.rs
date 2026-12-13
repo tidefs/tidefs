@@ -7684,7 +7684,6 @@ impl VfsEngine for VfsLocalFileSystem {
         self.ensure_writable()?;
         let parent_path = self.inode_path(parent)?;
         let child_path = build_child_path(&parent_path, name)?;
-        let target_str = bytes_to_str(target)?;
 
         let parent_record = {
             let fs = self.fs.borrow();
@@ -7701,7 +7700,7 @@ impl VfsEngine for VfsLocalFileSystem {
         let record = self
             .fs
             .borrow_mut()
-            .create_symlink(&child_path, target_str)
+            .create_symlink(&child_path, target)
             .map_err(|e| map_errno(&e))?;
 
         let mut attr_update = SetAttr::new();
