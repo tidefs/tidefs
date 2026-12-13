@@ -1021,6 +1021,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     **Taken — session four:** separate time spent preparing the checkpoint
     from time selecting it. Preserve recovery barriers and coordinate the
     result with the serial overwrite design.
+    **Taken — session six:** specify and check when an incoming write
+    can pass a due checkpoint while retaining the space and service to
+    finish it. Scope: `pool-writeback-and-reuse.md` and `ReclaimRunway.v`.
+    No trace or runtime changes.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.
