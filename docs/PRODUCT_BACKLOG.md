@@ -1386,6 +1386,11 @@ flush on the preceding write would have even less time once the journal
 writes arrive. See the [submission intervals](../validation/mirrored-block-xfstests/README.md#before-the-ordered-journal-commit).
 Keep the existing recovery and ordering rules; this was not a timing pass.
 
+**Taken — session 926a, count distinct packed bytes at the coalescing limit.**
+Check the shipped local singleton coalescer with several references to one
+retained slice. Keep the existing maximum packed bytes and bound source
+verification. Exercise a real previously refused allocation and cold recovery.
+
 **Coalescing trims a slice retained by more than one live range.**
 On a raw singleton ublk owner, two logical ranges kept the same 32 KiB
 of one 64 KiB pack. Coalescing now stores the retained bytes once. The
