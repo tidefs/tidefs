@@ -15906,6 +15906,10 @@ queue and file bytes. The live adapter is not yet wired to this check.
 Run log SHA-256:
 `faf26959eed32d33d336fa8a6f7438324146e8bc82ad7cd80453b31933fc3510`.
 
+**Taken — snajpagent, join the reclaim check and FUSE wake on one private mount.**
+Hold a real selected-page read, serve the exact independent open view,
+and verify owner-only checkpoint selection. Keep the product path unchanged.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
