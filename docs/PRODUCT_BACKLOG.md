@@ -8423,6 +8423,11 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
+**Taken — session b851, M4 guest handoffs on the signed pending-alias package.**
+Repeat the local named virtiofs and vhost-user-blk sync, reset and recovery
+histories on the exact signed `tidefs/tidefs@149c5fa8f` install. This covers
+held requests and successor RAM reuse, not a physical cluster fence.
+
 **The signed `149c5fa8f` package passes the ordinary M3 host handoffs.**
 An empty, disconnected Nix store installed the same signed package as the
 expanded M2 run. The ordinary native VFS matrix passed 504 guest boots.
