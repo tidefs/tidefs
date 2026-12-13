@@ -3181,10 +3181,13 @@ foreground import previously blocked on a FIFO substituted after label
 selection. It now refuses before claiming the Pool and leaves the original
 member unchanged. Restoring the member allows normal import and export.
 
-**Taken — snajpagent bb61, checked writable Pool member opens.**
-Refuse a non-member substituted between label agreement and the retained
-write open, without probing its label or claiming the Pool. Check the opened
-descriptor as well as the pathname.
+**Writable Pool import refuses non-member paths before taking ownership.**
+On Linux, replacing a member with a FIFO after label agreement previously
+caused import to acquire custody and attempt a label seek on the FIFO. The
+writable opener now checks the path and the opened descriptor. The traced
+refusal showed no claim publication or label seek on the FIFO and left the
+original image unchanged. Restored file members and disjoint loop-device
+members still import, export, and reopen.
 
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
