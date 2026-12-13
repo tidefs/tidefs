@@ -468,6 +468,13 @@ A trim must cover the incoming payload and table growth without freeing
 more than twice the payload size. A later request for one of the dropped
 pages must fetch it again.
 
+On a child filesystem attached to a local Pool, the daemon can serve a
+short final page from a complete file. It checks the whole inode for
+changes, including writes beyond the requested range. Closing a buffered
+read-only handle can leave the copy in the child's cache. The charge
+stays with that dataset. The child doesn't ask Linux to keep pages on
+reopen, even when you attach it read-only.
+
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
 repeat a miss at the same offset, length and generation. The daemon

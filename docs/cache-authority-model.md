@@ -419,6 +419,27 @@ time on a read even though the read-only owner suppresses the update.
 A fresh stat must show the owner's time. Leave the daemon's lookup and
 attribute cache policy, negative replies and per-close lock release alone.
 
+### Serve the last partial page on an attached filesystem
+
+At `tidefs/tidefs@3da10a08f` a child mount admitted eight whole files,
+but only the one ending on a page boundary hit on the next pass. Linux
+can request a full final page. The child already uses `noatime` without
+writeback caching, but its adapter checked coverage only up to the
+requested byte count. It could not use a verified shorter EOF.
+
+Select the local daemon policy when attaching the child. Keep its own
+adapter and dataset charge under the same Pool governor. A buffered
+read-only handle can use a complete copy through EOF only after checking
+the entire inode generation, including writes beyond the read. A window
+still needs full coverage. Keep daemon copies on a clean reader close,
+not on a last unlinked close. Do not select fixed-import kernel page
+retention, even for a child attached read-only. Leave root selection,
+direct I/O and timestamp policy alone.
+
+Compare the same eight mixed lengths on the child. Check delivered bytes,
+actual hits, the same credit transfers and a reopen. Extend a warmed file
+past a hole and check that the old EOF does not hide new data or zeros.
+
 ### Reopen on a read-only local import
 
 At `tidefs/tidefs@58d6966bc`, Linux discarded clean pages on a buffered

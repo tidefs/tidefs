@@ -24790,17 +24790,15 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, cached short reads on child filesystems.**
-Use the local daemon cache on attached child filesystems. They already
-mount with `noatime`. Check short reads, a sparse extension and a reopen
-without asking Linux to retain pages. Leave timestamp policy unchanged.
+**Attached child filesystems use the local daemon cache through EOF.**
+[Mixed-length reads on a child](../validation/mounted-ram-admission/README.md#read-the-last-partial-page-on-a-child-mount)
+went from 16 to 128 hits in 128 warm reads with the same Pool charge.
+A reopen hit, and a sparse extension exposed the new hole and tail.
+Attaching a child read-only still doesn't enable kernel page retention.
 
 **The mounted owner tracks mixed file lengths within 128 bytes.**
 [Eight different file sizes](../validation/mounted-ram-admission/README.md#rotate-mixed-file-sizes-at-the-pool-limit)
 went from zero to 128 hits in 128 warm reads on the `noatime` root.
-On a child mount, only the page-aligned file hit on the first pass after
-admission. Check short replies across EOF without losing access-time
-updates or serving an old file size after an extension.
 
 **A sibling grant preserves other refusals from the same whole-file group.**
 [Eight neighboring files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)

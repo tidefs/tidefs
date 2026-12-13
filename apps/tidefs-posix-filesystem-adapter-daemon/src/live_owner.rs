@@ -739,6 +739,10 @@ impl SecondaryFilesystemMount {
                 .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
             if let Some(profile) = root_profile {
                 adapter = adapter.with_coherency_profile(profile);
+            } else {
+                // A child uses the daemon's inode generation for EOF. Even
+                // a read-only attachment does not imply a fixed Pool import.
+                adapter = adapter.with_local_read_cache_retention(false);
             }
             if read_only {
                 adapter = adapter.with_read_only();

@@ -1472,10 +1472,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
-    # Only the root inherits noatime on import. Use it for windows and
-    # for whole files that end partway through a Linux page.
-    mixed = rotation in ('mixed', 'mixed-control')
-    root_reader = window or mixed
+    # Keep the original root rotation separate from the attached child.
+    child_before = rotation == 'child-before'
+    mixed = rotation in ('mixed', 'mixed-control', 'child', 'child-before')
+    root_reader = window or rotation in ('mixed', 'mixed-control')
     bulk, reader = (waiting, pool.mnt) if root_reader else (pool.mnt, waiting)
     alternating = window in ('alternate', 'alternate-control')
     size, request = 96 << 10, (80 if alternating else 64) << 10
@@ -1564,8 +1564,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
         pool.mount('pressure', '--options', 'noatime')
         assert mounted(full) and mounted(waiting)
         retained({})
-        # A secondary carrier can drop its clean copy on last close.
-        # Keep the read handles until the pressure phase is observed.
+        # Keep every descriptor open to isolate admission from release.
         with ExitStack() as full_reads, ExitStack() as other_reads:
             charges = {}
             for directory, seed, dataset, reads in ((bulk, 1, bulk_id, other_reads),
@@ -1603,6 +1602,9 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 if mixed:
                     assert inos[0] // 15 == inos[-1] // 15, inos
                 control = rotation in ('control', 'mixed-control')
+                # Before the child used the daemon's EOF check, only the
+                # page-aligned file hit. The others refilled on every pass.
+                warm_hits = 1 if child_before else copies
 
                 def rotate():
                     for f, data in files:
@@ -1619,13 +1621,14 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     begin = time.perf_counter_ns()
                     rotate()
                     elapsed += time.perf_counter_ns() - begin
-                    if rotation in ('rotate', 'mixed'):
+                    if rotation == 'rotate' or (mixed and not control):
                         grants = copies
-                        initial_hits = (turn - 1) * copies
+                        initial_hits = (turn - 1) * warm_hits
+                        refused = copies
                     else:
                         grants = 0 if control else turn
                         initial_hits = grants * (grants - 1) // 2
-                    refused = (turn + 1) * copies - grants - initial_hits
+                        refused = (turn + 1) * copies - grants - initial_hits
                     pool.activity(hits=initial_hits, refused_fills=refused, pressure_deferrals=refused,
                                   pressure_retry_failures=0, sibling_grants=grants, sibling_evictions=grants)
                 print('After first pass: hits, reads, ns:', initial_hits, copies * copies, elapsed, flush=True)
@@ -1640,7 +1643,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     pool.activity(hits=0, refused_fills=refused, sibling_evictions=0, **pressure_counts(deferred=refused))
                     assert retained(charges) == before
                     return
-                initial_hits += 16 * copies
+                initial_hits += 16 * warm_hits
             elif alternating:
                 second = other_reads.enter_context((reader / 'other').open('rb', buffering=0))
                 for f in (pending, second):
@@ -1726,8 +1729,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             for _ in range(rounds):
                 repeat()
             hits = rounds * copies + initial_hits
-            # All hits in the mixed run come from complete passes.
-            hit_bytes = (hits // copies) * pass_bytes if mixed else hits * request
+            hit_bytes = (hits // copies) * pass_bytes if mixed and not child_before else hits * request
             pool.activity(hits=hits, hit_bytes=hit_bytes, fills=filled['fills'],
                           misses=filled['misses'], sibling_evictions=copies)
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
@@ -1738,13 +1740,33 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == {
                 k: v for k, v in after.items() if k != full_id}
             repeat()
-            hits += copies
-            pool.activity(hits=hits, hit_bytes=hit_bytes + pass_bytes, sibling_evictions=copies)
+            hits += 1 if child_before else copies
+            hit_bytes += request if child_before else pass_bytes
+            pool.activity(hits=hits, hit_bytes=hit_bytes, sibling_evictions=copies)
             check_credit(waiting_id, want)
             if window:
                 pool.activity(window_hits=hits, window_hit_bytes=hits * request,
                               window_fills=copies, window_fill_bytes=copies * request,
                               window_refused_fills=refused)
+        if rotation == 'child':
+            # Reopen the last file cold in Linux, then extend it beyond the
+            # next page. Reading that page must return the hole, not old EOF.
+            path, data = neighbors[-1]
+            with path.open('rb', buffering=0) as reopened:
+                def read_cold():
+                    os.posix_fadvise(reopened.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    return os.pread(reopened.fileno(), size, 0)
+
+                assert read_cold() == data
+                pool.activity(hits=hits + 1, hit_bytes=hit_bytes + len(data))
+                with path.open('r+b', buffering=0) as writer:
+                    assert os.pwrite(writer.fileno(), b'tail', size + 8192) == 4
+                    os.fsync(writer.fileno())
+                extended = data.ljust(size + 8192, b'\0') + b'tail'
+                assert read_cold() == extended[:size]
+                assert os.pread(reopened.fileno(), 4, size + 8192) == b'tail'
+                neighbors[-1] = (path, extended)
+            print('Child: one reopen hit, then hole and tail after sparse extension', flush=True)
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
@@ -2899,7 +2921,8 @@ if __name__ == '__main__':
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
-    mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate', 'mixed-control', 'mixed'),
+    mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate', 'mixed-control', 'mixed',
+                                                 'child-before', 'child'),
                       help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')

@@ -1723,10 +1723,25 @@ and 124 ms after in one pair of debug runs. The new owner served eight
 more hits after a sibling unmounted. All eight files matched after a
 read-only reimport.
 
-The root's `noatime` policy matters. In a separate run on a child mount,
-the new owner admitted all eight files but served only the page-aligned
-file from cache on the next pass. The child did not use the root's
-short-reply path for reads that cross EOF.
+### Read the last partial page on a child mount
+
+Run `--file-pressure child-before` with `tidefs/tidefs@3da10a08f` and
+`--file-pressure child` with daemon retention enabled on the child.
+Both mounts use `noatime`. Put the same eight mixed lengths on the child
+and fill the root and the other child first. Drop clean Linux pages
+before each read and check the returned bytes.
+
+Both runs took eight grants and 768,736 bytes of credit. Before the
+change, only the file ending on a page boundary hit. The daemon served
+16 of 128 warm reads in that run and 128 of 128 after the change. The
+warm passes took 444 ms and 31 ms in one pair of debug runs. Build work
+overlapped the runs, so compare hit counts rather than elapsed time.
+
+After a sibling unmounted, the child served another eight hits. Closing
+and reopening the last file added one more. A write 8 KiB beyond the
+96 KiB request extended the file. The open reader saw the zero-filled
+gap up to the request boundary and the new tail at the write offset.
+The entire file matched after a read-only reimport.
 
 ### Track refill pressure by dataset
 
