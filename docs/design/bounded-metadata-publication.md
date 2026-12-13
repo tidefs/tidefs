@@ -484,6 +484,19 @@ if it split internally. It does not cover a split at the join, a shared
 leaf, encoded page capacity, or selection on media. Keep the existing
 single Pool selection and durability protocol.
 
+When both keys resolve to one leaf, check both against the same verified
+predecessor and make one replacement. The [same-leaf model] removes the
+exact source, inserts the absent destination in key order, and preserves
+the remaining entries and total link multiset. The row count stays the
+same. The encoded size may grow: reserve one replacement page and check
+the exact byte total before returning the plan. Refusing the one-page
+plan on overflow is not a user-visible error contract; the shared editor
+needs a funded split path that preserves the same bindings. The proof
+assumes the leaf interval and an exact additive encoding cost, including
+fixed overhead. Prefix compression, variable restart layout, rebalancing
+and parent propagation need separate checks.
+
+[same-leaf model]: ../../proofs/local-namespace/NativeMoveLeaf.v
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
 [join model]: ../../proofs/local-namespace/NativeMoveJoin.v
 For the native before/after comparison, seed two fixed parents through
@@ -493,10 +506,12 @@ file through a cold FUSE reopen. On `tidefs/tidefs@149c5fa8f`, median caller
 CPU cost grew from 0.948 to 3.713 ms per move, with three device flushes
 per move and no span rotation. Record encoded and hashed bytes, checked
 page and object reads, staged credit, and caller CPU on the successor.
-The current benchmark varies both the live set and the predecessor log.
-To distinguish their costs, vary them separately and repeat with rotation.
-The 128-file seed was refused at native Pool import: resolve admission
-before treating that size as part of the performance comparison.
+The signed `921ccfd9df` comparison separated these variables: 32 extra
+live files cost 3.51× as much caller CPU as an equal-generation
+predecessor with 64 extra moves of one unrelated binding. Those older
+moves alone changed the median little. Repeat the controlled comparison
+on the shared editor and across span rotation. Use larger seeds only when
+the exact test package admits and cold-verifies them.
 
 [the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
 [name path model]: ../../proofs/local-namespace/NativeMovePaths.v

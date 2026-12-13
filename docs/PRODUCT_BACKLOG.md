@@ -10162,6 +10162,18 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Checked the one-leaf case for a bounded native file move.**
+`NativeMoveLeaf.v` checks both names against one verified predecessor,
+then produces one ordered replacement with the same row count and inode
+link multiset. The model refuses a stale observation, insufficient page
+credit or an oversized result; a longer destination can overflow despite
+an unchanged row count. The check assumes an exact additive byte cost and
+a verified interval. It does not choose a wire layout or implement the
+fallback split. Coq 8.20.1 checked the namespace suite (207 closed results)
+and the production namespace expressions were unchanged. Guest b851
+`m3-native-move-leaf.EnOtG4/namespace.log` SHA-256:
+`4a9535fc28b59b4650d2532e91a15f9abaf89ec213dfd9f8dfb5c514cd4be397`.
+
 **Checked the join of two child edits for a bounded native file move.**
 `NativeMoveJoin.v` requires both exact predecessor references in one view
 and commits neither edit without credit for both. The joined page preserves
