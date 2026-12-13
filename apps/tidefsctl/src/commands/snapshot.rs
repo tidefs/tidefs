@@ -1676,7 +1676,9 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
             |runtime, admitted| runtime.create_admitted_volume_snapshot(&target, admitted),
         )
     } else {
-        super::live_owner::route_with_format_and_args("snapshot", "create", &pool, false, live_args)
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "create", &pool, false, live_args,
+        )
     };
     print_volume_snapshot_outcome("created", &summary, false);
 }
@@ -2191,7 +2193,9 @@ fn handle_list(args: SnapshotListArgs) {
             .pool
             .as_deref()
             .unwrap_or_else(|| volume_snapshot_exit("list", "pool is required".into(), false));
-        super::live_owner::route_with_args("snapshot", "list", pool, LivePoolAdminArgs::default());
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "list", pool, false, LivePoolAdminArgs::default(),
+        );
     }
 
     let (mut snapshots, volume_snapshots) =

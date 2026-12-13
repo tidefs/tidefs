@@ -3,7 +3,8 @@ From Stdlib Require Import List Arith.PeanoNat.
 Import ListNotations.
 
 (* The resolver supplies the distinct reachable UUIDs for the requested
-   name. Only a singleton authorizes snapshot extraction or send. *)
+   name. Only a singleton authorizes these snapshot requests: create,
+   list, extract, and send. *)
 Definition snapshot_owner {Uuid : Type} (reachable : list Uuid) : option Uuid :=
   match reachable with
   | [owner] => Some owner
