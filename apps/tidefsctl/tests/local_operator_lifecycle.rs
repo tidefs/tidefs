@@ -8833,3 +8833,126 @@ fn offline_pool_get_preserves_json_for_property_read_refusals() {
     assert_eq!(json(&mut get(&pool.name, &pool.member))["value"], 1);
     assert_eq!(fingerprint(), before);
 }
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn offline_pool_set_repeats_are_read_only() {
+    let work = tempfile::tempdir().unwrap();
+    for named in [false, true] {
+        let pool = Pool::new(
+            work.path(),
+            if named {
+                "named-pool-noop"
+            } else {
+                "root-pool-noop"
+            },
+        );
+        let mut members = vec![pool.member.clone()];
+        if named {
+            let mirror = work.path().join("pool-noop-peer.img");
+            File::create(&mirror).unwrap().set_len(256 << 20).unwrap();
+            members.push(mirror);
+        }
+        let mut create = pool.create();
+        if named {
+            create
+                .arg(&members[1])
+                .args(["--redundancy", "replicated=2"]);
+        }
+        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let offline = |args: &[&str]| {
+            let mut command = ctl();
+            command.args(args).arg("--devices").args(&members);
+            command
+        };
+        let set = |assignment| offline(&["pool", "set", &pool.name, assignment]);
+        if named {
+            let target = format!("{}/named", pool.name);
+            json(&mut offline(&["filesystem", "create", &target]));
+        } else {
+            success(set("perf.parity-workers=3").output().unwrap());
+        }
+        let property = || {
+            json(&mut offline(&[
+                "pool",
+                "get",
+                &pool.name,
+                "perf.write-workers",
+            ]))
+        };
+        let fingerprint = || {
+            members
+                .iter()
+                .map(|member| {
+                    let file = File::open(member).unwrap();
+                    let mtime = file.metadata().unwrap().modified().unwrap();
+                    (
+                        blake3::Hasher::new()
+                            .update_reader(file)
+                            .unwrap()
+                            .finalize(),
+                        mtime,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let trace_path = work.path().join("pool-noop.trace");
+        let trace_set = |assignment| {
+            let mut tracer = Command::new("strace");
+            tracer.args([
+                "-f",
+                "-qq",
+                "-e",
+                "trace=write,writev,pwrite64,pwritev,pwritev2",
+            ]);
+            for member in &members {
+                tracer.arg("-P").arg(member);
+            }
+            success(
+                tracer
+                    .arg("-o")
+                    .arg(&trace_path)
+                    .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+                    .args(["pool", "set", &pool.name, assignment, "--devices"])
+                    .args(&members)
+                    .env(KEY, "42".repeat(32))
+                    .output()
+                    .unwrap(),
+            );
+            fs::read_to_string(&trace_path).unwrap()
+        };
+        let default = property();
+        assert_eq!(default["source"], "default");
+        let before = fingerprint();
+        let writes = trace_set("perf.write-workers=-");
+        assert!(
+            writes.is_empty(),
+            "clearing a missing Pool override wrote the member: {writes}"
+        );
+        assert_eq!(fingerprint(), before);
+        let assignment = format!("perf.write-workers={}", default["value"].as_u64().unwrap());
+        assert!(
+            !trace_set(&assignment).is_empty(),
+            "the tracer must detect a real local override"
+        );
+        assert_eq!(property()["source"], "local");
+        let before = fingerprint();
+        let wrong_key = set(&assignment).env(KEY, "43".repeat(32)).output().unwrap();
+        assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+        assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+        assert!(
+            trace_set(&assignment).is_empty(),
+            "repeating a Pool override wrote the member"
+        );
+        assert_eq!(fingerprint(), before);
+        assert!(
+            !trace_set("perf.write-workers=-").is_empty(),
+            "clearing an existing override must publish"
+        );
+        assert_eq!(property(), default);
+        assert_eq!(
+            json(&mut offline(&["pool", "status", &pool.name]))["state"],
+            "EXPORTED"
+        );
+    }
+}
