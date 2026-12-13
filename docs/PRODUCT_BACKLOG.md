@@ -4168,6 +4168,11 @@ control clears the first cold rejoin gate.
 | Clustered FUSE minority and recovery | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
 | Clustered ublk full recovery | `32143ca2a58061c1705fd63527539e4ee6ea585e2fa925e0e9c991de4d80514f` |
 
+The [signed repeat on `76cb3a726`](../validation/clustered-ublk-cut/README.md#signed-rxe-rejoin-on-76cb3a726)
+still returned `EIO` on the first cold RXE read after rejoin. The held-cut
+control recovered exact bytes and completed grant handoff. TCP route
+recovery on the same CLI does not close this release blocker.
+
 ### Installed voter replacement reads and auxiliary quota refusal
 
 The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`

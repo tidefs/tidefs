@@ -1324,6 +1324,31 @@ setup, not a change to the credential policy.
 | Rejoin run / switch trace | `1603f17fb5ea5c8a37549bcb271ca48aaa4a0a8c36804d5c4ad41bb4c2aeb1bc` / `109f79f6a7dd5289a023dac5418de9e07ba4712877300af8458a4ea542ca0a23` |
 | Two-boot Linux clock probe | `3d6135b39775142560821ac5e308cfadd89471cea8b7d8b1b862ac4b35d8f647` |
 
+<a id="signed-rxe-rejoin-on-76cb3a726"></a>
+
+**Signed `76cb3a726`: rejoin failed; the held-cut control passed.**
+The [same installed CLI that passed the TCP route checks](#signed-block-route-checks-on-76cb3a726)
+ran both arms with built-in ublk and RXE on Linux `7.3.8`. Both arms
+refused the direct minority reads and recovered the warm data and hole
+on the original descriptor without fetching payload.
+
+Restoring the source's Raft link after the warm read forwarded 36 source
+Raft packets in the cold window. The first cold read returned `EIO` at
+sector 16400. The source reported TLS EOF before it established the
+read pair. There was no retry or grant handoff. The log does not
+separate the pair and pinned witness lookups.
+
+Holding the cut through the cold read dropped 13 source Raft packets
+in that window. The same descriptor read exact bytes over RXE. Both
+grants drained or returned before handoff; the next writer verified the
+prior blocks, synced and verified a third, and returned its grant.
+This control does not clear the first cold rejoin gate.
+
+| Arm | Run log SHA-256 | Switch trace SHA-256 |
+| --- | --- | --- |
+| Restore after warm read | `248ebe798185dad5f81ecae8aa35701276ef427a3bef9ffb584b746e29aea1af` | `9eda7e4cda179a20ed78eb9db557d0cff28342fe2408d9b2a23676fde447575e` |
+| Hold through cold read | `384eec7d9e14c7c03c0d39ebb161a78e416b071ac3ec6616ed0c00403cd12360` | `045d632582e7b8c2244d314ef9a673a17bf8cc2a57faca4f2cdd03c8e5bf8f24` |
+
 The [startup model](../../proofs/host-device/ClusteredGateUblkStartup.v)
 was checked with Coq 8.18 before implementation. Its nine theorems have
 no added axiom. It assumes the runner's observations of the Linux link,
