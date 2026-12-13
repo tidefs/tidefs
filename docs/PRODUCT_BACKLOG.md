@@ -19699,6 +19699,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, avoid heap allocation on small mounted read hits.**
+Use a request-local reply buffer without holding a cache lock across the
+FUSE send. Check EOF, coverage, invalidation and larger replies. Compare
+owner hits against the current mounted path.
+
 **FUSE samples inode and global pressure under one governor lock.**
 After a prune callback, the adapter checks global pressure again.
 [Alternating two mounted owners](../validation/mounted-ram-admission/README.md#governor-pressure-snapshot)
