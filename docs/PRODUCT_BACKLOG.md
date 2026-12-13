@@ -2851,10 +2851,13 @@ activating a writer, and keep the admitted members through a valid resize and
 export. Check exact member bytes on refusal and committed geometry on success.
 Mounted resize, mapped-tail protection, and rename remain separate.
 
-**Taken — snajpagent bb61, offline filesystem destroy ownership.** Hold the
-exact import claim and member handles through `filesystem destroy --devices`.
-Check target and leaf admission before writable recovery; verify refusal and
-exact surviving data after clean export. Volume destroy is separate.
+**Offline filesystem destroy keeps the exact Pool claim.** The previous
+`filesystem destroy --devices` wrote to a member even when the target
+was missing. The Linux FUSE trace now shows no member writes for a missing
+target, a filesystem with children even under `--force`, or a wrong key.
+For a valid leaf, all member writes stay inside one import claim. A fresh
+read-only mount finds the leaf gone and recovers the exact surviving file
+and catalog entries. Volume destroy and live routing are unchanged.
 
 **Taken — snajpagent 841f, offline volume destroy admission.** Resolve the
 volume on the retained read-only roster before activating a writer. Keep
