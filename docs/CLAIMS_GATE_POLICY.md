@@ -276,7 +276,7 @@ The claims gate checks the exact registry/admission table below against
 | `snapshot export` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | register runtime-pending read-only snapshot export mount surface |
 | `snapshot extract` | `public-operator` | `live-owner` | `local-only` | `visible` | extract one regular file from a snapshot through the live owner |
 | `snapshot get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query read-only properties of an exact committed snapshot through the live owner or explicit exported members |
-| `snapshot scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | verify one authenticated retained filesystem snapshot without repair |
+| `snapshot scrub` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | verify a retained snapshot without repair through the live owner or explicit exported filesystem members |
 | `snapshot rollback` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | roll back through the live owner or explicit offline devices |
 | `snapshot send` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export snapshot streams through owner authority or explicit offline devices |
 | `snapshot receive` | `removed-or-unsupported` | `removed` | `unguarded` | `hidden` | snapshot stream receive is unavailable; use snapshot rollback for a retained local snapshot |

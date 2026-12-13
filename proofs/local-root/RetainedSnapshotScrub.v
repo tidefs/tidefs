@@ -15,6 +15,17 @@ Definition scrub (mounted_source exact_source : nat) (retained : option nat)
     end
   else Failed.
 
+(* The exported claim encloses the same exact filesystem verifier. *)
+Definition exported_scrub (exported_claim : bool)
+    (opened_source exact_source : nat) (retained : option nat)
+    (verify : nat -> bool) : Report :=
+  if exported_claim then scrub opened_source exact_source retained verify
+  else Failed.
+
+Theorem no_exported_claim_no_verified_snapshot opened exact retained verify :
+  exported_scrub false opened exact retained verify = Failed.
+Proof. reflexivity. Qed.
+
 Theorem pass_requires_the_exact_retained_root : forall mounted source retained verify root,
   scrub mounted source retained verify = Verified root ->
   mounted = source /\ retained = Some root /\ verify root = true.
@@ -24,6 +35,16 @@ Proof.
   destruct (verify candidate) eqn:V; try discriminate.
   inversion H; subst. now apply Nat.eqb_eq in E.
 Qed.
+
+Theorem exported_pass_requires_claim_and_exact_authenticated_transaction
+    held opened exact retained verify root :
+  exported_scrub held opened exact retained verify = Verified root ->
+  held = true /\ opened = exact /\ retained = Some root /\ verify root = true.
+Proof.
+  destruct held; cbn [exported_scrub]; [|discriminate].
+  intro H. split; [reflexivity|]. now apply pass_requires_the_exact_retained_root in H.
+Qed.
+
 
 Theorem damaged_retained_root_never_falls_back_to_live : forall source old live verify,
   verify old = false -> verify live = true ->

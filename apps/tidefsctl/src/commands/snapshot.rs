@@ -766,8 +766,12 @@ pub struct SnapshotExtractArgs {
 
 #[derive(Args, Debug)]
 pub struct SnapshotScrubArgs {
-    /// <pool>@<snapshot> or <pool>/<dataset>@<snapshot>; filesystems must be mounted
+    /// <pool>@<snapshot> or <pool>/<dataset>@<snapshot>
     target: NamedSnapshotTarget,
+
+    /// Verify a retained filesystem snapshot on an exported Pool without mounting it.
+    #[arg(short = 'd', long = "devices", num_args = 1..)]
+    devices: Option<Vec<PathBuf>>,
 
     /// Output the verification result as JSON
     #[arg(long)]
@@ -809,18 +813,7 @@ pub fn handle_snapshot(cmd: SnapshotCommand) {
         SnapshotCommand::Export(args) => handle_export(args),
         SnapshotCommand::Extract(args) => handle_extract(args),
         SnapshotCommand::Get(args) => handle_get(args),
-        SnapshotCommand::Scrub(args) => {
-            super::live_owner::route_unique_reachable_owner_with_format_and_args(
-                "snapshot",
-                "scrub",
-                &args.target.pool,
-                args.json,
-                super::live_owner::live_admin_args([(
-                    "target",
-                    LivePoolAdminArg::String(args.target.target),
-                )]),
-            )
-        }
+        SnapshotCommand::Scrub(args) => handle_scrub(args),
     }
 }
 
@@ -1434,59 +1427,144 @@ fn handle_get(args: SnapshotGetArgs) {
     use tidefs_dataset_lifecycle::DatasetType;
     use tidefs_local_filesystem::operator_properties::snapshot_properties;
 
-    let SnapshotGetArgs { target: NamedSnapshotTarget { pool, target, source }, property, devices, json } = args;
+    let SnapshotGetArgs { target, property, devices, json } = args;
     let live_args = super::live_owner::live_admin_args([
-        ("target", LivePoolAdminArg::String(target.clone())),
+        ("target", LivePoolAdminArg::String(target.target.clone())),
         ("property", LivePoolAdminArg::String(property.clone())),
     ]);
     let Some(devices) = devices.as_deref() else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
-            "snapshot", "get", &pool, json, live_args,
+            "snapshot", "get", &target.pool, json, live_args,
         );
     };
-    let config = read_snapshot_pool_config(&pool, devices)
-        .unwrap_or_else(|error| volume_snapshot_exit("get", error, json));
+    let report = |runtime: &PoolRuntime| {
+        snapshot_properties(runtime, &target.pool, &target.target, &property, json, crate::output::units())
+    };
+    let result = inspect_exported_snapshot(
+        &target, devices, "get", json, live_args,
+        |runtime, options| match snapshot_source_type(&runtime, &target.source)? {
+            DatasetType::Volume => Ok(report(&runtime)),
+            DatasetType::Filesystem => {
+                let (fs, _) = verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot get")?;
+                Ok(report(fs.pool_runtime()))
+            }
+            DatasetType::Snapshot => Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
+        },
+    );
+    match result {
+        Ok(response) => crate::output::print_property_report(response, json),
+        Err(error) => volume_snapshot_exit("get", error, json),
+    }
+}
+
+fn handle_scrub(args: SnapshotScrubArgs) {
+    use tidefs_dataset_lifecycle::DatasetType;
+
+    let SnapshotScrubArgs { target, devices, json } = args;
+    let live_args = super::live_owner::live_admin_args([(
+        "target", LivePoolAdminArg::String(target.target.clone()),
+    )]);
+    let Some(devices) = devices.as_deref() else {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "scrub", &target.pool, json, live_args,
+        );
+    };
+    let result = inspect_exported_snapshot(
+        &target, devices, "scrub", json, live_args,
+        |runtime, options| {
+            if snapshot_source_type(&runtime, &target.source)? != DatasetType::Filesystem {
+                return Err("offline snapshot scrub requires a filesystem snapshot; use the live owner to scrub a volume snapshot".into());
+            }
+            verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
+                .map(|(_, summary)| summary)
+        },
+    );
+    let selector = if let Some(name) = target.target.strip_prefix("root@") {
+        format!("{}@{name}", target.pool)
+    } else {
+        format!("{}/{}", target.pool, target.target)
+    };
+    if json {
+        let mut report = serde_json::json!({
+            "pool": target.pool,
+            "snapshot": selector,
+            "pass": result.is_ok(),
+            "state_source": "offline-explicit-devices",
+            "repair_attempted": false,
+        });
+        match &result {
+            Ok(summary) => {
+                report["source_transaction_id"] = serde_json::json!(summary.source_transaction_id);
+                report["source_generation"] = serde_json::json!(summary.source_generation);
+            }
+            Err(error) => report["scan_error"] = serde_json::json!(error),
+        }
+        println!("{report}");
+    } else {
+        match &result {
+            Ok(summary) => println!(
+                "snapshot scrub: {selector} verified on exported Pool (transaction {}, generation {}); no repair attempted",
+                summary.source_transaction_id, summary.source_generation,
+            ),
+            Err(error) => eprintln!("snapshot scrub: {selector} failed: {error}"),
+        }
+    }
+    if result.is_err() {
+        process::exit(1);
+    }
+}
+
+fn verify_exported_filesystem_snapshot(
+    runtime: PoolRuntime,
+    options: &StoreOptions,
+    target: &NamedSnapshotTarget,
+    surface: &str,
+) -> Result<(LocalFileSystem, SnapshotSummary), String> {
+    let key = super::required_root_authentication_key(surface)?;
+    let fs = LocalFileSystem::open_mounted_on_pool(
+        runtime.into_pool(), &target.source, options.clone(),
+        LocalStorageAllocatorPolicy::default(), key, RecoveryPolicy::ReadOnly,
+    ).map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+    let name = target.target.rsplit_once('@').expect("parsed snapshot target").1;
+    let summary = fs.verify_retained_snapshot(name).map_err(|error| error.to_string())?;
+    Ok((fs, summary))
+}
+
+fn inspect_exported_snapshot<T>(
+    selector: &NamedSnapshotTarget,
+    devices: &[PathBuf],
+    operation: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+    inspect: impl FnOnce(PoolRuntime, &StoreOptions) -> Result<T, String>,
+) -> Result<T, String> {
+    let NamedSnapshotTarget { pool, target, .. } = selector;
+    let config = read_snapshot_pool_config(pool, devices)?;
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
-        "snapshot", "get", &pool, config.pool_uuid,
+        "snapshot", operation, pool, config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active, json, live_args.clone(),
     );
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "get", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
     let options = StoreOptions::default();
-    let inspected = tidefs_pool_import::with_exported_pool(
+    match tidefs_pool_import::with_exported_pool(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid, &metadata_dir, &options,
         |opened| -> Result<_, String> {
-            if opened.config().name != pool {
+            if opened.config().name != *pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
             let runtime = PoolRuntime::open(opened).map_err(|error| error.to_string())?;
-            runtime.dataset_catalog().snapshot_lookup(&target)
+            runtime.dataset_catalog().snapshot_lookup(target)
                 .map_err(|error| format!("snapshot '{target}' not found in the selected Pool catalog: {error}"))?;
-            let report = |runtime: &PoolRuntime| snapshot_properties(runtime, &pool, &target, &property, json, crate::output::units());
-            match snapshot_source_type(&runtime, &source)? {
-                DatasetType::Volume => Ok(report(&runtime)),
-                DatasetType::Filesystem => {
-                    let key = super::required_root_authentication_key("snapshot get")?;
-                    let fs = LocalFileSystem::open_mounted_on_pool(
-                        runtime.into_pool(), &source, options.clone(),
-                        LocalStorageAllocatorPolicy::default(), key, RecoveryPolicy::ReadOnly,
-                    ).map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-                    let name = target.rsplit_once('@').expect("parsed snapshot target").1;
-                    fs.verify_retained_snapshot(name).map_err(|error| error.to_string())?;
-                    Ok(report(fs.pool_runtime()))
-                }
-                DatasetType::Snapshot => Err(format!("snapshot source '{source}' is itself a snapshot")),
-            }
+            inspect(runtime, &options)
         },
-    );
-    match inspected {
-        Ok(Ok(response)) => crate::output::print_property_report(response, json),
-        Ok(Err(error)) => volume_snapshot_exit("get", error, json),
+    ) {
+        Ok(result) => result,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
-                "snapshot", "get", &pool, pool_uuid, json, live_args,
-            );
+                "snapshot", operation, pool, pool_uuid, json, live_args,
+            )
         }
-        Err(error) => volume_snapshot_exit("get", format!("offline Pool inspection refused: {error}"), json),
+        Err(error) => Err(format!("offline Pool inspection refused: {error}")),
     }
 }
 
