@@ -730,7 +730,9 @@ fn handle_attach(
     ]);
 
     if devices.is_empty() {
-        super::live_owner::route_with_args("block", "attach", &target.pool, live_args);
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "block", "attach", &target.pool, false, live_args,
+        );
     }
 
     let entries = tidefs_pool_scan::scan_labels(devices)
