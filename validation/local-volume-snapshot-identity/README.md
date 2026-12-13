@@ -17,6 +17,44 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Spend a file reservation beside a named volume
+
+Run both cases in the isolated guest above. Each uses three fresh member
+files totaling 640 MiB and the same two-copy Pool policy.
+
+```sh
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant balanced
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant uneven
+```
+
+1. Write and sync one page through ublk. Snapshot the volume and clone
+   the snapshot. Reserve 80 MiB through FUSE, sync the file and export.
+2. Import, overwrite and sync the source page, and leave the volume
+   attached. Fill the file with [distinct 1 MiB writes](../local-fuse-quota/README.md#spending-the-reservation),
+   syncing each. Detach and export.
+3. Import again. Check the catalog, snapshot identity, new source page,
+   old clone page and adjacent zeros. Check every synced file byte and
+   any unwritten tail. After these checks, a failed conversion still
+   exits nonzero. `FILE-CONVERSION` reports bytes returned by `pwrite`,
+   bytes synced and the error, if any.
+
+The balanced case must grant and recover all 80 MiB. On uneven members
+only an initial `ENOSPC` may substitute for a full conversion. The file
+must then remain empty with zero blocks through both imports. The volume
+and clone checks still run. A refusal alone does not establish that the
+allocator used all available space.
+
+| Members (MiB) | Installed `0c2830283` | Verified after final import |
+| --- | --- | --- |
+| 256, 192, 192 | Granted and filled 80 MiB | 80 MiB exact |
+| 512, 64, 64 | Granted 80 MiB, `pwrite` returned `ENOSPC` at 71,303,168 | 68 MiB exact, 12 MiB zero |
+
+Both runs preserved the volume, snapshot identity and clone. The
+[file-only run](../local-fuse-quota/README.md#where-the-second-copy-went)
+also failed on uneven members. The differing offsets do not isolate the
+cost of the volume. This checks clean reopen, not crash recovery or
+independent placement policies.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

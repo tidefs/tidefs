@@ -3,6 +3,7 @@
 """Check volume snapshot identity across recreation, rename, promotion or mirror damage."""
 import argparse
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import mmap
@@ -21,6 +22,8 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
+case.add_argument('--file-grant', choices=('balanced', 'uneven'),
+                  help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
 args = parser.parse_args()
@@ -60,20 +63,22 @@ def stop(proc):
             raise
 
 
-def history(root, member):
+def history(root):
     pool = 'qasnap' + secrets.token_hex(4)
     mnt = root / 'mount'
     mnt.mkdir()
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
-    members = ('--devices', member)
-    redundancy = ()
-    if args.promote_mirror or args.equal_payload_scrub:
-        peer = root / 'peer'
-        with peer.open('xb') as f:
-            f.truncate(member.stat().st_size)
-        members += (peer,)
-        redundancy = ('--redundancy', 'replicated=2')
+    if args.file_grant:
+        sizes = (256, 192, 192) if args.file_grant == 'balanced' else (512, 64, 64)
+    else:
+        sizes = (128, 128) if args.promote_mirror or args.equal_payload_scrub else (128,)
+    images = [root / name for name in ('member', 'peer', 'third')[:len(sizes)]]
+    for image, size in zip(images, sizes):
+        with image.open('xb') as f:
+            f.truncate(size << 20)
+    members = ('--devices', *images)
+    redundancy = ('--redundancy', 'replicated=2') if len(images) > 1 else ()
     ctl('pool', 'create', pool, '--no-mount', '--file-devices', *redundancy, *members)
     source_id = json.loads(ctl('volume', 'create', source, '--size', '8M', '--json', *members).stdout)['id']
 
@@ -150,10 +155,87 @@ def history(root, member):
         listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
         return sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
 
+    if args.file_grant:
+        path = mnt / 'reserved'
+        clone = f'{pool}/copy'
+        step = 1 << 20
+        length = 80 * step
+
+        def chunk(offset):
+            return hashlib.shake_256(b'fill-distinct-' + str(offset).encode()).digest(step)
+
+        def check_size():
+            st = path.stat()
+            assert st.st_size == length and (length or st.st_blocks == 0), st
+
+        def convert():
+            # Keep short returns separate from synced bytes. Report errors
+            # after checking both carriers on the next import.
+            returned = synced = 0
+            try:
+                with path.open('r+b', buffering=0) as f:
+                    for off in range(0, length, step):
+                        block = chunk(off)
+                        while returned < off + step:
+                            n = os.pwrite(f.fileno(), block[returned - off:], returned)
+                            assert n > 0, returned
+                            returned += n
+                        os.fsync(f.fileno())
+                        synced = returned
+            except OSError as e:
+                return returned, synced, e
+            return returned, synced, None
+
+        with imported('reserve'):
+            with attach(source) as disk:
+                write(disk, original)
+            captured = cut(snapshot)
+            assert captured['snapshot.source_guid'] == source_id
+            ctl('snapshot', 'clone', 'create', clone, snapshot)
+            rows = catalog()
+            with path.open('xb') as f:
+                try:
+                    os.posix_fallocate(f.fileno(), 0, length)
+                except OSError as e:
+                    if e.errno != errno.ENOSPC or args.file_grant == 'balanced':
+                        raise
+                    length = 0
+                os.fsync(f.fileno())
+            check_size()
+            print('FILE-GRANT', args.file_grant, length, flush=True)
+
+        with imported('convert'):
+            check_size()
+            with attach(source) as disk:
+                check(original, disk)
+                write(disk, modified)
+                returned, synced, failure = convert()
+                print('FILE-CONVERSION', returned, synced, failure, flush=True)
+                check(modified, disk)
+
+        with imported('verify'):
+            assert catalog() == rows and describe(snapshot) == captured
+            with attach(source) as disk:
+                check(modified, disk)
+            with attach(clone) as disk:
+                check(original, disk)
+            check_size()
+            with path.open('rb', buffering=0) as f:
+                for off in range(0, synced, step):
+                    assert f.read(step) == chunk(off), off
+                for off in range(returned, length, step):
+                    n = min(step, length - off)
+                    assert os.pread(f.fileno(), n, off) == bytes(n), off
+        print('FILE-RECOVERED', synced, 'ZERO-TAIL', length - returned, flush=True)
+        if failure is not None:
+            raise failure
+        assert synced == length
+        print('FILE-GRANT-PASS' if length else 'FILE-GRANT-REFUSED-ENOSPC', flush=True)
+        return
+
     if args.equal_payload_scrub:
         page = hashlib.shake_256(b'file and volume scrub control').digest(4096)
         content = mnt / 'content'
-        images = (member, peer)
 
         def locate(path):
             with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -382,7 +464,4 @@ def history(root, member):
 
 
 with tempfile.TemporaryDirectory(prefix='tidefs-volume-snapshot-id-') as scratch:
-    root = Path(scratch)
-    with (root / 'member').open('xb') as f:
-        f.truncate(128 << 20)
-    history(root, root / 'member')
+    history(Path(scratch))
