@@ -13032,14 +13032,16 @@ The [model](../proofs/local-root/CanonicalRecoveryProbe.v) checks that only a
 verified selection can authorize success. The installed live and offline
 `pool integrity-check` paths were not changed.
 
-**Taken — snajpagent deeb, mounted recovery audit.** Make the mounted
-root filesystem report the exact authenticated typed root already selected
-by its Pool, just like named filesystems. Keep raw repair-history consumers,
-the separate cold audit, and the crash matrix outside this slice.
+**The mounted filesystem audit reports the selected typed root.** The root
+filesystem now uses the same reader as named filesystems. The Linux tests
+reproduced the old `EmptyStore` report on a healthy committed filesystem,
+then verified the exact committed generation despite a newer unselected
+raw candidate. The audit refused a malformed selected manifest. Raw
+repair history, snapshot roots used for replication, and the installed
+`pool integrity-check` carrier are unchanged.
 
-**Open — recovery audit and crash-matrix diagnostics.** The healthy
-`transaction_manifest_is_written_and_validated_without_repair` test reported
-`EmptyStore` on `146ce4aaa` although mounted readback succeeded. The
+**Open — cold audit and crash-matrix diagnostics.** The standalone
+recovery audit still examines raw history, not the selected filesystem. The
 real-directory crash matrix and the raw-slots-only reopen assertion remain
 red on both the original and the cold-probe candidate. The matrix still
 stages raw slot boundaries that do not select a canonical Pool checkpoint.
