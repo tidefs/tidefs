@@ -706,6 +706,46 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+fn offline_strategy_without_an_edit_never_opens_writable() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "filesys-strategy-no-op");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let strategy = |options: &[&str]| {
+        ctl().args(["filesystem", "set-strategy", &pool.name]).args(options)
+            .arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    let before = digest();
+    for options in [&[][..], &["--enable", " ", "--class", "compat"][..]] {
+        let refused = strategy(options);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("existing canonical filesystem root"));
+    }
+    assert_eq!(digest(), before);
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    let before = digest();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let out = strategy(&[]);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+        },
+    ).unwrap();
+    assert!(success(strategy(&[])).is_empty());
+    assert!(success(strategy(&["--disable", " "])).is_empty());
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn offline_filesystem_strategy_validates_the_whole_edit_under_the_claim() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-strategy-claim");
