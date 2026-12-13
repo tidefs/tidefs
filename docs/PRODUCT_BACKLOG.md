@@ -6954,9 +6954,28 @@ Both kernel modules built. All 258 regression boots passed, including
 native namespace changes, block publication, damaged prepared records and
 cold native and FUSE readback. Regression evidence manifest:
 `d6a666a4fc1895498a45421f7813212f71102e5cc39d9b621cb250ec68fc784a`.
+The rebased kernel code on `a763bb75c` repeated all 258 boots and the
+unchanged row in 128.79 s. The row manifest is
+`97c66bc45c9c8bbc6e673289c6f34702019fa44f650381db2cc122b28816ef07`;
+the regression manifest is
+`0c37ddd90a6e407427a82360104a257911e911540c055176a8900ae29fb0c9e7`.
 These are focused VM checks, not the required medians, OpenZFS parity,
 physical power-loss evidence, or integrated package acceptance. Continue with
 [bounded foreground publication](design/bounded-metadata-publication.md#keep-native-foreground-work-proportional-to-the-change).
+
+**Taken — session b851, retain the native filesystem's checked raw frontier.**
+Within one exclusive native filesystem mount, use the exact publisher-confirmed
+index on the next namespace edit instead of scanning the same append history.
+The retained index decides no new authority: verify the current member, raw
+span, normal and witness selectors, and exact zero stop. Invalidate retained
+state before any independent range-log append; keep full admission for that
+transition, cold open, prepared recovery and checkpoints unless the caller
+can supply its own complete checked delta. A failed check fences the writer.
+This slice owns native VFS custody of the frontier, not the shared raw
+scanner, volume writer, retirement policy, or manifest encoding. Prove the
+retention and invalidation rules first. Test mounted create, rename, unlink,
+and write churn, rotation, changed boundary refusal and cold native and FUSE
+readback. Count raw rows per mutation and repeat unchanged `generic/001`.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
