@@ -609,8 +609,9 @@ disk. If only the member disk fails, stop that voter and disconnect the old
 disk before installing the original seed on an unused replacement with
 `cluster volume-install-seed`.
 
-Use the same deployment, slot, private keys, and surviving journal directory
-as before. `JOURNAL_ID` is the recorded 64-digit hexadecimal ID for that slot.
+Use the same deployment, slot, original private keys, and surviving journal
+directory as before. Keep the original DER certificates in the deployment,
+even if they have expired. `JOURNAL_ID` is the recorded 64-digit hexadecimal ID for that slot.
 
 ```sh
 tidefsctl cluster volume-voter --deployment /etc/tidefs/deployment.toml \
@@ -623,17 +624,23 @@ tidefsctl cluster volume-voter --deployment /etc/tidefs/deployment.toml \
 This replays through the local committed index and exits without opening
 listeners or starting Raft. If interrupted, rerun with the same journal and
 replacement disk; do not reinstall the seed over the partial rebuild. After
-success, start the voter without `--rebuild-member` or `--create` and check
-`cluster volume-status` with an enrolled holder. The rebuild receipt is not
+success, start the voter without `--rebuild-member` or `--create`. If the
+original consensus or holder-service leaf has expired, use the corresponding
+[same-key renewal procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-after-a-voter-credential-expires).
+Do not supply renewed leaves to `--rebuild-member`. Check `cluster volume-status`
+with an enrolled holder. The rebuild receipt is not
 quorum status and does not change grants.
 
 Use only the original surviving journal. Its ID identifies the enrollment,
 not the freshness of a copy. Do not use this procedure to restore a journal
 backup, recover lost credentials, or replace a voter identity. The Linux
-qualification scenario is `--member-rebuild --blocks 2`.
+qualification scenario is `--member-rebuild --blocks 2`. Add
+`--rebuild-after-expiry` to expire both leaf types before the rebuild,
+then restore a majority with renewed leaves.
 
 For slot 4, use the `journal ID` reported by `volume-learner serve` and the
-same candidate consensus certificate, key, and surviving journal:
+original candidate consensus certificate (even if expired), matching key,
+and surviving journal:
 
 ```sh
 tidefsctl cluster volume-learner --deployment /etc/tidefs/deployment.toml serve \
@@ -648,7 +655,10 @@ When you restart the promoted voter normally, supply its committed
 holder-service configuration again. Offline replay cannot promote a learner,
 change the roster, or establish that a quorum is available. The Linux scenario
 `--block-replace --rebuild-promoted-member --blocks 2` exercises this after
-promotion.
+promotion. To exercise rebuild after slot 4’s original consensus leaf
+expires, add `--rebuild-after-expiry` to the promoted consensus renewal
+scenario below. After replay, require renewed slot 4 to lead the surviving
+pair and serve through its unchanged saved route.
 
 Run `--block-replace --saved-successor-route --promoted-consensus-reissue
 --blocks 2 --member-mib 112` to renew slot 4's consensus leaf after expiry.

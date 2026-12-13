@@ -157,7 +157,7 @@ def stage(opts, report, tmp):
     if opts.block_replace:
         quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
               HERE / 'replacement-cut.c', '-ldl', '-o', base / 'replacement-cut.so')
-    if opts.seed_install_interrupt or opts.member_rebuild or opts.rebuild_promoted_member:
+    if opts.seed_install_interrupt or opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry:
         tool = shutil.which('strace')
         require(tool is not None, 'interrupted seed installation or member rebuild requires strace')
         tracer = Path(tool).resolve()
@@ -213,7 +213,10 @@ def stage(opts, report, tmp):
                      's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
                      'l1' if opts.promoted_consensus_reissue else
                      'ls1' if opts.replacement_expiry or opts.promoted_service_reissue else None)
-    expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
+    if opts.member_rebuild and opts.rebuild_after_expiry:
+        expiring_leaves = ('v1', 'v2', 'v3', 's1')
+    else:
+        expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
                                          expiring_leaves=expiring_leaves)
@@ -234,6 +237,14 @@ def stage(opts, report, tmp):
                   '--ca', ca, '--request', offline / f'{request}.request.der',
                   '--role', role, '--name', dns, '--days', '4')
             shutil.copyfile(offline / f'consensus-{name}' / 'leaf.der', certs / f'consensus-{name}.der')
+
+    if opts.member_rebuild and opts.rebuild_after_expiry:
+        offline = certs / 'offline'
+        for name in ('v1', 'v2', 'v3', 's1'):
+            quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'rebuild-{name}',
+                  '--ca', offline / 'ca', '--request', offline / f'{name}.request.der',
+                  '--role', 'service' if name == 's1' else 'consensus', '--name', name, '--days', '4')
+            shutil.copyfile(offline / f'rebuild-{name}' / 'leaf.der', certs / f'rebuild-{name}.der')
 
     if opts.service_reissue:
         offline = certs / 'offline'
@@ -347,6 +358,10 @@ def stage(opts, report, tmp):
                     shutil.copyfile(certs / 'v1.der', role / 'cert/consensus-original.der')
                     for name in ('other-key', 'other-name', 'other-role', 'other-ca'):
                         shutil.copyfile(certs / f'consensus-{name}.der', role / 'cert' / f'consensus-{name}.der')
+            if opts.member_rebuild and opts.rebuild_after_expiry:
+                shutil.copyfile(certs / f'rebuild-v{slot}.der', role / 'cert/consensus-current.der')
+                if slot == 1:
+                    shutil.copyfile(certs / 'rebuild-s1.der', role / 'cert/service-current.der')
             if opts.service_reissue and slot == 1:
                 for name in ('current', 'other-key', 'other-name', 'other-role', 'other-ca'):
                     shutil.copyfile(certs / 'offline' / f'service-{name}' / 'leaf.der',
@@ -407,7 +422,8 @@ def stage(opts, report, tmp):
                                       f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
                                       f'live_service_expiry={int(opts.live_service_expiry)}\n'
-                                      f'consensus_reissue={int(opts.consensus_reissue)}\n'
+                                      f'rebuild_after_expiry={int(opts.rebuild_after_expiry)}\n'
+                                      f'consensus_reissue={int(opts.consensus_reissue or (opts.member_rebuild and opts.rebuild_after_expiry))}\n'
                                       f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
@@ -1455,6 +1471,8 @@ def block_learner(lab, votes, elected, expiry_window):
                     lab.take_down(slot, cut=True)
                 lab.isolated_voters.clear()
                 lab.guest_expiry_window = expiry_window
+                if lab.opts.rebuild_after_expiry:
+                    replace_member_disk(lab, 6, journal.rsplit(' ', 1)[1])
                 consensus = lab.opts.promoted_consensus_reissue
                 mode = 'learner-promoted-consensus-reissue' if consensus else 'learner-promoted-service-reissue'
                 lab.spawn(6, mode)
@@ -1490,26 +1508,27 @@ def block_learner(lab, votes, elected, expiry_window):
                     lab.wait('wrong old DER refused against final original journal',
                              lambda: 1 not in lab.vm, 90, holders=(4, 1))
                     require(lab.has(1, 'CUT-PROMOTED-ORIGINAL-REFUSED'), 'peer accepted another old DER')
-                    # A blocked dial does not stop the local Raft term from
-                    # increasing. Stop slot 4 so slot 1 can advance its term
-                    # before we let the renewed slot 4 rejoin as a follower.
-                    lab.take_down(6, cut=True)
-                    lab.block_promoted_campaigns = True
-                    lab.spawn(1, 'reopen-promoted-original', log_label='reopen-promoted-survivor-as-leader')
-                    lab.wait('original starts without the promoted peer',
-                             lambda: lab.has(1, 'holder service on'), 60, holders=(4,))
-                    # No wire to slot 4 exists yet. Pump the switch while
-                    # slot 1 advances past several election timeouts.
-                    advance = time.monotonic() + 8
-                    lab.wait('give the original several election timeouts',
-                             lambda: time.monotonic() >= advance, 15, holders=(4,))
-                    lab.spawn(6, mode, log_label='learner-promoted-consensus-follower')
-                    lab.wait('original leader authenticates the renewed slot 4 TLS server',
-                             lambda: lab.has(1, 'confirmed a fresh majority'), 60, holders=(4,))
-                    require(survivor_journal in lab.lines[1] and journal in lab.lines[6],
-                            'the original leader or its promoted follower changed journal')
-                    lab.take_down(1, cut=True)
-                    lab.block_promoted_campaigns = False
+                    if not lab.opts.rebuild_after_expiry:
+                        # A blocked dial does not stop the local Raft term from
+                        # increasing. Stop slot 4 so slot 1 can advance its term
+                        # before we let the renewed slot 4 rejoin as a follower.
+                        lab.take_down(6, cut=True)
+                        lab.block_promoted_campaigns = True
+                        lab.spawn(1, 'reopen-promoted-original', log_label='reopen-promoted-survivor-as-leader')
+                        lab.wait('original starts without the promoted peer',
+                                 lambda: lab.has(1, 'holder service on'), 60, holders=(4,))
+                        # No wire to slot 4 exists yet. Pump the switch while
+                        # slot 1 advances past several election timeouts.
+                        advance = time.monotonic() + 8
+                        lab.wait('give the original several election timeouts',
+                                 lambda: time.monotonic() >= advance, 15, holders=(4,))
+                        lab.spawn(6, mode, log_label='learner-promoted-consensus-follower')
+                        lab.wait('original leader authenticates the renewed slot 4 TLS server',
+                                 lambda: lab.has(1, 'confirmed a fresh majority'), 60, holders=(4,))
+                        require(survivor_journal in lab.lines[1] and journal in lab.lines[6],
+                                'the original leader or its promoted follower changed journal')
+                        lab.take_down(1, cut=True)
+                        lab.block_promoted_campaigns = False
                 lab.block_original_campaigns = 1
                 lab.spawn(1, 'reopen-promoted-original' if consensus else 'reopen-minority', log_label='reopen-promoted-survivor')
             else:
@@ -1541,7 +1560,10 @@ def block_learner(lab, votes, elected, expiry_window):
             if lab.opts.promoted_consensus_reissue:
                 require(set(lab.vm) == {1, 6} and len(lab.boot_ids) == 29,
                         'unexpected membership or missing promoted consensus renewal boot')
-                print('PASS: renewed promoted consensus authenticated in both directions; no DER or no quorum refused', flush=True)
+                if lab.opts.rebuild_after_expiry:
+                    print('PASS: rebuilt slot 4 led after renewal; no original DER or no quorum refused', flush=True)
+                else:
+                    print('PASS: renewed promoted consensus authenticated in both directions; no DER or no quorum refused', flush=True)
             elif lab.opts.promoted_service_reissue:
                 require(set(lab.vm) == {1, 6} and len(lab.boot_ids) == 23,
                         'unexpected membership or missing promoted renewal boot')
@@ -1720,14 +1742,20 @@ def replace_member_disk(lab, slot, journal):
              lambda: slot not in lab.vm, 90, holders=(slot,))
     require(lab.has(slot, 'CUT-REBUILD-REFUSALS') and lab.has(slot, 'CUT-MEMBER-rebuild-cut'),
             'no rebuild refusal and cut evidence')
-    if lab.opts.rebuild_promoted_member:
+    if slot == 6:
         require(lab.has(slot, 'CUT-REBUILD-WRONG-LEAF'), 'no refusal for a different candidate leaf')
+    if lab.opts.rebuild_after_expiry:
+        require(lab.has(slot, 'CUT-REBUILD-EXPIRED-IDENTITY-REFUSALS'), 'missing expired identity refusal checks')
     lab.spawn(slot, 'rebuild-resume', journal=journal)
     lab.wait('offline replay on new kernel', lambda: slot not in lab.vm, 90, holders=(slot,))
     require(lab.has(slot, 'CUT-MEMBER-rebuild-resume'), 'no offline replay receipt')
+    if lab.opts.rebuild_after_expiry:
+        require(lab.has(slot, 'CUT-REBUILD-EXPIRED-OFFLINE'), 'replay did not resume after expiry')
 
 
-def member_rebuild(lab, votes, slot):
+def member_rebuild(lab, votes, slot, expiry_window):
+    if lab.opts.rebuild_after_expiry:
+        slot = 1  # This is the slot whose holder-service leaf also expired.
     journal, = [m[1] for l in lab.lines[slot]
                 if (m := re.fullmatch(rf'cluster voter {slot}: journal ID ([0-9a-f]{{64}})', l))]
     lab.spawn(4, 'write')
@@ -1735,6 +1763,8 @@ def member_rebuild(lab, votes, slot):
     require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
     for voter in votes:
         lab.take_down(voter, cut=True)
+    if lab.opts.rebuild_after_expiry:
+        lab.guest_expiry_window = expiry_window
     replace_member_disk(lab, slot, journal)
 
     # The rebuilt voter is needed for this majority: the third voter stays down.
@@ -1745,6 +1775,10 @@ def member_rebuild(lab, votes, slot):
              lambda: all(lab.has(v, 'holder service on') for v in majority) and
              any(lab.has(v, 'confirmed a fresh majority') for v in majority), 90)
     require(lab.has(slot, f'journal ID {journal}'), 'rebuild acquired a different journal identity')
+    if lab.opts.rebuild_after_expiry:
+        require(lab.has(slot, 'CUT-REBUILD-SERVICE-REISSUE-ACTIVE') and
+                all(lab.has(v, 'CUT-CONSENSUS-REISSUE-ACTIVE') for v in majority),
+                'reopened majority did not use both required reissues')
     lab.spawn(5, 'write-after-recovery')
     lab.wait('distinct writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
@@ -2607,7 +2641,7 @@ def run(opts, tmp, expiry_window):
             maintenance_hold(lab, votes, original_leader)
             return
         if opts.member_rebuild:
-            member_rebuild(lab, votes, original_leader)
+            member_rebuild(lab, votes, original_leader, expiry_window)
             return
         if opts.holder_retirement:
             holder_retirement(lab, votes, original_leader)
@@ -3658,6 +3692,8 @@ def main():
                         help='with --block-replace, interrupt and resume a member rebuild on the promoted voter')
     parser.add_argument('--maintenance-hold', action='store_true',
                         help='hold block acquisition under the sealed operator key across voter restart')
+    parser.add_argument('--rebuild-after-expiry', action='store_true',
+                        help='rebuild after the original leaves expire, then use same-key reissues for live quorum')
     parser.add_argument('--member-rebuild', action='store_true',
                         help='cut and resume offline rebuild of the original voter on a blank replacement member')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
@@ -3751,6 +3787,8 @@ def main():
                 not any(type(v) is bool and v for v in vars(opts).values()) and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--hold-source-recall requires RXE, --switch-trace and two blocks without other scenario or cache options')
+    require(not opts.rebuild_after_expiry or (opts.member_rebuild or opts.promoted_consensus_reissue),
+            '--rebuild-after-expiry requires --member-rebuild or --promoted-consensus-reissue')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
     if opts.promoted_service_reissue or opts.promoted_consensus_reissue:
@@ -3926,6 +3964,8 @@ def main():
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
                    'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue', 'promoted_consensus_reissue'} if selected == 'block_replace' else {selected}
+        if selected in ('block_replace', 'member_rebuild'):
+            allowed.add('rebuild_after_expiry')
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and (opts.service_reissue or bool(opts.rxe_root) == opts.replacement_reader) and
@@ -3959,7 +3999,7 @@ def main():
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
     member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
-                     int(opts.member_rebuild or opts.rebuild_promoted_member))
+                     int(opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry))
     estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)

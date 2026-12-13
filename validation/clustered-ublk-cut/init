@@ -560,26 +560,71 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
             id=$1; shift
             if [ "$slot" = 6 ]; then
                 exec "$@" tidefsctl cluster volume-learner --deployment /deployment.toml serve \
-                    --address 192.0.2.6:19201 --name learner --certificate "/cert/$rebuild_leaf.der" \
-                    --private-key "/cert/$rebuild_leaf.key" --state-dir "$journal_path" --devices /dev/vdb --rebuild-member "$id"
+                    --address 192.0.2.6:19201 --name learner --certificate "$rebuild_leaf" \
+                    --private-key "$rebuild_consensus_key" --state-dir "$journal_path" --devices /dev/vdb --rebuild-member "$id"
             fi
             exec "$@" tidefsctl cluster volume-voter --rebuild-member "$id" --slot "$slot" \
                 --deployment "$deployment" --state-dir "$journal_path" --devices /dev/vdb \
-                --private-key /cert/peer.key --holder-service-key /cert/service.key
+                --private-key "$rebuild_consensus_key" --holder-service-key "$rebuild_service_key"
         }
-        rebuild_leaf=l1
+        rebuild_leaf=/cert/l1.der
+        rebuild_consensus_key=/cert/peer.key
+        rebuild_service_key=/cert/service.key
+        [ "$slot" != 6 ] || rebuild_consensus_key=/cert/l1.key
         journal_hash() { busybox sha256sum "$journal_path/image" "$journal_path/entries"; }
         journal_hash >/journal.before || fail 'read surviving journal'
         if [ "$mode" = rebuild-cut ]; then
             tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
                 --seed-report /seed-report.json --target-device /dev/vdb >/installed || fail 'install replacement seed'
             busybox sha256sum /dev/vdb >/member.before || fail 'hash replacement seed'
+            if [ "$rebuild_after_expiry" = 1 ]; then
+                [ -n "$test_expiry" ] || fail 'rebuild did not reach the expiry window'
+                # Normal serve must still refuse both the expired consensus
+                # leaf and, when there is one, the expired original service.
+                rc=0
+                if [ "$slot" = 6 ]; then
+                    tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+                        --address 192.0.2.6:19201 --name learner --certificate /cert/l1.der \
+                        --private-key /cert/l1.key --state-dir "$journal_path" --devices /dev/vdb \
+                        --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der \
+                        --service-private-key /cert/ls1.key >/live 2>&1 || rc=$?
+                else
+                    (voter) >/live 2>&1 || rc=$?
+                fi
+                cat /live
+                [ "$rc" = 1 ] && grep -iq 'certificate expired' /live &&
+                    ! grep -Eq 'listening on|holder service on|journal ID' /live || fail 'expired consensus went live'
+                if [ "$slot" != 6 ]; then
+                    rc=0
+                    (voter --consensus-certificate /cert/consensus-current.der) >/live 2>&1 || rc=$?
+                    cat /live
+                    [ "$rc" = 1 ] && grep -Fi 'local holder service certificate' /live | grep -iq expired ||
+                        fail 'expired service went live'
+                    rc=0
+                    (rebuild_service_key=/cert/peer.key; rebuild "$journal") >/refusal 2>&1 || rc=$?
+                    [ "$rc" = 1 ] && grep -Fq 'original voter rebuild keys' /refusal || { cat /refusal; fail 'wrong original service key'; }
+                    wrong_key=/cert/service.key
+                else
+                    wrong_key=/cert/l2.key
+                fi
+                rc=0
+                (rebuild_consensus_key=$wrong_key; rebuild "$journal") >/refusal 2>&1 || rc=$?
+                [ "$rc" = 1 ] && grep -Eq 'original voter rebuild keys|original learner rebuild identity' /refusal ||
+                    { cat /refusal; fail 'wrong original consensus key'; }
+                echo CUT-REBUILD-EXPIRED-IDENTITY-REFUSALS
+            fi
             rc=0
             (rebuild 0000000000000000000000000000000000000000000000000000000000000000) >/refusal 2>&1 || rc=$?
             [ "$rc" = 1 ] && grep -Fq 'does not match the recorded journal ID' /refusal || { cat /refusal; fail 'wrong rebuild journal ID'; }
             if [ "$slot" = 6 ]; then
                 rc=0
-                (rebuild_leaf=l2; rebuild "$journal") >/refusal 2>&1 || rc=$?
+                if [ "$rebuild_after_expiry" = 1 ]; then
+                    # The renewed leaf has the same key and name. Only the
+                    # exact original DER can match the surviving journal.
+                    (rebuild_leaf=/cert/promoted-current.der; rebuild "$journal") >/refusal 2>&1 || rc=$?
+                else
+                    (rebuild_leaf=/cert/l2.der; rebuild_consensus_key=/cert/l2.key; rebuild "$journal") >/refusal 2>&1 || rc=$?
+                fi
                 [ "$rc" = 1 ] && grep -Fq 'voter journal requires its original authenticated roster' /refusal ||
                     { cat /refusal; fail 'rebuild accepted a different candidate leaf'; }
                 echo CUT-REBUILD-WRONG-LEAF
@@ -600,12 +645,17 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
             cat /rebuild.trace /rebuild.out
             [ "$rc" = 137 ] && grep -Fq 'killed by SIGKILL' /rebuild.trace || fail 'did not cut rebuild at member sync'
         else
-            if [ "$slot" = 6 ]; then
-                ip address del 192.0.2.6/24 dev "$iface" || fail 'remove candidate bind address'
+            if [ "$slot" = 6 ] || [ "$rebuild_after_expiry" = 1 ]; then
+                ip address del "192.0.2.$slot/24" dev "$iface" || fail 'remove consensus bind address'
             fi
             (rebuild "$journal") >/rebuild.out 2>&1 || { cat /rebuild.out; fail 'resume rebuild'; }
             cat /rebuild.out
             grep -Eq "^Rebuilt slot $rebuild_slot through local committed index [1-9][0-9]*; no voter started and no quorum checked\.$" /rebuild.out || fail 'no offline receipt'
+        fi
+        ! grep -Eq 'listening on|holder service on|journal ID' /rebuild.out || fail 'rebuild started a voter'
+        if [ "$mode" = rebuild-resume ] && [ "$rebuild_after_expiry" = 1 ]; then
+            [ -n "$test_expiry" ] || fail 'resumed before the expiry window'
+            echo CUT-REBUILD-EXPIRED-OFFLINE
         fi
         journal_hash >/journal.after && busybox cmp /journal.before /journal.after || fail 'rebuild changed journal bytes'
         echo "CUT-MEMBER-$mode"
@@ -665,6 +715,10 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
     if [ "$consensus_reissue" = 1 ] && [ -n "$test_expiry" ]; then
         set -- "$@" --consensus-certificate /cert/consensus-current.der
         echo CUT-CONSENSUS-REISSUE-ACTIVE
+    fi
+    if [ "$rebuild_after_expiry" = 1 ] && [ "$consensus_reissue" = 1 ] && [ -n "$test_expiry" ] && [ "$slot" = 1 ]; then
+        set -- "$@" --holder-service-certificate /cert/service-current.der
+        echo CUT-REBUILD-SERVICE-REISSUE-ACTIVE
     fi
     if [ "$block_replace" = 1 ] && [ "$mode" = reopen ]; then
         export LD_PRELOAD=/replacement-cut.so
