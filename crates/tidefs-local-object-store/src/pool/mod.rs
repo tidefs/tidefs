@@ -2390,21 +2390,22 @@ pub struct PreparedMemberMapPair {
     roots: [Option<MemberWalkRoot>; 2],
 }
 
-/// At most two flat maps, each backed by a verified copy on both members.
-pub struct PreparedMirrorFlatMaps {
+/// At most two bounded map walks, each verified on both pinned members.
+pub struct PreparedMirrorMapPair {
     reserved_generation: u64,
     readers: [PinnedMemberNodeReader; 2],
-    maps: [Option<MirrorFlatMap>; 2],
+    maps: [Option<MirrorMapRoot>; 2],
 }
 
-struct MirrorFlatMap {
+#[derive(Clone, Copy)]
+struct MirrorMapRoot {
     copies: [RawReceiptIdentity; 2],
     digest: [u8; 32],
 }
 
-pub struct ObservedMirrorFlatMap([ObservedMemberNode; 2]);
+pub struct ObservedMirrorMapNode([ObservedMemberNode; 2]);
 
-impl ObservedMirrorFlatMap {
+impl ObservedMirrorMapNode {
     pub fn is_current(&self, pool: &Pool) -> bool {
         let key = self.0[0].birth.payload.key;
         pool.raw_mirror_receipt_identities(IoClass::Data, key) == Some(self.0.each_ref().map(|copy| copy.birth))
@@ -2414,27 +2415,53 @@ impl ObservedMirrorFlatMap {
     }
 }
 
-impl PreparedMirrorFlatMaps {
-    pub fn read(self) -> [Option<(ObservedMirrorFlatMap, Vec<u8>)>; 2] {
-        self.maps.map(|map| {
-            let MirrorFlatMap { copies: [left, right], digest } = map?;
-            let [a, b] = &self.readers;
-            let receipt = a.read_node_receipt(left).ok()??;
-            let other = b.read_node_receipt(right).ok()??;
-            if receipt != other || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
-                || receipt.epoch != left.topology || receipt.epoch != right.topology
-                || receipt.generation > self.reserved_generation || receipt.payload_digest != digest
-                || ![left, right].into_iter().all(|birth| {
-                    receipt.payload_len == birth.payload.payload_len
-                        && receipt.targets.iter().any(|target| target.device_guid == birth.member)
-                })
-            {
-                return None;
-            }
-            let (left, bytes) = a.read_node_payload(left, &receipt).ok()??;
-            let (right, peer) = b.read_node_payload(right, &receipt).ok()??;
-            (bytes == peer).then_some((ObservedMirrorFlatMap([left, right]), bytes))
-        })
+impl PreparedMirrorMapPair {
+    pub fn read<T>(self, mut read: impl FnMut(usize, MirrorMapWalk<'_>) -> Option<T>) -> [Option<T>; 2] {
+        std::array::from_fn(|side| read(side, MirrorMapWalk { pair: &self, root: self.maps[side]? }))
+    }
+}
+
+pub struct MirrorMapWalk<'a> {
+    pair: &'a PreparedMirrorMapPair,
+    root: MirrorMapRoot,
+}
+
+impl MirrorMapWalk<'_> {
+    pub fn read_map_descendants(
+        self, level: u8, budget: usize, select: impl FnMut(&[u8], u8, u64, MapReference) -> Option<MapEdges>,
+    ) -> Option<(ObservedMirrorMapNode, [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS])> {
+        let MirrorMapRoot { copies, digest } = self.root;
+        let root = copies[0].payload.key;
+        walk_map_descendants(level, budget, (root, digest), |(key, digest)| {
+            let births = if key == root {
+                copies
+            } else {
+                let [a, b] = &self.pair.readers;
+                [a.edge_birth(copies[0], key)?, b.edge_birth(copies[1], key)?]
+            };
+            self.read_node(births, digest)
+        }, select)
+    }
+
+    fn read_node(&self, [left, right]: [RawReceiptIdentity; 2], digest: [u8; 32])
+        -> Option<(ObservedMirrorMapNode, Vec<u8>)>
+    {
+        let [a, b] = &self.pair.readers;
+        let receipt = a.read_node_receipt(left).ok()??;
+        let other = b.read_node_receipt(right).ok()??;
+        if receipt != other || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
+            || receipt.epoch != left.topology || receipt.epoch != right.topology
+            || receipt.generation > self.pair.reserved_generation || receipt.payload_digest != digest
+            || ![left, right].into_iter().all(|birth| {
+                receipt.payload_len == birth.payload.payload_len
+                    && receipt.targets.iter().any(|target| target.device_guid == birth.member)
+            })
+        {
+            return None;
+        }
+        let (left, bytes) = a.read_node_payload(left, &receipt).ok()??;
+        let (right, peer) = b.read_node_payload(right, &receipt).ok()??;
+        (bytes == peer).then_some((ObservedMirrorMapNode([left, right]), bytes))
     }
 }
 
@@ -2567,40 +2594,53 @@ impl PreparedMemberMapPair {
     }
 }
 
+type MapReference = (ObjectKey, [u8; 32]);
+type MapEdges = [Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
+
 impl MemberMapWalk<'_> {
-    /// Verify a bounded set of map descendants under one pin. The selector
-    /// assigns each edge a logical prefix and may only select from this node.
+    /// Descendants are selected only from the verified parent bytes.
     pub fn read_map_descendants(
-        self,
-        level: u8,
-        budget: usize,
-        mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
-            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS]>,
+        self, level: u8, budget: usize, select: impl FnMut(&[u8], u8, u64, MapReference) -> Option<MapEdges>,
     ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
-        if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || budget > PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS { return None; }
-        let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
-        let mut pending = Vec::with_capacity(budget);
-        let mut observations: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
-        let mut count = 0;
-        let mut children = select(&bytes, level, 0, (self.root.birth.payload.key, self.root.digest))?;
-        let mut depth = level;
-        loop {
-            for edge in children.into_iter().rev().flatten() {
-                if depth == 0 || count + pending.len() == budget { return None; }
-                pending.push((depth - 1, edge));
+        let birth = self.root.birth;
+        walk_map_descendants(level, budget, (birth.payload.key, self.root.digest), |(key, digest)| {
+            if key == birth.payload.key {
+                self.reader.read_node(birth, digest).ok()?
+            } else {
+                self.reader.read_edge(birth, key, digest)
             }
-            let Some((child_level, (prefix, key, digest))) = pending.pop() else {
-                return Some((root, observations));
-            };
-            if observations[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
-                return None; // A captured node cannot be consumed by two edits.
-            }
-            let (node, bytes) = self.reader.read_edge(self.root.birth, key, digest)?;
-            observations[count] = Some(node);
-            count += 1;
-            depth = child_level;
-            children = select(&bytes, depth, prefix, (key, digest))?;
+        }, select)
+    }
+}
+
+fn walk_map_descendants<T, const N: usize>(
+    level: u8, budget: usize, root_ref: MapReference,
+    mut read: impl FnMut(MapReference) -> Option<(T, Vec<u8>)>,
+    mut select: impl FnMut(&[u8], u8, u64, MapReference) -> Option<MapEdges>,
+) -> Option<(T, [Option<T>; N])> {
+    if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || budget > N { return None; }
+    let (root, bytes) = read(root_ref)?;
+    let mut pending = Vec::with_capacity(budget);
+    let mut observations: [Option<(ObjectKey, T)>; N] = std::array::from_fn(|_| None);
+    let mut count = 0;
+    let mut children = select(&bytes, level, 0, root_ref)?;
+    let mut depth = level;
+    loop {
+        for edge in children.into_iter().rev().flatten() {
+            if depth == 0 || count + pending.len() == budget { return None; }
+            pending.push((depth - 1, edge));
         }
+        let Some((child_level, (prefix, key, digest))) = pending.pop() else {
+            return Some((root, observations.map(|entry| entry.map(|(_, node)| node))));
+        };
+        if key == root_ref.0 || observations[..count].iter().flatten().any(|(seen, _)| *seen == key) {
+            return None; // A captured node cannot be consumed by two edits.
+        }
+        let (node, bytes) = read((key, digest))?;
+        observations[count] = Some((key, node));
+        count += 1;
+        depth = child_level;
+        children = select(&bytes, depth, prefix, (key, digest))?;
     }
 }
 
@@ -2640,14 +2680,17 @@ impl PinnedMemberNodeReader {
     }
 
     fn read_edge(&self, root: RawReceiptIdentity, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
+        self.read_node(self.edge_birth(root, key)?, digest).ok()?
+    }
+
+    fn edge_birth(&self, root: RawReceiptIdentity, key: ObjectKey) -> Option<RawReceiptIdentity> {
         if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_strict_pool_authority_key(key) || key == root.payload.key
         {
             return None;
         }
         let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
-        let birth = RawReceiptIdentity { payload, receipt, ..root };
-        self.read_node(birth, digest).ok()?
+        Some(RawReceiptIdentity { payload, receipt, ..root })
     }
 }
 
@@ -12868,22 +12911,22 @@ impl Pool {
             .then_some(MemberWalkRoot { birth, digest })
     }
 
-    /// Capture the exact current flat-map placements on a complete mirror.
+    /// Capture the exact current map roots on a complete mirror.
     /// A refusal leaves the ordinary mirrored reader in charge of fallback.
-    pub fn prepare_mirror_flat_maps(&self, maps: [Option<(ObjectKey, [u8; 32])>; 2]) -> Result<Option<PreparedMirrorFlatMaps>> {
+    pub fn prepare_mirror_map_pair(&self, maps: [Option<(ObjectKey, [u8; 32])>; 2]) -> Result<Option<PreparedMirrorMapPair>> {
         if self.read_only || self.mutation_requires_reopen() {
             return Ok(None);
         }
         let maps = maps.map(|map| {
             let (key, digest) = map?;
             let copies = self.raw_mirror_receipt_identities(IoClass::Data, key)?;
-            Some(MirrorFlatMap { copies, digest })
+            Some(MirrorMapRoot { copies, digest })
         });
         if maps.iter().all(Option::is_none) { return Ok(None); }
         let [left, right] = self.devices.as_slice() else { return Ok(None); };
         let Some(left) = Self::pin_member_node_reader_at(left)? else { return Ok(None); };
         let Some(right) = Self::pin_member_node_reader_at(right)? else { return Ok(None); };
-        Ok(Some(PreparedMirrorFlatMaps {
+        Ok(Some(PreparedMirrorMapPair {
             reserved_generation: self.reserved_placement_receipt_generation_through,
             readers: [left, right], maps,
         }))
@@ -27937,27 +27980,41 @@ mod tests {
     }
 
     #[test]
-    fn detached_mirror_flat_map_rechecks_both_births() {
+    fn detached_mirror_map_rechecks_both_descendant_births() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
             redundancy_policy: PoolRedundancyPolicy::replicated(2),
             ..PoolProperties::default()
         }, &StoreOptions::default()).unwrap();
-        let key = ObjectKey::from_name(b"mirrored flat map");
+        let key = ObjectKey::from_name(b"mirrored map child");
         let bytes = b"committed map";
         let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
-        let plan = [Some((key, digest32(bytes))), None];
-        let prepared = pool.prepare_mirror_flat_maps(plan).unwrap().unwrap();
+        let root = ObjectKey::from_name(b"mirrored map root");
+        let root_bytes = b"committed parent";
+        pool.put_with_receipt(IoClass::Data, root, root_bytes).unwrap();
+        let plan = [Some((root, digest32(root_bytes))), None];
+        let read = |_: usize, walk: MirrorMapWalk<'_>| walk.read_map_descendants(1, 1, |got, level, _, _| {
+            let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
+            if level == 1 {
+                assert_eq!(got, root_bytes);
+                edges[0] = Some((0, key, digest32(bytes)));
+            } else {
+                assert_eq!(got, bytes);
+            }
+            Some(edges)
+        });
+        let prepared = pool.prepare_mirror_map_pair(plan).unwrap().unwrap();
         assert!(pool.devices.iter().all(|member| member.store().raw_read_pins_active()));
-        let [Some((observed, got)), None] = prepared.read() else { panic!("expected both copies"); };
-        assert_eq!(got, bytes);
+        let [Some((parent, children)), None] = prepared.read(read) else { panic!("expected both paths"); };
+        let observed = children[0].as_ref().unwrap();
         assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
         assert!(observed.is_current(&pool));
         pool.devices[1].put_pool_internal(key, b"other bytes").unwrap();
         assert!(!observed.is_current(&pool));
-        assert!(pool.prepare_mirror_flat_maps(plan).unwrap().is_none());
+        assert!(parent.is_current(&pool));
+        assert!(pool.prepare_mirror_map_pair(plan).unwrap().unwrap().read(read)[0].is_none());
         pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &receipt.encode().unwrap()).unwrap();
-        assert!(pool.prepare_mirror_flat_maps(plan).unwrap().unwrap().read()[0].is_none());
+        assert!(pool.prepare_mirror_map_pair(plan).unwrap().unwrap().read(read)[0].is_none());
         assert_eq!(pool.get(IoClass::Data, key).unwrap().unwrap(), bytes);
     }
 

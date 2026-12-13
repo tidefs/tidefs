@@ -27,8 +27,8 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    MemberMapWalk, ObservedMemberNode, ObservedMirrorFlatMap, PreparedMemberMapPair,
-    PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorFlatMaps,
+    MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, PreparedMemberMapPair,
+    PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair,
     RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
@@ -4958,7 +4958,7 @@ pub struct PinnedLocalFlushMapPair {
 
 enum LocalFlushMapPairRead {
     Singleton(PreparedMemberMapPair),
-    Mirror(PreparedMirrorFlatMaps),
+    Mirror(PreparedMirrorMapPair),
 }
 
 struct LocalFlushMapPlan {
@@ -4989,8 +4989,16 @@ enum FlushMapEvidence {
         node: ObservedMemberNode,
         children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS],
     },
-    Mirror(ObservedMirrorFlatMap),
+    Mirror(Box<MirrorFlushMapEvidence>),
 }
+
+struct MirrorFlushMapEvidence {
+    node: ObservedMirrorMapNode,
+    children: [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
+}
+
+type FlushMapEdges = [Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
+type SelectFlushMapEdges<'a> = dyn FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32])) -> Option<FlushMapEdges> + 'a;
 
 impl PinnedFlushPredecessor {
     fn is_current(&self, volume: &PoolVolume, runtime: &PoolRuntime) -> bool {
@@ -5000,7 +5008,8 @@ impl PinnedFlushPredecessor {
             && match &self.evidence {
                 FlushMapEvidence::Singleton { node, children } => node.is_current(runtime.pool())
                     && children.iter().flatten().all(|child| child.is_current(runtime.pool())),
-                FlushMapEvidence::Mirror(map) => map.is_current(runtime.pool()),
+                FlushMapEvidence::Mirror(map) => map.node.is_current(runtime.pool())
+                    && map.children.iter().flatten().all(|child| child.is_current(runtime.pool())),
             }
     }
 }
@@ -5016,53 +5025,57 @@ impl PinnedLocalFlushMapPair {
         let Self { mut plans, walks } = self;
         match walks {
             LocalFlushMapPairRead::Singleton(walks) => walks.read(|side, walk| plans[side].take()?.read(walk)),
-            LocalFlushMapPairRead::Mirror(walks) => {
-                let mut plans = plans.into_iter();
-                walks.read().map(|copy| {
-                    let plan = plans.next().flatten()?;
-                    let (observation, bytes) = copy?;
-                    Some(ReadLocalFlushMap {
-                        predecessor: plan.predecessor(FlushMapEvidence::Mirror(observation)),
-                        node: decode_volume_map_at_level(&bytes, 0).ok()?,
-                        children: Vec::new(),
-                    })
-                })
-            }
+            LocalFlushMapPairRead::Mirror(walks) => walks.read(|side, walk| plans[side].take()?.read_mirror(walk)),
         }
     }
 }
 
 impl LocalFlushMapPlan {
     fn read(self, walk: MemberMapWalk<'_>) -> Option<ReadLocalFlushMap> {
+        let (level, budget) = (self.level, self.budget);
+        self.finish(|select| {
+            let (node, children) = walk.read_map_descendants(level, budget, select)?;
+            Some(FlushMapEvidence::Singleton { node, children })
+        })
+    }
+
+    fn read_mirror(self, walk: MirrorMapWalk<'_>) -> Option<ReadLocalFlushMap> {
+        let (level, budget) = (self.level, self.budget.min(PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS));
+        self.finish(|select| {
+            let (node, children) = walk.read_map_descendants(level, budget, select)?;
+            Some(FlushMapEvidence::Mirror(Box::new(MirrorFlushMapEvidence { node, children })))
+        })
+    }
+
+    fn finish(self, walk: impl FnOnce(&mut SelectFlushMapEdges<'_>) -> Option<FlushMapEvidence>) -> Option<ReadLocalFlushMap> {
         let mut node = None;
         let mut children = Vec::new();
-        let (root, observations) = walk.read_map_descendants(self.level, self.budget,
-            |bytes, level, prefix, (object_key, digest)| {
-                let map = decode_volume_map_at_level(bytes, level).ok()?;
-                let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
-                if level != 0 {
-                    let parent_shift = 8 * (level + 1);
-                    let child_shift = 8 * level;
-                    let mut last = None;
-                    let mut slots = edges.iter_mut();
-                    for index in self.paths.into_iter().flatten().filter(|index| index >> parent_shift == prefix) {
-                        let child = index >> child_shift;
-                        if last == Some(child) { continue; }
-                        last = Some(child);
-                        if let Some(reference) = map.children.get(&(child as u8)) {
-                            *slots.next()? = Some((child, reference.object_key, reference.digest));
-                        }
+        let evidence = walk(&mut |bytes, level, prefix, (object_key, digest)| {
+            let map = decode_volume_map_at_level(bytes, level).ok()?;
+            let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
+            if level != 0 {
+                let parent_shift = 8 * (level + 1);
+                let child_shift = 8 * level;
+                let mut last = None;
+                let mut slots = edges.iter_mut();
+                for index in self.paths.into_iter().flatten().filter(|index| index >> parent_shift == prefix) {
+                    let child = index >> child_shift;
+                    if last == Some(child) { continue; }
+                    last = Some(child);
+                    if let Some(reference) = map.children.get(&(child as u8)) {
+                        *slots.next()? = Some((child, reference.object_key, reference.digest));
                     }
                 }
-                if level == self.level {
-                    node = Some(map);
-                } else {
-                    children.push((ImmutableObjectRef { object_key, digest }, map));
-                }
-                Some(edges)
-            })?;
+            }
+            if level == self.level {
+                node = Some(map);
+            } else {
+                children.push((ImmutableObjectRef { object_key, digest }, map));
+            }
+            Some(edges)
+        })?;
         Some(ReadLocalFlushMap {
-            predecessor: self.predecessor(FlushMapEvidence::Singleton { node: root, children: observations }),
+            predecessor: self.predecessor(evidence),
             node: node?, children,
         })
     }
@@ -6581,19 +6594,21 @@ impl PoolVolume {
     }
 
     /// Select both authoritative map references under the same owner, then
-    /// borrow one generation slot per member. Mirrors admit flat maps only.
+    /// borrow one generation slot per member.
     /// Either declined side can fall back alone.
     pub fn pin_local_flush_map_pair(&self, other: &Self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMapPair> {
         let singleton = runtime.can_protect_ordinary_root();
-        if !singleton && [self, other].iter().any(|volume| volume.root.geometry.map_level() != 0) {
-            return None;
-        }
-        let plans = [self, other].map(|volume| volume.plan_local_flush_map(runtime).ok().flatten());
+        let plans = [self, other].map(|volume| {
+            if !singleton && !volume.local_flush_map_fits(volume.root.geometry.map_level()) {
+                return None;
+            }
+            volume.plan_local_flush_map(runtime).ok().flatten()
+        });
         let maps = std::array::from_fn(|side| plans[side].as_ref().map(|p| (p.map.object_key, p.map.digest)));
         let walks = if singleton {
             LocalFlushMapPairRead::Singleton(runtime.pool().prepare_published_member_map_pair(maps).ok().flatten()?)
         } else {
-            LocalFlushMapPairRead::Mirror(runtime.pool().prepare_mirror_flat_maps(maps).ok().flatten()?)
+            LocalFlushMapPairRead::Mirror(runtime.pool().prepare_mirror_map_pair(maps).ok().flatten()?)
         };
         Some(PinnedLocalFlushMapPair { plans, walks })
     }

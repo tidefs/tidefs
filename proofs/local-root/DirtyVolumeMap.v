@@ -906,21 +906,39 @@ Theorem shared_pair_pin_preserves_healthy_side {Map : Type} (map : option Map) :
   paired_walk true (@None Map) map = (None, map).
 Proof. now split. Qed.
 
-(* Only flat mirrors with two independently verified current copies may
+(* Only bounded mirror walks with two independently verified current copies may
    use a detached map. The selecting owner compares both physical births. *)
-Definition detached_mirror_map flat pins left right equal live_left live_right :=
-  flat && pins && left && right && equal && live_left && live_right.
+Definition detached_mirror_map bounded pins left right equal live_left live_right :=
+  bounded && pins && left && right && equal && live_left && live_right.
 
-Theorem mirror_map_reuse_requires_both_copies_and_births flat pins left right equal ll lr :
-  detached_mirror_map flat pins left right equal ll lr = true ->
-  flat = true /\ pins = true /\ left = true /\ right = true /\
+Theorem mirror_map_reuse_requires_both_copies_and_births bounded pins left right equal ll lr :
+  detached_mirror_map bounded pins left right equal ll lr = true ->
+  bounded = true /\ pins = true /\ left = true /\ right = true /\
   equal = true /\ ll = true /\ lr = true.
 Proof. unfold detached_mirror_map; repeat rewrite andb_true_iff; tauto. Qed.
 
-Theorem stale_mirror_map_cannot_publish flat pins left right equal ll lr :
+Theorem stale_mirror_map_cannot_publish bounded pins left right equal ll lr :
   ll = false \/ lr = false ->
-  detached_mirror_map flat pins left right equal ll lr = false.
+  detached_mirror_map bounded pins left right equal ll lr = false.
 Proof. intros [H | H]; unfold detached_mirror_map; rewrite H; now repeat rewrite andb_false_r. Qed.
+
+(* The same per-map traversal bound now counts node pairs, including
+   the root. A missing or stale observation on either member of a
+   descendant pair makes the speculative map ineligible. *)
+Definition mirror_walk_current nodes :=
+  forallb (fun '(a, b) => a && b) nodes.
+
+Theorem mirror_map_reuse_checks_every_descendant nodes left right :
+  mirror_walk_current nodes = true -> In (left, right) nodes ->
+  left = true /\ right = true.
+Proof.
+  unfold mirror_walk_current. rewrite forallb_forall.
+  intros H member. specialize (H (left, right) member). now apply andb_true_iff in H.
+Qed.
+
+Theorem mirror_pair_work_bounded left right :
+  left <= 8 -> right <= 8 -> 2 * (1 + left + (1 + right)) <= 36.
+Proof. lia. Qed.
 
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
