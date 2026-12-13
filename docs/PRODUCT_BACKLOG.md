@@ -14115,11 +14115,13 @@ publishing the output. The same-mount extract and no-clobber retry finish,
 and both the retained output and the changed live file survive read-only
 reopen after sync and export. Snapshot send and offline export are unchanged.
 
-**Taken — snajpagent, live snapshot send onto the same FUSE mount.**
-Complete local `snapshot send --output` when the destination is served by
-the same Pool owner. Release the FUSE engine lock before output publication.
-Verify the stream contains the selected source bytes and a retry protects the
-existing destination. Leave offline send and transport unchanged.
+**Live snapshot send can write a stream into the same mounted Pool.** On
+Linux the same-mount send timed out on the old build after an external send
+succeeded. The owner now drops the Pool borrow before writing the encoded
+stream and does not hold the FUSE engine lock during that write. The
+same-mount stream matched the external control byte-for-byte, an attempt to
+reuse its name refused, and a read-only reopen recovered both the stream and
+its source file. Offline send and transport are unchanged.
 
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
