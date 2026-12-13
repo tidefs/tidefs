@@ -34453,16 +34453,38 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
-**Taken — session three, batch canonical folds on the shared named singleton.**
-Test a bounded pair-only acknowledgement on the ordinary FUSE-owned ublk
-carrier, using the existing experimental exact inline records and checked
-owner custody. Retain the current raw selector for canonical root folding;
-no change to the direct overwrite arena, mirror, or native writer. Before
-accepting an edit, fund the full fold and its cold retry without assuming
-space returned by the edit. Check overlapping edits, a cut before the fold,
-a later operation forcing the fold, and selected damage without rollback.
-Measure whole-volume readback and p95 against OpenZFS, charging retirement
-and the final drain. Do not ship the experimental authority unless it passes.
+<a id="shared-inline-batch-rejected"></a>
+**The bounded inline fold misses the shared-owner write gate.** Private
+`f2f0c6a4c` acknowledged a 4 KiB overwrite after one pair barrier while
+all three ordinary selectors remained at generation 6. On the 16 MiB
+Linux loop carrier, killing that owner and reopening read-only recovered
+the entire 8 MiB volume and the filesystem guard without changing the
+member. Disjoint and overlapping second writes recovered exactly after
+live selection. A subsequent FUSE write, xattr, and `fsync` forced an
+exact fold, but the next write on the existing ublk descriptor returned
+`EINVAL`. The two-record crash before selection and damaged selected root
+were not qualified on this candidate.
+
+Four alternating sets of 192 direct 4 KiB overwrites with `fsync` on each
+write compared the same named carrier with OpenZFS 2.4.1 on ext4-backed
+256 MiB loop members. Both arms reopened with identical volume bytes.
+
+| Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 | IOPS charging drain and export, TideFS / OpenZFS |
+| --- | ---: | ---: | ---: |
+| Strict | 412.7 / 4.34 ms | 1,480.1 / 0.77 ms | 217.5 / 1,184.9 |
+| Writeback | 426.0 / 4.17 ms | 1,643.3 / 0.65 ms | 217.6 / 1,276.0 |
+
+Before drain, TideFS issued 669 member flushes and wrote 8,368,128 bytes
+per 192 replies in both profiles. OpenZFS issued 192 and wrote 1,572,864
+bytes. The joint fold returned to serial dependency and root selection
+barriers; the captured trace showed the first bare pair, then ordinary
+append and selector barriers, rather than one barrier per overwrite.
+Do not ship or retune this batch. The next shared design has to reduce
+body writes and select or defer canonical work without those extra
+barriers. Neither selected damage nor a missed readback may expose older
+acknowledged bytes. This was process loss on loop media, not power loss.
+Carrier log SHA-256 `184f82b6f377be9ce12adacfd498dd78cb8711493c3c7eaa00f413104da61cfa`;
+matched summary SHA-256 `0d02a198f5af604b1f5975f689e1a91215b5194f5b71aee76f697d9aab060a83`.
 
 **Taken — session three, smaller self-contained shared-owner overwrite.**
 Compare the existing paired intent control with a three-sector inline

@@ -615,6 +615,13 @@ prototype private unless the whole path meets the gate. Native, offline and
 userspace consumers would all need the same cold interpretation before
 changing the unreleased format.
 
+The [shared-owner trial](../PRODUCT_BACKLOG.md#shared-inline-batch-rejected)
+recovered one acknowledged pair before selection but did not meet the
+mounted handoff or throughput gate. Do not split off another paired
+format around the same serial fold. Any successor must account for the
+body and receipt writes, the required-position witness, and the number of
+member barriers through clean close.
+
 ### Make one mirrored overwrite durable without a root per sync
 
 **Proposal, not a measured improvement.** The serial [mirror comparison](../../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases)
