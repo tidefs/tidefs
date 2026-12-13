@@ -575,3 +575,34 @@ This does not establish a general election deadline or throughput.
 | Recovery log | `a78769b1a3784b29f401cee3aba4e0eec21cf6be8f6844be3b704f1c95a697ed` |
 | Trial outcomes | `cf26a182ffe0d3c98fefa4dd3d92ef0fe536c6de0d81d8487c0ed67ff39c0be7` |
 | Model assumptions | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
+<a id="clustered-ublk-recovery-ce796359"></a>
+
+### Clustered ublk recovery on the same disconnected install
+
+On `tidefs/tidefs@ce79635929f89bddcbdf0e6ef603c3ea9e75faa6`, the packaged Linux 7.3.8 guests wrote,
+flushed and read back 1,024 distinct 4 KiB blocks on real ublk. The
+writer returned its grant before all three voter guests were killed.
+One voter alone refused a holder without creating a device or managed
+socket. After all three original journals reopened, a fresh guest read
+all 1,024 exact blocks and the untouched guard, and verified bounds
+refusal.
+
+A separate trial isolated two voters after a guard write. The original
+direct reader and writer both got `EIO` without changing the read buffer
+or issuing another flush. The faulted holder retired its local device
+and socket without returning the grant. After restart the new majority
+kept that grant and refused a different writer. This verifies fencing,
+not recovery of the faulted writer.
+
+Rocq 9.0.1 checked the exact cold replay, committed prefix and aligned
+block models. These checks cover selected recovery boundaries, not all
+four carriers' durability or administrative contract. This run used the
+ordinary transport, not RXE source rejoin or physical power loss; it did
+not measure performance against a reference.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| All-voter cut and readback log | `fe049706b860b35180a1434e577431852f7616e9b47e417d6eab1d4abe4f2766` |
+| Minority write and fencing log | `2d782a6f6196b29acff9f6e971a562c00fd7bde3eb140898bec701c24585832f` |
+| Model assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |

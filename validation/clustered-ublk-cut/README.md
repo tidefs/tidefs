@@ -52,6 +52,10 @@ A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
 
+The [disconnected-build repeat](../offline-transfer/README.md#clustered-ublk-recovery-ce796359)
+passed this 1,024-block gate and the separate minority writer fence with
+the packaged Linux 7.3.8 kernel. Neither arm exercised RXE rejoin.
+
 To check the fixed geometry of an enrolled volume, add `--geometry-local
 --blocks 2 --member-mib 192` without RXE or another scenario. The unbound
 control grows and shrinks, and the runner verifies each size after reopen.
