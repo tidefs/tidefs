@@ -3852,9 +3852,11 @@ authenticated offline reads, then held the claim with no live endpoint. The old
 worked again after release and member bytes were unchanged. Volume properties
 and setters are unchanged.
 
-**Taken — snajpagent deeb, JSON for offline filesystem property key refusals.**
-Return structured errors when the root key is missing or malformed. Keep
-text diagnostics, live routing, and the media unchanged.
+**Offline filesystem property reads preserve JSON on key refusal.**
+With explicit exported members, `filesystem get --json` returns the usual
+dataset error object when the root authentication key is missing or malformed.
+Linux verified exit status 1, the unchanged text diagnostic in text mode,
+and unchanged member bytes. Valid reads and live routing are unchanged.
 
 **Offline filesystem property reads select the requested filesystem root.**
 On Linux, `filesystem get` and `filesystem list-props` returned the
