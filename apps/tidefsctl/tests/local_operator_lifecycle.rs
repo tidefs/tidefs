@@ -6430,6 +6430,54 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&b.member));
         assert_eq!(scan["devices"][0]["has_tidefs_label"], false);
 
+        // A caller-owned path must survive refusal before any Pool member write.
+        fs::create_dir(&a.mount).unwrap();
+        let sentinel = a.mount.join("keep");
+        fs::write(&sentinel, b"caller-owned content").unwrap();
+        let digest = || {
+            blake3::Hasher::new()
+                .update_reader(File::open(&a.member).unwrap())
+                .unwrap()
+                .finalize()
+        };
+        let before = digest();
+        let modified = a.member.metadata().unwrap().modified().unwrap();
+        let run = |json: bool| {
+            let mut command = a.create();
+            command.arg("--zero").arg("--mountpoint").arg(&a.mount);
+            if json {
+                command.arg("--json");
+            }
+            command.output().unwrap()
+        };
+        let refused = run(true);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let report: Value = serde_json::from_slice(&refused.stdout).unwrap_or_else(|error| {
+            panic!("expected a JSON mountpoint refusal ({error}): {refused:?}")
+        });
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        let error = report["error"].as_str().unwrap();
+        assert!(
+            error.contains("create mountpoint") && error.contains(a.mount.to_str().unwrap()),
+            "{report}"
+        );
+        assert_eq!(
+            report,
+            serde_json::json!({"ok": false, "created": false, "pool_name": a.name, "error": error})
+        );
+        let refused = run(false);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("tidefsctl pool create: {error}\n")
+        );
+        assert_eq!(digest(), before);
+        assert_eq!(a.member.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"caller-owned content");
+        fs::remove_file(sentinel).unwrap();
+        fs::remove_dir(&a.mount).unwrap();
+
         let created = json(a.create().arg("--mountpoint").arg(&a.mount));
         assert_eq!(created["state"], "ACTIVE");
         assert_eq!(created["mountpoint"], a.mount.to_str().unwrap());
