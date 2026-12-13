@@ -15,12 +15,14 @@ import time
 parse = argparse.ArgumentParser(description=__doc__)
 parse.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
 parse.add_argument('mode', choices=('clean', 'cut-first', 'cut-second', 'lose-first', 'scoped-read-error'))
+parse.add_argument('--datasync', action='store_true', help='use fdatasync for the tested operation')
+parse.add_argument('--scratch', type=Path, default=Path('/var/tmp'))
 args = parse.parse_args()
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['findmnt', '-rn', '-M', '/run/tidefs', '-o', 'FSTYPE'], text=True).strip() == 'tmpfs'
 
-with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') as scratch:
+with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir=args.scratch) as scratch:
     work = Path(scratch)
     mnt, member, arm, shim = (work / name for name in ('mnt', 'member', 'arm', 'fault.so'))
     mnt.mkdir()
@@ -101,12 +103,13 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
             previous = copies()
             assert previous[0] == previous[1] and any(previous[0])
             arm.touch()
+            barrier = os.fdatasync if args.datasync else os.fsync
             if args.mode == 'clean':
-                os.fsync(target)
+                barrier(target)
             else:
                 for attempt in range(2 if fenced else 1):
                     try:
-                        os.fsync(target)
+                        barrier(target)
                     except OSError as exc:
                         assert exc.errno in ({errno.EIO} if fenced else {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}), exc
                     else:
