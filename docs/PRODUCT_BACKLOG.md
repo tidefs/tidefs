@@ -2540,6 +2540,12 @@ an interrupted removal, and the label-scan control all recovered the exact
 5 MiB file and passed the snapshot scrub on read-only reopen. No admission
 or runtime behavior changed.
 
+**Taken — snajpagent bb61, nonwriting offline dataset listing.** Make
+`dataset list`, `filesystem list`, and `volume list` with explicit members
+read an exported Pool without activating or rewriting it. Retain the live
+owner route and local import exclusion. Offline properties, snapshot listing,
+and mutation commands are outside this slice.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
