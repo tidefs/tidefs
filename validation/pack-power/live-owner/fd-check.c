@@ -14,7 +14,8 @@ int main(int argc, char **argv)
     const int fd = 3;
     struct stat source, disk;
     char *end;
-    if (argc != 4 || (strcmp(argv[1], "write") && strcmp(argv[1], "read")))
+    if (argc != 4 || (strcmp(argv[1], "write") && strcmp(argv[1], "read") &&
+                      strcmp(argv[1], "scatter") && strcmp(argv[1], "verify-scatter")))
         return 2;
     errno = 0;
     unsigned long long offset = strtoull(argv[2], &end, 10);
@@ -27,6 +28,31 @@ int main(int argc, char **argv)
     size_t size = source.st_size;
     if (pread(input, expected, size, 0) != (ssize_t)size || close(input))
         return 3;
+    if (!strcmp(argv[1], "scatter") || !strcmp(argv[1], "verify-scatter")) {
+        enum { count = 1056, block = 4096, stride = block * 2 };
+        if (size != stride || offset > INT64_MAX - count * stride)
+            return 3;
+        if (!strcmp(argv[1], "scatter")) {
+            for (uint32_t slot = 0; slot < count; ++slot) {
+                memcpy(expected, &slot, sizeof(slot));
+                // A separate sync gives each block its own immutable raw key.
+                if (pwrite(fd, expected, block, offset + slot * stride) != block || fdatasync(fd)) {
+                    perror("attached sparse write or sync");
+                    return 4;
+                }
+            }
+        }
+        memset(expected + block, 0, block);
+        for (uint32_t slot = 0; slot < count; ++slot) {
+            memcpy(expected, &slot, sizeof(slot));
+            if (pread(fd, actual, stride, offset + slot * stride) != stride ||
+                memcmp(expected, actual, stride)) {
+                fprintf(stderr, "inherited block descriptor sparse readback differs at %u\n", slot);
+                return 5;
+            }
+        }
+        return 0;
+    }
     if (!strcmp(argv[1], "write")) {
         if (pwrite(fd, expected, size, offset) != (ssize_t)size || fdatasync(fd)) {
             perror("attached write or sync");

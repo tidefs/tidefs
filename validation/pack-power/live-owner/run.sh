@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|large-root|retirement-over-budget|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|large-root|retirement-over-budget|raw-key-budget|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|large-root|retirement-over-budget|subset|subset-before|subset-after) ;;
+    placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|large-root|retirement-over-budget|raw-key-budget|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)

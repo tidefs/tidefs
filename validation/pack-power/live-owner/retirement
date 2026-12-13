@@ -71,6 +71,13 @@ write_retirement() {
     grep -q 'retained by a selected root or open reader' /tmp/refused
     head -c 65536 /dev/urandom >/tmp/new
     fd-check write 2097152 /tmp/new
+    if [ "$pack_case" = raw-key-budget ]; then
+        # Consecutive writes separated by one hole form distinct raw extents.
+        # The inherited FD stays open through the scatter, retirement and move.
+        head -c 8192 /dev/urandom >/tmp/scatter-seed
+        fd-check scatter 8388608 /tmp/scatter-seed
+        echo PACK-RAW-KEYS-READY blocks=1056
+    fi
     sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
     printf '%s\n' "$retired" >/backing/victim
@@ -96,7 +103,11 @@ write_retirement() {
             packs retire "$retired" --instance "$inst" >/result 2>&1 &
             while :; do sleep 60; done;;
     esac
-    packs retire "$retired" --instance "$inst" | tee /tmp/retired
+    if ! packs retire "$retired" --instance "$inst" >/tmp/retired 2>&1; then
+        cat /tmp/retired
+        exit 59
+    fi
+    cat /tmp/retired
     grep -q '"retired":[[:space:]]*true' /tmp/retired
     [ ! -e "/backing/packs/$retired" ]
     [ ! -e "/backing/packs/.selected/$retired" ]
@@ -114,6 +125,11 @@ write_retirement() {
     echo "PACK-REUSE before=$before freed=$freed after=$after"
     fd-check read 2097152 /tmp/new
     fd-check read 1048576 /tmp/first-live
+    if [ "$pack_case" = raw-key-budget ]; then
+        if packs retire "$snapshot_pack" --instance "$inst" >/tmp/refused 2>&1; then exit 60; fi
+        grep -q 'retained by a selected root or open reader' /tmp/refused
+        fd-check verify-scatter 8388608 /tmp/scatter-seed
+    fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write 3145728 /tmp/third
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
@@ -251,7 +267,7 @@ prepare_retirement_oracle() {
         staging-cut)
             [ "$(stat -c %h "/backing/packs/.selected/$victim")" = 1 ]
             expected=true;;
-        custody-cut|retirement|large-root)
+        custody-cut|retirement|large-root|raw-key-budget)
             [ ! -e "/backing/packs/.selected/$victim" ]
             expected=false;;
     esac

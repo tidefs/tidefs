@@ -42,7 +42,7 @@ try:
             break
         if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
-            if pack_case in ('retirement', 'large-root'):
+            if pack_case in ('retirement', 'large-root', 'raw-key-budget'):
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('shared-slice', 'shared-wide'):
                 assert 'PACK-SHARED-REUSE before=' in log
