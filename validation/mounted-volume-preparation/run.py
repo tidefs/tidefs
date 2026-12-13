@@ -1885,7 +1885,9 @@ if __name__ == '__main__':
         args = parser.parse_args()
         if args.mirror and args.mode not in ('flush-map-five-level-two-branches-serial',
                                               'flush-map-five-level-two-branches-overlap',
-                                              'flush-map-six-level-last-branches-serial'):
+                                              'flush-map-six-level-last-branches-serial',
+                                              'flush-map-six-level-last-branches-overlap',
+                                              'flush-map-six-level-three-branches-nine-serial'):
             parser.error('--mirror requires a supported mounted map hold')
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
