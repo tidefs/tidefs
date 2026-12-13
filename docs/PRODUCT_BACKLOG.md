@@ -16316,6 +16316,11 @@ a hard-link alias. It retained the kernel's `FLUSH`, `RELEASE`, and
 settled. Retrying sync and importing cold preserved the overwrite through
 both names. The test does not enable deferred production dispatch.
 
+**Taken — snajpagent, bound private parked-sync cleanup at receive.**
+Stop receiving at the cleanup limit without dropping a received request.
+Keep worker completion independent of the kernel receive queue. This is
+separate from the successor-write ingress experiment.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
