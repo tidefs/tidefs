@@ -8220,6 +8220,11 @@ missing dataset, a volume, a wrong key, or a live import claim refused without
 reporting a substitute filesystem. Omitting `--dataset` retains the existing
 live and default-root behavior.
 
+**Taken — snajpagent 065d, Pool name recheck for offline integrity.**
+Recheck the requested name against the Pool selected under the offline
+import claim before reporting filesystem evidence. Keep UUID admission
+and the live verifier unchanged.
+
 **Shipped — explicit-device Pool status honors local import exclusion
 (`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
 while the read-only FUSE owner still held the Pool. The new status path
