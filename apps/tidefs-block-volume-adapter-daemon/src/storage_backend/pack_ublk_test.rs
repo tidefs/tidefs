@@ -242,6 +242,37 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                 break;
             }
             if chunk == VICTIMS + 1 && control_limit.is_some() {
+                if cut_mode == "pack-no-space" {
+                    let (root, frontiers) = {
+                        let mut owner = runtime.lock().unwrap();
+                        assert_eq!(owner.pool().properties().low_watermark_bytes, 0);
+                        owner.pool_mut().set_low_watermark_bytes(u64::MAX);
+                        (*owner.dataset_root(DATASET).unwrap(), owner.pool().raw_member_next_records())
+                    };
+                    assert!(fs::read_dir(&packs).unwrap().next().is_none());
+                    let (reply, result) = mpsc::channel();
+                    queue.send((1, reply)).unwrap();
+                    let result = result.recv_timeout(TIMEOUT).unwrap();
+                    assert!(matches!(result, Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::NoSpace))),
+                        "raw watermark failed to refuse pack publication: {result:?}");
+                    let owner = runtime.lock().unwrap();
+                    assert_eq!(*owner.dataset_root(DATASET).unwrap(), root);
+                    assert_eq!(owner.pool().raw_member_next_records(), frontiers);
+                    assert!(!owner.publication_requires_reopen());
+                    let entries = fs::read_dir(&packs).unwrap().map(|entry| {
+                        let entry = entry.unwrap();
+                        let meta = entry.metadata().unwrap();
+                        (entry.file_name(), meta.len())
+                    }).collect::<Vec<_>>();
+                    assert!(entries.is_empty(), "NAMED-PACK-REFUSAL-CHARGED {entries:?}");
+                    drop(owner);
+                    assert_eq!(fd.read_at(&mut actual.0, CHUNK).unwrap(), SIZE);
+                    assert_eq!(actual.0, [1; SIZE]);
+                    assert_eq!(disk_sequence(&fd), sequence);
+                    runtime.lock().unwrap().pool_mut().set_low_watermark_bytes(0);
+                    println!("NAMED-PACK-SPACE-REFUSED-UNCHANGED diskseq={sequence}");
+                    // The ordinary move/reclamation loop below retries on this same backend.
+                }
                 if cut_mode == "detached" {
                     let owner = runtime.lock().unwrap();
                     let reader = owner.open_volume("vol").unwrap();
@@ -638,7 +669,7 @@ fn selected_local_pack_funds_a_new_write_on_original_named_ublk_fd() {
     let uncertain = std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("uncertain");
     let selector = std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("selector");
     let retirement = matches!(std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref(), Ok("retirement" | "retire-custody"));
-    let observation = matches!(std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref(), Ok("observation" | "pack-bytes" | "pack-publication" | "pack-admission"));
+    let observation = matches!(std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref(), Ok("observation" | "pack-bytes" | "pack-publication" | "pack-admission" | "pack-no-space"));
     let detached = std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("detached");
     let inventory = std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("inventory");
     let shared_birth = inventory || std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("snapshot");
