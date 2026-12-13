@@ -8288,3 +8288,88 @@ fn offline_pool_properties_authenticate_named_filesystem_roots() {
     refused(list().output().unwrap(), "read-only filesystem 'third'");
     assert_eq!(fingerprint(), before);
 }
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_pool_set_preserves_a_named_only_filesystem_catalog() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "named-pool-set");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    for path in ["first", "second"] {
+        let target = format!("{}/{path}", pool.name);
+        json(&mut offline(&["filesystem", "create", &target]));
+    }
+    let set = |assignment| offline(&["pool", "set", &pool.name, assignment]);
+    let get = || offline(&["pool", "get", &pool.name, "perf.write-workers"]);
+    let catalog = || json(&mut offline(&["filesystem", "list", "--pool", &pool.name]));
+    let before_catalog = catalog();
+    success(set("perf.write-workers=3").output().unwrap());
+    assert_eq!(json(&mut get())["value"], 3);
+    assert_eq!(
+        catalog(),
+        before_catalog,
+        "pool set must not bootstrap a default root"
+    );
+    assert_eq!(
+        json(&mut offline(&["pool", "status", &pool.name]))["state"],
+        "EXPORTED"
+    );
+
+    let fingerprint = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    };
+    let before = fingerprint();
+    refused(
+        set("perf.write-workers=4")
+            .env(KEY, "43".repeat(32))
+            .output()
+            .unwrap(),
+        "authentication",
+    );
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            refused(
+                set("perf.write-workers=4").output().unwrap(),
+                "no reachable live owner interface",
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(fingerprint(), before);
+    assert_eq!(json(&mut get())["value"], 3);
+
+    // A verified carrier does not authorize writes if a later root refuses the key.
+    let last = format!("{}/third", pool.name);
+    json(offline(&["filesystem", "create", &last]).env(KEY, "43".repeat(32)));
+    let before = fingerprint();
+    refused(
+        set("perf.write-workers=4").output().unwrap(),
+        "read-only filesystem 'third'",
+    );
+    assert_eq!(fingerprint(), before);
+}
