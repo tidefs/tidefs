@@ -236,8 +236,9 @@ impl LocalFileSystem {
         read_result
     }
 
-    /// Verify one retained transaction without switching the mounted state.
-    pub(crate) fn verify_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
+    /// Authenticate one retained filesystem transaction without switching the
+    /// mounted state or reading all file payloads.
+    pub fn verify_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
         let key = crate::helpers::snapshot_name_bytes(name)?;
         let record =
             self.state

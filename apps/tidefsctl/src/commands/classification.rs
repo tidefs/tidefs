@@ -487,8 +487,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "snapshot get",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwner,
-        summary: "query read-only properties of an exact committed snapshot through the live owner",
+        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
+        summary: "query read-only properties of an exact committed snapshot through the live owner or explicit exported members",
     },
     CommandSurface {
         path: "snapshot scrub",

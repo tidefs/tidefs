@@ -386,6 +386,18 @@ pub fn snapshot_report(
     target: &str,
     property: &str,
 ) -> LivePoolAdminResponse {
+    snapshot_properties(runtime, &request.pool, target, property, request.output.wants_json(), request.byte_units)
+}
+
+/// Render property rows for an already admitted, committed snapshot.
+pub fn snapshot_properties(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    pool: &str,
+    target: &str,
+    property: &str,
+    json: bool,
+    units: ByteUnits,
+) -> LivePoolAdminResponse {
     use tidefs_pool_runtime::DatasetRootKind;
     use PropertyType::{Size, String as Text, U64};
     let rows = (|| -> Result<PropertyRows, String> {
@@ -409,7 +421,7 @@ pub fn snapshot_report(
         let mut rows = PropertyRows::default();
         for (name, ty, value) in [
             ("identity.guid", Text, PropertyValue::String(id.to_string())),
-            ("snapshot.source", Text, PropertyValue::String(tidefs_dataset_lifecycle::qualified_dataset_name(&request.pool, source_path))),
+            ("snapshot.source", Text, PropertyValue::String(tidefs_dataset_lifecycle::qualified_dataset_name(pool, source_path))),
             ("snapshot.source_guid", Text, PropertyValue::String(source_id.to_string())),
             ("snapshot.source_type", Text, PropertyValue::String(kind.to_string())),
             ("snapshot.source_generation", U64, PropertyValue::U64(root.source_reference.semantic_generation)),
@@ -425,7 +437,7 @@ pub fn snapshot_report(
         Ok(rows)
     })();
     match rows {
-        Ok(rows) => rows.render(&request.pool, target, "snapshot", property, request.output.wants_json(), request.byte_units),
+        Ok(rows) => rows.render(pool, target, "snapshot", property, json, units),
         Err(error) => LivePoolAdminResponse::error(1, format!("snapshot get: '{target}': {error}")),
     }
 }

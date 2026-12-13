@@ -88,7 +88,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `snapshot destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy snapshots through the live owner or explicit offline devices |
 | `snapshot export` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | register runtime-pending read-only snapshot export mount surface |
 | `snapshot extract` | `public-operator` | `live-owner` | `local-only` | `visible` | extract one regular file from a snapshot through the live owner |
-| `snapshot get` | `public-operator` | `live-owner` | `unguarded` | `visible` | query read-only properties of an exact committed snapshot through the live owner |
+| `snapshot get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | query read-only properties of an exact committed snapshot through the live owner or explicit exported members |
 | `snapshot scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | verify one authenticated retained filesystem snapshot without repair |
 | `snapshot rollback` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | roll back through the live owner or explicit offline devices |
 | `snapshot send` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | export snapshot streams through owner authority or explicit offline devices |
