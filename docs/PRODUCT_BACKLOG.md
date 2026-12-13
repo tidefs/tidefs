@@ -4236,6 +4236,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, selected label feature checks before dataset owner routing.**
+Validate the selected labels for explicit-device dataset commands before
+routing to a live owner, including the separate list path. Snapshot and Pool
+commands are outside this slice.
+
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
 owner through either order of overlapping loop windows. They now refuse
