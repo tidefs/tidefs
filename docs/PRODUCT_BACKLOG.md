@@ -40681,6 +40681,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify bounded mounted mirror FLUSH maps outside the Pool lock (snajpagent).**
+Use the mounted ublk preparation credit and existing two-copy verifier. Hold a
+named volume's bottom map read while an unrelated FUSE file syncs. No change
+to the shared publisher, refill policy, or foreground worker ownership.
+
 **Standalone serial mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
 On Linux, a sibling write synced during the held second bottom-node read
 at the 64 GiB split, both with and without early packing. The baseline
