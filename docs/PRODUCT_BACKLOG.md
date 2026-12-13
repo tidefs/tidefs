@@ -25636,10 +25636,11 @@ the retained bytes and exact length, including internal and trailing holes.
 The write failure still left no output or staging directory. Stdout and the
 no-replacement publication rule are unchanged.
 
-**Taken — snajpagent 326b, bounded offline snapshot extraction to stdout.**
-Stage the authenticated file privately, release the exported Pool claim,
-and only then copy to stdout without holding the whole payload in RAM.
-Keep file publication and live-owner extraction unchanged.
+**Offline extraction to stdout no longer buffers the whole file.** Linux
+returned the full 272 MiB logical payload through a pipe under a 192 MiB
+address-space limit. A second process took the Pool claim while the pipe
+was not being drained. A temporary-file write failure returned no stdout
+bytes. Named output still refuses replacement; live extraction is unchanged.
 
 **Experimental — limit auxiliary pack placement-map rows.**
 On `tidefs/tidefs@d88dbf184`, `--pack-map-max-rows` checks the selected

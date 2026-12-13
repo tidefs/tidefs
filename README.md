@@ -761,6 +761,8 @@ To recover one file without mounting the exported Pool, run
 The command refuses an existing output path. With `--output`, it writes the
 stored chunks and preserves holes when the destination filesystem supports
 sparse files. Omit `--output` to write the file's bytes to standard output.
+For stdout, the command stages the file in the system temporary directory
+(`TMPDIR` on Linux) and releases the Pool claim before writing any bytes.
 
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
