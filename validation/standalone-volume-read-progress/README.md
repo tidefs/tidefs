@@ -680,6 +680,12 @@ the first encoder must reach its hold before the sync is released, but
 neither request may reply or select a root. Repeat with `--flush-pair fault`
 to verify that the same schedule preserves both empty predecessors.
 
+To hold the follower rather than the leader, build with `flush-pack-follower`
+and add `--first-follower-during-sync` to the `--encode-during-sync` run.
+Both requests must reach the ready slot. Add `--require-overlap` for the
+build that packs the follower early; omit it on the baseline. The same
+check works with `--flush-pair fault`.
+
 For a populated mirror, build with `flush-pack` rather than `flush-semantic`
 and run `--flush-pair success --pair-mirror --encode-during-sync`. Add
 `--require-overlap` for the candidate. Repeat with `--flush-pair fault` to
