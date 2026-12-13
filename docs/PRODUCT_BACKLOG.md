@@ -8677,9 +8677,12 @@ without changing either member. Extraction still returns the exact retained
 bytes, property reads still work, and scrub passes again after the copy is
 restored. The separate missing-member rebuild check still passes.
 
-**Taken — snajpagent, retained filesystem metadata scrub on a three-copy Pool.**
-Check all current replicas of the authenticated transaction metadata on the
-exported and mounted paths. Leave ordinary recovery and extraction unchanged.
+**Retained filesystem scrub detects a damaged replica on a three-copy Pool.**
+Offline scrub previously passed with one corrupt copy of the retained
+superblock. The corrected offline and mounted scrubs verify every copy named
+by the current receipt and fail without modifying any member. Extraction and
+property reads still work, and scrub passes after the original copy is
+restored. The two-copy and erasure-coded scrub controls also passed.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
