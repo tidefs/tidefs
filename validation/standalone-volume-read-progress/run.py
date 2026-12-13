@@ -27,6 +27,7 @@ OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
 PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
+EDIT_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 52)
 
 
 def payload(label):
@@ -1794,8 +1795,8 @@ if __name__ == "__main__":
                                  help='equivalent to --bottom-flush-width 3')
         parser.add_argument('--flush-map-level', type=int, choices=range(1, 6), default=0,
                             help='hold the bottom predecessor map at the given root level (zero-based)')
-        parser.add_argument('--edit-pair-boundary', choices=PAIR_BOUNDARIES,
-                            help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
+        parser.add_argument('--edit-pair-boundary', choices=EDIT_BOUNDARIES,
+                            help='hold the second leaf of a six-level edit across 256 MiB, 64 GiB or 4 PiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
         parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes', 'full-empty', 'full-empty-overlay', 'full-mapped-hole',
@@ -1882,7 +1883,8 @@ if __name__ == "__main__":
         if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level not in (3, 4, 5)
                                          or args.primary_blocks != 1):
             parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3, 4 or 5 and the default block count')
-        pair_boundary = PAIR_BOUNDARIES.get(args.edit_pair_boundary or args.flush_pair_boundary)
+        pair_boundary = (EDIT_BOUNDARIES[args.edit_pair_boundary] if args.edit_pair_boundary
+                         else PAIR_BOUNDARIES.get(args.flush_pair_boundary))
         if args.interior_read and (not args.hold_volume_map or args.edit_map_level or args.flush_map_level
                                    or args.edit_primary or args.flush_primary or args.flush_pair
                                    or args.pending_read or args.cold_receipts):
