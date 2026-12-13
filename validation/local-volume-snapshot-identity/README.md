@@ -337,6 +337,44 @@ needed `56 × (16,652 + 569) = 964,376` bytes per member. The deficit
 predated the refusal by five successful writes. This bound assumes no
 reuse. The images do not tell us which scans ran or why none installed.
 
+### Delay the volume sync until after the file writes
+
+**The same file write failed, and this time the block flush failed too.**
+Start from fresh copies of the [same two members](#spend-a-grant-across-the-mounted-mirror-scan-limit)
+on `71309142a`. Issue the same 4 KiB direct overwrite before the file
+writes, but move the block `fsync` to just after closing the file, even
+on refusal. Keep the original block descriptor open until that call.
+
+| Observation | Sync volume first | Sync volume last |
+| --- | ---: | ---: |
+| File chunks at root 896 / 1,024 / 1,025 | 532 / 596 / 596 | 532 / 596 / 597 |
+| File writes synced before `pwrite` returned `ENOSPC` | 1,229 | 1,229 |
+| Final roots and matching receipts per member | 2,284 each | 2,283 each |
+| Bytes above the reserve per member after stopping | 21,533 | 11,513 |
+| Block `fsync` | Success | `ENOSPC` |
+| First page of source / clone on reopen | New / saved | Saved / saved |
+
+Both block writes returned 4,096. Only the first run acknowledged a
+successful flush. The delayed run logged one failed ublk FLUSH. When the
+test stopped the carriers, the final backend flush also failed for lack
+of space. The owner withheld clean export. Neither run installed an
+inventory. Delaying the client flush was **not necessary** for the file
+failure. These observations don't identify the blocking claim.
+
+Import hash-checked copies of the stopped pair with a fresh owner. It
+admitted `ACTIVE` labels. Verify the catalog IDs and snapshot properties,
+20,135,936 synced file bytes, the zero suffix and 835,584 bytes still
+reserved. Read all 8 MiB of each volume. The source and clone both
+matched the saved page followed by zeros. Export succeeded. A second
+owner admitted `EXPORTED` labels and verified the same bytes and balance.
+Its export command returned a retryable FUSE drain error. The owner logged
+export during cleanup, not a second successful command.
+
+Keep both orders in the [Pool admission test](../../docs/design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan).
+On healthy media require all 1,280 writes and the block flush to finish
+if both obligations were accepted. On an injected flush failure, require
+an error, no false clean export and exact recovery of acknowledged data.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

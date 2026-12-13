@@ -1303,8 +1303,12 @@ evidence that it used combined file preparation.
      space returned, not just the selector generation. Require full spend.
      [The host check now distinguishes a seal from an inventory](../validation/power-cut/README.md#check-what-the-raw-selectors-name).
      This fixes the test, not the missed checkpoint or the grant.
-     **Taken — session six:** compare the same grant with the ublk sync
-     delayed until after file conversion. Linux check only.
+     **[Delaying the block sync also broke FLUSH](../validation/local-volume-snapshot-identity/README.md#delay-the-volume-sync-until-after-the-file-writes).**
+     FUSE stopped at the same offset. The direct overwrite returned
+     4 KiB, but `fsync` and final flush failed for lack of space. The
+     owner withheld clean export. Recovery kept every synced file byte
+     and the old volume. Protect the cost of publishing the accepted
+     block write while spending the grant. Require both orders to finish.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and
