@@ -2832,7 +2832,7 @@ struct FileSyncDirtyBoundary {
     inode: InodeId,
     worker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
     worker_boundary: crate::workers_writeback::FsyncBoundaryToken,
-    tracked_ranges: Vec<tidefs_local_filesystem::dirty_page_tracker::DirtyRange>,
+    tracked_ranges: Vec<(u64, u64)>,
     dirty_state: DirtyRanges,
 }
 
@@ -7545,20 +7545,9 @@ impl FuseVfsAdapter {
 
     fn capture_file_sync_dirty(&self, inode: InodeId) -> FileSyncDirtyBoundary {
         let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
-        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            let selected = tracker
-                .collect_dirty_ranges()
-                .into_iter()
-                .find_map(|(candidate, ranges)| (candidate == inode).then_some(ranges))
-                .unwrap_or_default();
-            for range in &selected {
-                let _ = tracker.start_writeback_range(inode, range.offset, range.length);
-            }
-            selected
-        } else {
-            Vec::new()
-        };
+        let tracked_ranges = self.writeback_range_tracker.as_ref().map_or_else(Vec::new, |tracker| {
+            tracker.lock().unwrap().start_inode_writeback(inode)
+        });
         let dirty_state_snapshot = self
             .dirty_state
             .lock()
@@ -7591,12 +7580,12 @@ impl FuseVfsAdapter {
             let mut tracker = tracker.lock().unwrap();
             match &sync_result {
                 Ok(()) => {
-                    for range in &tracked_ranges {
+                    for &(offset, length) in &tracked_ranges {
                         if !Self::complete_shared_writeback_range_after_barrier(
                             &mut tracker,
                             inode,
-                            range.offset,
-                            range.length,
+                            offset,
+                            length,
                         ) {
                             tracker_completion_failed = true;
                         }
@@ -7604,11 +7593,11 @@ impl FuseVfsAdapter {
                 }
                 Err(errno) => {
                     let op = if datasync { "fdatasync" } else { "fsync" };
-                    for range in &tracked_ranges {
+                    for &(offset, length) in &tracked_ranges {
                         tracker.record_writeback_error(
                             inode,
-                            range.offset,
-                            range.length,
+                            offset,
+                            length,
                             format!("adapter {op} barrier failed: {errno:?}"),
                         );
                     }
@@ -7752,20 +7741,9 @@ impl FuseVfsAdapter {
         let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
         let e = self.engine.lock().unwrap();
         let handle = self.resolve_dir_handle(ino, fh, ctx, &**e)?;
-        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            let selected = tracker
-                .collect_dirty_ranges()
-                .into_iter()
-                .find_map(|(inode, ranges)| (inode == handle.inode_id).then_some(ranges))
-                .unwrap_or_default();
-            for range in &selected {
-                let _ = tracker.start_writeback_range(handle.inode_id, range.offset, range.length);
-            }
-            selected
-        } else {
-            Vec::new()
-        };
+        let tracked_ranges = self.writeback_range_tracker.as_ref().map_or_else(Vec::new, |tracker| {
+            tracker.lock().unwrap().start_inode_writeback(handle.inode_id)
+        });
         let dirty_state_snapshot = self
             .dirty_state
             .lock()
@@ -7784,23 +7762,23 @@ impl FuseVfsAdapter {
             let mut tracker = tracker.lock().unwrap();
             match &sync_result {
                 Ok(()) => {
-                    for range in &tracked_ranges {
+                    for &(offset, length) in &tracked_ranges {
                         if !Self::complete_shared_writeback_range_after_barrier(
                             &mut tracker,
                             handle.inode_id,
-                            range.offset,
-                            range.length,
+                            offset,
+                            length,
                         ) {
                             tracker_completion_failed = true;
                         }
                     }
                 }
                 Err(errno) => {
-                    for range in &tracked_ranges {
+                    for &(offset, length) in &tracked_ranges {
                         tracker.record_writeback_error(
                             handle.inode_id,
-                            range.offset,
-                            range.length,
+                            offset,
+                            length,
                             format!("adapter fsyncdir barrier failed: {errno:?}"),
                         );
                     }
