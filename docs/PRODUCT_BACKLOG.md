@@ -16084,9 +16084,14 @@ normal commit suffix and file-sync barrier. Both cold reopen modes match
 the overwrite and queue. Production dispatch stays synchronous; the trial
 does not yet cover cancellation, export, or adapter dirty-range cleanup.
 
-**Taken — snajpagent, refuse real reclaim-page damage on the parked FUSE mount.**
-Corrupt the held predecessor page, verify `EIO` without selection, then
-restore it and retry the same dirty write through the mounted path.
+**The parked FUSE mount refused a damaged predecessor page.**
+The test flipped one payload byte before the held `pread`. The mounted
+`fsync` returned `EIO` on a checksum mismatch. The selector, live queue,
+and member write count were unchanged; the dirty overwrite and staged
+claim remained pending. After restoring the byte, retrying `fsync` on
+the same descriptor committed the exact overwrite without another
+write. Both cold reopen modes matched the selected root, queue, and
+file bytes. Production dispatch was unchanged.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

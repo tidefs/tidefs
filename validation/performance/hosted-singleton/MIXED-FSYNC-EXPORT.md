@@ -119,18 +119,20 @@ disposable 64 MiB singleton. A preload shim holds one real `pread` at the
 selected reclaim-page offset on that member. Under the hold, a read on
 the same mount returned exactly 256 KiB from the independent open view.
 The selector and member write count were unchanged and the `fsync` reply
-was still pending. On release the owner collected the result, used the
-ordinary combined selector, and synced before replying. Both cold reopen
-modes verified the signed root, the reclaim queue, and the file bytes.
+was still pending. Before releasing the hold, the test flips one payload
+byte on the member. The worker reports a checksum mismatch and the
+mount replies `EIO`, leaving the predecessor and live queue unchanged.
 
 The fixture accepts a 4 KiB overwrite through the mount. `fsync` drains
 the write buffer and calls the mounted commit preparation and combined
 checkpoint builder. The builder returns the actual signed successor and
 candidate queue before checking the selected reclaim pages. During the
-hold, metadata remains dirty and the staged claim stays charged. Only
-the owner can select the checkpoint, run the usual commit suffix, and
-complete the scoped file-sync barrier before replying. Both cold reopen
-modes recover the exact overwrite, independent file, and reclaim queue.
+hold, metadata remains dirty and the staged claim stays charged. After
+`EIO`, both remain pending. The test restores the damaged byte and
+retries `fsync` on the same descriptor without another write. The owner
+selects the checkpoint and completes the scoped barrier before replying.
+Both cold reopen modes verify the signed root, exact overwrite,
+independent file, and reclaim queue.
 
 This test bypasses the production adapter's dirty-file sync callback. It
 does not cover a parked attempt with intent replay, adapter dirty ranges,
@@ -151,8 +153,8 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
   -- --ignored --nocapture --test-threads=1
 ```
 
-Combined checkpoint run log SHA-256:
-`ef99c1d87de30987d6c46a244db8ba756eb160739ee3d76877b690f9195e2afb`.
+Mounted damage and retry run log SHA-256:
+`4e8a70ebedbab9c988c3d36f30ec61b9503f129faa84efd34ad56c021f457a5a`.
 
 ## Next design check
 

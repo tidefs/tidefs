@@ -13,6 +13,7 @@ use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedRe
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::BorrowedFd;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
@@ -50,7 +51,7 @@ struct ReclaimMount {
     notify: UnixDatagram,
     send: SyncSender<WorkResult>,
     ready: Receiver<WorkResult>,
-    settled: SyncSender<crate::CommittedRootSummary>,
+    settled: SyncSender<Result<crate::CommittedRootSummary>>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -192,11 +193,12 @@ impl ReclaimMount {
             Ok(root) => {
                 assert!(fs.filesystem.dirty_set.is_clean());
                 assert!(fs.filesystem.staged_checkpoint.is_none());
-                self.settled.try_send(root).unwrap();
+                self.settled.try_send(Ok(root)).unwrap();
                 reply.ok();
             }
             Err(error) => {
                 eprintln!("parked checkpoint: {error}");
+                self.settled.try_send(Err(error)).unwrap();
                 reply.error(libc::EIO);
             }
         }
@@ -283,7 +285,6 @@ impl Filesystem for ReclaimMount {
         // inode. Generic mutable deref would withdraw even the disjoint view.
         let mut guard = self.fs.borrow();
         let fs = &mut *guard.owner;
-        assert!(fs.filesystem.write_buffers.contains_key(&self.sync_inode));
         fs.flush_write_buffer(self.sync_inode).unwrap();
         assert!(!fs.filesystem.write_buffers.contains_key(&self.sync_inode));
         assert!(fs.inode_has_pending_sync_work(self.sync_inode));
@@ -411,8 +412,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .pool()
         .raw_primary_store()
         .location_of(pages[0].0)
-        .unwrap()
-        .record_offset;
+        .unwrap();
     let before = fs.store.pool().raw_canonical_selection().unwrap();
     // Drop the fixture with its live cache never mistakenly used for a commit.
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
@@ -452,9 +452,14 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(fs.filesystem.write_buffers.contains_key(&sync_inode));
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
     }
-    let (done, reply) = mpsc::sync_channel(1);
-    std::fs::write(area.join("armed"), format!("{page}\n")).unwrap();
-    let sync_task = thread::spawn(move || done.send(sync.sync_all()).unwrap());
+    let start_sync = || {
+        let file = sync.try_clone().unwrap();
+        let (done, reply) = mpsc::sync_channel(1);
+        let task = thread::spawn(move || done.send(file.sync_all()).unwrap());
+        (task, reply)
+    };
+    std::fs::write(area.join("armed"), format!("{}\n", page.record_offset)).unwrap();
+    let (sync_task, reply) = start_sync();
     let deadline = Instant::now() + WAIT;
     while !area.join("held").exists() {
         assert!(
@@ -468,13 +473,14 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         selected.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    let writes = {
+    let (writes, held_queue) = {
         let fs = fs.borrow();
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
         assert!(!fs.filesystem.write_buffers.contains_key(&sync_inode));
         assert!(!fs.filesystem.dirty_set.is_clean());
         assert!(fs.filesystem.staged_checkpoint.is_some());
-        fs.store.pool().stats().total_write_ops
+        let queue = fs.filesystem.reclaim_queue.lock().unwrap().entries();
+        (fs.store.pool().stats().total_write_ops, queue)
     };
     let mut bytes = vec![0; SPAN];
     reader.read_exact(&mut bytes).unwrap();
@@ -490,12 +496,52 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         selected.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    eprintln!("held selected page at {page}; same-mount direct read returned {SPAN} exact bytes before selection");
+    eprintln!("held selected page at {}; same-mount direct read returned {SPAN} exact bytes before selection", page.record_offset);
+
+    // The test shim holds the worker just before pread(2), so the checksum
+    // check observes the changed bytes rather than a synthetic device error.
+    let disk = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&member)
+        .unwrap();
+    let mut original = [0];
+    disk.read_exact_at(&mut original, page.payload_offset)
+        .unwrap();
+    disk.write_all_at(&[original[0] ^ 1], page.payload_offset)
+        .unwrap();
     std::fs::write(area.join("release"), b"release").unwrap();
-    reply.recv_timeout(WAIT).unwrap().unwrap();
-    let root = selected.recv_timeout(WAIT).unwrap();
+    let failed = reply.recv_timeout(WAIT);
+    disk.write_all_at(&original, page.payload_offset).unwrap();
+    disk.sync_data().unwrap();
+    assert_eq!(failed.unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
     sync_task.join().unwrap();
-    drop(reader);
+    let error = selected.recv_timeout(WAIT).unwrap().unwrap_err();
+    assert!(
+        error.to_string().contains("checksum"),
+        "unexpected fault: {error}"
+    );
+    {
+        let fs = fs.borrow();
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+        assert_eq!(
+            fs.filesystem.reclaim_queue.lock().unwrap().entries(),
+            held_queue
+        );
+        assert!(fs.filesystem.staged_checkpoint.is_some());
+        assert!(!fs.mutation_requires_reopen());
+        assert!(fs.inode_has_pending_sync_work(sync_inode));
+    }
+    eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
+
+    // Retry through the same file descriptor, without another write. The
+    // accepted overwrite was materialized before the failed page check.
+    let (sync_task, reply) = start_sync();
+    reply.recv_timeout(WAIT).unwrap().unwrap();
+    let root = selected.recv_timeout(WAIT).unwrap().unwrap();
+    sync_task.join().unwrap();
+    drop((reader, sync));
     assert!(std::process::Command::new("umount")
         .arg(&mount)
         .status()
