@@ -40,6 +40,11 @@ and return the staged block with the verified committed bytes. The baseline
 holds the Pool during the receipt read. The same damage checks apply, and
 the staged overwrite must survive FLUSH and clean reopen.
 
+Use `--cross-leaf-receipt --hold-allocation-receipt --check-range-fallback`
+for a read across the 1 MiB leaf boundary. This holds the second allocation's
+receipt. Add `--require-overlap` for the candidate. The fallback check damages
+that receipt, then damages the second allocation outside the returned slice.
+
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 
