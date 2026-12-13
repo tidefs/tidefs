@@ -3302,6 +3302,11 @@ an interrupted removal, and the label-scan control all recovered the exact
 5 MiB file and passed the snapshot scrub on read-only reopen. No admission
 or runtime behavior changed.
 
+**Taken — snajpagent deeb, reopened Pool name for offline dataset inventory.**
+Refuse to report offline dataset rows if the retained read-only Pool has the
+same identity but a different name from the request. Live owner routing and
+Pool integrity are separate.
+
 **Offline dataset listing opens exported members read-only.** On Linux
 `6.8.0-147-generic`, the previous `dataset list --devices` opened members
 writable. The [carrier check](../validation/offline-dataset-list/README.md)
