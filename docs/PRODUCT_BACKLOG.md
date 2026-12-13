@@ -3191,9 +3191,10 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, mounted volume resize and destroy results.**
-Check the failing live lifecycle assertion against default human size units,
-exact machine bytes, and the published volume geometry and generation.
+**Mounted volume lifecycle tests verify both size formats and reopen.** The
+regression now expects `16 KiB` in the default human report and checks exact
+bytes and resize generation in JSON. Reopening confirms the resized geometry
+and then the removal of the destroyed volume. No production behavior changed.
 
 **Offline volume destroy checks the target before opening a writer.** With
 explicit devices, `volume destroy` resolves the volume on the retained
