@@ -10273,6 +10273,24 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     let inventory = |pool: &Pool<'_>| json(ctl().args(list).arg("--devices").arg(&pool.member))["items"].clone();
     let before = [inventory(&first), inventory(&second)];
     let held = claims();
+    let operations = ["status", "scrub"];
+    let replies = operations.map(|op| ctl().args(["pool", op, &first.name, "--json"]).output().unwrap());
+    assert!(replies.iter().all(|output| output.status.code() == Some(1)),
+        "name-only Pool status or scrub accepted ambiguity: {replies:?}");
+    for (operation, output) in operations.into_iter().zip(replies) {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains("ambiguous live-owner identity"), "{report}");
+        assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
+        assert_eq!(claims(), held);
+    }
+    for (pool, uuid) in [(&first, &first_uuid), (&second, &second_uuid)] {
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["pool_uuid"], uuid.as_str(), "{status}");
+    }
     for options in [None, Some("--force")] {
         let output = ctl().args(["pool", "export", &first.name]).args(options).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "name-only Pool export accepted ambiguity: {output:?}");
@@ -10320,6 +10338,8 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
     assert!(!claim_paths[0].exists());
     assert_eq!(fs::read(&claim_paths[1]).unwrap(), held[1]);
+    assert_eq!(json(ctl().args(["pool", "status", &second.name]))["pool_uuid"], second_uuid);
+    assert_eq!(json(ctl().args(["pool", "scrub", &second.name]))["pass"], true);
     assert_eq!(json(ctl().args(get))["value"], 2 << 20);
     json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
     success(rename("filesystem", &filesystem, &renamed_filesystem).output().unwrap());
