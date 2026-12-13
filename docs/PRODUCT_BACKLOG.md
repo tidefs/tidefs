@@ -3738,9 +3738,12 @@ Keep `pool get --json` machine-readable for discovery, Pool identity and
 read-only admission refusals. Preserve the existing property success
 format, text errors and live-owner routing.
 
-**Taken — snajpagent bb61, unused devices before dataset owner routing.**
-Reject unselected explicit paths during the shared dataset scan, before a
-mutation or inventory can fall back to the live owner. Snapshot routing is separate.
+**Dataset commands refuse unused paths before contacting the owner.**
+On Linux, `volume create --devices` previously created a volume even with an
+extra blank image. Creation and dataset inventory now refuse that input in
+either order, without changing the catalog, import claim, or blank image.
+An exact-device request still creates and lists the volume, and offline
+inventory finds it after export. Snapshot routing is separate.
 
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
