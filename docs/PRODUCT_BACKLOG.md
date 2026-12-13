@@ -4301,10 +4301,13 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
-**Taken — snajpagent deeb, selected device-layout checks before dataset owner routing.**
-Validate the selected layouts for explicit-device dataset commands, including
-list fallback. Refuse invalid checksums and layout capacities before sending a
-live request. Pool inspection, import, and snapshot commands are separate.
+**Explicit-device dataset commands validate the selected device layouts.**
+On Linux, `dataset list` previously returned live inventory despite a corrupt
+layout checksum on the supplied member. Both list and volume creation now
+refuse invalid layout checksums and capacity mismatches before live routing.
+The regression verified unchanged live inventory and label copies, unchanged
+member bytes after offline refusal, and success with the intact member.
+Pool-name-only requests and valid labels without a layout are unchanged.
 
 **Ordinary explicit-device dataset commands refuse encrypted member labels.**
 On Linux, `dataset list` previously returned live inventory when a supplied
