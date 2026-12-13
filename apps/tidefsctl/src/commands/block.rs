@@ -743,13 +743,18 @@ fn handle_attach(
             config.pool_name, target.pool
         ));
     }
-    let require_all_paths = |config: &tidefs_pool_scan::PoolConfig| {
+    let admit_explicit_paths = |config: &tidefs_pool_scan::PoolConfig| {
         if config.device_tree.leaf_count() != devices.len() {
             return Err("every supplied device must be a selected Pool member".to_owned());
         }
+        // Live routing and standalone recovery both precede the importer's
+        // final geometry check on the handles it will use for I/O.
+        #[cfg(target_os = "linux")]
+        tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+            .map_err(|error| error.to_string())?;
         Ok(())
     };
-    require_all_paths(&config)?;
+    admit_explicit_paths(&config)?;
     super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "block", "attach", &target.pool, config.pool_uuid, false, live_args.clone(),
     );
@@ -776,7 +781,7 @@ fn handle_attach(
         if current.pool_uuid != config.pool_uuid || current.pool_name != config.pool_name {
             return Err("Pool identity changed during block attach".to_string());
         }
-        require_all_paths(&current)?;
+        admit_explicit_paths(&current)?;
         let active_label = current.state == tidefs_types_pool_label_core::PoolState::Active;
         // A crash can land after the label write but before lock release.
         let predecessor = tidefs_pool_import::stale_carrier_owner(&lock_dir, &config.pool_uuid)
