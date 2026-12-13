@@ -3343,6 +3343,11 @@ fn handle_send(args: SnapshotSendArgs) {
     } else {
         let live_args = snapshot_send_live_args(&args)
             .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
+        if let Some(pool) = args.pool.as_deref() {
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
+                "snapshot", "send", pool, false, live_args,
+            );
+        }
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
             args.pool.as_deref(),
