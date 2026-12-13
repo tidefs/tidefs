@@ -4062,6 +4062,11 @@ none changed member bytes or modification time or created an envelope.
 A valid exported Pool reopened with the same UUID. Provisioning and
 post-creation mount reports are unchanged.
 
+**Taken — snajpagent ba0690, exact-length names in ordinary Pool creation.**
+Refuse names longer than the V1 label can hold before preparing a mount,
+publishing an envelope, or writing to members. Preserve exact names at the
+byte limit, including multibyte names.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
