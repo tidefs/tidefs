@@ -1410,6 +1410,66 @@ fn offline_filesystem_strategy_validates_the_whole_edit_under_the_claim() {
 }
 
 #[test]
+fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_root() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "filesys-named-strategy");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let selected = format!("{}/selected", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    for name in [&selected, &sibling] {
+        json(ctl().args(["filesystem", "create", name, "--devices"]).arg(&pool.member));
+    }
+    let strategy = |name: &str, options: &[&str]| {
+        let mut command = ctl();
+        command.args(["filesystem", "set-strategy", name]).args(options)
+            .arg("--devices").arg(&pool.member);
+        command
+    };
+    let feature = "org.tidefs:posix_acl";
+    success(strategy(&selected, &["--enable", feature]).output().unwrap());
+    let rows = success(strategy(&selected, &["--list"]).output().unwrap());
+    assert!(String::from_utf8_lossy(&rows).contains(feature), "{rows:?}");
+    let assert_refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+    };
+    let assert_untouched_neighbors = || {
+        assert_eq!(success(strategy(&sibling, &["--list"]).output().unwrap()),
+            b"filesystem 'sibling' has no feature flags enabled\n");
+        assert_refused(strategy(&pool.name, &["--list"]).output().unwrap(),
+            "existing canonical filesystem root");
+    };
+    assert_untouched_neighbors();
+
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    assert_refused(strategy(&selected, &["--enable", "org.tidefs:xattr_support",
+        "--disable", "org.tidefs:snapshot_v2"]).output().unwrap(), "failed to disable");
+    assert_refused(strategy(&selected, &["--disable", feature]).env(KEY, "43".repeat(32))
+        .output().unwrap(), "authentication");
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| assert_refused(strategy(&selected, &["--disable", feature]).output().unwrap(),
+            "no reachable live owner interface"),
+    ).unwrap();
+    assert_eq!(digest(), before);
+    assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()), rows);
+
+    success(strategy(&selected, &["--disable", feature]).output().unwrap());
+    assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()),
+        b"filesystem 'selected' has no feature flags enabled\n");
+    assert_untouched_neighbors();
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"],
+        "EXPORTED");
+}
+
+#[test]
 fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-upgrade-claim");
