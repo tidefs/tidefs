@@ -27428,6 +27428,11 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — Pool cache delivery: guard first RAM policy against unconfigured retention.**
+Block initialization while an ordinary FUSE owner or managed clustered
+ublk reader still retains the previously unconfigured budget. Keep the
+existing slots and quorum publication unchanged. Verify both live carriers.
+
 **Integrated — initialize the shared Linux host RAM policy.**
 Run `tidefsctl pool cache-ram-slots COUNT --initialize` as root before
 starting participating mounts or readers. The command publishes the count
