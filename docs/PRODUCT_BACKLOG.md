@@ -4121,10 +4121,11 @@ none changed member bytes or modification time or created an envelope.
 A valid exported Pool reopened with the same UUID. Provisioning and
 post-creation mount reports are unchanged.
 
-**Taken — snajpagent 065d, JSON for Pool creation authentication-key preflight.**
-Report missing and malformed authentication keys as `created: false` before
-member writes, mountpoint preparation, or envelope creation. Keep keyless
-unencrypted `--no-mount` creation unchanged.
+**Ordinary Pool creation reports missing or malformed authentication keys in JSON.**
+On Linux, `pool create --json` previously printed the key refusal only on
+stderr. Automatic mounting and encrypted `--no-mount` creation now return
+`created: false` before changing the member or creating a mountpoint or
+envelope. Unencrypted `--no-mount` creation still works without a key.
 
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
