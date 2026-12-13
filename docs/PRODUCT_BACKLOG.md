@@ -519,10 +519,10 @@ evidence that it used combined file preparation.
      the last receipt number, a larger root, refusal before any write and
      the space left after the next barrier. A batch cannot account for
      promises that the caller did not pass in.
-  2. **Taken — session two, Runtime:** replace scalar-only [claim replacement](../crates/tidefs-pool-runtime/src/pending_payload.rs)
-     for [file](../crates/tidefs-local-filesystem/src/write_buffer_space.rs)
-     and [volume](../crates/tidefs-pool-runtime/src/lib.rs) writes together.
-     Charge catalog growth and maintenance against the same commitments.
+  2. **Taken — session two, Runtime:** the [claim ledger](../crates/tidefs-pool-runtime/src/pending_payload.rs)
+     now reprices the canonical root for buffered files and dirty volumes
+     on protected catalog edits. Include per-member placement, marker
+     growth and maintenance in the same decision for every writer.
      Keep scalar space estimates for reporting only. Extend [held mixed
      writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
      through both sync orders with an intervening rename that grows the root.

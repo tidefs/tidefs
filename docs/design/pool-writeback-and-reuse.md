@@ -415,6 +415,28 @@ keys, correct bounds, stable sibling prices, a single decision across all
 members and verified capacity. It neither finds ranges nor proves that the
 encoder, allocator or recovery path satisfies those premises.
 
+#### Reprice a changed root
+
+A rename can add bytes to every pending writer's next checkpoint. The
+[Runtime ledger](../../crates/tidefs-pool-runtime/src/pending_payload.rs)
+keeps each buffered inode or dirty volume's other costs separate from
+one canonical root. Its total is `fixed + roots * root_price`. A protected
+rename must fund the new root itself **and** `roots * max(0, new - old)`
+before the first write. Only a selected shorter encoding returns space.
+Flushing or dropping a writer releases its own costs at the selected price.
+
+When more than one such writer is dirty, a growing claim also has to fit
+on each member of a raw singleton or complete mirror. The
+[Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs) prices a
+private barrier, possible receipt extension and cleanup per writer. A
+mirror also needs two handoff records per member for the previous root.
+This space comes from the append tail, not the live-byte watermark.
+
+`price_summary`, `preview_growth` and `release_repriced` check that arithmetic
+for one resource with a common root price. They assume stable private costs
+and a known outcome. They do not prove that each member has room for a
+particular placement or that every publication path uses the ledger.
+
 #### Replace a claim without revoking a promise
 
 - **Admit.** Build a candidate outside the owner lock. Bind it to the Pool
