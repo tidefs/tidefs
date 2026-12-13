@@ -3386,6 +3386,12 @@ An interrupted write returns the existing confirmed-copy diagnostic without a
 success receipt; the test verified the remaining repair on retry. Successful
 repair output, plain-text errors, and live repair are unchanged.
 
+**Taken — snajpagent 1c37, canonical Pool create refusal JSON.**
+Honor `--json` for canonical Pool creation errors, including byte-size
+conversion before opening a member. Verify invalid sizes leave paths
+untouched and exact creation still reopens. Preserve success output, text
+diagnostics, and ordinary Pool creation.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
