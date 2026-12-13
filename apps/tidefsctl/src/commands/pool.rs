@@ -742,61 +742,72 @@ fn handle_pool_create(
     zero: bool,
     automatic_mount: Option<Option<&std::path::Path>>,
 ) {
+    let refuse = |prefix: &str, error: &str| -> ! {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "created": false, "pool_name": pool_name, "error": error})
+            );
+        } else {
+            eprintln!("{prefix}: {error}");
+        }
+        process::exit(1)
+    };
     let encrypt_pool = match feature_flags.as_str() {
         "" => false,
         "encryption" => true,
-        _ => {
-            eprintln!(
-                "tidefsctl pool create: unsupported --feature-flags value {feature_flags:?}; \
+        _ => refuse(
+            "tidefsctl pool create",
+            &format!(
+                "unsupported --feature-flags value {feature_flags:?}; \
                  use 'encryption' alone or omit the option.\n\
                  Set per-filesystem features with 'tidefsctl filesystem set-strategy' after creation."
-            );
-            process::exit(1);
-        }
+            ),
+        ),
     };
     use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
 
     if !encrypt_pool && encryption_envelope.is_some() {
-        eprintln!(
-            "tidefsctl pool create: --encryption-envelope requires --feature-flags encryption"
+        refuse(
+            "tidefsctl pool create",
+            "--encryption-envelope requires --feature-flags encryption",
         );
-        process::exit(1);
     }
     if encrypt_pool && automatic_mount.is_some() {
-        eprintln!(
-            "tidefsctl pool create: {}; use --no-mount to prepare an exported encrypted Pool",
-            tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported
+        refuse(
+            "tidefsctl pool create",
+            &format!(
+                "{}; use --no-mount to prepare an exported encrypted Pool",
+                tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported
+            ),
         );
-        process::exit(1);
     }
 
     // --- validate redundancy policy ---
-    let policy = match parse_pool_redundancy_policy(&redundancy) {
-        Ok(policy) => policy,
-        Err(err) => {
-            eprintln!("tidefsctl: {err}");
-            process::exit(1);
-        }
-    };
+    let policy = parse_pool_redundancy_policy(&redundancy)
+        .unwrap_or_else(|error| refuse("tidefsctl", &error));
 
     if automatic_mount.is_some() {
         if let Err(err) = PoolRedundancyPolicy::from_label_policy(policy).ensure_available() {
-            eprintln!(
-                "tidefsctl pool create: cannot automatically mount this redundancy policy: {err}; \
-                 use --no-mount to prepare exported members for another build"
+            refuse(
+                "tidefsctl pool create",
+                &format!(
+                    "cannot automatically mount this redundancy policy: {err}; \
+                     use --no-mount to prepare exported members for another build"
+                ),
             );
-            process::exit(1);
         }
     }
 
     if let Err(err) = validate_pool_create_device_paths(&devices, file_devices) {
-        eprintln!("tidefsctl: {err}");
-        process::exit(1);
+        refuse("tidefsctl", &err);
     }
 
     if encrypt_pool && encryption_envelope.is_none() {
-        eprintln!("tidefsctl pool create: --feature-flags encryption requires --encryption-envelope <PATH>");
-        process::exit(1);
+        refuse(
+            "tidefsctl pool create",
+            "--feature-flags encryption requires --encryption-envelope <PATH>",
+        );
     }
     let root_auth_key = (encrypt_pool || automatic_mount.is_some())
         .then(|| super::root_authentication_key_or_exit("pool create"));

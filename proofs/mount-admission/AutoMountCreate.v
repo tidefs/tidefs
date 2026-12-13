@@ -75,6 +75,23 @@ Proof. simpl; intros H; inversion H; auto. Qed.
 
 Print Assumptions envelope_without_encryption_has_no_create_effects.
 
+(* A preflight refusal is rendered before member or envelope creation. It
+   must not use the report for a committed Pool whose automatic mount fails. *)
+Inductive create_preflight_report := ContinueCreate | CreateNotStartedJson | CreateRefusedText.
+Definition report_create_preflight (admitted : decision) (json : bool) :=
+  match admitted with
+  | Refuse => if json then CreateNotStartedJson else CreateRefusedText
+  | Create _ => ContinueCreate
+  end.
+
+Theorem create_not_started_json_is_a_preflight_refusal admitted mount_started members_written :
+  report_create_preflight admitted true = CreateNotStartedJson ->
+  next admitted mount_started members_written ->
+  mount_started = false /\ members_written = false.
+Proof. destruct admitted; cbn; intros H Step; inversion H; inversion Step; auto. Qed.
+
+Print Assumptions create_not_started_json_is_a_preflight_refusal.
+
 (* An exclusive envelope create is attempted after read-only member
    admission. Both envelope syncs must pass before any member write. *)
 Definition encrypted_member_writes preflight vacant file_synced dir_synced :=
