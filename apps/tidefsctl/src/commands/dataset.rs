@@ -788,7 +788,7 @@ fn route_dataset_devices<'a>(
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
         super::live_owner::route_with_format_and_args("dataset", operation, pool, json, live_args);
     };
-    let config = scan_device_pool_config(pool, devs, surface);
+    let config = scan_device_pool_config(pool, devs, surface, json);
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "dataset",
         operation,
@@ -891,27 +891,20 @@ fn scan_device_pool_config(
     pool: &str,
     devices: &[PathBuf],
     surface: &str,
+    json: bool,
 ) -> tidefs_pool_scan::PoolConfig {
-    let entries = match tidefs_pool_scan::scan_labels(devices) {
-        Ok(entries) => entries,
-        Err(err) => {
-            eprintln!("tidefsctl {surface}: pool label scan failed for '{pool}': {err}");
-            process::exit(1);
-        }
-    };
-    let config = match tidefs_pool_scan::PoolAssembler::assemble(&entries, None) {
-        Ok(config) => config,
-        Err(err) => {
-            eprintln!("tidefsctl {surface}: pool assembly failed for '{pool}': {err}");
-            process::exit(1);
-        }
-    };
+    let entries = tidefs_pool_scan::scan_labels(devices).unwrap_or_else(|err| {
+        exit_dataset_error(surface, format!("pool label scan failed for '{pool}': {err}"), json)
+    });
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap_or_else(|err| {
+        exit_dataset_error(surface, format!("pool assembly failed for '{pool}': {err}"), json)
+    });
     if config.pool_name != pool {
-        eprintln!(
-            "tidefsctl {surface}: devices belong to pool '{}', not '{pool}'",
-            config.pool_name
+        exit_dataset_error(
+            surface,
+            format!("devices belong to pool '{}', not '{pool}'", config.pool_name),
+            json,
         );
-        process::exit(1);
     }
     config
 }
@@ -1008,7 +1001,7 @@ fn inspect_offline_catalog(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> DatasetCatalog {
-    let config = scan_device_pool_config(pool, devices, surface);
+    let config = scan_device_pool_config(pool, devices, surface, json);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
