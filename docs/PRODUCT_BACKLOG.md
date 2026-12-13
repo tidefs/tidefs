@@ -960,6 +960,10 @@ evidence that it used combined file preparation.
      both syncs succeed. Verify the surviving sibling's acknowledged data
      without reading a lost private root. Block takeover without a fence.
      Keep one group if independence cannot be proved.
+   - **Taken — session six:** specify when a Pool can combine roots
+     from independent publication groups for one cut. Check the overlap
+     rule in `RecoveryRoutes.v` and distinguish export from a retained
+     view in the mixed-dataset design. No runtime or CLI changes.
    - Before claiming site availability, check [one complete recovery route](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-one-recovery-route-end-to-end).
      Start with the [small voter](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      and repeat the two-survivor restart through named block I/O. Rotate the
