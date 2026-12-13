@@ -1556,6 +1556,7 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::DatasetListProps
             | LivePoolAdminCommand::SnapshotList
             | LivePoolAdminCommand::SnapshotHolds
+            | LivePoolAdminCommand::SnapshotPruneScheduled
             | LivePoolAdminCommand::SnapshotScrub
             | LivePoolAdminCommand::SnapshotGet
             | LivePoolAdminCommand::DeviceStatus

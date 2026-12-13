@@ -2048,6 +2048,7 @@ pub enum LivePoolAdminCommand {
     SnapshotRelease,
     SnapshotHolds,
     SnapshotPrune,
+    SnapshotPruneScheduled,
     SnapshotCloneCreate,
     SnapshotCloneDelete,
     SnapshotClonePromote,
@@ -2120,6 +2121,7 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     (LivePoolAdminCommand::SnapshotRelease, "snapshot", "release"),
     (LivePoolAdminCommand::SnapshotHolds, "snapshot", "holds"),
     (LivePoolAdminCommand::SnapshotPrune, "snapshot", "prune"),
+    (LivePoolAdminCommand::SnapshotPruneScheduled, "snapshot", "prune-scheduled"),
     (
         LivePoolAdminCommand::SnapshotCloneCreate,
         "snapshot",

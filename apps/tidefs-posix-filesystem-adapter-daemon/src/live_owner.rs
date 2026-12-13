@@ -1809,6 +1809,19 @@ fn dispatch_request(
             shutdown,
         ),
         LivePoolAdminCommand::PoolDestroy => pool_destroy_refused(&request, manifest),
+        LivePoolAdminCommand::SnapshotPruneScheduled => {
+            if let Err(error) = validate_request_arg_names(&request.args, &["action"]) {
+                return live_admin_typed_error(error);
+            }
+            let action = match required_request_arg_str(&request.args, "action") {
+                Ok(action @ ("policy" | "plan" | "enable" | "disable" | "status" | "refusals" | "results")) => action,
+                Ok(_) => return live_admin_malformed("unknown scheduled snapshot prune action"),
+                Err(error) => return live_admin_typed_error(error),
+            };
+            LivePoolAdminResponse::error(1, format!(
+                "scheduled snapshot prune {action} is not implemented; no changes made"
+            ))
+        }
         LivePoolAdminCommand::SnapshotCreate
         | LivePoolAdminCommand::SnapshotDestroy
         | LivePoolAdminCommand::SnapshotRollback
@@ -2960,6 +2973,7 @@ fn validate_request_pool_identity(
         LivePoolAdminCommand::DatasetDefrag
             | LivePoolAdminCommand::SnapshotScrub
             | LivePoolAdminCommand::SnapshotGet
+            | LivePoolAdminCommand::SnapshotPruneScheduled
             | LivePoolAdminCommand::VolumeAttach
             | LivePoolAdminCommand::VolumeDetach
             | LivePoolAdminCommand::VolumeScrub

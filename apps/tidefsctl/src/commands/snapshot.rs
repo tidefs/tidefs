@@ -137,7 +137,7 @@ pub enum SnapshotCommand {
     Holds(SnapshotHoldsArgs),
     /// Prune regular local snapshots by retention policy
     Prune(SnapshotPruneArgs),
-    /// Inspect and control live scheduled snapshot pruning
+    /// Request scheduled snapshot prune status or control from a live owner
     #[command(name = "prune-scheduled")]
     PruneScheduled(SnapshotPruneScheduledArgs),
     /// Destroy a named snapshot, unpinning its object graph from GC
@@ -2939,44 +2939,23 @@ fn handle_prune(args: SnapshotPruneArgs) {
 }
 
 fn handle_prune_scheduled(cmd: SnapshotPruneScheduledCommand) {
-    match cmd {
-        SnapshotPruneScheduledCommand::Policy(args) => {
-            print_scheduled_prune_read_only("policy", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Plan(args) => {
-            print_scheduled_prune_read_only("dry-run plan", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Enable(args) => {
-            let _guard = super::authz::require_local_only("snapshot prune-scheduled enable");
-            print_scheduled_prune_control("enable", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Disable(args) => {
-            let _guard = super::authz::require_local_only("snapshot prune-scheduled disable");
-            print_scheduled_prune_control("disable", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Status(args) => {
-            print_scheduled_prune_read_only("job status", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Refusals(args) => {
-            print_scheduled_prune_read_only("refusal reasons", &args.pool);
-        }
-        SnapshotPruneScheduledCommand::Results(args) => {
-            print_scheduled_prune_read_only("result summaries", &args.pool);
-        }
-    }
-}
-
-fn print_scheduled_prune_read_only(surface: &str, pool: &str) {
-    println!("scheduled snapshot prune {surface} for pool '{pool}': unavailable");
-    println!(
-        "refusal: live scheduled prune policy, scheduler job state, and result evidence are not implemented in this operator slice"
-    );
-}
-
-fn print_scheduled_prune_control(action: &str, pool: &str) {
-    println!("scheduled snapshot prune destructive {action} for pool '{pool}': refused");
-    println!(
-        "refusal: destructive scheduled pruning is not admitted until dataset policy and scheduler job authority provide live evidence"
+    let (action, args) = match cmd {
+        SnapshotPruneScheduledCommand::Policy(args) => ("policy", args),
+        SnapshotPruneScheduledCommand::Plan(args) => ("plan", args),
+        SnapshotPruneScheduledCommand::Enable(args) => ("enable", args),
+        SnapshotPruneScheduledCommand::Disable(args) => ("disable", args),
+        SnapshotPruneScheduledCommand::Status(args) => ("status", args),
+        SnapshotPruneScheduledCommand::Refusals(args) => ("refusals", args),
+        SnapshotPruneScheduledCommand::Results(args) => ("results", args),
+    };
+    let _guard = match action {
+        "enable" => Some(super::authz::require_local_only("snapshot prune-scheduled enable")),
+        "disable" => Some(super::authz::require_local_only("snapshot prune-scheduled disable")),
+        _ => None,
+    };
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "snapshot", "prune-scheduled", &args.pool, false,
+        super::live_owner::live_admin_args([("action", LivePoolAdminArg::String(action.into()))]),
     );
 }
 
