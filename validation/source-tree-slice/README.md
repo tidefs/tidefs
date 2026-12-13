@@ -21,6 +21,54 @@ The [SSD-backed archive comparison](ssd-archive-comparison.md) uses a
 separate TideFS source archive to compare default TideFS, two detached
 allocation trials, and OpenZFS through the application sync boundary.
 
+## Signed default mirror versus OpenZFS
+
+On `tidefs/tidefs@9ea3b74184eefdb4915da382fa1f2bac448eba44`, TideFS took
+18.69 times as long as OpenZFS to extract the fixed selftests slice and
+explicitly sync it. All six runs verified 5,198 paths, 4,835 files, and
+25,128,021 bytes twice after clean export and fresh import.
+
+The three alternating pairs ran untraced on the same Linux
+`6.8.0-147-generic` host, with two fresh preallocated 1 GiB loop members
+per mirror. TideFS used the installed default Strict FUSE path with
+`noatime`. OpenZFS `2.2.2-0ubuntu9.5` used standard sync with compression,
+deduplication, and atime updates off. Both used the same `tar -xpf` checker,
+then explicitly synced every file and each directory, including the root,
+in postorder for directories. The reopened TideFS mount was read-only;
+the OpenZFS workload only read from its normal import. The first-read phase
+followed name and metadata checks, not a host cache purge.
+
+| Mirror | Extract through explicit sync (s), in run order | Median (s) | Range / median |
+| --- | ---: | ---: | ---: |
+| TideFS | 28.183 / 28.056 / 30.379 | 28.183 | 8.25% |
+| OpenZFS | 1.487 / 1.525 / 1.508 | 1.508 | 2.50% |
+
+| Other median times | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract | 24.964 s | 0.872 s |
+| Explicit sync | 3.251 s | 0.653 s |
+| Clean export | 0.456 s | 0.116 s |
+| Reopen to mount ready | 1.819 s | 0.189 s |
+| First exact content read | 8.181 s | 1.832 s |
+| Warm exact content read | 6.904 s | 0.756 s |
+
+TideFS exceeded the 5% spread limit. This is a performance miss, not a
+stable estimate of improvement over earlier runs on a different kernel.
+The comparison matches application sync calls, not ordinary-close or
+physical power-loss guarantees. It does not qualify the full source tree.
+Two setup attempts did not time TideFS: one hit loop-device ownership before
+create, and one stopped when a read-only OpenZFS import would not export.
+The completed comparison settled udev, checked exclusive loop ownership
+before each arm, and used normal OpenZFS import. It retried no create.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Archive and exact metadata/byte oracle | `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b`, `f7f34cf9ae50d1fc823aab09fb6c6cb44fe83ede48ccd9d28af054c2388e4381` |
+| Matched run | `9ed76e4bc18002966465f6d54c655c35cf4f293b11969fef9eaef3d4ba9c2477` |
+| Loop ownership control | `afbbb55512a343e54f34bd867aee8da632cc6da9ed1e986bf826fbc9e7530dfc` |
+| Read-only import control | `d08985c3eefa720e02ed1f61ae1085c3bd50cdfd267a1deff21737063df22a58` |
+| Rocq check of matched input, export/reopen, and observation order | `bf00e5a45c29819027fe8badfdb279dfcdb1d1f3c93e68496f215a3361d48f34` |
+
 ## Check recovery after losing the TideFS mount owner
 
 Use a disposable local FUSE mount on a regular member file and a private
