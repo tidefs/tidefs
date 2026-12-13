@@ -30055,6 +30055,14 @@ overwrite into caller write and sync time. Check member I/O and reopen
 on the free-space control to guide the common publisher design. No
 standalone, low-space or runtime changes.
 
+**Taken — session three, two-barrier bounded singleton shared publication.**
+Use the existing checked prepared witness for a settled singleton prefix in
+its current placement epoch. The Pool owns this shared step; do not change
+filesystem sync admission, standalone routing, raw layout or mirrored
+selection. Verify both selector cuts, post-barrier witness recovery and
+near-full file/volume behavior through the normal mounted owner. This is
+separate from session six's read-only attribution run.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
