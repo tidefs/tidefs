@@ -706,6 +706,53 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+fn offline_filesystem_strategy_validates_the_whole_edit_under_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "filesys-strategy-claim");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let strategy = |options: &[&str]| {
+        ctl().args(["filesystem", "set-strategy", &pool.name]).args(options)
+            .arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+    };
+    let feature = "org.tidefs:posix_acl";
+    let before = digest();
+    refused(strategy(&["--enable", feature, "--class", "invalid"]), "existing canonical filesystem root");
+    assert_eq!(digest(), before);
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let before = digest();
+    refused(strategy(&["--enable", feature, "--class", "invalid"]), "unknown feature class");
+    refused(strategy(&["--enable", feature, "--disable", "org.tidefs:snapshot_v2"]), "failed to disable");
+    assert_eq!(digest(), before);
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let output = strategy(&["--enable", feature]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+        },
+    ).unwrap();
+    assert_eq!(digest(), before);
+    success(strategy(&["--enable", feature]));
+    // A cold disable can only succeed if the preceding enable survived export.
+    success(strategy(&["--disable", feature]));
+    refused(strategy(&["--disable", feature]), "failed to disable");
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+}
+
+#[test]
 fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-upgrade-claim");
