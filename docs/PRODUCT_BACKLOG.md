@@ -30266,6 +30266,25 @@ Archives, terminal selection off and on, respectively:
 `216b15b793cf2058f5f5b9f24616cecd1006daee461bcc5a48cf8b662838ec84`,
 `3bab793429b761bb756e0b0a6d719bf7c27854bb54a9a20b702cfef99f379b38`.
 
+**A sector boundary, not just receipt width, changes 128 KiB refill.**
+Changing two receipt byte counts to checked 32-bit fields made each
+private receipt 162 bytes, with exact reconstruction of the original
+64-bit fields and replay seal. Four codec tests passed. The measured full
+file group fit in one fewer 4 KiB sector. In both profiles, the unchanged
+fill-to-capacity fixture gained 262,144 first-fill bytes at 257,949,696,
+then still lost 128 KiB and one complete file on each refill. In the
+matched 257,687,552-byte fixture, both profiles kept all 61 complete
+files and the entire first-fill byte count through all five refills at
+the original 128 KiB chunk size, with terminal selection off. Strict
+completed 639 overlapping named flushes, and Writeback completed 761.
+On both workloads no named write refused; after owner loss, the committed
+files, metadata, guard, and whole volume matched. Read-only import left
+the member unchanged. This recovers the earlier byte target without
+larger verification units, but does not restore fill-to-capacity refill
+or qualify the format for native use. Evidence SHA-256, full then matched:
+`a0df70f93410ee81da002bc04247b101a1a25d50bb2e3f8f563973fe0e953085`,
+`3a8ab7561c561f1a7b07a3d3860753afefc70fe5aadb97a6ca776a0ae94fbbcc`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
