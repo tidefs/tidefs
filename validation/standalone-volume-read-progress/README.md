@@ -240,19 +240,21 @@ branches and hold the third bottom node. Use `--fault-flush-map` to check
 that damage leaves the selector unchanged and that the same descriptor
 can retry after repair.
 
-Use `--bottom-flush-width 6` with the same two-level map hold to test the
-last node within the walk budget. Use `--bottom-flush-width 7` without
-`--require-overlap` for the guarded control.
+Use `--bottom-flush-width 8` with the same two-level map hold to test the
+last node within the standalone walk budget. Omit `--require-overlap`
+on the six-node baseline.
 
 With `--flush-map-level 2 --bottom-flush-width 3`, the three edits are
 64 GiB apart and use six descendant slots, including their parent nodes.
-Require overlap on the current build. Use `--bottom-flush-width 4` without
-`--require-overlap` to check the guarded path.
+Require overlap on the current build. Four edits use eight nodes. Use
+`--bottom-flush-width 5` without `--require-overlap` for the guarded
+ten-node control.
 
 With `--flush-map-level 4 --bottom-flush-width 3`, the edits are 256 MiB
 apart. The three bottom nodes share three ancestors below the root, so
-the sibling write can sync during the hold. Use `--flush-map-level 5`
-without `--require-overlap` for the seven-node control.
+the sibling write can sync during the hold. With `--flush-map-level 5`
+the walk needs seven nodes. It waits on the six-node baseline and
+allows overlap on the eight-node build.
 
 For a four-level map, combine `--flush-map-level 3` with
 `--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
@@ -268,10 +270,10 @@ admission limit waits.
 
 Use `--flush-map-level 5` for the same standalone checks at maximum
 map depth. The single-path case and `--flush-pair-boundary branch`
-(256 MiB split) allow overlap. Use `--flush-pair-boundary outer` without
-`--require-overlap` to check that the 64 GiB split still waits. Add
-`--fault-flush-map` to the 256 MiB split case to verify the selector
-does not advance on damage to the second bottom node.
+(256 MiB split) allow overlap. The `--flush-pair-boundary outer` case
+crosses 64 GiB and also allows overlap on the eight-node build. Add
+`--fault-flush-map` to either split to verify that damage to the second
+bottom node does not advance the selector.
 
 To hold packing instead, use `instrument.py SOURCE flush-pack` from
 `validation/mounted-volume-preparation` on disposable source copies. Run
