@@ -4814,6 +4814,11 @@ conflicting lifecycle records in both device orders. Refusals left the
 member images, import claim, and holds unchanged; the agreeing mirror
 still listed the snapshot and accepted a hold.
 
+**Taken — snajpagent 326b, shortened backing before explicit snapshot operations.**
+Reject a selected member whose backing is shorter than its label declares,
+before contacting a live owner or opening an exported Pool. Keep the existing
+range checks. This covers snapshot CLI preflight, not Pool import or export.
+
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
 image. Both `dataset list` and `pool status` now refuse that image before
