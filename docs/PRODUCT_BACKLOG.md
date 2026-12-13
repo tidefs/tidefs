@@ -25595,12 +25595,25 @@ Stage the authenticated file privately, release the exported Pool claim,
 and only then copy to stdout without holding the whole payload in RAM.
 Keep file publication and live-owner extraction unchanged.
 
-**Taken — Pool cache delivery: bound auxiliary placement-map rows.**
-On canonical Linux ublk, check an attachment's auxiliary frame-map allowance
-before copying the authenticated frame rows. Use the existing member when the
-copy does not fit. Prove the bound and exercise the real tier with a second
-volume and a changing selected root. Do not change named pack coalescing or
-claim a process RSS or cluster budget.
+**Experimental — limit auxiliary pack placement-map rows.**
+On `tidefs/tidefs@d88dbf184`, `--pack-map-max-rows` checks the selected
+volume's frame count before copying the map. A view that exceeds the limit
+uses the authoritative member. The follow worker retires the old optional
+copy through the existing custody checks and can refill after a committed
+view fits the limit again.
+
+On Linux 7.0.0-44 with ublk and ext4 project quotas, the uncapped control
+installed the four-row view. The two-row limit refused it both during
+refresh and on a fresh attachment. A held descriptor kept the retired
+pack charged until close. The sibling kept its warm pack and quota charge.
+After discard, the same ublk attachment refilled the two-row view. Separate
+opens verified exact live and snapshot data. Rocq checked the row predicate;
+the Linux test checked placement, reads, and quota custody.
+
+The runtime and `map-row-limit` / `map-row-control` fixtures remain on
+`experiment/auxiliary-map-row-limit`, pending a matched OpenZFS comparison.
+The limit counts rows per auxiliary map, not aggregate bytes, temporary
+buffers, the authoritative catalog, or a shared or cluster-wide budget.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
