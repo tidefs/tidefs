@@ -766,10 +766,10 @@ pub struct SnapshotExportArgs {
 /// Snapshot names follow the `@` prefix convention, e.g. `mypool@mysnap`.
 #[derive(Args, Debug)]
 pub struct SnapshotExtractArgs {
-    /// Pool and snapshot name in pool@snapshot form
+    /// Root (POOL@SNAPSHOT) or, with --devices, POOL/FILESYSTEM@SNAPSHOT
     #[arg(
         value_name = "SNAPSHOT_NAME",
-        help = "Snapshot name in pool@snapshot form"
+        help = "Root (POOL@SNAPSHOT) or, with --devices, POOL/FILESYSTEM@SNAPSHOT"
     )]
     pub snapshot_name: String,
 
@@ -787,6 +787,10 @@ pub struct SnapshotExtractArgs {
         help = "Write extracted content to a new file instead of stdout"
     )]
     pub output: Option<PathBuf>,
+
+    /// Read from the complete exported Pool roster instead of the live owner
+    #[arg(short = 'd', long = "devices", num_args = 1..)]
+    pub devices: Option<Vec<PathBuf>>,
 }
 
 #[derive(Args, Debug)]
@@ -3121,6 +3125,11 @@ fn live_snapshot_output_arg(output: Option<&Path>) -> Result<LivePoolAdminArg, S
 
 fn handle_extract(args: SnapshotExtractArgs) {
     let _guard = super::authz::require_local_only("snapshot extract");
+    if let Some(devices) = args.devices.as_deref() {
+        extract_exported_snapshot_file(&args, devices)
+            .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
+        return;
+    }
     let (pool_name, snapshot_name) = match args.snapshot_name.split_once('@') {
         Some((pool, snap)) if !pool.is_empty() && !snap.is_empty() => {
             (pool.to_string(), snap.to_string())
@@ -3164,6 +3173,59 @@ fn handle_extract(args: SnapshotExtractArgs) {
             ("output", output),
         ]),
     );
+}
+
+fn extract_exported_snapshot_file(args: &SnapshotExtractArgs, members: &[PathBuf]) -> Result<(), String> {
+    use std::io::Write;
+
+    let NamedSnapshotTarget { pool, target, source } = parse_named_snapshot_target(&args.snapshot_name)?;
+    let (_, snapshot) = target.split_once('@').expect("canonical snapshot target");
+    let path = LocalFileSystem::normalize_snapshot_extract_path(&args.file_path)
+        .map_err(|error| format!("invalid file path '{}': {error}", args.file_path))?;
+    let output_error = |path: &Path, error: std::io::Error| {
+        format!("failed to write output {}: {error}", path.display())
+    };
+    if let Some(output) = args.output.as_deref() {
+        tidefs_local_filesystem::check_new_snapshot_output(output)
+            .map_err(|error| output_error(output, error))?;
+    }
+
+    let selected = read_snapshot_pool_config(&pool, members)?;
+    if !selected.missing_indices.is_empty() {
+        return Err("snapshot extract requires the complete exported Pool roster".into());
+    }
+    let key = RootAuthenticationKey::from_environment().map_err(|error| error.to_string())?;
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "extract", &selected.pool_uuid);
+    let options = StoreOptions::default();
+    let bytes = tidefs_pool_import::with_exported_pool(
+        members, Path::new("/run/tidefs/import"), selected.pool_uuid, &metadata_dir, &options,
+        |opened| -> Result<Vec<u8>, String> {
+            if opened.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            if opened.topology_status().missing_members != 0 {
+                return Err("snapshot extract requires the complete exported Pool roster".into());
+            }
+            let mut filesystem = LocalFileSystem::open_mounted_on_pool(
+                opened, &source, options.clone(), LocalStorageAllocatorPolicy::default(), key,
+                RecoveryPolicy::ReadOnly,
+            ).map_err(|error| format!("open snapshot filesystem '{source}': {error}"))?;
+            filesystem.extract_snapshot_file_from_open_pool(snapshot, &path)
+                .map_err(|error| error.to_string())
+        },
+    ).map_err(|error| format!("offline Pool inspection refused: {error}"))??;
+
+    // The returned bytes no longer depend on the Pool. Do not retain the
+    // claim while a caller's output file or stdout blocks.
+    match args.output.as_deref() {
+        Some(output) => tidefs_local_filesystem::write_new_snapshot_output(output, &bytes)
+            .map_err(|error| output_error(output, error)),
+        None => {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(&bytes).and_then(|()| stdout.flush())
+                .map_err(|error| format!("write stdout: {error}"))
+        }
+    }
 }
 
 #[cfg(feature = "replication-io")]
@@ -4083,6 +4145,7 @@ mod tests {
             snapshot_name: "mypool@mysnap".into(),
             file_path: "/data/lostfile".into(),
             output: Some(PathBuf::from("/tmp/recovered")),
+            devices: None,
         };
         assert_eq!(args.snapshot_name, "mypool@mysnap");
         assert_eq!(args.file_path, "/data/lostfile");
@@ -4095,6 +4158,7 @@ mod tests {
             snapshot_name: "mypool@daily.0".into(),
             file_path: "/etc/config".into(),
             output: None,
+            devices: None,
         };
         assert!(args.output.is_none());
     }
@@ -4122,6 +4186,7 @@ mod tests {
             snapshot_name: "mypool@snap1".into(),
             file_path: "/data/file".into(),
             output: None,
+            devices: None,
         });
         match cmd {
             SnapshotCommand::Extract(args) => {

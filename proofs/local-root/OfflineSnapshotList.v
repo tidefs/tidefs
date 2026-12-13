@@ -144,3 +144,15 @@ Theorem same_name_in_another_filesystem_cannot_admit_export requested opened :
 Proof. intro H. unfold admits_snapshot_source. now apply Nat.eqb_neq in H; rewrite H. Qed.
 
 Print Assumptions same_name_in_another_filesystem_cannot_admit_export.
+
+(* Extraction owns its bytes before releasing the source's claim. Output
+   publishes only after successful full read and successful claim release. *)
+Definition admits_offline_extract_output read_complete claim_released destination_free : bool :=
+  read_complete && claim_released && destination_free.
+
+Theorem offline_extract_cannot_publish_after_read_or_release_failure read_complete claim_released free :
+  read_complete = false \/ claim_released = false ->
+  admits_offline_extract_output read_complete claim_released free = false.
+Proof. destruct read_complete, claim_released, free; simpl; intuition discriminate. Qed.
+
+Print Assumptions offline_extract_cannot_publish_after_read_or_release_failure.

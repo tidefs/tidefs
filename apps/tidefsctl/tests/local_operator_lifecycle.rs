@@ -6489,6 +6489,22 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     assert!(!claim.exists(), "unmounted snapshot export leaked the import claim");
     tidefs_pool_import::with_exported_pool_inspection(&members, lock_dir, selected.pool_uuid, |_| ()).unwrap();
 
+    if explicit {
+        let extracted = success(ctl().args(["snapshot", "extract", &snapshot, "/file", "--devices"])
+            .args(&members).output().unwrap());
+        assert_eq!(extracted, b"retained snapshot bytes");
+        assert!(!claim.exists());
+        assert_eq!(digest(), before);
+        if mirrored {
+            let output = ctl().args(["snapshot", "extract", &snapshot, "/file", "--devices"])
+                .arg(&members[0]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("complete exported Pool roster"), "{output:?}");
+            assert!(!claim.exists());
+        }
+    }
+
     pool.mount_dataset_again(dataset, &["--read-only"], &extra_members);
     assert_eq!(fs::read(file).unwrap(), b"new live bytes");
     pool.export();
@@ -8134,6 +8150,71 @@ fn live_snapshot_outputs_resolve_relative_paths_from_the_caller() {
         assert!(stream.windows(saved.len()).any(|bytes| bytes == saved));
     }
     pool.export();
+}
+
+#[test]
+fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "extract-offline");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let members = std::slice::from_ref(&pool.member);
+    let saved = b"saved\x00\xff bytes";
+    {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), members, &pool.name, PoolRedundancyPolicy::default(),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/file", 0o644).unwrap();
+        fs.write_file("/file", 0, saved).unwrap();
+        fs.sync_all().unwrap();
+        fs.create_snapshot("saved").unwrap();
+        fs.write_file("/file", 0, b"different live bytes").unwrap();
+        fs.sync_all().unwrap();
+        fs.close_mounted().unwrap();
+    }
+    let labels = tidefs_pool_scan::scan_labels(members).unwrap();
+    let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let target = format!("{}@saved", pool.name);
+    let output_path = work.path().join("recovered");
+    let extract = |target: &str, path: &str| {
+        let mut command = ctl();
+        command.args(["snapshot", "extract", target, path, "--devices"]).args(members);
+        command
+    };
+    let refuse = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert!(!output_path.exists());
+    };
+    assert_eq!(success(extract(&target, "file").output().unwrap()), saved);
+    refuse(extract(&target, "/file").arg("--output").arg(&output_path)
+        .env(KEY, "43".repeat(32)).output().unwrap(), "authentication");
+    refuse(extract(&format!("{}@absent", pool.name), "/file")
+        .arg("--output").arg(&output_path).output().unwrap(), "not found");
+    refuse(extract(&target, "/absent").arg("--output").arg(&output_path).output().unwrap(), "not found");
+    refuse(extract(&target, "/file").arg("--output").arg(&pool.member).output().unwrap(),
+        "requires a new output file");
+    assert!(!claim.exists());
+    tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| {
+        refuse(extract(&target, "/file").arg("--output").arg(&output_path).output().unwrap(),
+            "offline Pool inspection refused");
+    }).unwrap();
+    let stdout = success(extract(&target, "/file").arg("--output").arg(&output_path).output().unwrap());
+    assert!(stdout.is_empty());
+    assert_eq!(fs::read(output_path).unwrap(), saved);
+    assert!(!claim.exists());
+    assert!(!pool.mount.exists());
+    assert_eq!(digest(), before);
 }
 
 #[test]
