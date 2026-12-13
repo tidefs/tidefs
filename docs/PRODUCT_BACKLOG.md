@@ -24323,6 +24323,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, warm neighboring whole files after a sibling grant.**
+Preserve the other files' exact refusals after funding a repeated file
+in the local FUSE read cache. Check the first two passes, transferred
+bytes and donor evictions at the Pool payload ceiling.
+
 **The mounted owner remembers refused whole files in groups.**
 At the Pool payload ceiling, [eight rotating files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)
 went from zero to 128 hits in 128 warm reads. The history still uses
