@@ -15,7 +15,7 @@ signal() {
         M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
-        M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut)
+        M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut)
             # Record the same kernel error before permitting the host to cut.
             # Kernel logging can lag the failed syscall.
             tries=0
@@ -112,6 +112,45 @@ crossseed)
     $bb sync -f /child/a/source
     export_pool
     echo M3:ordinary-named-crossseed-verified;;
+crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncdamage|crosssynccold|crosssyncgone|crosssyncfuse|crosssyncfusegone)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    link=$($bb sed -n 's/.* tidefs_link=\([a-z]*\).*/\1/p' /proc/cmdline)
+    case "$phase" in
+    crosssyncfuse|crosssyncfusegone)
+        import
+        check=crosssynccold
+        if [ "$phase" = crosssyncfusegone ]; then check=crosssyncgone; fi
+        /bin/check-cross "$check" /child 0 "$link"
+        export_pool;;
+    *)
+        access=range-writes
+        case "$phase" in crosssynccold|crosssyncgone) access=read-only;; esac
+        $bb insmod /vfs.ko
+        if [ "$phase" = crosssyncdamage ]; then
+            $bb sha256sum "$f" >/before
+            if tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"; then
+                if tidefsctl filesystem mount "$target" /native --owner kernel "--$access"; then exit 50; fi
+                tidefsctl pool export "$p" --owner kernel
+            fi
+            $bb sha256sum -c /before
+        else
+            tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+            tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+            $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+            check=$phase
+            if [ "$phase" = crosssyncrepair ]; then check=crosssynccold; fi
+            $bb dmesg -n 1
+            /bin/check-cross "$check" /native 0 "$link"
+            case "$phase" in
+            crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair)
+                signal "M3:ordinary-$phase-cut"
+                while :; do $bb sleep 1; done;;
+            esac
+            $bb umount /native
+            tidefsctl pool export "$p" --owner kernel
+        fi;;
+    esac
+    echo "M3:ordinary-named-$phase-verified";;
 crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse|crosswrite|crosswritenew|crosswritefuse|crosspending)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     replace=0

@@ -154,6 +154,65 @@ static int check_writer(int da, int db, int held, struct stat initial,
     return 0;
 }
 
+static int checkpoint_bytes(int fd)
+{
+    const char expected[] = "Cross parent durable bytes\n";
+    char buf[64];
+    ssize_t n = pread(fd, buf, sizeof(buf), 0);
+    return n == sizeof(expected) - 1 && memcmp(buf, expected, n) == 0;
+}
+
+static int check_checkpoint(const char *phase, int db, int held)
+{
+    struct stat source, alias;
+    int live = !strcmp(phase, "crosssync"), fault = !strcmp(phase, "crosssyncfault");
+    int remove = !strcmp(phase, "crosssyncunlink"), gone = !strcmp(phase, "crosssyncgone");
+    int writer = -1;
+    expect(fstat(held, &source) == 0);
+    if (live || fault || remove) {
+        expect(payload(held));
+        writer = openat(db, "destination", O_RDWR | O_DSYNC);
+        expect(writer >= 0 && fstat(writer, &alias) == 0 && alias.st_dev == source.st_dev);
+        expect(alias.st_ino == source.st_ino && alias.st_nlink == 2);
+        expect(pwrite(writer, "C", 1, 0) == 1 && fdatasync(writer) == 0);
+        expect(checkpoint_bytes(held));
+        int rc = fsync(writer), err = rc ? errno : 0;
+        fprintf(stderr, "M3:linked-fsync rc=%d errno=%d\n", rc, err);
+        if (fault) {
+            expect(rc == -1 && (err == EIO || err == EUCLEAN));
+            expect(fsync(db) == -1 && errno == EIO);
+            return 0;
+        }
+        expect(rc == 0 && fstat(writer, &alias) == 0 && checkpoint_bytes(writer));
+        expect(alias.st_nlink == 2 && alias.st_ino == source.st_ino);
+        expect(advanced(alias.st_mtim, source.st_mtim) && advanced(alias.st_ctim, source.st_ctim));
+        if (remove) {
+            expect(unlinkat(db, "destination", 0) == 0 && fsync(db) == 0);
+            expect(fstat(writer, &alias) == 0 && alias.st_ino == source.st_ino);
+            expect(alias.st_nlink == 1 && checkpoint_bytes(writer));
+            gone = 1;
+        }
+    }
+    expect(fstat(held, &source) == 0 && checkpoint_bytes(held));
+    expect(source.st_nlink == (gone ? 1 : 2) && (source.st_mode & 0777) == 0640);
+    if (gone) {
+        expect(fstatat(db, "destination", &alias, 0) == -1 && errno == ENOENT);
+    } else {
+        int fd = openat(db, "destination", O_RDONLY);
+        expect(fd >= 0 && checkpoint_bytes(fd) && fstat(fd, &alias) == 0);
+        expect(alias.st_dev == source.st_dev && alias.st_ino == source.st_ino && alias.st_nlink == 2);
+        expect(!advanced(alias.st_mtim, source.st_mtim) && !advanced(source.st_mtim, alias.st_mtim));
+        expect(!advanced(alias.st_ctim, source.st_ctim) && !advanced(source.st_ctim, alias.st_ctim));
+        expect(close(fd) == 0);
+    }
+    fprintf(stderr, "M3:linked-checkpoint ino=%ju nlink=%ju times=%jd.%09ld:%jd.%09ld\n",
+            (uintmax_t)source.st_ino, (uintmax_t)source.st_nlink,
+            (intmax_t)source.st_mtim.tv_sec, source.st_mtim.tv_nsec,
+            (intmax_t)source.st_ctim.tv_sec, source.st_ctim.tv_nsec);
+    if (writer >= 0) expect(close(writer) == 0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
@@ -167,6 +226,10 @@ int main(int argc, char **argv)
     int after = !strcmp(phase, "crossnew");
     int da = open("a", O_DIRECTORY | O_RDONLY), db = open("b", O_DIRECTORY | O_RDONLY);
     int held = open(after && !link ? "b/destination" : "a/source", O_RDONLY);
+    if (!strncmp(phase, "crosssync", 9)) {
+        expect(unlink && da >= 0 && db >= 0 && held >= 0);
+        return check_checkpoint(phase, same ? da : db, held);
+    }
     int writer_new = !strcmp(phase, "crosswritenew");
     expect(da >= 0 && db >= 0 && held >= 0 && (writer_new ? appended(held) : payload(held)));
     expect(fstat(held, &file) == 0 && (file.st_mode & 0777) == 0640);

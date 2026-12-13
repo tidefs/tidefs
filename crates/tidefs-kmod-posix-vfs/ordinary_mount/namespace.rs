@@ -413,7 +413,7 @@ impl Namespace {
 
     pub(super) fn whole_file_version(&self, n: u64, len: usize) -> Option<u64> {
         let inode = self.0.get(&n)?;
-        (inode.kind == FILE && inode.size == len as u64 && inode.links == 1)
+        (inode.kind == FILE && inode.size == len as u64 && inode.links != 0)
             .then_some(inode.data_version)
     }
 
@@ -423,7 +423,7 @@ impl Namespace {
         limit: usize,
     ) -> Result<Option<(u64, &[u8])>> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
-        if inode.kind != FILE || inode.links != 1 || inode.size == 0 || inode.size > limit as u64 {
+        if inode.kind != FILE || inode.links == 0 || inode.size == 0 || inode.size > limit as u64 {
             return Ok(None);
         }
         let file = inode.file.as_ref().ok_or_else(dirty)?;

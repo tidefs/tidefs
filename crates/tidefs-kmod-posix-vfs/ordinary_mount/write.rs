@@ -354,6 +354,9 @@ impl Ranges {
         };
         if self.0.len() as u64 != head
             || matches!(checkpoint, Checkpoint::Fsync(n) if n != last.inode)
+            // Only explicit full sync (and its exact prepared replay) folds
+            // an inode with aliases. Automatic checkpoint admission is unchanged.
+            || (matches!(checkpoint, Checkpoint::Eligible) && ns.attr(last.inode)?.links() != 1)
             || self.0.iter().any(|row| row.inode != last.inode)
         {
             return Ok(None);

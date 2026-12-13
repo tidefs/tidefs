@@ -7891,11 +7891,20 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
-**Taken — session b851, native full file sync on a linked inode.**
-Check how a bounded checkpoint can preserve both names of one inode and
-its acknowledged data, then test it on the ordinary native VFS path.
-Keep the pending-alias unlink refusal in place until its own publication
-can preserve the data floor. No new manifest format or writable orphan.
+**Native full file sync preserves the links of the selected inode.**
+The existing bounded checkpoint now accepts a linked regular file on full
+`fsync`, without changing any name or making automatic folds eligible.
+On Linux 7.3.8 the candidate module passed the matched ext4 cases with
+same- and cross-directory links. After full sync, unlink succeeded through
+the existing path while the writer stayed open. A cut before checkpoint
+selection preserved the acknowledged byte and both names; exact repair
+selected the checked graph and damaged preparation was refused unchanged.
+Cold native and FUSE readback agreed on bytes, names and checkpoint times.
+The 128-boot alias and final-link suite ran with the rebuilt module and the
+signed `d9e08a7ee` CLI/kernel, not a fully signed package of this change.
+Evidence: `m3-linked-checkpoint-regression.bJcNCJ`, SHA-256
+`e2678d058b994e68bc75d5234a6e209a396d07ec9c3e923462d5a240bde70872`.
+Without explicit full sync, the pending range still prevents alias unlink.
 
 **Signed install passes native alias unlink with an open writer.**
 `tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
