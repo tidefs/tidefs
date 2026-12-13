@@ -364,9 +364,10 @@ as standalone, up to 1 MiB. Clustered admission and the existing space
 and FLUSH rules do not change. Standalone edits also drop both pins
 before waiting to rejoin checkpoint admission. The reserved checkpoint
 retry remains singleton-only. An already observed singleton hole within
-one leaf can finish during drain after an in-memory recheck of the import,
-root, and physical births. A populated or stale observation still waits
-for ordinary admission; the terminal hole starts no new member I/O.
+a verified one- or two-leaf map plan can finish during drain. Recheck
+the import, root, and all observed physical births from memory, and
+require absence across the entire range. Populated or stale observations
+still wait for ordinary admission; the hole starts no new member I/O.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

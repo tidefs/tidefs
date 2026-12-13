@@ -511,6 +511,11 @@ data-wait` without `--mapped-hole` to check a populated range on the
 candidate. After release, the original writer must sync without a caller
 retry and both volumes must reopen exactly.
 
+Add `--terminal-cross-hole` to both hole runs to read the last block of
+a mapped leaf and the first block of an absent leaf. Use a baseline that
+already has the single-leaf optimization. Linux tracing must show one
+8 KiB read rather than two requests that could finish separately.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:
