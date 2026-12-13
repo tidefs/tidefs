@@ -19784,6 +19784,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, preserve warm pages across read-only local reopens.**
+Limit kernel page reuse to local read-only imports. Check owner activity,
+reopen latency, direct I/O, writable imports, writes and truncation.
+
 **FUSE keeps the read sender inside the reply.** In a batch of 4,096
 window hits the owner made 94 allocations instead of 4,190. The
 [paired comparison](../validation/mounted-ram-admission/README.md#inline-read-sender)
