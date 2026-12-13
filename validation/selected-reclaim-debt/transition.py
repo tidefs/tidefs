@@ -69,8 +69,12 @@ def run(args, area):
     print(cold(appended, read_only=False,
                refusal=('selected reclaim debt format requires read-only open',)), flush=True)
     cold(area / 'fold-prepared', read_only=True)
+    cold(area / 'folded', read_only=True, cli=args.mid_cli)
+    print(cold(area / 'routed', read_only=True, cli=args.mid_cli,
+               refusal=('invalid mounted reclaim index magic',)), flush=True)
 
-    for name, offset_file in [('appended', 'batch-offset'), ('frozen', 'frozen-offset'), ('folded', 'inherited-offset')]:
+    for name, offset_file in [('appended', 'batch-offset'), ('frozen', 'frozen-offset'), ('folded', 'inherited-offset'),
+                              ('routed', 'routed-offset')]:
         member = area / name
         cold(member, read_only=True)
         offset = int((area / offset_file).read_text())
@@ -91,7 +95,7 @@ def run(args, area):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('cli', 'old_cli', 'fixture', 'scratch'):
+    for name in ('cli', 'old_cli', 'mid_cli', 'fixture', 'scratch'):
         parser.add_argument(name, type=lambda p: Path(p).resolve(strict=True))
     args = parser.parse_args()
     assert os.geteuid() == 0 and os.stat('/proc/self/ns/mnt').st_ino != os.stat('/proc/1/ns/mnt').st_ino
