@@ -25122,6 +25122,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, count lost read refusals in Pool status.**
+Count requests displaced from full mounted refusal groups. Check text
+and JSON on a rotation of different offsets, including a dataset with
+no payload charge. Distinguish capacity losses from grants and resets.
+
 **Matching windows on nearby files share a refusal group.**
 [Eight rotating windows](../validation/mounted-ram-admission/README.md#rotate-windows-at-the-pool-limit)
 went from zero to 128 hits in 128 warm reads. The owner kept eight
