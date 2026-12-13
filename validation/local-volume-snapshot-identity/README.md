@@ -148,10 +148,49 @@ returned `PhysicalNoSpace` before choosing targets. The fallback in
 `make_raw_grant_append_room` handles a singleton or a complete two-member
 mirror, not this three-member Pool.
 
-This explains the reopened retries. It does not identify the first earlier
-write that left the grant underfunded. Check the [per-member budget](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots)
-before accepting the grant and after each proposed conversion. Choosing
-another payload pair at retry cannot replace a required receipt.
+Choosing another payload pair at retry cannot replace a required receipt.
+
+#### When did the remaining chunks stop fitting?
+
+**After the 8 MiB volume rewrite, changing the file's 47th MiB alone
+was already too late.** The first `pwrite` failure came after 57 MiB.
+The table uses the saved `3e9f6fc58` images above. A slot holds one
+framed copy. Negative margins mean too few slots for the unwritten suffix.
+
+| Prior volume write | First deficit (MiB synced) | Slot margin before → after | Best margin changing only that MiB | First receipt deficit (MiB synced) |
+| --- | ---: | ---: | ---: | ---: |
+| None | 60 | +44 → −14 | +12 | 62 |
+| 4 KiB | 60 | +42 → −16 | +10 | 62 |
+| 8 MiB | 47 | +4 → −38 | −20 | 56 |
+
+To reproduce, start at the 80 MiB grant. Match both `TFSPOOL1` copies
+by generation and the identical `TFSPRC3` receipt sequence on all three
+members. Use the end of each root's receipt on **each** member, including
+the one without a root copy. Check that the root's reserved bytes and the
+distinct file chunks up to those offsets account for 80 MiB. Match each
+chunk's two copies to its receipt targets.
+
+For `n` remaining 16 KiB chunks, subtract the 96-byte terminator and
+the metadata and recovery reserve from each append tail. Deduct `569 × n`
+bytes on **each** member for receipts. If any member falls short, stop.
+Otherwise divide each remainder by 16,652, round down and cap at `n`.
+The [margin](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots)
+is the sum minus `2 × n`. All three balanced histories passed this check
+through 80 MiB. For example, after the rewrite and 47 MiB of file writes,
+the 2,112 remaining chunks needed 4,224 slots. The three members offered
+2,112, 556 and 1,518 respectively, or 4,186 in total.
+
+For the best margin, undo only that MiB's 128 payload copies. Hold all
+other recorded costs fixed. Try all 2,145 ways to divide 64 chunks among
+the three mirror pairs. After the volume rewrite, 18 chunks used both
+small members. Moving one copy of each to the large member could recover
+only 18 of the 38 missing slots. The small members also spent 404,412
+bytes that MiB beyond the file chunks and their receipts.
+
+This calculation assumes no reuse and ignores future manifests, roots,
+markers and other publication costs. A positive margin cannot guarantee
+completion. A negative margin rules out finishing from those tails at
+these prices. The alternatives are arithmetic, not mounted trials.
 
 ## Scrub equal file and volume pages
 

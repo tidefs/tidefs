@@ -1086,13 +1086,16 @@ evidence that it used combined file preparation.
      only by the bytes converted and verify the remainder on reopen.
      [The retry trace](../validation/local-volume-snapshot-identity/README.md#which-check-refused-the-first-page)
      found one member below its recovery reserve in all three cases.
-     Trace the first decision that leaves too little for the remaining
-     receipts, including on members skipped for payload. Protect that
-     space before admission. Do not waive the reserve or count on the
-     two-member checkpoint fallback for a three-member Pool.
-     **Taken — session six:** locate the first shortfall for the unpaid
-     suffix in the saved member records and compare alternative payload
-     pairs in `validation/local-volume-snapshot-identity`. No Runtime edits.
+     [Earlier roots](../validation/local-volume-snapshot-identity/README.md#when-did-the-remaining-chunks-stop-fitting)
+     already lacked room for the remaining chunks and receipts at 60 MiB
+     with the volume idle and 47 MiB after the rewrite. In the latter
+     case even the best payload pairs for that MiB left a deficit of
+     20 copies with all other charges fixed.
+     Before each publication, price the next root and its dependencies
+     together with the whole unpaid suffix. Charge receipts even on
+     members skipped for payload. Check that any reuse the plan needs is
+     funded and survives reopen. Do not spend the recovery reserve or
+     rely on the two-member checkpoint fallback for a three-member Pool.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
