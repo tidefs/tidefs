@@ -38314,10 +38314,14 @@ changing the caller buffer, and both volumes reopened byte-for-byte. The
 16-span limit passed a focused runtime test. Mixed bindings still fall
 back, and mounted and clustered admission are unchanged.
 
-**Taken — detach short same-leaf standalone reads of two distinct allocations beside holes (snajpagent).**
-Preserve the short contiguous path. When it declines a sparse read, use
-the existing two-allocation budget. Hold the second receipt and check
-whole-allocation damage refusal, exact reopen and sibling sync.
+**Standalone ublk can detach a short sparse read of two distinct allocations in one leaf.**
+On Linux, a single 24 KiB read at 4 KiB let a sibling write sync while
+the second receipt was held; the baseline waited. Either unreadable
+receipt used the guarded path and returned exact bytes. Damage to either
+allocation was refused without changing the caller buffer, including
+damage outside the requested range. Both volumes reopened byte-for-byte.
+The short contiguous plan keeps priority; mounted and clustered paths
+are unchanged.
 
 **Standalone ublk also verifies one allocation for two sparse spans in short reads.**
 On Linux, a sibling write synced during the held receipt of a single
