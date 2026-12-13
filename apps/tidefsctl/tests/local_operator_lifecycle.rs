@@ -10867,7 +10867,7 @@ fn live_and_exported_integrity_refuse_unused_mirror_inputs() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn integrity_and_device_remove_refuse_two_mounted_pools_with_the_same_name() {
+fn integrity_remove_and_destroy_refuse_two_mounted_pools_with_the_same_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "integrity-first");
     let mut second = Pool::new(work.path(), "integrity-second");
@@ -10907,6 +10907,29 @@ fn integrity_and_device_remove_refuse_two_mounted_pools_with_the_same_name() {
     let first_uuid = mount(&first, 1);
     check_directories(None, 2);
     verify_remove_owner(remove_unknown());
+    let destroy = |member: Option<(&Path, &str)>| {
+        let mut command = ctl();
+        command.args(["pool", "destroy", &first.name, "--force", "--zero-superblock", "--json"]);
+        if let Some((path, uuid)) = member {
+            command.arg("--devices").arg(path).args(["--confirm-uuid", uuid]);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["operation"], "destroy", "{report}");
+        report
+    };
+    let expect_live_destroy_refusal = |report: Value, uuid: &str| {
+        assert_eq!(report["code"], "live-owner-pool-destroy-refused", "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["force_requested"], true, "{report}");
+        assert_eq!(report["zero_superblock_requested"], true, "{report}");
+        assert_eq!(report["shutdown_requested"], false, "{report}");
+        assert_eq!(report["label_superblock_action"], "none", "{report}");
+    };
+    expect_live_destroy_refusal(destroy(None), &first_uuid);
     let second_uuid = mount(&second, 2);
     assert_ne!(first_uuid, second_uuid);
     let claims = || [&first_uuid, &second_uuid]
@@ -10914,12 +10937,17 @@ fn integrity_and_device_remove_refuse_two_mounted_pools_with_the_same_name() {
     let held = claims();
     let ambiguous = check(None).arg("--json").output().unwrap();
     let removal = remove_unknown();
+    let destruction = destroy(None);
+    for (pool, uuid) in [(&first, &first_uuid), (&second, &second_uuid)] {
+        expect_live_destroy_refusal(destroy(Some((&pool.member, uuid))), uuid);
+    }
     assert_eq!(claims(), held);
     check_directories(Some(&first.member), 2);
     check_directories(Some(&second.member), 3);
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
     check_directories(None, 3);
     verify_remove_owner(remove_unknown());
+    expect_live_destroy_refusal(destroy(None), &second_uuid);
     second.export();
 
     let absent = check(None).arg("--json").output().unwrap();
@@ -10927,6 +10955,13 @@ fn integrity_and_device_remove_refuse_two_mounted_pools_with_the_same_name() {
     assert!(absent.stderr.is_empty(), "{absent:?}");
     let absent: Value = serde_json::from_slice(&absent.stdout).unwrap();
     assert_eq!(absent["offline_inputs_required"], true, "{absent}");
+
+    let error = destruction["error"].as_str().unwrap();
+    assert!(error.contains("ambiguous live-owner identity"), "{destruction}");
+    assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{destruction}");
+    for field in ["pool_uuid", "pid", "safe_path"] {
+        assert!(destruction.get(field).is_none(), "{destruction}");
+    }
 
     assert_eq!(removal.status.code(), Some(1), "{removal:?}");
     assert!(removal.stdout.is_empty(), "{removal:?}");
