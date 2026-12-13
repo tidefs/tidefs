@@ -2873,11 +2873,13 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
-**Taken — snajpagent deeb, offline volume clone creation.** Resolve the
-source snapshot and destination under the read-only roster before activation.
-Keep the exact admitted members through creation and export. Verify that a
-missing snapshot or occupied destination causes no member writes. Clone
-promotion, deletion and live-owner routing are unchanged.
+**Offline volume clone creation checks both operands before activation.**
+The old CLI issued two member writes before refusing a missing snapshot.
+Linux tracing now shows no member writes for a missing snapshot or occupied
+destination. A competing claim still refuses without changing the member.
+The writer compares the exact snapshot again after recovery, and a valid
+clone remains visible after export and cold reopen. Clone promotion,
+deletion and live routing are unchanged.
 
 **Taken — snajpagent bb61, offline volume clone promotion and deletion.**
 Validate the retained clone and its lineage before opening a writer. Keep the
