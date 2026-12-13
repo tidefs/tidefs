@@ -734,6 +734,43 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Close beside 8,192 unrelated readers
+
+With readers on another file, TideFS used a median of 80 ms of owner
+CPU per 512 warm reopens, down from 140 ms. The local engine can now
+rule out orphan cleanup without searching those readers. Median throughput
+rose from 1,854.5 to 2,194 reopens/s, or 10.3% of the paired OpenZFS
+rate. Median batch p95 fell from 763 to 610 µs.
+
+Repeat the [live reader comparison](#reopen-with-8192-live-readers)
+with `warm-reads.py --reopen unrelated`. This holds readers on a separate
+4 KiB file and checks that its inode differs from the timed file. Use
+release builds at `tidefs/tidefs@b2d67c0f1` and with the release change,
+in that order, then reverse the order. Repeat with `--reopen held` to
+keep the same number of readers on the timed file. Each group of four
+batches alternates which filesystem runs first. Neither TideFS build
+needed another owner payload read during the timed batches.
+
+The CPU column counts user and system time across the TideFS foreground
+owner's threads. Sample `/proc/<pid>/stat` outside the timed loop, before
+and after each batch. Each tick was 10 ms. With readers on the same
+file, the median rose from 85 to 90 ms and the total fell from 720 to
+700 ms. Those differences and the spread in wall times don't establish
+a benefit for that case. The separate `run.py --replacement last-close`
+check read the unlinked file from cache through its remaining handle.
+The final close invalidated the entry once and left zero bytes charged.
+
+| Readers on | Build | Filesystem | Median reopens/s | Median p95 µs | Owner CPU ms per batch | Reopens/s per batch | p95 µs per batch |
+|---|---|---|---:|---:|---|---|---|
+| Other file | Before | TideFS | 1854.5 | 763.4400 | 270, 200, 200, 120, 130, 130, 120, 150 | 1022, 1259, 1355, 1997, 1967, 1839, 2028, 1870 | 1422.051, 1111.502, 955.805, 605.786, 667.795, 743.047, 613.644, 783.833 |
+| Other file | Before | OpenZFS | 22588.5 | 63.5945 | n/a | 19840, 18774, 10151, 9481, 25970, 25999, 25337, 26448 | 71.889, 88.811, 126.930, 173.987, 48.417, 48.999, 55.300, 51.949 |
+| Other file | After | TideFS | 2194.0 | 609.5310 | 120, 100, 70, 60, 70, 80, 80, 100 | 1613, 1815, 2541, 2772, 2812, 2190, 2198, 1911 | 874.413, 829.866, 474.334, 399.834, 412.238, 612.517, 606.545, 735.761 |
+| Other file | After | OpenZFS | 21236.5 | 75.1815 | n/a | 19858, 22757, 24640, 25965, 20358, 22115, 15238, 20229 | 81.159, 62.151, 58.302, 52.902, 80.795, 70.092, 112.128, 80.271 |
+| Same file | Before | TideFS | 2113.0 | 608.8940 | 100, 110, 110, 80, 80, 90, 70, 80 | 2028, 1721, 1988, 2079, 2314, 2479, 2603, 2147 | 754.704, 972.440, 695.550, 638.327, 532.411, 501.164, 440.257, 579.461 |
+| Same file | Before | OpenZFS | 21555.0 | 69.2910 | n/a | 23792, 25045, 19318, 15697, 17910, 19013, 23995, 25373 | 59.915, 54.101, 83.774, 109.086, 79.449, 78.667, 57.295, 54.545 |
+| Same file | After | TideFS | 2365.5 | 589.2280 | 120, 90, 80, 90, 90, 90, 60, 80 | 1700, 2379, 2394, 2165, 2158, 2455, 2725, 2352 | 837.798, 579.993, 604.170, 598.463, 671.207, 564.509, 445.624, 523.580 |
+| Same file | After | OpenZFS | 25534.5 | 53.9155 | n/a | 23237, 25406, 25663, 26950, 12838, 20461, 27277, 28423 | 62.902, 59.514, 48.317, 46.068, 108.102, 74.603, 47.015, 45.187 |
+
 ### Reopen with 8,192 live readers
 
 With 8,192 handles open on the same file, the median rose from 1,417

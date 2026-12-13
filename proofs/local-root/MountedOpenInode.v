@@ -111,3 +111,33 @@ Proof. destruct t, p, u; simpl; intuition congruence. Qed.
 Print Assumptions same_open_pages.
 Print Assumptions local_open_no_writer_check.
 Print Assumptions writeback_reader_needs_writer_only_for_atime.
+
+(* After validating and removing a handle, only a resident zero-link
+   record can require finalization. None in the outer option means that
+   the owner could not be sampled without waiting. The ordinary path
+   checks the current record again after the handle search. *)
+Definition orphan_candidate (links : option nat) : bool :=
+  match links with Some 0 => true | _ => false end.
+Definition search_handles (sample : option (option nat)) : bool :=
+  match sample with None => true | Some links => orphan_candidate links end.
+Definition last_orphan (other : bool) (links : option nat) : bool :=
+  if other then false else orphan_candidate links.
+Definition release_candidate sample other current : bool :=
+  if search_handles sample then last_orphan other current else false.
+
+Theorem busy_owner_uses_existing_release other current :
+  release_candidate None other current = last_orphan other current.
+Proof. reflexivity. Qed.
+Theorem sampled_release_same_decision links other :
+  release_candidate (Some links) other links = last_orphan other links.
+Proof. now destruct links as [[|n]|], other. Qed.
+Theorem shared_handle_prevents_finalization sample current :
+  release_candidate sample true current = false.
+Proof. unfold release_candidate. now destruct (search_handles sample). Qed.
+Theorem relink_before_final_check n :
+  release_candidate (Some (Some 0)) false (Some (S n)) = false.
+Proof. reflexivity. Qed.
+Print Assumptions busy_owner_uses_existing_release.
+Print Assumptions sampled_release_same_decision.
+Print Assumptions shared_handle_prevents_finalization.
+Print Assumptions relink_before_final_check.

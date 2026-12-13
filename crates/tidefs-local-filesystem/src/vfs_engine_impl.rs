@@ -7813,18 +7813,25 @@ impl VfsEngine for VfsLocalFileSystem {
         let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
         self.fs.discard_open_read(fh.fh_id.0);
 
-        if !self.file_handle_table.borrow().contains_inode(released) {
-            let should_finalize = self
-                .fs
-                .borrow()
-                .get_inode_by_id(released)
-                .is_some_and(|record| record.nlink == 0);
-            if should_finalize {
-                self.fs
-                    .borrow_mut()
-                    .finalize_orphan_inode(released)
-                    .map_err(|error| map_errno(&error))?;
+        // A linked file needs no orphan cleanup. Avoid walking unrelated
+        // handles, but don't wait for the Pool if another reader could
+        // finish this close without it. Drop the guard before the scan.
+        let handles = self.file_handle_table.borrow();
+        if !handles.is_empty() {
+            if let Some(owner) = self.fs.try_borrow_mut() {
+                if owner.get_inode_by_id(released).is_none_or(|record| record.nlink != 0) {
+                    return Ok(());
+                }
             }
+            if handles.contains_inode(released) {
+                return Ok(());
+            }
+        }
+        drop(handles);
+
+        let mut owner = self.fs.borrow_mut();
+        if owner.get_inode_by_id(released).is_some_and(|record| record.nlink == 0) {
+            owner.finalize_orphan_inode(released).map_err(|error| map_errno(&error))?;
         }
         Ok(())
     }
@@ -19092,6 +19099,43 @@ mod tests {
             engine.data_ranges(&fh, 0, 0, &ctx()).unwrap_err(),
             Errno::EBADF
         );
+    }
+
+    #[test]
+    fn release_with_another_reader_does_not_wait_for_busy_owner() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (attr, first) = engine.create(root, b"busy", 0o644, O_RDWR, &ctx()).unwrap();
+        let last = engine.open(attr.inode_id, O_RDONLY, &ctx()).unwrap();
+        let shared = engine.fs.clone();
+        let owner = shared.borrow();
+        let (send, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            send.send(engine.release(&first)).unwrap();
+            engine
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(5));
+        drop(owner);
+        let engine = worker.join().unwrap();
+        assert_eq!(result.expect("shared release waited for the owner"), Ok(()));
+        engine.release(&last).unwrap();
+    }
+
+    #[test]
+    fn release_of_last_orphan_reader_ignores_unrelated_handles() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (_, other) = engine.create(root, b"other", 0o644, O_RDWR, &ctx()).unwrap();
+        let (attr, first) = engine.create(root, b"gone", 0o644, O_RDWR, &ctx()).unwrap();
+        engine.write(&first, 0, b"kept", &ctx()).unwrap();
+        let last = engine.open(attr.inode_id, O_RDONLY, &ctx()).unwrap();
+        engine.unlink(root, b"gone", &ctx()).unwrap();
+        engine.release(&first).unwrap();
+        assert_eq!(engine.release(&first), Err(Errno::EBADF));
+        assert_eq!(engine.read(&last, 0, 4, &ctx()).unwrap(), b"kept");
+        engine.release(&last).unwrap();
+        assert!(engine.fs.borrow().get_inode_by_id(attr.inode_id).is_none());
+        engine.release(&other).unwrap();
     }
 
     #[test]

@@ -23895,10 +23895,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, skip unrelated handle scans on local file release.**
-Use the local engine's inode state to rule out orphan cleanup on linked
-files. Compare warm FUSE reopens beside thousands of unrelated readers.
-Check that the last reader still controls cleanup after unlink.
+**Local file release checks for links before scanning other handles.**
+With [8,192 unrelated readers](../validation/mounted-ram-admission/README.md#close-beside-8192-unrelated-readers),
+median owner CPU fell from 140 to 80 ms per 512 reopens. TideFS reached
+2,194 reopens/s against 21,236.5 on OpenZFS. A busy Pool or an unlinked
+file can still require a full scan.
 
 **FUSE opens skip handle scans when a writer cannot affect page retention.**
 With [8,192 live readers](../validation/mounted-ram-admission/README.md#reopen-with-8192-live-readers),

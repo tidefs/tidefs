@@ -19,14 +19,22 @@ PAGE = 4096
 OFFSETS = (23 * PAGE, 37 * PAGE)
 PAYLOAD = b''.join(i.to_bytes(4, 'little') * (PAGE // 4) for i in range(512))
 EXPECTED = tuple(PAYLOAD[start:start + PAGE] for start in OFFSETS)
+NEIGHBOR = b'n' * PAGE
 
 
 def zpool(*args):
     return sp.check_output(['zpool', *args], text=True, timeout=60).strip()
 
 
+def seed_neighbor(path):
+    with path.with_name('neighbor').open('xb') as f:
+        assert f.write(NEIGHBOR) == PAGE
+        f.flush()
+        os.fsync(f.fileno())
+
+
 @contextmanager
-def reference(work, read_only=False):
+def reference(work, read_only=False, neighbor=False):
     # Never import by scanning the host. This test owns one fresh file.
     name = 'warm' + secrets.token_hex(4)
     member = work / 'member'
@@ -43,6 +51,8 @@ def reference(work, read_only=False):
             assert f.write(PAYLOAD) == len(PAYLOAD)
             f.flush()
             os.fsync(f.fileno())
+        if neighbor:
+            seed_neighbor(path)
     finally:
         zpool('export', name)
     options = ['-o', 'readonly=on'] if read_only else []
@@ -556,6 +566,13 @@ def reopen_batch(path, count):
                 reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])
 
 
+def owner_cpu_ticks(pid):
+    # Skip pid and comm (which can contain spaces). Fields 14 and 15
+    # count user and system time across the foreground owner's threads.
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+
 def compare_reopens(pool, other, mode):
     pool.mount('read-only', '--read-only')
     initial = pool.file.stat()
@@ -604,18 +621,27 @@ def compare_reopens(pool, other, mode):
         print('inode probes for 64 warm reopens:', delta, flush=True)
         assert delta == (192 if mode == 'metadata-before' else 128), delta
     with ExitStack() as held:
-        if mode == 'held':
+        if mode in ('held', 'unrelated'):
             # Separate opens (not dup) put one live handle per reader in
             # the owner. Hold them outside the timed open/read/close loop.
             for name, path in readers:
+                target = path if mode == 'held' else path.with_name('neighbor')
                 for _ in range(8192):
-                    reader = held.enter_context(path.open('rb', buffering=0))
-                assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
-                print(f'{name}: holding 8192 readers', flush=True)
+                    reader = held.enter_context(target.open('rb', buffering=0))
+                if mode == 'unrelated':
+                    assert os.fstat(reader.fileno()).st_ino != path.stat().st_ino
+                    assert os.pread(reader.fileno(), PAGE, 0) == NEIGHBOR
+                else:
+                    assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+                print(f'{name}: holding 8192 readers on {target.name}', flush=True)
         for run in range(4):
             for name, path in readers[::1 if run % 2 == 0 else -1]:
                 before = pool.activity() if name == 'fuse' else None
+                cpu = owner_cpu_ticks(pool.owner.pid) if name == 'fuse' and mode in ('held', 'unrelated') else None
                 result = reopen_batch(path, 512)
+                if cpu is not None:
+                    result['owner_cpu_ticks'] = owner_cpu_ticks(pool.owner.pid) - cpu
+                    result['ticks_per_second'] = os.sysconf('SC_CLK_TCK')
                 if before is not None:
                     after = pool.activity()
                     reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
@@ -665,7 +691,12 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
         stack.callback(pool.close)
         pool.payload = PAYLOAD
         pool.seed()
-        other = stack.enter_context(reference(work, read_only=bool(reopen)))
+        neighbor = reopen == 'unrelated'
+        if neighbor:
+            pool.mount('neighbor')
+            seed_neighbor(pool.file)
+            pool.export()
+        other = stack.enter_context(reference(work, read_only=bool(reopen), neighbor=neighbor))
         if shift:
             pool.mount('shift', '--options', 'noatime,allow_other')
             compare_shift(pool, other, shift)
@@ -704,7 +735,8 @@ if __name__ == '__main__':
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
                                           'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
-    mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'attrs-before', 'attrs', 'getattr', 'metadata-before', 'metadata'),
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'unrelated', 'attrs-before', 'attrs',
+                                          'getattr', 'metadata-before', 'metadata'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()

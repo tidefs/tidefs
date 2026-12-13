@@ -453,6 +453,35 @@ exclusive creation, permission checks, write dispatch and last-close
 handling unchanged. Compare reopens with thousands of held handles.
 Check that a writeback reader still keeps pages for a live writer.
 
+### Rule out orphan cleanup before searching unrelated handles
+
+At `tidefs/tidefs@b2d67c0f1`, a warm reopen can avoid both an owner
+payload read and a handle scan on `OPEN`. On `RELEASE`, the local engine
+still searches all handles for a second reference before checking whether
+the file has any names. That makes closing one file cost more as readers
+open other files on the same mount.
+
+Keep the engine handle table and the selected dataset's resident inode
+record as the two authorities. After validating and removing the handle
+and dropping its open read view, try the Pool lock if other handles remain.
+Skip the search if the record is absent or still has a link. These are
+the same cases in which release already skips finalization. Use an
+immutable lookup, without loading a cold inode or revoking other views.
+If the lock is busy or the link count is zero, release any guard before
+searching. Check the record again before finalizing the last orphan.
+
+This trades a nonblocking Pool lookup on shared files for avoiding a
+second index and its memory and update costs on every open. A busy Pool
+and a zero-link file can still require a full search. The engine serializes
+its own handle operations. Unlink, relink, failed release and recovery use
+the existing paths. No persistent state changes.
+
+Compare the whole open, read and close loop with 8,192 readers of another
+file on TideFS and OpenZFS. Repeat with readers of the same file to check
+the extra lookup. Reject the shortcut if it stalls a shared close behind
+the owner, loses the last reader's bytes, leaks an orphan or makes the
+common shared-file case consistently slower.
+
 ### Reuse the inline sender for warm reopens
 
 At `tidefs/tidefs@073c919c3` the owner could serve every data read from
