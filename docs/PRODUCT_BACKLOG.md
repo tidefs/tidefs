@@ -7360,12 +7360,29 @@ Guest b851 evidence: signed refusal (`m3-signed-native-cross-replace.wsV7SC`)
 candidate (`m3-native-cross-replace-candidate.ar1i4W`)
 `ff70e1e779796c806ac61bc1c07b45c5ababc9a90b3e025857035ad66b091a0f`.
 
-**Taken — session b851, signed package for native cross-directory replacement.**
-Build the landed replacement revision with the pinned kernel, export and
-sign the closure, then verify the exact CLI, native module and Linux kernel
-from an empty disconnected install. Repeat the four cross-directory rows
-on those installed bits. This is separate from changing the manifest format
-or timing the reference workload.
+**Signed package: native cross-directory replacement and recovery.**
+The offline Nix build of `tidefs/tidefs@3e0701e86` installed its signed
+28-path closure into an empty disconnected store. The installer rejected
+all eight negative controls and verified the packaged Linux 7.3.8 kernel
+and native modules. Its canonical two-cut FUSE/ublk recovery and corrupt
+read refusal, FUSE/native descriptor-cut handoff, and native block
+pending-intent replay passed on the installed bits.
+
+The same installation passed all 44 ordinary native rename boots. Both
+vacant and occupied targets passed in inline and indexed directories.
+Each replacement retained the displaced inode's bytes on the open
+read descriptor. A first-normal-selector write fault left both original
+names visible on read-only reopen. Writable recovery refused a damaged
+prepare without changing the member; it sealed the intact prepare, and
+native VFS and cold FUSE reopened the exact successor. This verifies
+VM cuts, not physical power loss or the performance gate.
+
+Guest b851 `m3-offline-cross-replace.dZZrDa` retains the public test signer,
+signed manifest, locked inputs, runtime digests and guest logs. Evidence
+manifest SHA-256:
+`e142e31315f4ac9ab2925c47b1ce9c446ff1187b393fd97f762f4d335f75d342`.
+The 71,843,289-byte transfer archive SHA-256 is
+`dda83af57db8096c5f14aa01013969a15a297fc6a81b417252696d0a7d650f9f`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
