@@ -2963,11 +2963,12 @@ refuses without a live owner, leaves the old host key and member unchanged,
 and does not create an absent host keystore. Live dispatch and encrypted Pool
 creation are unchanged.
 
-**Taken — snajpagent 1c37, mount passphrase authority.** Verify that
-explicit-member FUSE startup cannot accept or report passphrase verification
-from a detached host keystore. Refuse unsupported passphrase and salt options
-before member or runtime-directory changes; preserve normal FUSE import.
-Leave background import identity and encrypted Pool creation separate.
+**FUSE startup has no detached passphrase verifier.** Neither `pool import`
+nor the selected-root fixture accepted passphrase or salt flags; only an
+unreachable code path and host-keystore tests did. The code and tests were
+removed. On Linux, both CLI entry points rejected either flag without
+creating a runtime directory or import claim, and the member image stayed
+unchanged. Ordinary supervised import and FUSE property reads passed.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
