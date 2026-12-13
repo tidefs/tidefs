@@ -36,8 +36,11 @@ pub(super) fn serve_canonical_with_ready<'a>(
         |_, block| {
             let prepared = sink.borrow_mut().prepare_block(&rt, block as u64)?;
             prepared
-                .map(|block| {
-                    block.publish_owned().map_err(|e| {
+                .map(|prepared| {
+                    prepared.publish_owned().map_err(|e| {
+                        if std::env::var_os("TIDEFS_TRACE_PEER_READ").is_some() {
+                            eprintln!("peer read block={block} phase=publish error={e:?}");
+                        }
                         io::Error::other(format!("delegated canonical read: {e:?}"))
                     })
                 })

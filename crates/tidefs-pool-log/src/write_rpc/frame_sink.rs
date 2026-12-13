@@ -106,6 +106,7 @@ impl<'a> FrameSink<'a> {
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        let trace = std::env::var_os("TIDEFS_TRACE_PEER_READ").is_some();
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
@@ -114,8 +115,12 @@ impl<'a> FrameSink<'a> {
         }));
         let (slot, refs) = match witness {
             Ok(witness) => witness,
-            Err(e) if interrupted(&e) => return Ok(None),
-            Err(e) => return Err(e),
+            Err(e) => {
+                if trace {
+                    eprintln!("peer read block={block} phase=witness error={:?}", e.kind());
+                }
+                return if interrupted(&e) { Ok(None) } else { Err(e) };
+            }
         };
         self.slot = slot;
         match self.cache
@@ -126,13 +131,20 @@ impl<'a> FrameSink<'a> {
                     .block_on(client.locate_read_pair_outcome(self.slot, self.lookup))
                 {
                     Ok(decision) => decision,
-                    Err(e) if interrupted(&e) => return Err(FillError::Unavailable),
-                    Err(e) => return Err(FillError::Stop(e)),
+                    Err(e) => {
+                        if trace {
+                            eprintln!("peer read block={block} phase=pair error={:?}", e.kind());
+                        }
+                        return Err(if interrupted(&e) { FillError::Unavailable } else { FillError::Stop(e) });
+                    }
                 };
                 self.slot = slot;
                 // A checked absence authorizes no peer post. It says nothing
                 // about the local grant, which still gates every publication.
                 let Some(pair) = pair else {
+                    if trace {
+                        eprintln!("peer read block={block} phase=pair absent voter={slot}");
+                    }
                     return Err(FillError::Unavailable);
                 };
                 let received = DemandEndpoint {
@@ -142,25 +154,40 @@ impl<'a> FrameSink<'a> {
                     gids: self.source.gids,
                 }
                 .try_receive_witnessed(
-                    || TcpStream::connect_timeout(&self.source.addr, WAIT),
+                    || TcpStream::connect_timeout(&self.source.addr, WAIT).inspect_err(|e| {
+                        if trace {
+                            eprintln!("peer read block={block} phase=connect error={:?}", e.kind());
+                        }
+                    }),
                     self.name.clone(),
                     reference,
                     dst,
                 )
                 .map_err(|e| {
                     let (cause, drain) = e.into_parts();
+                    if trace {
+                        eprintln!("peer read block={block} phase=receive error={:?} pending={}", cause.kind(), drain.is_some());
+                    }
                     self.pending = drain;
                     FillError::Stop(cause)
                 })?;
                 if received {
                     Ok(())
                 } else {
+                    if trace {
+                        eprintln!("peer read block={block} phase=receive unavailable voter={slot}");
+                    }
                     Err(FillError::Unavailable)
                 }
             }) {
             Ok(block) => Ok(Some(block)),
             Err(FillError::Unavailable) => Ok(None),
-            Err(FillError::Stop(e)) => Err(e),
+            Err(FillError::Stop(e)) => {
+                if trace {
+                    eprintln!("peer read block={block} phase=stage error={:?}", e.kind());
+                }
+                Err(e)
+            }
         }
     }
     /// Require a definite discard before an owner can confirm teardown. If

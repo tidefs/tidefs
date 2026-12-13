@@ -124,6 +124,7 @@ impl Prepared {
             other: sink,
             side: Role::Source,
         };
+        let trace = std::env::var_os("TIDEFS_TRACE_PEER_READ").is_some();
         let mut failure = None;
         let pending = loop {
             if stop.load(Ordering::Acquire) || holder.is_retired(offer.serial).unwrap_or(true) {
@@ -154,10 +155,20 @@ impl Prepared {
             };
             // No leaf from an unauthenticated request. Use the already
             // committed reader row, then check it again before provider work.
-            let Ok((id, Some(pair))) = rt.block_on(client.locate_read_pair_outcome(slot, lookup))
-            else {
-                continue;
+            let started = Instant::now();
+            let (id, pair) = match rt.block_on(client.locate_read_pair_outcome(slot, lookup)) {
+                Ok((id, Some(pair))) => (id, pair),
+                result => {
+                    if trace {
+                        let error = result.err().map(|e| e.kind());
+                        eprintln!("peer source phase=pair preferred={slot} error={error:?} elapsed_ms={}", started.elapsed().as_millis());
+                    }
+                    continue;
+                }
             };
+            if trace {
+                eprintln!("peer source phase=tls voter={id} elapsed_ms={}", started.elapsed().as_millis());
+            }
             slot = id;
             let req = match IncomingDemand::accept(&identity, socket, &pair.sink().1) {
                 Ok(req) => req,

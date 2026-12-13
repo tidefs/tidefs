@@ -97,6 +97,13 @@ impl IncomingDemand {
     }
 }
 
+#[cfg(feature = "verbs")]
+fn trace_receive(ordinal: u64, phase: &str, kind: io::ErrorKind) {
+    if std::env::var_os("TIDEFS_TRACE_PEER_READ").is_some() {
+        eprintln!("peer receive ordinal={ordinal} phase={phase} error={kind:?}");
+    }
+}
+
 /// Shared one-frame demand transport, independent of how the trusted volume
 /// selected the immutable reference. It never accepts a peer-supplied digest.
 #[cfg(feature = "verbs")]
@@ -153,7 +160,8 @@ impl<'a> DemandEndpoint<'a, '_> {
         let Some(flight) = self.try_start_witnessed_receive(dial, name, reference)? else {
             return Ok(false);
         };
-        flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))?;
+        flight.finish_receive_until(dst, Instant::now() + Duration::from_secs(3))
+            .inspect_err(|_| trace_receive(reference.key.ordinal, "finish", io::ErrorKind::Other))?;
         Ok(true)
     }
     /// Post one receive against the caller's authenticated grant witness.
@@ -166,7 +174,9 @@ impl<'a> DemandEndpoint<'a, '_> {
     ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
         self.check(Role::Sink)?;
         let req = selector(reference.key.ordinal)?;
-        let Some(mut ep) = self.open(Role::Sink, reference)? else {
+        let ordinal = reference.key.ordinal;
+        let Some(mut ep) = self.open(Role::Sink, reference)
+            .inspect_err(|e| trace_receive(ordinal, "endpoint", e.kind()))? else {
             return Ok(None);
         };
         ep.ctx = binding(ep.ctx, req);
@@ -176,10 +186,11 @@ impl<'a> DemandEndpoint<'a, '_> {
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
-        s.write(&req)?;
+        let mut s = self.identity.client(socket, name, &self.pair.source().1)
+            .inspect_err(|e| trace_receive(ordinal, "tls", e.kind()))?;
+        s.write(&req).inspect_err(|e| trace_receive(ordinal, "selector", e.kind()))?;
         s.allow_demand_control();
-        Ok(Some(ep.sink_on(s)?))
+        Ok(Some(ep.sink_on(s).inspect_err(|_| trace_receive(ordinal, "exchange", io::ErrorKind::Other))?))
     }
 }
 
