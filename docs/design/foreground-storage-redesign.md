@@ -5400,6 +5400,29 @@ verified receipt in that member's selected ancestry, including the payload
 length and digest. The new inventory removes the row and its exact old birth
 together. A later topology epoch by itself does not authorize either removal.
 
+#### Recover space from a selected volume release plan
+
+On a pressured singleton, the normal funded 16-row append can refuse
+while the selected release plan still names eight MiB of obsolete data.
+Smaller appends can spend the tail without producing space for a reserved
+file write. Keep the ordinary batch for healthy tails. After its clean
+refusal, have Runtime nominate bounded exact rows from the same selected
+plan, stopping before a detached read pin and excluding current graph
+objects. Pool checks the selected canonical digest and exact pairs; Store
+uses the existing inventory selectors to omit those pairs and requires a
+strictly larger append window that preserves the current grant and recovery
+floor. Retain the selected root, its ancestry and the release-plan body.
+Only an ordinary selected root may advance the cursor. A cut after inventory
+selection and before that publication leaves an exact retry over absent
+pairs. No mirror changes or new wire format are needed.
+
+Test against the failed 16 MiB reservation fixture. Success is an exact
+reserved write and a cold import with the guard, surviving volume, snapshot
+and cursor intact, not merely a larger number of retired rows. A held read,
+failed placement quote or ambiguous selector must not admit that write early.
+Bound the scan by the existing cursor limit and one request per identical
+raw frontier, with no background retry based solely on a timer.
+
 #### Reuse an immutable page after a split retirement
 
 A [filesystem reclaim page](../../crates/tidefs-pool-runtime/src/filesystem_reclaim_index.rs)

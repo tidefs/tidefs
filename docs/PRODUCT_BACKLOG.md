@@ -35053,15 +35053,25 @@ Evidence (matched control / rebased recovery / held scrub):
 `fc9482d48866c2a576c79192d63869f8d848bf66431767d5d76471d8e9c907ac` /
 `2840ec54ccd219b9cff2ab18674b2a5c9b57b535fcf6d512bcee27c0441cdb0c`.
 
-**Taken — session three, funded volume-release progress under singleton pressure.**
-Test the stock cursor on a full raw singleton. When at most sixteen rows
-are ready but their batch cannot leave the existing held credit and
-recovery floor, try an exact smaller prefix only after a nonwriting
-refusal. One turn still selects at most one cursor update. Do not retry
-an uncertain handoff, skip an unprocessed row or alter mirror release.
-Require a mismatched full-prefix control on the same carrier, exact
-cold FUSE and ublk recovery, and a negative case where even one row
-cannot fit. Do not claim physical reuse from cursor advance alone.
+**Not shipped — smaller append batches for pressured singleton release.**
+On a 16 MiB Linux loop member with 5,959,680 bytes of file reservation,
+the shipping 16-row batch left all 138 rows pending. A private trial
+halved the prefix on a clean refusal and retired 13 rows in both Strict
+and Writeback. Cold FUSE and ublk reads matched; the reservation retained
+its size and zero-filled contents. Both builds still returned `ENOSPC`
+on sync of a reserved write and on sync following a reservation unlink.
+At a slightly higher reservation, destroy itself refused and read-only
+import verified the full original victim. Do not ship smaller batches:
+retirement counts did not restore supported writes. Evidence bundle:
+`44820b6d971ecd9f9820c8779d21a6f3814fc27c8c75b4a8bfacade52382cff6`.
+
+**Taken — session three, recover singleton append space from a selected release plan.**
+Use an exact authenticated release plan as input to the existing inventory
+checkpoint when its funded append batch cannot fit. Keep held and selected
+objects and retain the cursor until ordinary publication can acknowledge
+strictly verified absences. Require a real sync into the previously
+refused reservation, exact cold FUSE and ublk bytes, and fail-closed
+recovery around inventory selection. See the [design](design/foreground-storage-redesign.md#recover-space-from-a-selected-volume-release-plan).
 
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private
