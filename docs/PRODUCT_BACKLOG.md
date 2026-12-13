@@ -1244,6 +1244,9 @@ evidence that it used combined file preparation.
      On `4, 3, 1`, verify the full assignment and both carriers after
      reopen. Restrict one dataset's eligibility and require the full
      planner. Compare cut checks, plan cost and retries under contention.
+     **Taken — session six:** check grouping identical requests for the
+     joint planner. Specify how to expand disk counts into individual
+     assignments without sharing or duplicating grants. No runtime edits.
      [Price the batch before counting slots](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots).
      Leave a member one byte short of the marker it needs, with no
      payload or receipt due there. Exercise both carriers. The last
