@@ -10314,6 +10314,20 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Checked bounded verification of a native move's selected successor.**
+`NativeMoveReadback.v` requires the exact confirmed root and cursor, then
+checks the planned changed pages and their child bindings. It proves that
+this bounded readback agrees with a cold traversal if the changed reads
+come from the selected index and the retained bindings still have their
+admitted meaning. The model rejects a missing changed page, a different
+record in the same interval, a wrong cursor, an uncertain publication, or
+insufficient read credit. The production code must derive and preserve the
+retained-binding invariant; the proof does not verify unread media or
+implement the shared editor. Coq 8.20.1 checked the namespace suite (215
+closed results) and the existing production expressions still matched.
+Guest b851 `m3-native-move-readback.IZorI0/namespace.log` SHA-256:
+`74b07b2316ad3c1a09e7a8e80156f5730f8cdac6d4f536624fdec6c6c1a7715f`.
+
 **Native rename rehashes the live filesystem before and after publication.**
 An isolated counter module built from `tidefs/tidefs@921ccfd9df` counted
 executed BLAKE3 compressions in six mounted runs. All 198 moves passed the

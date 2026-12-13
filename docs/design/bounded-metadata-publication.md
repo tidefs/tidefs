@@ -496,6 +496,27 @@ assumes the leaf interval and an exact additive encoding cost, including
 fixed overhead. Prefix compression, variable restart layout, rebalancing
 and parent propagation need separate checks.
 
+The [readback model] checks the selected successor against the staged
+edit, not the staged bytes against themselves. It first compares the exact
+root binding and confirmed publication cursor. Then it loads changed
+nodes through the selected index. Each changed branch must identify the
+exact expected child bindings; each changed leaf must decode to its planned
+content. An untouched child uses the exact scoped binding and its retained
+certificate, without loading that page again. A missing changed page,
+changed record under the same interval, wrong cursor, or exhausted read
+allowance refuses installation; an uncertain lower write supplies no cursor.
+
+The bounded reader agrees with a cold traversal if its changed reads come
+from the selected index and each retained certificate still has the same
+meaning there. The latter is an implementation obligation: derive it from
+the authenticated predecessor and checked raw transition under the same
+exclusive owner. Neither an equal key nor an equal interval is sufficient.
+This model counts changed reads only. It does not derive certificates from
+an index, test unread media for corruption, or model reclamation. If the
+owner cannot prove the retained binding at rotation, after an independent
+append, or after a failure, take the cold path before reusing it.
+
+[readback model]: ../../proofs/local-namespace/NativeMoveReadback.v
 [same-leaf model]: ../../proofs/local-namespace/NativeMoveLeaf.v
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
 [join model]: ../../proofs/local-namespace/NativeMoveJoin.v
