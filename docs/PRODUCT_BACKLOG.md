@@ -3090,12 +3090,14 @@ On Linux, `snapshot scrub --devices` reported the same authenticated
 transactions as live scrub. After damage confined to the root filesystem’s
 retained snapshot, offline scrub refused it while the same-named snapshot on
 the child filesystem still passed. The member image and exported labels stayed
-unchanged. This mode does not repair or verify offline volume snapshots.
+unchanged. Scrub does not attempt repair.
 
-**Taken — session e384, retained volume snapshot scrub on exported Pools.**
-Scrub the exact retained volume root and its authenticated placement with
-`snapshot scrub --devices`. Check that a bad mirror copy cannot pass through
-the healthy peer and that inspection never writes the exported members.
+**Exported Pools can scrub retained volume snapshots.** Linux QA verified two
+snapshots on an exported mirror. After damage to a single copy of a payload
+retained only by the older snapshot, `snapshot scrub --devices` refused that
+snapshot while the later one still passed. Neither check wrote a member or
+changed the exported labels. This verifies the selected snapshot, not the
+current volume, and does not attempt repair.
 
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
