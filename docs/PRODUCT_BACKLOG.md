@@ -3682,9 +3682,12 @@ returning one owner's teardown guidance. A single live owner still refuses
 destruction, even with `--force` and `--zero-superblock`. Offline destruction
 still requires explicit devices and confirmation of the exact UUID.
 
-**Taken — snajpagent bb61, shortened member backing before background Pool import reuse.**
-Reject an explicit member shorter than its selected label before returning a
-live import receipt. Preserve genuine owner reuse and offline status behavior.
+**Background Pool import rejects shortened members before reusing a live owner.**
+On Linux, a copied member with its valid primary label but only half its
+declared capacity previously returned a live import receipt. Import now
+checks the opened backing and refuses without a receipt. Both mirror input
+orders and single-member Pools are covered. Full-size inputs still reuse
+their owner, and offline status keeps the same capacity check.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
