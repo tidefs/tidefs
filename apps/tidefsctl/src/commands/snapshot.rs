@@ -15,7 +15,7 @@ use std::process;
 
 use clap::{Args, Subcommand};
 use tidefs_local_filesystem::{
-    LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+    HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
     MountedAccessReadonlyProbe, MountedAccessReadonlyProbeConfig, RecoveryPolicy,
     SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy, SnapshotRetentionReport,
     SnapshotSummary,
@@ -2324,38 +2324,94 @@ fn handle_release(args: SnapshotReleaseArgs) {
 fn handle_holds(args: SnapshotHoldsArgs) {
     let (pool, name) =
         parse_optional_snapshot_operand("holds", args.backing_dir.as_ref(), &args.operands);
-    let fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        pool.as_deref(),
-        args.devices.as_deref(),
-        "holds",
-        RecoveryPolicy::ReadOnly,
-        super::live_owner::live_admin_args([(
-            "name",
-            super::live_owner::live_admin_optional_string(name.clone()),
-        )]),
-    );
-
-    if let Some(name) = name {
-        match fs.hold_info(&name) {
-            Ok(info) => println!("{info}"),
-            Err(err) => {
-                eprintln!("tidefsctl snapshot holds: failed to inspect '{name}': {err}");
-                process::exit(1);
-            }
-        }
-        return;
+    let live_args = super::live_owner::live_admin_args([(
+        "name",
+        super::live_owner::live_admin_optional_string(name.clone()),
+    )]);
+    let holds = if let Some(devices) = args
+        .devices
+        .as_deref()
+        .filter(|devices| !devices.is_empty())
+    {
+        // Explicit members and the retired backing-dir argument are mutually exclusive.
+        let pool = pool
+            .as_deref()
+            .expect("explicit devices require a Pool name");
+        inspect_exported_snapshot_holds(pool, devices, name.as_deref(), live_args)
+    } else {
+        let fs = open_filesystem_with_live_args(
+            args.backing_dir.as_ref(),
+            pool.as_deref(),
+            None,
+            "holds",
+            RecoveryPolicy::ReadOnly,
+            live_args,
+        );
+        read_snapshot_holds(&fs, name.as_deref())
     }
-
-    let mut holds = fs.list_holds();
-    holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
+    .unwrap_or_else(|error| volume_snapshot_exit("holds", error, false));
     if holds.is_empty() {
         println!("no snapshot holds");
-        return;
     }
     for info in holds {
         println!("{info}");
     }
+}
+
+fn inspect_exported_snapshot_holds(
+    pool: &str,
+    devices: &[PathBuf],
+    name: Option<&str>,
+    live_args: LivePoolAdminArgs,
+) -> Result<Vec<HoldInfo>, String> {
+    let config = scan_device_pool_config(pool, devices, "holds");
+    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+        "snapshot",
+        "holds",
+        pool,
+        config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active,
+        live_args.clone(),
+    );
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "holds", &config.pool_uuid);
+    let options = StoreOptions::default();
+    let inspected = tidefs_pool_import::with_exported_pool(
+        devices,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        &metadata_dir,
+        &options,
+        |read_only| {
+            if read_only.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            let key = super::required_root_authentication_key("snapshot holds")?;
+            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+            read_snapshot_holds(&fs, name)
+        },
+    );
+    match inspected {
+        Ok(holds) => holds,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "snapshot", "holds", pool, pool_uuid, false, live_args,
+            )
+        }
+        Err(error) => Err(format!("offline Pool inspection refused: {error}")),
+    }
+}
+
+fn read_snapshot_holds(fs: &LocalFileSystem, name: Option<&str>) -> Result<Vec<HoldInfo>, String> {
+    if let Some(name) = name {
+        return fs
+            .hold_info(name)
+            .map(|info| vec![info])
+            .map_err(|error| format!("failed to inspect '{name}': {error}"));
+    }
+    let mut holds = fs.list_holds();
+    holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
+    Ok(holds)
 }
 
 fn handle_prune(args: SnapshotPruneArgs) {
