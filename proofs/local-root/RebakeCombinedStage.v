@@ -50,45 +50,45 @@ Proof.
   exact (False_rect _ (Nat.neq_succ_diag_r _ H)).
 Qed.
 
-Inductive stage := Refused | Appending | CheckingTail | AwaitingBarrier
-  | ReadingBack | Staged | Recover.
+Inductive stage := Refused | Appending | AwaitingBarrier | ReadingBack | Staged | Recover.
 Definition start s q current fresh funded rest :=
   if admit s q current fresh funded rest then Appending else Refused.
 
-(* Completion of each step is exact (including the verified stop and the
-   full readback). Failure after issue does not permit retry or selection.
-   No successful step changes a selected root. *)
-Definition complete phase (exact : bool) :=
-  match phase with
-  | Appending => if exact then CheckingTail else Recover
-  | CheckingTail => if exact then AwaitingBarrier else Recover
-  | AwaitingBarrier => if exact then ReadingBack else Recover
-  | ReadingBack => if exact then Staged else Recover
-  | _ => phase
-  end.
+(* The issued write already includes the zero stop header. A single exact
+   read after the data barrier must validate both the prefix and that stop.
+   No successful step changes a selected root. The I/O results are inputs. *)
+Definition appended phase (exact : bool) :=
+  match phase with Appending => if exact then AwaitingBarrier else Recover | _ => phase end.
+Definition stabilized phase (exact : bool) :=
+  match phase with AwaitingBarrier => if exact then ReadingBack else Recover | _ => phase end.
+Definition observed phase (exact_prefix exact_stop : bool) :=
+  match phase with ReadingBack => if exact_prefix && exact_stop then Staged else Recover | _ => phase end.
 
 Definition successor_selectable phase fresh_validation :=
   match phase with Staged => fresh_validation | _ => false end.
-Definition sealed_path p := complete (complete (complete (complete p true) true) true) true.
 
-Theorem full_verified_seal_precedes_selection s q current fresh funded rest valid :
-  successor_selectable (sealed_path (start s q current fresh funded rest)) valid = true ->
-  admit s q current fresh funded rest = true /\ valid = true.
+Theorem full_verified_seal_precedes_selection s q current fresh funded rest write sync prefix stop valid :
+  let phase := observed (stabilized (appended (start s q current fresh funded rest) write) sync) prefix stop in
+  successor_selectable phase valid = true ->
+  admit s q current fresh funded rest = true /\ write = true /\ sync = true /\
+  prefix = true /\ stop = true /\ valid = true.
 Proof.
-  unfold start. destruct (admit s q current fresh funded rest); simpl; intuition discriminate.
+  unfold start. destruct (admit s q current fresh funded rest), write, sync, prefix, stop;
+    simpl; intuition discriminate.
 Qed.
 
 Theorem before_readback_no_selection valid :
-  successor_selectable (complete (complete (complete Appending true) true) true) valid = false.
+  successor_selectable (stabilized (appended Appending true) true) valid = false.
 Proof. reflexivity. Qed.
 
-Theorem any_failed_issued_step_requires_recovery p :
-  p = Appending \/ p = CheckingTail \/ p = AwaitingBarrier \/ p = ReadingBack ->
-  complete p false = Recover.
-Proof. intros [-> | [-> | [-> | ->]]]; reflexivity. Qed.
+Theorem any_failed_issued_step_requires_recovery prefix stop :
+  appended Appending false = Recover /\ stabilized AwaitingBarrier false = Recover /\
+  observed ReadingBack false stop = Recover /\ observed ReadingBack prefix false = Recover.
+Proof. destruct prefix; repeat split; reflexivity. Qed.
 
-Theorem uncertain_seal_has_no_retry_or_selection exact valid :
-  complete Recover exact = Recover /\ successor_selectable Recover valid = false.
+Theorem uncertain_seal_has_no_retry_or_selection exact prefix stop valid :
+  observed (stabilized (appended Recover exact) exact) prefix stop = Recover /\
+  successor_selectable Recover valid = false.
 Proof. split; reflexivity. Qed.
 
 Print Assumptions preview_keeps_ordinary_issue.

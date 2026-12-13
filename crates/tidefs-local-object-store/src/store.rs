@@ -8426,9 +8426,8 @@ impl LocalObjectStore {
             .then_some(self.current_offset)
     }
 
-    pub(crate) const fn replacement_stage_framing(prefix_bytes: u64) -> (u64, u64) {
-        let write_bytes = prefix_bytes + RECORD_HEADER_LEN_U64;
-        (write_bytes, write_bytes + RECORD_HEADER_LEN_U64)
+    pub(crate) const fn replacement_stage_bytes(prefix_bytes: u64) -> u64 {
+        prefix_bytes + RECORD_HEADER_LEN_U64
     }
 
     pub(crate) fn begin_funded_replacement_stage(&mut self, start: u64, bytes: u64) -> Result<()> {
@@ -8440,12 +8439,12 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    /// Issue only the funded write, tail read, data barrier, and range read.
+    /// Issue one funded write, data barrier, and range read. Verify the zero
+    /// stop header in that same post-barrier read, not with a second request.
     /// A failed submission is terminal; the Pool quarantines the live index.
     pub(crate) fn seal_funded_replacement_stage(&mut self, start: u64, bytes: u64, first: u64, end: u64) -> Result<()> {
         let tail = start.checked_add(bytes).ok_or(StoreError::NoSpace)?;
-        let (prefix_len, _) = Self::replacement_stage_framing(bytes);
-        let len = usize::try_from(prefix_len).map_err(|_| StoreError::NoSpace)?;
+        let len = usize::try_from(Self::replacement_stage_bytes(bytes)).map_err(|_| StoreError::NoSpace)?;
         if self.funded_prefix_end != Some(tail)
             || self.current_offset != tail
             || self.next_sequence != end
@@ -8457,15 +8456,16 @@ impl LocalObjectStore {
         }
         let once = RawPositionedIo::SingleAttempt;
         self.flush_prepublication_append_bytes(once)?;
-        self.verify_block_device_tail_terminator_with_read(tail, once)?;
         self.sync_replacement_stage_once()?;
         self.load_prepublication_readback(RecordKind::Put, once)?;
+        if !self.prepublication_readback_bytes.ends_with(&[0; RECORD_HEADER_LEN]) {
+            return Err(StoreError::InvalidOptions { reason: RAW_TAIL_TERMINATOR_CHANGED });
+        }
         let epoch = self.raw_span.map_or(0, raw_span::Active::epoch);
         if self.prepublication_readback_records.len() as u64 != end - first
             || self.prepublication_readback_records.iter().enumerate().any(|(i, record)| {
                 record.location.sequence != first + i as u64 || record.raw_window_epoch != epoch
             })
-            || !self.prepublication_readback_bytes.ends_with(&[0; RECORD_HEADER_LEN])
         {
             return Err(StoreError::InvalidOptions { reason: "funded replacement readback changed its prefix" });
         }

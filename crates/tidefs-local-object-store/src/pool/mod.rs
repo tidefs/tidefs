@@ -816,6 +816,16 @@ pub struct ReplacementCommitCredit {
 }
 
 impl ReplacementCommitCredit {
+    fn funded_append(prefix_bytes: u64) -> Self {
+        let bytes = LocalObjectStore::replacement_stage_bytes(prefix_bytes);
+        Self {
+            read: ReplacementReadCredit { reads: 1, bytes },
+            writes: 1,
+            write_bytes: bytes,
+            data_barriers: 1,
+        }
+    }
+
     fn charge(&mut self, cost: Self) -> bool {
         let mut read = self.read;
         let Some(writes) = self.writes.checked_sub(cost.writes) else { return false; };
@@ -10556,13 +10566,9 @@ impl Pool {
                     return Err(StoreError::NoSpace);
                 }
                 self.check_write_admission(class, spent.checked_add(protected).ok_or(StoreError::NoSpace)?)?;
-                let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(spent);
-                let cost = ReplacementCommitCredit {
-                    read: ReplacementReadCredit {
-                        reads: 2 + reused_readback.reads, bytes: read_bytes + reused_readback.bytes,
-                    },
-                    writes: 1, write_bytes, data_barriers: 1,
-                };
+                let mut cost = ReplacementCommitCredit::funded_append(spent);
+                cost.read.reads += reused_readback.reads;
+                cost.read.bytes += reused_readback.bytes;
                 if !staging.as_deref_mut().expect("protected stage budget").charge(cost) {
                     return Ok(None);
                 }
@@ -12235,18 +12241,15 @@ impl Pool {
         let Some(start) = store.replacement_stage_offset(total) else { return Ok(false); };
         let first = store.raw_member_next_record().expect("raw singleton");
         let Some(end) = first.checked_add(1).filter(|&end| end < u64::MAX) else { return Ok(false); };
-        let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(marker_bytes);
+        let cost = ReplacementCommitCredit::funded_append(marker_bytes);
         let mut grant = *credit;
-        if !grant.charge(ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 2, bytes: read_bytes },
-            writes: 1, write_bytes, data_barriers: 1,
-        }) {
+        if !grant.charge(cost) {
             return Ok(false);
         }
         let observed = self.verify_replacement_selection(selected, &mut grant.read);
         credit.read = ReplacementReadCredit {
-            reads: grant.read.reads + 2,
-            bytes: grant.read.bytes + read_bytes,
+            reads: grant.read.reads + cost.read.reads,
+            bytes: grant.read.bytes + cost.read.bytes,
         };
         if observed?.is_none() {
             return Ok(false);
@@ -37908,7 +37911,7 @@ mod tests {
             let marker_bytes = LocalObjectStore::checked_record_total_len_u64(
                 RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
             );
-            let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(marker_bytes);
+            let write_bytes = LocalObjectStore::replacement_stage_bytes(marker_bytes);
             let store = pool.raw_primary_store();
             let (mut reads, mut bytes) = LocalObjectStore::raw_receipt_selector_read_bound();
             for loc in [selected.records.payload, selected.records.receipt,
@@ -37918,7 +37921,7 @@ mod tests {
                 bytes += b;
             }
             let exact = ReplacementCommitCredit {
-                read: ReplacementReadCredit { reads: reads + 2, bytes: bytes + read_bytes },
+                read: ReplacementReadCredit { reads: reads + 1, bytes: bytes + write_bytes },
                 writes: 1, write_bytes, data_barriers: 1,
             };
             let (capacity, free) = store.pool_member_append_capacity().unwrap();
@@ -37928,6 +37931,11 @@ mod tests {
             let mut short = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..exact };
             assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected, &mut short).unwrap());
             assert_eq!(short.write_bytes, write_bytes - 1);
+            let mut short_read = exact;
+            short_read.read.reads -= 1;
+            let short_read_before = short_read;
+            assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected, &mut short_read).unwrap());
+            assert_eq!(short_read, short_read_before);
             assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected + 1, &mut { exact }).unwrap());
             assert_eq!(pool.raw_member_next_records(), frontier);
             assert_eq!(pool.reserved_placement_receipt_generation_through, from);
@@ -38021,7 +38029,7 @@ mod tests {
         let bytes = b"would append with a funded seal";
         let store = pool.raw_primary_store();
         let prefix = store.payload_append_cost(bytes.len() as u64) + pool.placement_receipt_record_bytes().unwrap();
-        let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(prefix);
+        let write_bytes = LocalObjectStore::replacement_stage_bytes(prefix);
         let exact_write = ReplacementCommitCredit { writes: 1, write_bytes, data_barriers: 1, ..grant };
         let mut short_write = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..exact_write };
         eprintln!("rebake-window: write refusal begin");
@@ -38038,8 +38046,8 @@ mod tests {
             .unwrap().is_some());
         eprintln!("rebake-window: funded seal end");
         assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
-        assert_eq!(short_write.read.bytes - exact.read.bytes, read_bytes);
-        assert_eq!(short_write.read.reads - exact.read.reads, 2);
+        assert_eq!(short_write.read.bytes - exact.read.bytes, write_bytes);
+        assert_eq!(short_write.read.reads - exact.read.reads, 1);
         // A mixed stage may verify an exact existing pair, but only the
         // absent pair is allowed to enter the funded append.
         let mixed = (ObjectKey::from_name(b"fresh half of mixed stage"), b"new".as_slice());
