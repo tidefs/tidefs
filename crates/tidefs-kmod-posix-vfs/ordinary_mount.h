@@ -434,7 +434,7 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 		return -EOPNOTSUPP;
 	if (victim && flags & RENAME_NOREPLACE)
 		return -EEXIST;
-	if (victim && (old_dir != new_dir || !S_ISREG(victim->i_mode)))
+	if (victim && !S_ISREG(victim->i_mode))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	if (victim && atomic_read(&victim->i_writecount) > 0) {

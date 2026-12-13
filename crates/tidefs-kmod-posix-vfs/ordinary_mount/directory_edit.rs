@@ -473,11 +473,12 @@ pub(super) fn insert(
     entry: &[u8],
     child: u64,
     kind: u32,
+    victim: u64,
     vacant: impl Fn(Key) -> bool,
 ) -> Result<Edit> {
     let owner = u64_at(old, 12)?;
     let count = u64_at(old, 28)?;
-    let next = count.checked_add(1).ok_or_else(dirty)?;
+    let next = count.checked_add(u64::from(victim == 0)).ok_or_else(dirty)?;
     let mut added = alloc(&(entry.len() as u32).to_le_bytes())?;
     added.extend_from_slice(entry, GFP_KERNEL)?;
     added.extend_from_slice(
@@ -496,7 +497,11 @@ pub(super) fn insert(
     };
     let root = match u16_at(old, 10)? {
         wire::DIRECTORY_INLINE if prior.is_empty() => {
-            let rows = insert_entry(body, entry, &added)?;
+            let rows = if victim == 0 {
+                insert_entry(body, entry, &added)?
+            } else {
+                replace_entry(body, entry, victim, &added)?
+            };
             if rows.len() <= wire::DIRECTORY_INLINE_MAX {
                 edit.root = alloc(&wire::directory_header(
                     wire::DIRECTORY_INLINE,
@@ -511,8 +516,12 @@ pub(super) fn insert(
         }
         wire::DIRECTORY_INDEXED => {
             let at = tree.root(old, prior, objects, id, owner, base_tx, count)?;
-            tree.edit(at, prior, objects, entry, Mutation::Insert(&added))?
-                .ok_or_else(dirty)?
+            let change = if victim == 0 {
+                Mutation::Insert(&added)
+            } else {
+                Mutation::Replace(victim, &added)
+            };
+            tree.edit(at, prior, objects, entry, change)?.ok_or_else(dirty)?
         }
         _ => return Err(dirty()),
     };

@@ -317,6 +317,7 @@ pub(super) fn plan(
                         r.name,
                         child,
                         r.kind.wire_kind(),
+                        0,
                         vacant,
                     )?;
                     replace_edge(row, pdir, &edit.root);

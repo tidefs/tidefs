@@ -65,7 +65,7 @@ pub(super) fn plan(
     if state.namespace.lookup(r.parent, r.from)? != r.child {
         return Err(code::ENOENT);
     }
-    if (cross && r.victim != 0) || r.victim == r.child || r.victim == r.parent {
+    if r.victim == r.child || r.victim == r.parent || r.victim == r.destination {
         return Err(unsupported());
     }
     if state.namespace.lookup(r.destination, r.to)? != r.victim {
@@ -174,7 +174,7 @@ pub(super) fn plan(
                     let (slot, key, edit) = if owner != r.parent {
                         (&mut new_directory, ndkey, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.to, r.child, 2, vacant,
+                            tx, generation, r.to, r.child, 2, r.victim, vacant,
                         )?)
                     } else if cross {
                         (&mut directory, dkey, directory_edit::unlink(
@@ -248,7 +248,7 @@ pub(super) fn plan(
     update(parent_idx, &mut parent, pkey, Some(if cross || r.victim != 0 { -1 } else { 0 }))?;
     update(source_idx, &mut source, ikey, None)?;
     if let Some((at, target)) = destination.as_mut() {
-        update(*at, target, npkey, Some(1))?;
+        update(*at, target, npkey, Some(i64::from(r.victim == 0)))?;
     }
     let edit = directory.ok_or_else(dirty)?;
     if manifest.len() > wire::MANIFEST_INLINE_BYTES {
@@ -328,7 +328,7 @@ fn recover_cross(
     let b = read_edge(&objects, b_edge, wire::DIRECTORY_PAGE_MAX)?;
     let parent = u64_at(&a, 12)?;
     let destination = u64_at(&b, 12)?;
-    if parent == destination || old.inode_count != new.inode_count
+    if parent == destination
         || parent_key != metadata_key(id, &wire::inode_name(new.transaction, parent))
         || destination_key != metadata_key(id, &wire::inode_name(new.transaction, destination))
     {
@@ -346,6 +346,14 @@ fn recover_cross(
     let (to, b_pages) = directory_edit::prepared_entry(
         &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child,
     )?;
+    let victim = state.namespace.lookup(destination, &to)?;
+    let expected_count = old.inode_count.checked_sub(u64::from(victim != 0)).ok_or_else(dirty)?;
+    if new.inode_count != expected_count
+        || (victim != 0
+            && unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim)
+    {
+        return Err(dirty());
+    }
     let a_pages = directory_edit::prepared_pages(
         &a, directory_edit::page_edges(&rows[a_at..]), &objects, id, new.transaction,
     )?;
@@ -355,7 +363,7 @@ fn recover_cross(
         parent,
         destination,
         child,
-        victim: 0,
+        victim,
         from: from.ok_or_else(dirty)?,
         to: &to,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,

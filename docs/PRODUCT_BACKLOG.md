@@ -7314,13 +7314,31 @@ native and FUSE readback. The four `NativeDirSync` model checks closed.
 Evidence manifest: `31e9472863f2c63404db11f784bf8b53b389d3c26749fa1d639a51b319ef511d`.
 This does not cover `syncfs` or certify an installed release.
 
-**Taken — session b851, ordinary native cross-directory replacement.**
-Reproduce the ordinary native VFS refusal when moving a regular file onto
-an occupied name in another directory. Check the two-parent transition,
-retained read handles, and exact old or new namespace after a selection
-fault. Scope the fix to the admitted single-link regular-file lane, using
-one existing Pool publication and the same media for FUSE readback. Do not
-claim directory moves, exchange, shared-manifest layout, or performance parity.
+**Ordinary native cross-directory replacement of single-link files.**
+The signed `tidefs/tidefs@67e854024` baseline refused the rename with
+`EOPNOTSUPP`; both original files and the whole member were unchanged.
+The native writer now publishes both directory bindings and the victim's
+inode retirement together. A read descriptor opened on the victim keeps
+its inode and bytes with zero links after success. Prepared recovery derives
+the victim from the old authenticated destination and checks that the
+candidate clears precisely that inode before replanning the whole receipt.
+This path still refuses an open writable victim, other inode types, and
+unsupported flags; it does not implement directory moves or exchange.
+
+Coq 8.20.1 checked the selected replacement, retained read pin, prepared
+predecessor and exact-repair properties in `NativeCrossRename.v`. The
+rebuilt VFS module passed 44 boots with the installed baseline CLI and Linux
+7.3.8 kernel. Vacant and occupied targets both passed in inline and indexed
+directories. A failure at the first normal selector preserved the exact old
+names on read-only reopen; corrupted prepared data refused unchanged and
+writable repair reproduced the exact new names. Both the acknowledged cut
+and repaired image reopened through native VFS and cold FUSE. This is not
+an exact integrated package run, physical power-loss evidence, or parity.
+
+Guest b851 evidence: signed refusal (`m3-signed-native-cross-replace.wsV7SC`)
+`f3cc897a76cad25c89e297dc3d71cb9ba13a533afade8db52b90df83b485df7e`;
+candidate (`m3-native-cross-replace-candidate.ar1i4W`)
+`ff70e1e779796c806ac61bc1c07b45c5ababc9a90b3e025857035ad66b091a0f`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the

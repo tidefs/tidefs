@@ -12,8 +12,11 @@ import time
 import sys
 from pathlib import Path
 
+cross_only = sys.argv[-1] == '--cross-rename-only'
+if cross_only:
+    sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1030,15 +1033,17 @@ def selected_before_retirement(disk):
     arm.unlink()
 
 
-def native_cross_rename(fill):
+def native_cross_rename(fill, replace):
     slots = (282624, 286720, 290816)
-    tag = f'cross-fill{fill}'
+    tag = f'cross{"-replace" if replace else ""}-fill{fill}'
     seed = work / f'{tag}-seed.raw'
 
     def run(image, phase, label, fault=None):
         log = boot(image, 'inline', phase, f'{tag}-{label}', fault,
-                   extra=f'tidefs_create_fill={fill}')
-        return re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE)
+                   extra=f'tidefs_create_fill={fill} tidefs_cross_replace={int(replace)}')
+        return (re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE),
+                re.findall(r'^M3:cross-victim=(\d+)$', log, flags=re.MULTILINE),
+                log.splitlines().count('M3:cross-victim-pin-verified'))
 
     def selectors(image):
         with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -1047,7 +1052,8 @@ def native_cross_rename(fill):
     with seed.open('xb') as f:
         f.truncate(96 << 20)
     run(seed, 'crossseed', 'seed')
-    identity = run(seed, 'crossold', 'before')
+    identity, victim, pinned = run(seed, 'crossold', 'before')
+    assert len(victim) == int(replace) and victim != identity and pinned == 0
     old = selectors(seed)
     gen, birth = struct.unpack_from('<QQ', old[0])
     assert old == [old[0]] * 3 and len(identity) == 1
@@ -1061,13 +1067,14 @@ def native_cross_rename(fill):
             cfg.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                            f'sector = "{slots[(gen + 1) & 1] // 512}"\n')
             fault = f'blkdebug:{cfg}:{arm}'
-        observed = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
+        observed, live_victim, pinned = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
+        assert live_victim == victim and pinned == int(replace and not armed)
         stage = selectors(arm)
         witness = stage[2]
         assert u64(witness, 0) == gen + 1 and u64(witness, 8) > birth
         if armed:
             assert stage[:2] == old[:2] and not observed
-            assert run(arm, 'crossold', 'prepared-old') == identity
+            assert run(arm, 'crossold', 'prepared-old') == (identity, victim, 0)
             assert selectors(arm) == stage
             broken = work / f'{tag}-damaged.raw'
             sp.run(['cp', '--sparse=always', arm, broken], check=True)
@@ -1080,18 +1087,18 @@ def native_cross_rename(fill):
             run(broken, 'crossrefuse', 'prepared-damaged')
             assert selectors(broken) == stage
             broken.unlink()
-            assert run(arm, 'crossrepair', 'prepared-sealed') == identity
+            assert run(arm, 'crossrepair', 'prepared-sealed') == (identity, [], 0)
         else:
             assert observed == identity
         assert selectors(arm) == [witness] * 3
-        assert run(arm, 'crossnew', f'{label}-native') == identity
-        assert run(arm, 'crossfuse', f'{label}-fuse') == identity
+        assert run(arm, 'crossnew', f'{label}-native') == (identity, [], 0)
+        assert run(arm, 'crossfuse', f'{label}-fuse') == (identity, [], 0)
         arm.unlink()
     seed.unlink()
 
 
 
-for shape in ('inline', 'indexed', 'sparse'):
+for shape in (() if cross_only else ('inline', 'indexed', 'sparse')):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
         f.truncate(96 << 20)
@@ -1156,5 +1163,7 @@ for shape in ('inline', 'indexed', 'sparse'):
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')
 
-for fill in (0, 20):
-    native_cross_rename(fill)
+for replace in (False, True):
+    for fill in (0, 20):
+        native_cross_rename(fill, replace)
+        print(f'PASS cross-directory {"replacement" if replace else "vacant"} rename fill={fill}')
