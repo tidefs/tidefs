@@ -16329,6 +16329,11 @@ unchanged member bytes, and normal unencrypted mount and export. Offline
 import is unchanged. The [TFR-006 inventory](MOUNTED_TRANSFORM_AUTHORITY_RAW_STORE_INVENTORY.md)
 still gates a mounted crypto worker lane.
 
+**Taken — snajpagent ba0690, encrypted create preflight.** Refuse
+`pool create` with encryption and automatic mount before writing any
+member or envelope. Keep explicit exported creation and direct
+filesystem import behavior unchanged.
+
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
