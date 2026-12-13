@@ -513,6 +513,32 @@ local FUSE/ublk crash tests, not timed OpenZFS or named-pack acceptance.
 | Before-first-write cold console | `4d92b46eb6c146a0149b56065ef801f19b02053d85bf76cec6396aa3e48a1626` |
 | After-first-sync cold console | `30a06eadb2c12eb1c4bf092cf22bab0052ee0db1a7ccd932ab82be562ac44647` |
 
+#### Rebuild the tight mirror from either member
+
+Add `--mixed-sustained-survivor --jq /usr/bin/jq` to the 64 MiB
+concurrent mirror run. After the whole-VM cut, each original member is
+paired with a blank disk, never with its original mate. The first boot
+verifies the live and saved FUSE file, refuses creation with `EROFS`,
+and leaves the survivor byte-for-byte unchanged. The next boot rebuilds
+under a recovery-only owner and checks that the namespace stays read-only.
+A separate boot with the rebuilt pair checks the live file and ublk
+volume, the saved file and clone, rollback, and export.
+
+The release CLI from `tidefs/tidefs@81f11d75e` completed 12,289 volume
+and 1,536 file syncs before the cut and reached inventory generation 19
+on both original members. Each rebuild verified 3,894 receipts, lost no
+objects, and selected a replacement topology. Both cold checks passed.
+This verifies recovery after mixed churn and allocation, not performance,
+physical power loss, or a cut during rebuild.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Write console | `6faffc294963300fefbe481b79e7283e9e6e13ac550a015e5812ad89fe5abed0` |
+| Member A rebuild console | `bd133d110107625e88632109ccb22f84e9ad9d82863c57fc74932ef61af21dcb` |
+| Member B rebuild console | `5353594067304f801d523c41bcb252ac78fa79b04f128e66c1a90cfe5cfd5c1f` |
+| Rebuilt A cold console | `e0947b809e13ad83fa11f3b6659b3b6995010e6851d09ee0f5a614cb02ae6a1e` |
+| Rebuilt B cold console | `e64b4658b3bfc00e200f4ec0be4ce261c24d2818fa365ae07069dd37d94fc27f` |
+
 #### Why the mirror refused offline rollback
 
 **Each member was 338 bytes short in the ordinary data budget.** The
