@@ -349,7 +349,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -1008,14 +1008,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf or short_flush_map:
             map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=hold_leaf and bool(pair_boundary),
-                                            bottom=flush_primary and edit_map_level != 0)
+                                            bottom=bool(interior_read or (flush_primary and edit_map_level != 0)))
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
-                         else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
+                         else 'bottom volume map' if interior_read or (flush_primary and edit_map_level) else 'volume map')
         if hold_edit_copy or unseeded_primary or hold_serial_pack:
             if short_flush_map:
                 probed_env.update(TIDEFS_QA_VOLUME_PREPARE=str(row),
@@ -1413,6 +1413,8 @@ if __name__ == "__main__":
                             help='hold fresh edit decoding after release of a member leaf read')
         decode_hold.add_argument('--hold-payload-assembly', choices=('wait', 'overlap'),
                                  help='hold range assembly after release of the exact allocation read')
+        parser.add_argument('--interior-read', type=int, choices=(1, 2),
+                            help='hold the bottom map of a clean read with the given zero-based root level')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument('--hold-serial-pack', action='store_true',
@@ -1559,6 +1561,10 @@ if __name__ == "__main__":
                                          or args.primary_blocks != 1):
             parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3 or 4 and the default block count')
         pair_boundary = PAIR_BOUNDARIES.get(args.edit_pair_boundary or args.flush_pair_boundary)
+        if args.interior_read and (not args.hold_volume_map or args.edit_map_level or args.flush_map_level
+                                   or args.edit_primary or args.flush_primary or args.flush_pair
+                                   or args.pending_read or args.cold_receipts):
+            parser.error('--interior-read requires a clean map hold')
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
         if args.flush_map_level and not args.flush_primary:
@@ -1658,9 +1664,9 @@ if __name__ == "__main__":
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
-            args.edit_map_level or args.flush_map_level,
+            args.interior_read or args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read)
