@@ -165,11 +165,21 @@ pub fn handle_device(cmd: DeviceCommand) {
                 super::live_owner::live_admin_args([
                     (
                         "old_device_path",
-                        device_path_arg_or_exit(&old_device_path, "replace", &pool_name, json),
+                        device_path_arg_or_exit(
+                            device_path_arg(&old_device_path),
+                            "replace",
+                            &pool_name,
+                            json,
+                        ),
                     ),
                     (
                         "new_device_path",
-                        device_path_arg_or_exit(&new_device_path, "replace", &pool_name, json),
+                        device_path_arg_or_exit(
+                            device_destination_arg(&new_device_path),
+                            "replace",
+                            &pool_name,
+                            json,
+                        ),
                     ),
                 ]),
             );
@@ -234,7 +244,12 @@ pub fn handle_device(cmd: DeviceCommand) {
                     ),
                     (
                         "new_device_path",
-                        device_path_arg_or_exit(&new_device_path, "rebuild", &pool_name, json),
+                        device_path_arg_or_exit(
+                            device_destination_arg(&new_device_path),
+                            "rebuild",
+                            &pool_name,
+                            json,
+                        ),
                     ),
                 ]),
             );
@@ -250,8 +265,24 @@ fn device_path_arg(path: &Path) -> Result<LivePoolAdminArg, String> {
         .ok_or_else(|| format!("non-UTF-8 device path {path:?} cannot be sent to a live owner"))
 }
 
-fn device_path_arg_or_exit(path: &Path, operation: &str, pool: &str, json: bool) -> LivePoolAdminArg {
-    device_path_arg(path).unwrap_or_else(|error| {
+fn device_destination_arg(path: &Path) -> Result<LivePoolAdminArg, String> {
+    if path.is_absolute() {
+        return device_path_arg(path);
+    }
+    // The owner opens new media. Anchor it here without looking up the
+    // destination or changing existing-member locator selectors.
+    let caller = std::env::current_dir()
+        .map_err(|error| format!("resolve relative device destination {path:?}: {error}"))?;
+    device_path_arg(&caller.join(path))
+}
+
+fn device_path_arg_or_exit(
+    arg: Result<LivePoolAdminArg, String>,
+    operation: &str,
+    pool: &str,
+    json: bool,
+) -> LivePoolAdminArg {
+    arg.unwrap_or_else(|error| {
         if json {
             println!("{}", serde_json::json!({
                 "ok": false, "command": "device", "operation": operation,
