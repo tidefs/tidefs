@@ -905,6 +905,9 @@ fn offline_export_refuses_invalid_selected_device_layouts() {
     decoded.data_journal_offset += 4096;
     let mut noncanonical = layout;
     encode_device_layout_v1(&decoded, &mut noncanonical);
+    let system = decode_device_layout_v1(&layout).unwrap();
+    let mut outside_system = label.clone();
+    outside_system.system_area_pointer = system.system_area_offset + system.system_area_len;
 
     let export = |force| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
@@ -914,12 +917,13 @@ fn offline_export_refuses_invalid_selected_device_layouts() {
         }
         cmd.arg("--devices").args(&members).output().unwrap()
     };
-    for (layout, reason) in [
-        (bad_crc, "CRC32C mismatch"),
-        (mismatched, "device size mismatch"),
-        (noncanonical, "DeviceLayoutV1 record does not match layout policy"),
+    for (label, layout, reason) in [
+        (label.clone(), bad_crc, "CRC32C mismatch"),
+        (label.clone(), mismatched, "device size mismatch"),
+        (label, noncanonical, "DeviceLayoutV1 record does not match layout policy"),
+        (outside_system, layout, "committed-root extent lies outside DeviceLayoutV1 system area"),
     ] {
-        let sealed = seal_label_with_all_extensions(label.clone(), Some(&layout), Some(&roster), None).unwrap();
+        let sealed = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
         let mut raw = vec![0; POOL_LABEL_SIZE];
         encode_label_with_all_extensions(&sealed, Some(&layout), Some(&roster), None, &mut raw).unwrap();
         for offset in [0, backup] {
