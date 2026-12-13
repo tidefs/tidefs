@@ -8500,6 +8500,12 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
+**Taken — session b851, clustered guest block handback on the signed pending-alias package.**
+Repeat lost committed write reply and minority on the exact signed
+`tidefs/tidefs@149c5fa8f` package. Verify acknowledged data and hole through
+host ublk and a fresh guest after the voter VM cuts. This does not claim
+physical fencing, promoted voter restart, or credential-expiry handling.
+
 **The signed `149c5fa8f` package passes four clustered virtiofs histories.**
 An ARM64 Linux guest held a file open through overwrite, resize, and
 rename. A minority refused reads, uncached lookups, and sync with `EIO`;
