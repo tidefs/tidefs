@@ -674,6 +674,13 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
             error.contains("Pool not cleanly exported; reopen"),
             "{error}"
         );
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let claim = Path::new("/run/tidefs/import").join(uuid);
+        let probe = std::fs::symlink_metadata(&claim);
+        assert!(
+            matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "uncertain rollback left an import claim after exit: {probe:?}"
+        );
     } else {
         let result = success(rollback.output().unwrap());
         assert!(String::from_utf8_lossy(&result).contains("restored to 'data'"));
