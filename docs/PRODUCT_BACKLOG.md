@@ -37285,10 +37285,13 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
-**Taken — pin the fresh leaf for a large standalone ublk write (snajpagent).**
-Exercise a 512 KiB overwrite and damage refusal on the actual carrier.
-Keep the existing map-node and leaf limits, reservation and publication
-checks, and leave mounted, clustered and zero-range admission unchanged.
+**Standalone ublk writes up to 512 KiB can verify fresh leaves outside the Pool lock.**
+On Linux, a single 512 KiB overwrite let a sibling sync while its old leaf
+was held. The baseline and the 129-block control waited. Damage returned
+`EIO` without changing the old data; the same descriptor retried after
+restoration. Both volumes reopened byte-for-byte, including the zeroed
+blocks. The map-node and leaf budgets, reservation and publication checks,
+and mounted, clustered and zero-range admission are unchanged.
 
 **Standalone ublk edits can verify two fresh leaves outside the Pool owner
 within the nine-object budget.** In a six-level map, a sibling wrote and

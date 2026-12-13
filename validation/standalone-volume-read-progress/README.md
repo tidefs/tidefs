@@ -638,6 +638,11 @@ case damages one leaf byte, requires `EIO` on the overwrite, and checks that
 restoring the leaf exposes the unchanged predecessor. The same descriptor
 then retries and syncs. Both cases verify both volumes after clean reopen.
 
+Add `--primary-blocks 128` to test a 512 KiB overwrite within one leaf,
+including zero blocks in both halves of the request. The Linux block issue
+trace verifies that ublk receives one data request per attempt. Use
+`--primary-blocks 129` without `--require-overlap` for the guarded control.
+
 Add `--edit-map-level 5` to exercise a six-level primary map. Run the
 baseline without `--require-overlap`, then require overlap for both the
 write and fault cases on the candidate. Use `--edit-map-level 1` or `2`
