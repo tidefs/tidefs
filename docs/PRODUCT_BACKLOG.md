@@ -2131,6 +2131,12 @@ in the same four-source window from being cleaned. The
 reused the freed space for a 256 KiB allocation on the original
 attachment and recovered both full images.
 
+**Taken — Pool cache delivery: per-page verification in a named pack move.**
+Try placing independently checked 4 KiB ranges in one sealed pack using the
+existing leaf codec. Keep the ordinary source receipt and full-allocation
+checks, the publication order, and default moves unchanged. Compare small
+and wide direct reads, metadata cost, and cold live and snapshot recovery.
+
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
 same ublk attachment where a full copy returned `ENOSPC`. The
