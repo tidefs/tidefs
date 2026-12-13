@@ -569,7 +569,9 @@ evidence that it used combined file preparation.
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
-  1. **Catalog correctness first, independent of paging:** guard every
+  1. **Recovery blocker: a volume rename can prevent the next FUSE mount.**
+     [Mounted and offline renames both returned success](../validation/local-volume-snapshot-identity/README.md#a-successful-rename-blocked-the-next-import-on-1fcd0f3c5)
+     on `1fcd0f3c5` for a 256-byte snapshot component. Validate every
      derived path in `DatasetCatalog::rename` before mutation. Run the
      [255/256-byte snapshot case](../validation/local-volume-snapshot-identity/README.md#refuse-an-overlong-snapshot-name-on-source-rename)
      offline and mounted. Also check `v@s` with 253- and 254-byte bases.
@@ -578,11 +580,8 @@ evidence that it used combined file preparation.
      bytes through `/x`) or a 255-byte leaf (4097, refuse). Preserve the
      [named identity checks](../validation/local-dataset-identity/README.md),
      collision refusal and unrelated native opens after cold reopen. The
-     fixture now takes `--rename-boundary mounted` or `--rename-boundary
-     offline`. The catalog guard and both installed Linux runs remain open.
-     **Taken — session six:** run both boundary cases on installed Linux
-     and localize any disagreement with the catalog contract. This is a
-     dataset rename, not the mounted POSIX file rename.
+     catalog guard and passing both installed boundary cases remain open.
+     Do not treat prevention as recovery of an already affected Pool.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification

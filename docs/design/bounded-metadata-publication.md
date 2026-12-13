@@ -242,7 +242,14 @@ to each. With `v` and `v@s`, a new base of 254 ASCII bytes fits. Its direct
 snapshot component needs 256 bytes. The [native catalog join](../../kmod/src/ordinary/catalog.rs)
 checks the 255-byte component limit even on unrelated rows. Before any
 index change, validate *every* derived name before removing any old one.
-This is a source finding; test the installed publication and reopen paths.
+On [installed Linux](../../validation/local-volume-snapshot-identity/README.md#a-successful-rename-blocked-the-next-import-on-1fcd0f3c5),
+both rename paths acknowledged a change that blocked the next FUSE mount.
+Call `validate_path(&new_key)?` in the catalog's existing collision loop.
+This adds a scan of the bytes already rendered there, not another tree
+walk. The [Runtime](../../crates/tidefs-pool-runtime/src/lib.rs) must return
+that error before it increments the Pool generation or publishes the new
+root. A check in either CLI path alone leaves other publishers exposed.
+Preventing a new invalid rename does not repair an existing invalid row.
 
 For a large catalog, key ordinary edges by parent ID and component, and
 attached snapshots by source ID and exact suffix. Resolve the visible parent

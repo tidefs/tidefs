@@ -58,3 +58,26 @@ validate each derived destination in the existing collision pass, before
 deleting anything. At that boundary also compare the complete catalog
 encoding before and after refusal. A whole-member hash across export and
 import is not a substitute for that comparison.
+
+### A successful rename blocked the next import on 1fcd0f3c5
+
+Both commands above failed on Linux `7.0.0-44-generic` with the installed
+CLI (SHA-256 `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad`).
+Each used a fresh 128 MiB file on ext4, a private `/run/tidefs`, FUSE and
+ublk. Mounted and offline `volume rename` both returned **0** for the
+256-byte component. The fixture stopped there as intended.
+
+Four diagnostic runs on fresh Pools made just one rename each, then tried
+a new foreground import. They used the same CLI and setup:
+
+| Derived component | Mounted rename | Offline rename |
+| --- | --- | --- |
+| 255 bytes | Reopened, verified both IDs and the volume ID, live bytes, rollback and hole | Same |
+| 256 bytes | Live listing retained the snapshot ID, export succeeded, next mount failed | Rename succeeded, next mount failed |
+
+Both failures reported `snapshot authority lineage could not be inspected
+during reopen`. The [filesystem](../../crates/tidefs-local-filesystem/src/lib.rs)
+checks snapshot lineage before deciding whether a snapshot belongs to that
+filesystem. A volume rename can therefore prevent **filesystem** access.
+The failed opens establish loss of access, not destruction of payloads.
+Do not skip the lineage check or drop the snapshot to make import succeed.
