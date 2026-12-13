@@ -361,3 +361,8 @@ still passed, including reuse only after terminal custody.
 | detached-buffered-sibling-v2 log | `3796a05d3199b6a98fc74310b48764b3a215eace5f665ef4904dd97d3053e18a` |
 | detached-buffered-width-v2 log | `6813fa0ee0e8f12e5b06d4d52f42c194736e2292773bd18f058e63c12cb6c800` |
 | detached-buffered-direct-regression log | `58df04452e688ed76d63df013d0be36c2f7078aa5bdec5add9c73eb0c394b147` |
+
+The combined READ/WRITE width fixture also passed with `--buffered-read`.
+The shared READ worker served A's buffered guard while the separate shared
+WRITE worker still held A's file sync. Both Pools reopened with exact bytes.
+Combined mounted log SHA-256: `973e32c3feefce9a72b1ff89f30022d40df30c5f0ba8fe396b39bc1e5336353e`.

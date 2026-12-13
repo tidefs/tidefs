@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, detached):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, detached, buffered_read):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -85,7 +85,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'rename': 'warm'}.get(operation, 'payload')
+            point = points[index] / {'read': 'guard', 'read-buffered': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -144,8 +144,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 process.stdin.write(b'w')
                 process.stdin.flush()
                 expect(process, b'staged\n')
-            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
-            peer_guard = request(1, 'read') if read_provider_bin else None
+            read = 'read-buffered' if buffered_read else 'read'
+            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, read)
+            peer_guard = request(1, read) if read_provider_bin else None
             begun = time.monotonic()
             start(a)
             until(held.is_file, a)
@@ -333,8 +334,8 @@ def actor(operation, path):
     import mmap
     import sys
     path = Path(path)
-    flags = os.O_RDONLY | os.O_DIRECT if operation.startswith('read') else (
-        os.O_RDONLY if operation == 'rename' else os.O_RDWR)
+    flags = os.O_RDONLY if operation in ('read-buffered', 'rename') else (
+        os.O_RDONLY | os.O_DIRECT if operation.startswith('read') else os.O_RDWR)
     fd = os.open(path, flags)
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
@@ -381,6 +382,9 @@ def actor(operation, path):
         elif operation == 'rename':
             os.rename(path, path.with_name('renamed'))
             print('renamed', flush=True)
+        elif operation == 'read-buffered':
+            assert os.pread(fd, len(GUARD), 0) == GUARD
+            print('exact', flush=True)
         else:
             with mmap.mmap(-1, len(GUARD)) as block:
                 assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == GUARD
@@ -408,11 +412,14 @@ if __name__ == '__main__':
     parser.add_argument('--owner-loss', action='store_true')
     parser.add_argument('--read-progress', action='store_true')
     parser.add_argument('--detached', action='store_true')
+    parser.add_argument('--buffered-read', action='store_true')
     parser.add_argument('--deadline', action='store_true')
     parser.add_argument('--interrupt', action='store_true')
     parser.add_argument('--host-read-provider', type=Path)
     parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
     args = parser.parse_args()
+    if args.buffered_read and not (args.detached and args.host_read_provider and args.read_progress):
+        parser.error('--buffered-read requires the detached shared READ provider and --read-progress')
     if args.detached and (args.owner_loss or args.deadline or args.interrupt):
         parser.error('--detached here covers the width controls only')
     if args.host_read_provider and not args.read_progress:
@@ -425,4 +432,4 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.detached)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.detached, args.buffered_read)
