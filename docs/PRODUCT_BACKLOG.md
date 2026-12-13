@@ -30485,6 +30485,21 @@ progress failures. The opt-in prototype passed both profiles, preserving
 is not a stock product pass. Four-arm fixture evidence SHA-256:
 `108054dfd67a2013ad7f810958396d0ce4e16cc9ec5f25f90d9390416f7b32dc`.
 
+**Taken — session three, price the selected named volume's next turn.**
+On stock `0eb3977d5`, the new mixed fixture again got two synced block
+writes before `ENOSPC` and all five refills were short in both profiles.
+Both recovered exactly after process loss. Replace the private quote's
+previous-publication shape with the selected single volume's geometry and
+current canonical-root width. Runtime bounds one small named copy-on-write
+publication; the Pool supplies receipt and control widths, and the Store
+checks placement outside the body and its own control turn. Neither the
+filesystem nor ublk chooses physical ranges. Keep the existing reserve.
+This owns the bounded singleton workspace, not the mounted request policy,
+filesystem manifest format, or native admission. Reject the design if the
+original uncapped mixed gate fails, if reopen loses the named runway, or if
+raising the reserve or capping user data is necessary. Stock log SHA-256:
+`7d4c2be31fc017b95fa7a1b0f4b7e0cb47c36e2825e8dca3cf1de7c6470ee086`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
