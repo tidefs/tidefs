@@ -23801,11 +23801,12 @@ without any member writes. A fresh import returned the newer live bytes.
 The export no longer creates a persistent snapshot hold. Live-owner routing
 and other snapshot commands are unchanged.
 
-**Taken — snajpagent 326b, snapshot export destination creation.** Verify
-that `snapshot export --store` authenticates and opens the retained snapshot
-before it creates a missing mount directory. A missing snapshot or wrong key
-must leave no destination and no live claim. Successful export still accepts
-a missing mount directory. Other mount commands are unchanged.
+**Snapshot export checks its source before creating a mount directory.** The
+old `snapshot export --store` created the destination even when the snapshot
+did not exist. The Linux FUSE check now verifies that a missing snapshot or
+wrong key leaves neither a destination nor an import claim. A valid export
+still creates the directory, serves the retained bytes read-only, and leaves
+the member unchanged. Other mount commands are unchanged.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
