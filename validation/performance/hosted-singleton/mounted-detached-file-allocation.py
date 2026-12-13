@@ -136,6 +136,8 @@ cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--group-directory', action='store_true')
 cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
+parser.add_argument('--paged-check', choices=['reuse-damage', 'cut-first', 'cut-second'],
+                    help='verify physical allocation pages in the wide directory case')
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
 parser.add_argument('--buffered-read', action='store_true')
 parser.add_argument('--provider', type=Path)
@@ -149,6 +151,12 @@ if args.buffered_read and not (args.held_read or args.read_width):
     parser.error('--buffered-read requires a held-read or read-width case')
 if args.held_read in ('stale', 'timeout') and args.buffered_read:
     parser.error('stale and timeout cases assert the direct-read syscall result')
+if args.paged_check and not args.group_directory:
+    parser.error('--paged-check requires --group-directory')
+if args.paged_check in ('cut-first', 'cut-second'):
+    if not args.shim or not args.shim.is_absolute() or not args.shim.is_file():
+        parser.error('paged cut cases require an absolute --shim path')
+    args.cut = args.paged_check
 if args.same_mount and not args.read_width:
     parser.error('--same-mount requires --read-width')
 read_actor = '--buffered-read-actor' if args.buffered_read else '--read-actor'
@@ -726,6 +734,21 @@ def grouped_directory(first, guard):
         for name, body in expected.items():
             assert (point / name).read_bytes() == body, name
 
+    def page_records():
+        groups = {}
+        magic = b'TFSBGRP1'
+        with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            offset = 0
+            while (at := media.find(magic, offset)) >= 0:
+                offset = at + len(magic)
+                if at < 96 or media[at-96:at-88] != b'VLOSREC1':
+                    continue
+                birth, length = struct.unpack_from('<QQ', media, at - 96 + 16)
+                group, count = struct.unpack_from('<HH', media, offset)
+                if 1 <= count <= 32 and length == 12 + count * 91:
+                    groups.setdefault(group, set()).add((birth, at))
+        return groups
+
     for filename, body in bodies.items():
         with (point / filename).open('xb', buffering=0) as f:
             assert f.write(body) == len(body)
@@ -742,15 +765,47 @@ def grouped_directory(first, guard):
     bodies['retained-guard'] = retained
     assert locations(retained)[0][0] != old
     assert ctl('snapshot', 'extract', name + '@wide', '/small-255') == bodies.pop('small-255')
-    ctl('snapshot', 'destroy', name + '@wide')
-    sync_directory()
+    if args.cut:
+        export()
+        mount('grouped-before-cut', inject=True)
+        (root / 'arm').touch(exist_ok=False)
+        removal = sp.run([cli, 'snapshot', 'destroy', name + '@wide'], env=env,
+                         stdin=sp.DEVNULL, capture_output=True, timeout=15)
+        assert removal.returncode != 0, 'interrupted snapshot removal returned success'
+        preserved = args.cut == 'cut-first'
+        code = owner.wait(timeout=12)
+        assert code == (192 if preserved else 193), (code, removal.stderr)
+        owner = None
+        (root / 'arm').unlink()
+        if mounted():
+            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+        mount('grouped-cut-reopen', '--read-only')
+        verify(bodies)
+        snapshots = ctl('snapshot', 'list', name).splitlines()
+        assert any(line.startswith(b"snapshot 'wide' (") for line in snapshots) == preserved, snapshots
+        if preserved:
+            old_bytes = hashlib.shake_256(b'group-file-255').digest(4096)
+            assert ctl('snapshot', 'extract', name + '@wide', '/small-255') == old_bytes
+        export()
+        mount('grouped-cut-writable')
+    else:
+        preserved = False
+        before_pages = page_records() if args.paged_check else {}
+        ctl('snapshot', 'destroy', name + '@wide')
+        sync_directory()
+        if args.paged_check:
+            after_pages = page_records()
+            assert set(before_pages) == set(after_pages) == set(range(9))
+            added = {group: after_pages[group] - before_pages[group] for group in after_pages}
+            assert {group for group, records in added.items() if records} == {8}, added
+            print('snapshot release wrote only allocation group 8', flush=True)
     reused = hashlib.shake_256(b'next after snapshot releases old slot').digest(4096)
     write('reused', reused)
     bodies['reused'] = reused
     [(at, birth)] = locations(reused)
-    assert at == old and birth > old_birth
+    assert (at != old if preserved else at == old) and birth > old_birth
     verify(bodies)
-    print('grouped directory before cut', count, 'slot 256 reissued', old_birth, birth,
+    print('grouped directory before cut', count, 'slot 256 protected' if preserved else 'slot 256 reissued', old_birth, birth,
           'elapsed', round(time.monotonic() - started, 3), flush=True)
     owner.kill()
     assert owner.wait(timeout=5) == -9
@@ -761,6 +816,39 @@ def grouped_directory(first, guard):
     verify(bodies)
     export()
     print('grouped directory exact cold files', len(bodies) + 1, flush=True)
+    if args.paged_check == 'reuse-damage':
+        # Snapshot release can reselect an older immutable page with the
+        # same bytes. Damage each physical candidate for group 0, not just
+        # the latest one. Leave the index, selectors and other groups intact.
+        offsets = sorted({payload + 12 + 11 for _, payload in page_records()[0]})
+        assert offsets
+        with member.open('r+b', buffering=0) as f:
+            saved = {at: os.pread(f.fileno(), 1, at) for at in offsets}
+            try:
+                for at, byte in saved.items():
+                    assert os.pwrite(f.fileno(), bytes([byte[0] ^ 1]), at) == 1
+                os.fsync(f.fileno())
+                with (root / 'damaged.log').open('wb') as log:
+                    failed = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--read-only',
+                                       '--mountpoint', point, '--devices', member], env=env,
+                                      stdout=log, stderr=log)
+                    try:
+                        assert failed.wait(timeout=8) != 0 and not mounted()
+                    except sp.TimeoutExpired:
+                        failed.kill()
+                        failed.wait(timeout=5)
+                        if mounted():
+                            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+                        raise AssertionError((root / 'damaged.log').read_text())
+            finally:
+                for at, byte in saved.items():
+                    assert os.pwrite(f.fileno(), byte, at) == 1
+                os.fsync(f.fileno())
+        mount('grouped-repaired', '--read-only')
+        verify(bodies)
+        export()
+        print('damaged selected group prevented import; restored bytes recovered', flush=True)
+
 
 
 A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]

@@ -334,3 +334,35 @@ the publisher visits, and it still writes the flat allocation directory.
 | CLI | `7306fd4675c0d9e49c5732768e29c56162e25cbdf121bee362de161e47435363` |
 | Release build, archive, mounted and Rust tests | `555f3d59b99238ff1f9122abfa14b4f6391fd26482ea9c8578984dc7c9a16886` |
 | Rocq, 21 closed theorems | `b41143a9215b0bec7c9871e15722bf31a8ebc2c6b5434851243ca7d07cc2eb7f` |
+
+## Publish only changed allocation pages
+
+The Pool selects one directory index. Each group page describes up to
+32 slots, and an unchanged page retains its exact digest. The Pool puts
+changed pages and the index in the same dependency batch. Import follows
+the selected index and checks every referenced page and body. If the
+owner loses a live receipt and payload identity, it checks that inherited
+page again before publication. Retirement protects the selected index and
+its child pages, including pages that appear in older roots.
+
+The 320-slot mounted fixture released a snapshot that pinned one slot.
+Of nine occupied groups, it observed a new record only for group 8.
+A cut before selection preserved the snapshot and kept slot 256 from
+reuse. A cut after selection released the snapshot and let the next file
+reuse that slot at a new birth. Both runs recovered all 274 expected files.
+With the selected group 0 unreadable, import refused to mount; restoring
+the bytes let the same media reopen with the exact contents.
+
+All four archive runs recovered the full tree after explicit sync and an
+owner kill. Hosted extraction took 6.633 s in both runs versus 5.530 s on
+stock TideFS and 5.681 s inline. The change limits page writes but still
+compares the tracked rows and writes a directory index when its entries
+change. These tmpfs runs do not establish a throughput gain or physical
+media parity. Keep the wire format on the experiment branch.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Implementation | `d3ed5189edb4c935800e096f107e9365a3e15aed` |
+| Linux CLI | `e3736fdb85b053a0b99bd77a742cae0267867378fb037a485eedd79333aa91ec` |
+| Release build, cuts, corruption, mounted controls and four archive runs | `b4b331140bb13a25d57414c12b1181aeb70be0e522a4706ead4aba0b545c7895` |
+| Rocq, 24 closed theorems | `6b7b81e9e9e6411935565ab1c384e9fc7be3d37426a327e71ddd049a612bd5f5` |
