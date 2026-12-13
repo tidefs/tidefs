@@ -151,3 +151,19 @@ Proof.
   destruct (admitted =? recovered) eqn:Same; [|discriminate].
   intros H. split; [now apply Nat.eqb_eq|congruence].
 Qed.
+
+(* A hold operation addresses the admitted retained reference, but computes
+   its count change on the recovered state of that same snapshot. *)
+Definition change_admitted_snapshot_hold (admitted recovered : nat * nat)
+    (adjust : nat -> option nat) (count : nat) :=
+  if rollback_admits admitted recovered then adjust count else None.
+
+Theorem hold_change_requires_exact_snapshot_and_recovered_count
+    admitted recovered adjust count next :
+  change_admitted_snapshot_hold admitted recovered adjust count = Some next ->
+  admitted = recovered /\ adjust count = Some next.
+Proof.
+  unfold change_admitted_snapshot_hold.
+  destruct (rollback_admits admitted recovered) eqn:Same; [|discriminate].
+  intros H. split; [now apply rollback_admits_only_the_recovered_exact_reference|exact H].
+Qed.

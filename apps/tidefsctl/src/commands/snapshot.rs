@@ -8,6 +8,7 @@
 
 #[cfg(feature = "remote-snapshot")]
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -1661,7 +1662,7 @@ enum OfflineRollbackTarget {
     },
 }
 
-fn rollback_snapshot_reference(runtime: &PoolRuntime, target: &str) -> Result<DatasetRootRef, String> {
+fn retained_snapshot_reference(runtime: &PoolRuntime, target: &str) -> Result<DatasetRootRef, String> {
     let id = runtime
         .dataset_catalog()
         .snapshot_lookup(target)
@@ -1672,12 +1673,12 @@ fn rollback_snapshot_reference(runtime: &PoolRuntime, target: &str) -> Result<Da
         .ok_or_else(|| format!("snapshot '{target}' has no retained root"))
 }
 
-fn require_admitted_rollback_snapshot(
+fn require_admitted_snapshot_reference(
     runtime: &PoolRuntime,
     target: &str,
     admitted: DatasetRootRef,
 ) -> Result<(), String> {
-    match rollback_snapshot_reference(runtime, target) {
+    match retained_snapshot_reference(runtime, target) {
         Ok(recovered) if recovered == admitted => Ok(()),
         Ok(_) => Err(format!("snapshot '{target}' changed identity during writable recovery")),
         Err(error) => Err(format!("snapshot '{target}' could not be revalidated after writable recovery: {error}")),
@@ -1690,7 +1691,7 @@ fn restore_admitted_volume_snapshot(
     admitted: DatasetRootRef,
 ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult, OfflineSnapshotError> {
     mutate_volume_snapshot(writable, |runtime| {
-        require_admitted_rollback_snapshot(runtime, target, admitted)?;
+        require_admitted_snapshot_reference(runtime, target, admitted)?;
         runtime.restore_offline_volume_snapshot(target).map_err(|error| error.to_string())
     })
 }
@@ -1708,10 +1709,10 @@ fn inspect_offline_rollback(
     match snapshot_source_type(&runtime, source)? {
         DatasetType::Volume => {
             runtime.check_volume_snapshot_rollback(target).map_err(|error| error.to_string())?;
-            rollback_snapshot_reference(&runtime, target).map(OfflineRollbackTarget::Volume)
+            retained_snapshot_reference(&runtime, target).map(OfflineRollbackTarget::Volume)
         }
         DatasetType::Filesystem => {
-            let reference = rollback_snapshot_reference(&runtime, target).map_err(|error| {
+            let reference = retained_snapshot_reference(&runtime, target).map_err(|error| {
                 format!("no filesystem snapshot '{target}' in the canonical Pool catalog: {error}")
             })?;
             let key = super::required_root_authentication_key("snapshot rollback")?;
@@ -1892,7 +1893,7 @@ fn rollback_offline_filesystem(
     ).map_err(|error| OfflineSnapshotError::NeedsReopen(
         format!("failed to reopen filesystem '{source}': {error}"),
     ))?;
-    let result = require_admitted_rollback_snapshot(fs.pool_runtime(), target, admitted)
+    let result = require_admitted_snapshot_reference(fs.pool_runtime(), target, admitted)
         .and_then(|()| fs.rollback_to_snapshot(snapshot).map_err(|error| error.to_string()));
     if let Err(error) = fs.ensure_mutation_allowed("close after snapshot rollback") {
         let detail = result.err().unwrap_or_else(|| error.to_string());
@@ -2470,10 +2471,10 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
             live_args,
             |fs| {
                 fs.check_bookmark_create(&bookmark_name, &source_name)
-                    .map(|()| None)
+                    .map(ControlFlow::Continue)
                     .map_err(describe_error)
             },
-            create,
+            |fs, ()| create(fs),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(
@@ -2524,10 +2525,10 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
             live_args,
             |fs| {
                 fs.check_bookmark_delete(&bookmark_name)
-                    .map(|()| None)
+                    .map(ControlFlow::Continue)
                     .map_err(describe_error)
             },
-            delete,
+            |fs, ()| delete(fs),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(
@@ -2584,12 +2585,9 @@ fn change_snapshot_hold(
     let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
     let live_args =
         super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
-    let mutate = |fs: &mut LocalFileSystem| {
-        let changed = match adjustment {
-            SnapshotHoldChange::Hold => fs.hold_snapshot(&name),
-            SnapshotHoldChange::Release => fs.release_snapshot(&name),
-        };
-        changed.map_err(|error| format!("failed to {operation} '{name}': {error}"))
+    let mutate = |fs: &mut LocalFileSystem, admitted| {
+        apply_snapshot_hold_change(fs, &name, adjustment, admitted)
+            .map_err(|error| format!("failed to {operation} '{name}': {error}"))
     };
     let result = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
         let pool = pool
@@ -2597,10 +2595,10 @@ fn change_snapshot_hold(
             .expect("explicit devices require a Pool name");
         change_exported_snapshot_root(
             pool, devices, operation, live_args,
-            |fs| fs.check_snapshot_hold_change(&name, adjustment)
-                .map(|()| None)
+            |fs| inspect_snapshot_hold_change(fs, &name, adjustment)
+                .map(ControlFlow::Continue)
                 .map_err(|error| format!("failed to {operation} '{name}': {error}")),
-            mutate,
+            |fs, admitted| mutate(fs, Some(admitted)),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(
@@ -2611,19 +2609,45 @@ fn change_snapshot_hold(
             RecoveryPolicy::default(),
             live_args,
         );
-        mutate(&mut fs)
+        mutate(&mut fs, None)
     };
     let info = result.unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
     println!("{info} {reply}");
 }
 
-fn change_exported_snapshot_root<T>(
+fn inspect_snapshot_hold_change(
+    fs: &LocalFileSystem,
+    name: &str,
+    adjustment: SnapshotHoldChange,
+) -> Result<DatasetRootRef, String> {
+    fs.check_snapshot_hold_change(name, adjustment).map_err(|error| error.to_string())?;
+    retained_snapshot_reference(fs.pool_runtime(), &format!("{}@{name}", fs.mounted_dataset_path()))
+}
+
+fn apply_snapshot_hold_change(
+    fs: &mut LocalFileSystem,
+    name: &str,
+    adjustment: SnapshotHoldChange,
+    admitted: Option<DatasetRootRef>,
+) -> Result<HoldInfo, String> {
+    if let Some(admitted) = admitted {
+        require_admitted_snapshot_reference(
+            fs.pool_runtime(), &format!("{}@{name}", fs.mounted_dataset_path()), admitted,
+        )?;
+    }
+    match adjustment {
+        SnapshotHoldChange::Hold => fs.hold_snapshot(name),
+        SnapshotHoldChange::Release => fs.release_snapshot(name),
+    }.map_err(|error| error.to_string())
+}
+
+fn change_exported_snapshot_root<A, T>(
     pool: &str,
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
-    inspect: impl FnOnce(&LocalFileSystem) -> Result<Option<T>, String>,
-    change: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
+    inspect: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<T, A>, String>,
+    change: impl FnOnce(&mut LocalFileSystem, A) -> Result<T, String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_args(
@@ -2661,12 +2685,12 @@ fn change_exported_snapshot_root<T>(
             .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
         Ok((key, inspect(&fs)?))
     })();
-    let key = match preflight {
-        Ok((_, Some(report))) => {
+    let (key, admitted) = match preflight {
+        Ok((_, ControlFlow::Break(report))) => {
             owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
             return Ok(report);
         }
-        Ok((key, None)) => key,
+        Ok((key, ControlFlow::Continue(admitted))) => (key, admitted),
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2694,7 +2718,7 @@ fn change_exported_snapshot_root<T>(
         Ok(fs) => fs,
         Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable filesystem open failed: {error}"))),
     };
-    let result = change(&mut fs);
+    let result = change(&mut fs, admitted);
     if fs.mutation_requires_reopen() {
         let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
         drop(fs);
@@ -2843,8 +2867,10 @@ fn handle_prune(args: SnapshotPruneArgs) {
             devices,
             "prune",
             live_args,
-            |fs| fs.snapshot_prune_noop_report(policy.clone()).map_err(|error| error.to_string()),
-            prune,
+            |fs| fs.snapshot_prune_noop_report(policy.clone())
+                .map(|report| report.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+                .map_err(|error| error.to_string()),
+            |fs, ()| prune(fs),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(
@@ -3404,7 +3430,7 @@ mod tests {
         runtime.create_volume_snapshot(target).unwrap();
         write(&mut runtime, 0x33);
         let generation = runtime.generation();
-        let replacement = rollback_snapshot_reference(&runtime, target).unwrap();
+        let replacement = retained_snapshot_reference(&runtime, target).unwrap();
         assert_ne!(replacement, admitted);
         assert!(matches!(
             runtime.destroy_admitted_volume_snapshot(target, admitted_destroy),
