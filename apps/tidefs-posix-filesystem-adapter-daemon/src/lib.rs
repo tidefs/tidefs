@@ -1577,6 +1577,32 @@ impl BackgroundService for MountedIdleReclaim {
     }
 }
 
+struct MountedDebtTurnover {
+    owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+}
+
+impl BackgroundService for MountedDebtTurnover {
+    fn name(&self) -> &'static str { "mounted-debt-turnover" }
+    fn priority(&self) -> ServicePriority { ServicePriority::BestEffort }
+    fn has_work(&self) -> bool {
+        self.owner.try_borrow_mut().is_some_and(|owner| owner.mounted_debt_turnover_due())
+    }
+    fn tick(&mut self, budget: &ServiceBudget) -> Result<TickReport, ServiceError> {
+        let Some(mut owner) = self.owner.try_borrow_mut() else { return Ok(TickReport::default()); };
+        // Reserve scheduler room for accounting this turn even when
+        // no base page was read. This is not a wall-clock bound.
+        let reads = (budget.max_items as usize).saturating_sub(1).min(64);
+        let bytes = (budget.max_bytes as usize).min(64 * 1024);
+        let step = owner.mounted_debt_turnover_tick(reads, bytes).map_err(|error| {
+            eprintln!("mounted debt maintenance refused: {error}");
+            ServiceError::Internal { service: "mounted-debt-turnover", message: "selected debt turnover failed" }
+        })?;
+        let Some((reads, bytes, _)) = step else { return Ok(TickReport::default()); };
+        Ok(TickReport { processed: 1, items_consumed: 1 + reads as u64,
+            bytes_consumed: bytes as u64, has_more: owner.mounted_debt_turnover_due(), ..TickReport::default() })
+    }
+}
+
 fn write_queue_depth_runtime_artifact(
     engine: &live_owner::LiveOwnerEngine,
     path: &Path,
@@ -2128,6 +2154,11 @@ fn prepare_mount(
         .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
 
+    if debt_trial && std::env::var_os("TIDEFS_TEST_DEBT_TURNOVER").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        shared_pool_owner.borrow_mut().enable_mounted_debt_turnover();
+        adapter = adapter.with_background_scheduler(BackgroundScheduler::new(ServiceBudget::MAINTENANCE_TICK));
+        adapter.register_background_service(Box::new(MountedDebtTurnover { owner: shared_pool_owner.clone() }));
+    }
     if !effective_mode.read_only && !debt_trial {
         adapter = adapter
             .with_background_scheduler(BackgroundScheduler::new(ServiceBudget::MAINTENANCE_TICK));
@@ -2700,7 +2731,8 @@ fn run_existing_mount(
             }
             Some(report)
                 if report.per_service.iter().any(|(service, tick)| {
-                    *service == "mounted-reclaim" && tick.items_consumed > tick.processed
+                    (*service == "mounted-reclaim" && tick.items_consumed > tick.processed)
+                        || (*service == "mounted-debt-turnover" && tick.has_more)
                 }) =>
             {
                 // The slice has released the owner. Give ready FUSE work a

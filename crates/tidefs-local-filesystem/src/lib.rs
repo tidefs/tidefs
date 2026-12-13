@@ -2218,6 +2218,8 @@ pub struct PoolDatasetOwner {
     idle_reclaim: bool,
     debt_trial: bool,
     debt_trial_turn: bool,
+    debt_turnover: bool,
+    debt_maintenance_due: bool,
     debt_trial_pending: Option<(InodeId, tidefs_pool_runtime::ReclaimCheckpointRows)>,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
@@ -6778,6 +6780,8 @@ impl PoolDatasetOwner {
             idle_reclaim: false,
             debt_trial,
             debt_trial_turn: false,
+            debt_turnover: false,
+            debt_maintenance_due: false,
             debt_trial_pending: None,
         };
         fs.apply_write_worker_policy();
@@ -19301,8 +19305,10 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::Unsupported { operation: "private debt overwrite", reason: "predecessor is not one allocated chunk" });
         }
         reclaim_persistence::protect_pages(&self.store, self.object_keyspace(), &mut BTreeSet::new())?;
-        let quote = persistence::quote_mounted_overwrite_rows(&self.store, self.filesystem.root_authentication_key)?
-            .ok_or(FileSystemError::Store(StoreError::NoSpace))?;
+        let Some(quote) = persistence::quote_mounted_overwrite_rows(&self.store, self.filesystem.root_authentication_key)? else {
+            self.debt_maintenance_due = self.debt_turnover;
+            return Err(FileSystemError::Store(StoreError::NoSpace));
+        };
         self.debt_trial_pending = Some((inode, quote));
         self.debt_trial_turn = true;
         let result = self.write_file_by_inode(inode, offset, bytes);
@@ -19322,8 +19328,59 @@ impl PoolDatasetOwner {
         self.debt_trial_turn = false;
         if result.is_err() && self.debt_trial_pending.is_none() {
             self.arm_mutation_reopen_fence();
+        } else if result.is_ok() && self.debt_turnover {
+            self.debt_maintenance_due = true;
         }
         result
+    }
+
+    #[doc(hidden)]
+    pub fn enable_mounted_debt_turnover(&mut self) {
+        if self.debt_trial {
+            self.debt_turnover = true;
+            self.debt_maintenance_due = true;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn mounted_debt_turnover_due(&self) -> bool {
+        self.debt_maintenance_due && self.debt_trial_pending.is_none()
+            && self.ensure_debt_trial_live().is_ok()
+    }
+
+    /// One selection per idle maintenance turn. Never take away the selected
+    /// predecessor between dirty-byte admission and its fsync. The live queue
+    /// is unchanged: both freeze and fold preserve its effective entries.
+    #[doc(hidden)]
+    pub fn mounted_debt_turnover_tick(&mut self, reads: usize, payload_bytes: usize) -> Result<Option<(usize, usize, bool)>> {
+        use tidefs_pool_runtime::{ReclaimFoldPageCredit, filesystem_reclaim_index::debt_index};
+        if !self.mounted_debt_turnover_due() || self.mounted_mutation_quiescence_failure().is_some() {
+            return Ok(None);
+        }
+        self.debt_maintenance_due = false;
+        let id = self.object_keyspace().dataset_id();
+        let Some((_, digest)) = self.store.filesystem_reclaim_index_reference(id) else { return Ok(None); };
+        let envelope = self.store.filesystem_reclaim_index(id)?.ok_or(FileSystemError::CorruptState {
+            reason: "mounted debt maintenance lost selected index",
+        })?;
+        let debt = debt_index(&envelope)?;
+        let generation = self.store.generation();
+        if debt.frozen.is_some() {
+            let mut credit = ReclaimFoldPageCredit { reads, payload_bytes };
+            let Some(fold) = self.store.prepare_reclaim_fold(generation, digest, &mut credit)? else { return Ok(None); };
+            if self.store.install_reclaim_fold(&fold)? {
+                eprintln!("mounted-debt-fold selected: generation={} base_reads={} base_payload={}",
+                    self.store.generation(), reads - credit.reads, payload_bytes - credit.payload_bytes);
+                return Ok(Some((reads - credit.reads, payload_bytes - credit.payload_bytes, false)));
+            }
+        } else if debt.active.is_some_and(|(count, _)| count >= 21)
+            && self.store.freeze_verified_reclaim_debt(generation, digest)?
+        {
+            self.debt_maintenance_due = true;
+            eprintln!("mounted-debt-freeze selected: generation={}", self.store.generation());
+            return Ok(Some((0, 0, true)));
+        }
+        Ok(None)
     }
 
     pub(crate) fn arm_replicated_repair_retry_only(&mut self) {

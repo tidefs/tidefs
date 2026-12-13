@@ -22,6 +22,7 @@ pub struct ReclaimFoldPageCredit {
     pub payload_bytes: usize,
 }
 
+#[derive(Debug)]
 pub struct PreparedReclaimFold {
     owner: Arc<PendingPayload>,
     birth: u64,
@@ -40,7 +41,7 @@ fn decode_rows(bytes: &[u8]) -> impl Iterator<Item = Result<Row>> + '_ {
 
 impl PoolRuntime {
     pub fn prepare_reclaim_fold(&self, generation: u64, predecessor: [u8; 32], credit: &mut ReclaimFoldPageCredit) -> Result<Option<PreparedReclaimFold>> {
-        let Some(birth) = self.frozen_debt_birth else { return Ok(None); };
+        let birth = self.frozen_debt_birth.unwrap_or(generation);
         let Some(envelope) = self.verified_reclaim_predecessor(generation, predecessor)? else { return Ok(None); };
         let debt = debt_index(&envelope)?;
         let Some((count, frozen)) = debt.frozen else { return Ok(None); };
@@ -103,8 +104,14 @@ impl PoolRuntime {
             frozen: (count, *frozen), index: next, pages }))
     }
 
+    /// Logical base-page work consumed by the prepare credit does not grant
+    /// permission to append. Installation has its own protected member quote.
     pub fn install_reclaim_fold(&mut self, fold: &PreparedReclaimFold) -> Result<bool> {
-        if !Arc::ptr_eq(&fold.owner, &self.pending_payload) || self.frozen_debt_birth != Some(fold.birth) {
+        // After reopen there is no volatile freeze birth. Scope the new
+        // preparation to this owner and the exact still-selected generation.
+        if !Arc::ptr_eq(&fold.owner, &self.pending_payload)
+            || self.frozen_debt_birth.unwrap_or(self.generation()) != fold.birth
+        {
             return Ok(false);
         }
         let Some((_, current)) = self.filesystem_reclaim_index_reference(ROOT_DATASET_ID) else { return Ok(false); };
