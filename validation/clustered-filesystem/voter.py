@@ -46,6 +46,22 @@ def check_retry_commands(path, expected):
             f'{path}: unexpected uncommitted command during recovery')
 
 
+def common_leader(records):
+    vote = records[0]['vote']
+    term = vote['leader_id']['term']
+    if vote['committed'] and all(r['vote'] == vote and r['committed']['leader_id'] == term
+                                 for r in records):
+        return vote['leader_id']['voted_for'], term
+    return None
+
+
+def capacity_index(slot, commit, term):
+    require(commit['leader_id'] == term,
+            f"voter {slot}: capacity term changed from {term} to {commit['leader_id']} "
+            f"at index {commit['index']}")
+    return commit['index']
+
+
 def syncfs(fd):
     if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
         err = ctypes.get_errno()
@@ -456,12 +472,9 @@ def main():
     def current_leader():
         # The CLI reports readiness only once. Its first leader may no
         # longer hold the term when this mount starts the cut.
-        records = [boundary(s) for s in SLOTS]
-        vote = records[0]['vote']
-        term = vote['leader_id']['term']
-        require(vote['committed'] and all(r['vote'] == vote and r['committed']['leader_id'] == term
-                                          for r in records), 'no common leader before cut')
-        return vote['leader_id']['voted_for'], term
+        leader = common_leader([boundary(s) for s in SLOTS])
+        require(leader is not None, 'no common leader before cut')
+        return leader
 
     @contextmanager
     def trace_election(leader, term):
@@ -1433,8 +1446,10 @@ def main():
                 replicated = args.journal_cut == 'replicated'
                 count = 36 if replicated else 39
                 expected = sync_writes(fd, 0, count)
-                index = boundary(leader)['committed']['index']
+                index = capacity_index(leader, boundary(leader)['committed'], term)
                 wait_for(lambda: all(applied(s, count, index) for s in SLOTS), 'prefix not mirrored')
+                require(current_leader() == (leader, term), 'leader changed before journal cut')
+                commands = tuple(journal_commands(journal(leader), committed_only=True))
                 prefix = committed_edits(journal(leader), count)
                 patch = (count + 1).to_bytes(4, 'little') + b'QA'
                 if inject:
@@ -1487,17 +1502,34 @@ def main():
                     count += 1
                     expected = DATA[:7] + patch + DATA[13:]
                 require(os.pread(fd, len(DATA) + 1, 0) == expected, 'sync chose the wrong outcome')
-                source = next(s for s in pair if reported(s, 'confirmed a fresh majority'))
-                resolved = committed_edits(journal(source), count)
+                # Wait for the pair to publish the decision, not a one-time
+                # readiness message from a voter that may no longer lead.
+                total = len(commands) + int(inject)
+                wait_for(lambda: all(len(tuple(journal_commands(journal(s), committed_only=True))) >= total
+                                     for s in pair), 'pair did not commit the recovered command prefix')
+                recovered = tuple(journal_commands(journal(pair[0]), committed_only=True))
+                require(len(recovered) == total and recovered[:len(commands)] == commands,
+                        'sync changed the command prefix or added an extra command')
+                resolved = committed_edits(journal(pair[0]), count)
                 require(resolved[:len(published)] == published, 'retry replaced an existing edit')
                 if inject:
                     require(resolved[-1][1] == edit, 'sync changed the pending request')
                 index = resolved[-1][0]
                 start('resolve', leader)
+
+                # A returning voter can have the right file cursor before
+                # learning the election result. A blank advances only Raft.
+                def rejoined():
+                    records = [boundary(s) for s in SLOTS]
+                    commit = records[0]['committed']
+                    return (common_leader(records) is not None and commit['leader_id'] > term
+                            and all(r['committed'] == commit for r in records))
+
+                wait_for(rejoined, 'no common leader and commit after journal recovery')
                 wait_for(lambda: all(applied(s, count, index) for s in SLOTS),
                          'original voters did not converge after sync')
-                require(all(committed_edits(journal(s), count) == resolved for s in SLOTS),
-                        'conflicting edit after retry')
+                for slot in SLOTS:
+                    check_retry_commands(journal(slot), recovered)
                 print(f'original descriptor synced through election; {count} exact edits', flush=True)
                 return count, expected, index
 
@@ -1535,11 +1567,17 @@ def main():
                 elif args.journal_cut:
                     first_route = leader
                     first, expected, last_edit = resolve_write(opened.fileno(), leader, survivors, term)
-                    leader = next(s for s in survivors if reported(s, 'confirmed a fresh majority'))
-                    term = boundary(leader)['committed']['leader_id']
+                    leader, term = current_leader()
+                    require(leader in survivors, 'returning voter displaced the recovery pair')
                     survivors = tuple(s for s in SLOTS if s != leader)
+                    print(f'capacity resumes with voter {leader} in term {term}', flush=True)
                 else:
                     first = 0
+
+                def committed_index(slot):
+                    commit = boundary(slot)['committed']
+                    return capacity_index(slot, commit, term) if args.journal_cut else commit['index']
+
                 for i in range(first, writes + 1):
                     if offline and i == writes:
                         stop()
@@ -1556,8 +1594,8 @@ def main():
                         survivors = (2, 4 - leader)
                         print(f'large pair reopened after {writes} edits with the small voter still offline', flush=True)
                     patch = (i + 1).to_bytes(4, 'little') + b'QA'
-                    previous = max(boundary(slot)['committed']['index'] for slot in live)
-                    wait_for(lambda: all(boundary(slot)['committed']['index'] == previous for slot in live),
+                    previous = max(map(committed_index, live))
+                    wait_for(lambda: all(committed_index(slot) == previous for slot in live),
                              'not all voters reached the last acknowledged edit')
                     images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
                     if args.exhaust_reply_cut and i == writes:
@@ -1636,21 +1674,22 @@ def main():
                     # A durable commit index can be persisted before the
                     # follower applies the edit. Wait for its actual root.
                     last_edit = previous + 1
-                    wait_for(lambda: all(applied(slot, i + 1, last_edit) for slot in live),
+                    wait_for(lambda: all((not args.journal_cut or committed_index(slot) == last_edit)
+                                         and applied(slot, i + 1, last_edit) for slot in live),
                              'edit was not mirrored on each member')
                 else:
                     raise RuntimeError('did not exhaust append space')
-                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
+                wait_for(lambda: all(committed_index(slot) == previous + 1 for slot in live),
                          'refused write was not one committed result')
                 # The holder must verify the length, but an unchanged file
                 # needs neither a refusal nor an append, even at capacity.
                 os.ftruncate(opened.fileno(), len(expected))
                 os.truncate(mount / 'source', len(expected))
-                require(all(boundary(s)['committed']['index'] == previous + 1 for s in live),
+                require(all(committed_index(s) == previous + 1 for s in live),
                         'same-length truncate consumed a log position')
                 fail_with(errno.ENOSPC, lambda: os.ftruncate(opened.fileno(), len(expected) + 1),
                           'full truncate did not use a new operation after the refusal')
-                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in live),
+                wait_for(lambda: all(committed_index(slot) == previous + 2 for slot in live),
                          'refused truncate was not one committed result')
                 if args.exhaust_reply_cut:
                     decisions += (

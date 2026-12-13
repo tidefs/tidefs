@@ -45624,12 +45624,6 @@ voters agreed on the last applied write in both cases. In one, they also
 stored the next write past their recorded commit boundary. The original
 mounts stopped without resolving the errors.
 
-**Taken — session 6952, clustered FUSE capacity after journal recovery.**
-In `validation/clustered-filesystem/voter.py`, establish the common
-committed term after the old voter rejoins. Distinguish an election
-from a missing mirror. Keep the fixed-leader requirement, exact applied
-positions and write 105 refusal.
-
 **Uncertain clustered FUSE overwrites.** Three [controlled interruptions](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
 with the CLI built from `1a70f6036` distinguished cases that look alike
 on disk. After a failed inode check, `fsync` left 39 writes. When the
@@ -45639,6 +45633,12 @@ write 37 beyond the recorded commit, the new pair kept the original
 entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
+
+Two later mirror timeouts hid elections. All three voters had applied
+the write after a blank Raft entry. The test now waits for agreement
+on the leader and committed position before resuming. A term change
+during the capacity run still fails it. All three recovery cases passed
+with this check. Separate write and `fsync` failures remain open.
 
 **Clustered FUSE lost space refusal on open.** Both a committed truncate
 and a [refused truncate](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply)

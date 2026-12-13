@@ -981,14 +981,30 @@ refill` withheld a committed reply on a new stream. The mount reported
 `UnexpectedEof` on a reused stream before the voter published the edit.
 Both runs recovered through sync and returned the grant.
 
-In separate runs `preflight` and `replicated` recovered 39 and 37 exact
-edits respectively, but failed later. One `preflight` run left write 53
-on all three voters with only 52 committed. A `replicated` run failed
-at a later `fsync`. Two other runs timed out checking the next mirrored
-edit. The saved roots agreed on all three voters, at `(38, 43)` and
-`(40, 45)` respectively. The test assumes consecutive indexes and the
-same leader for the capacity measurement. The first-error report does
-not diagnose these later failures.
+A mirrored file cursor does not show whether a returning voter has
+learned the election result. A blank Raft entry advances the log index
+without changing the file. Before resuming writes, the test checks that
+all three voters agree on the committed vote, term and index. It compares
+the exact commands, including any uncommitted tail, and checks both root
+copies independently. The leader must come from the surviving pair.
+A new committed term during the capacity run invalidates the run.
+
+Two earlier mirror waits timed out because an election took the index
+expected for the next write. All three voters had mirrored write 38 at
+index 43 in `replicated` and write 40 at index 45 in `preflight`. To
+reproduce the distinction, stop the leader after recording the prior
+index for the first post-recovery write. Let the other two voters elect
+a leader and restart the stopped voter. Wait for all three to commit one
+blank before issuing the write. The old check reported a missing mirror.
+The new check reported the change from term 3 to 4 at index 45. All
+three voters had mirrored write 40 in both trials.
+
+Without the extra election, all three cases passed with the bounded
+edit check from `tidefs/tidefs@ffab524c2`. Each voter recorded 104 writes
+and two refusals. Both root copies identified write 104 at index 108.
+This does not explain two separate failures: one `preflight` run left
+write 53 on all three voters with only 52 committed, and one `replicated`
+run failed at a later `fsync`.
 
 ### Unmount during a leader election
 
