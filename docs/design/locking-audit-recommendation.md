@@ -326,9 +326,12 @@ stay on their existing paths.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
-The current dirty extents and the manifest births are checked separately
-before materializing the image. Partial chunks keep the guarded path,
-and fsync still waits for the existing publication and barrier.
+A single dirty extent inside one materialized plain chunk of at most
+128 KiB, with unchanged EOF, can also verify both predecessor payloads
+and both receipt observations off-lock. The receipt must name the exact
+manifest row generation. Recheck the dirty image, manifest and chunk
+births before materializing. Other partial edits stay guarded, and
+fsync still waits for the existing publication and barrier.
 
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
