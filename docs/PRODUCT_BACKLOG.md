@@ -23642,10 +23642,16 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** restart a promoted voter with an incompatible
-peer RAM limit while the original reader holds a committed charge. Check
-that the wrong configuration cannot reopen the voter journal or restore a
-majority, then restore the admitted configuration on the same media.
+**Verified — a promoted voter refuses a changed experimental peer RAM limit.**
+On `tidefs/tidefs@4583e1cd6`, the promoted voter refused a zero-to-one or
+one-to-zero slot change on its existing journal. The journal files and
+member bytes stayed unchanged. With no majority, writer and operator
+status stayed `unknown`, and direct reads failed before sending RXE data.
+Restarting with the original limit restored the same journal and exact
+charge. The one-slot reader used RAM; an exact zero-slot rerun fetched
+from its source and returned its grant. One earlier zero-slot read failed
+with EIO after quorum status was confirmed. That availability issue
+remains open; no runtime change or release qualification landed.
 
 The experimental peer RAM status test (`tidefs/tidefs@1217c0d6f`) kept a
 Linux ublk reader attached after a drained voter replacement and restarted
