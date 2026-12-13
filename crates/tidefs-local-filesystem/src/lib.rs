@@ -12515,10 +12515,10 @@ impl PoolDatasetOwner {
         let first = start / u64::from(grain);
         let last = (end - 1) / u64::from(grain);
         if record.size != base.size {
-            // Exactly one suffix in the old short tail; do not capture
-            // another chunk or lend a hole as the seed of this plan.
+            // The contiguous suffix may fill the old short tail and
+            // supply one new chunk. Only the old tail needs a seed.
             return (start == base.size && start % u64::from(grain) != 0
-                && end == record.size && first == last).then_some((first, None));
+                && end == record.size && last - first <= 1).then_some((first, None));
         }
         if first == last {
             return partial_existing_chunk(grain, base.size, record.size, [(start, len)].into_iter())

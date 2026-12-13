@@ -846,11 +846,11 @@ Qed.
 (* One suffix beginning at committed EOF may borrow the old stored tail.
    The same exact seed and dirty image checks still apply at installation. *)
 Definition mirror_sync_tail_growth (used grain len : nat) at_eof stored :=
-  at_eof && stored && (0 <? used) && (0 <? len) && (used + len <=? grain).
+  at_eof && stored && (0 <? used) && (0 <? len) && (used + len <=? 2 * grain).
 
-Theorem mirror_sync_tail_growth_stays_in_old_chunk used grain len at_eof stored :
+Theorem mirror_sync_tail_growth_touches_at_most_two_chunks used grain len at_eof stored :
   mirror_sync_tail_growth used grain len at_eof stored = true ->
-  at_eof = true /\ stored = true /\ 0 < used /\ 0 < len /\ used + len <= grain.
+  at_eof = true /\ stored = true /\ 0 < used /\ 0 < len /\ used + len <= 2 * grain.
 Proof.
   unfold mirror_sync_tail_growth.
   rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. tauto.
