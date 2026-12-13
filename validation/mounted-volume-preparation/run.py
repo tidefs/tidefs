@@ -522,11 +522,16 @@ def scenario(cli, work, mode):
             branch_map_floor = floor
             branch_actor = 'flush-map-' + branch_actor.removeprefix(prefix)
             break
-    branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
-    branch_offset = OUTER_RADIX_BOUNDARY if branch_actor == 'flush-map-outer-branches' else RADIX_BOUNDARY
-    if branch_actor == 'flush-map-outer-branches':
+    branch_offset = {
+        'flush-map-outer-branches': OUTER_RADIX_BOUNDARY,
+        'flush-map-deep-branches': DEEP_RADIX_BOUNDARY,
+        'flush-map-top-branches': FIFTH_LEVEL_BOUNDARY,
+    }.get(branch_actor)
+    if branch_offset is not None:
         branch_actor = 'flush-map-two-branches'
-        branch_hold = True
+    else:
+        branch_offset = RADIX_BOUNDARY
+    branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
     branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
     third_branch = mode == 'flush-map-three-branches-serial'
     map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
@@ -1704,6 +1709,10 @@ if __name__ == '__main__':
                                              'flush-map-six-level-two-branches-serial',
                                              'flush-map-six-level-two-branches-overlap',
                                              'flush-map-six-level-outer-branches-serial',
+                                             'flush-map-six-level-outer-branches-overlap',
+                                             'flush-map-six-level-deep-branches-serial',
+                                             'flush-map-six-level-deep-branches-overlap',
+                                             'flush-map-six-level-top-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
