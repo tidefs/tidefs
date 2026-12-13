@@ -209,6 +209,34 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reuse larger reads across opens on a writable import
+
+At `tidefs/tidefs@56962a0a8`, reading eight aligned ranges on each of
+four opens missed on all 32 reads at each of 32, 64 and 128 KiB. Linux
+sent one FUSE read per request. The adapter retained neither a whole file
+nor any windows. The miss bitmap only tracked 4 KiB requests. Reopening
+on a writable import must still let Linux discard old data.
+
+Count slots in units of one aligned power-of-two request, from 4 KiB
+through 128 KiB. Keep absolute file pages in the hint history and the
+entry base. Convert them to slots only after checking alignment and a
+common length. A slot represents a complete verified response, not an
+estimate of which pages a reader might need next. Recover its width
+from the payload length and bitmap population. Match only contiguous
+covered bytes. Keep the existing whole-inode generation check and the
+separate whole-file tag for EOF.
+
+Bound one packed payload to 1 MiB even if the mask could represent more.
+Keep both budget checks and the same trim and replacement policy. The
+owner can drop clean data without a flush. No new kernel lifetime, dirty
+state or recovery work follows from a hit.
+
+Time open, eight buffered reads and close on a writable import and
+OpenZFS with no page drops. Include both warmup passes. Reject a first
+pass fill, a miss on a warm range that fits, a slower total, a hit
+across a gap or stale bytes after an overwrite, truncate or reimport.
+Test exact credit, a refusal, a change of width and a trim to a pair.
+
 ### Grow a packed span without rebuilding it on every append
 
 At `tidefs/tidefs@78ba7d025`, reading 65 consecutive interior pages in

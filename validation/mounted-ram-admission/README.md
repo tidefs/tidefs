@@ -873,6 +873,34 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Larger reads across opens
+
+The owner served 2,048 of 2,048 warm 64 KiB reads from the cache, up
+from zero. The median rate rose from 198 to 830 open–read–close cycles
+per second. Including warmup, the two runs took 336 ms instead of
+1,330 ms. OpenZFS took 62 ms alongside the new build.
+
+Use the same writable local mounts as the warm read comparison. Run
+`warm-reads.py --cycle batch-before` at `tidefs/tidefs@56962a0a8` and
+`--cycle batch` on the new build. Repeat in reverse build order. As
+root, open the file for reading, set `POSIX_FADV_RANDOM`, read and check
+eight ranges starting at offsets 64 KiB through 512 KiB, then close it.
+Don't drop pages. Time two warmup cycles and four batches of 32 cycles.
+The first cycle retained no data. The new build kept eight windows on
+the second cycle and served all subsequent reads without more fills.
+
+Overwrite three bytes across the boundary between the second and third
+ranges. Check the contents, truncate within the changed bytes and check
+again before and after read-only reimport. `--cycle batch32` and
+`--cycle batch128` repeat the checks with 32 KiB and 128 KiB ranges.
+
+| Build | Filesystem | Total ms | Warmup cycles ms | Median cycles/s | Median p95 µs | Batch ms, runs 1–8 | Cycles/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1330.199 | 8.324, 5.981, 7.279, 5.706 | 198.0 | 5210.6495 | 161.375, 161.284, 161.796, 164.533, 165.449, 167.159, 161.138, 160.174 | 198, 198, 198, 194, 193, 191, 199, 200 | 5180.015, 5138.771, 5241.284, 5346.182, 5443.140, 5367.194, 5161.839, 5088.374 |
+| Before | OpenZFS | 62.131 | 6.084, 0.222, 5.783, 0.205 | 5113.5 | 240.6425 | 6.512, 6.317, 6.482, 5.927, 6.448, 6.015, 6.201, 5.936 | 4914, 5066, 4937, 5399, 4963, 5320, 5161, 5391 | 245.309, 254.226, 235.976, 223.860, 253.485, 275.366, 235.545, 233.778 |
+| After | TideFS FUSE | 335.837 | 6.370, 6.573, 6.252, 6.011 | 830.0 | 1260.2235 | 38.183, 37.642, 37.950, 37.614, 38.928, 41.017, 39.299, 39.997 | 838, 850, 843, 851, 822, 780, 814, 800 | 1249.084, 1198.081, 1211.687, 1194.292, 1378.215, 1394.387, 1336.573, 1271.363 |
+| After | OpenZFS | 61.911 | 6.025, 0.230, 5.601, 0.236 | 5275.5 | 234.0710 | 6.044, 5.823, 6.089, 5.863, 6.462, 6.162, 7.430, 5.947 | 5295, 5496, 5256, 5458, 4952, 5193, 4307, 5381 | 225.039, 233.177, 234.105, 234.037, 240.133, 225.727, 268.891, 243.318 |
+
 ### Reading past 64 pages
 
 The owner served 3,120 of 3,120 warm reads from the cache, up from 208.

@@ -126,6 +126,58 @@ def compare(pool, other, non_root):
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
+def compare_batches(pool, other, mode):
+    # Allow Linux to retain pages. Reopen on the writable import, with
+    # random advice to keep the request sizes independent of readahead.
+    width = {'batch32': 32768, 'batch128': 131072}.get(mode, 65536)
+    keep = mode != 'batch-before'
+    expected = [(i * width, PAYLOAD[i * width:(i + 1) * width]) for i in range(1, 9)]
+    readers = [('fuse', pool.file), ('zfs', other)]
+    for run in range(-2, 4):
+        count = 1 if run < 0 else 32
+        for name, path in readers[::1 if run % 2 == 0 else -1]:
+            before = pool.activity() if name == 'fuse' else arc()
+            durations = []
+            start = time.perf_counter_ns()
+            for _ in range(count):
+                begin = time.perf_counter_ns()
+                with path.open('rb', buffering=0) as f:
+                    os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                    for pos, data in expected:
+                        assert os.pread(f.fileno(), width, pos) == data
+                durations.append(time.perf_counter_ns() - begin)
+            elapsed = time.perf_counter_ns() - start
+            after = pool.activity() if name == 'fuse' else arc()
+            delta = {k: v - before[k] for k, v in after.items() if v != before[k]}
+            if name == 'fuse':
+                hits = 8 * count if keep and run >= 0 else 0
+                assert delta.get('window_hits', 0) == hits, delta
+                assert delta.get('window_hit_bytes', 0) == hits * width, delta
+                assert delta.get('misses', 0) == 8 * count - hits, delta
+                assert delta.get('fills', 0) == (8 if keep and run == -1 else 0), delta
+                held = 8 if keep and run >= -1 else 0
+                now = pool.payload_residency(windows=held, window_bytes=held * width)
+                assert now['cluster_windows'] == held, now
+            elif run >= 0:
+                assert delta.get('demand_data_misses', 0) == 0, delta
+            print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, width=width,
+                                  elapsed_ns=elapsed, reopens_per_second=round(count * 1e9 / elapsed),
+                                  reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])), flush=True)
+    boundary = 3 * width - 1
+    with pool.file.open('r+b', buffering=0) as f:
+        assert os.pwrite(f.fileno(), b'new', boundary) == 3
+        os.fsync(f.fileno())
+    pool.payload_residency()
+    changed = PAYLOAD[:boundary] + b'new' + PAYLOAD[boundary + 3:]
+    assert pool.file.read_bytes() == changed
+    os.truncate(pool.file, boundary + 2)
+    assert pool.file.read_bytes() == changed[:boundary + 2]
+    pool.export()
+    pool.mount('new-view', '--read-only')
+    assert pool.file.read_bytes() == changed[:boundary + 2]
+    pool.export()
+
+
 def compare_cycle(pool, other, mode):
     shifted = mode in ('span-before', 'span')
     prefix = mode in ('prefix-before', 'prefix')
@@ -427,7 +479,10 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
             return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
-            compare_cycle(pool, other, cycle)
+            if cycle.startswith('batch'):
+                compare_batches(pool, other, cycle)
+            else:
+                compare_cycle(pool, other, cycle)
             return
         if reopen:
             compare_reopens(pool, other, reopen)
@@ -446,8 +501,9 @@ if __name__ == '__main__':
                       help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
                                           'span-before', 'span', 'prefix-before', 'prefix',
-                                          'wide-before', 'wide', 'full'),
-                      help='repeat a fixed set of pages as UID/GID 65534')
+                                          'wide-before', 'wide', 'full', 'batch-before', 'batch',
+                                          'batch32', 'batch128'),
+                      help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

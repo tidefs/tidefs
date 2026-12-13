@@ -28,6 +28,15 @@ const BITMAP_BYTES: usize = size_of::<u64>();
 const WIDE_BITMAP_BYTES: usize = size_of::<u128>();
 const PAGE_BYTES: usize = WINDOW_UNIT as usize;
 
+const MAX_CLUSTER_PAYLOAD: usize = 1 << 20;
+
+// Bitmap positions cover whole, naturally aligned requests. Keep all
+// absolute addresses and displacement history in 4 KiB file pages.
+fn packed_stride(len: usize) -> Option<u32> {
+    (len.is_power_of_two() && (PAGE_BYTES..=128 * 1024).contains(&len))
+        .then_some((len / PAGE_BYTES) as u32)
+}
+
 // Move the span just far enough to include page. Shifts never wrap bits
 // around to the other end, even for jumps of 128 or more pages.
 fn shift_span(base: u32, mask: u128, page: u32) -> (u32, u128) {
@@ -62,9 +71,11 @@ struct WindowMiss {
 
 impl WindowMiss {
     fn cold_repeat(&mut self, page: u32) -> bool {
-        if self.size.get() as usize != PAGE_BYTES || self.displaced_len != 0 {
+        let Some(stride) = packed_stride(self.size.get() as usize) else { return false };
+        if !page.is_multiple_of(stride) || self.displaced_len != 0 {
             return false;
         }
+        let page = page / stride;
         let (base, mask) = shift_span(self.seen_base, u128::from_le_bytes(self.seen), page);
         let bit = 1_u128 << (page - base);
         self.seen_base = base;
@@ -362,7 +373,7 @@ enum CopyLayout {
     HighLow,
     MiddleHigh,
     HighMiddle,
-    // Four to 64 pages with a paid presence bitmap before the payload.
+    // Four to 128 equal windows followed by a paid presence bitmap.
     Cluster,
 }
 
@@ -454,7 +465,7 @@ impl ReadCacheEntry {
         };
         let left = u8::try_from(b - a).ok()?;
         let right = u8::try_from(c - b).ok()?;
-        if (a == 0 && len != PAGE_BYTES) || u64::from(left.min(right)) * WINDOW_UNIT < len as u64 {
+        if (a == 0 && packed_stride(len).is_none()) || u64::from(left.min(right)) * WINDOW_UNIT < len as u64 {
             return None;
         }
         Some((c, u16::from_be_bytes([left, right]), at))
@@ -481,51 +492,70 @@ impl ReadCacheEntry {
         }
     }
 
-    // The rank of a page among the set bits is its packed position.
-    fn cluster_rank(mask: u128, bit: u128) -> usize {
-        (mask & (bit - 1)).count_ones() as usize * PAGE_BYTES
+    fn cluster_width(&self, mask: u128) -> usize {
+        let payload = self.bytes.len() - self.bitmap_bytes();
+        let count = mask.count_ones() as usize;
+        if payload == count * PAGE_BYTES { PAGE_BYTES } else { payload / count }
+    }
+
+    // The rank of a window among the set bits is its packed position.
+    fn cluster_rank(mask: u128, bit: u128, width: usize) -> usize {
+        (mask & (bit - 1)).count_ones() as usize * width
     }
 
     fn cluster_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
-        let page = offset / WINDOW_UNIT;
-        let slot = u32::try_from(page.checked_sub(u64::from(self.page))?).ok()?;
-        let bit = 1_u128.checked_shl(slot)?;
         let mask = self.cluster_mask();
+        let width = self.cluster_width(mask);
+        let base = u64::from(self.page) * WINDOW_UNIT;
+        let slot = u32::try_from(offset.checked_sub(base)? >> width.trailing_zeros()).ok()?;
+        let bit = 1_u128.checked_shl(slot)?;
         let run = (mask >> slot).trailing_ones() as usize;
         if run == 0 {
             return None;
         }
-        let at = Self::cluster_rank(mask, bit);
-        Some((page * WINDOW_UNIT, &self.bytes[at..at + run * PAGE_BYTES], slot as usize))
+        let at = Self::cluster_rank(mask, bit, width);
+        let start = base + u64::from(slot) * width as u64;
+        Some((start, &self.bytes[at..at + run * width], slot as usize))
     }
 
-    // Compute a candidate base, bitmap and two preferred positions without
-    // changing the entry. Unlike demand evidence, no payload bit may fall
-    // off the end: its rank still addresses bytes in the packed buffer.
-    fn cluster_parts(&self, page: u32) -> Option<(u32, u128, u16)> {
+    // Work in window indices until publication. Reject an unaligned or
+    // different-sized fill before it can change the meaning of any bit.
+    fn cluster_parts(&self, page: u32, width: usize) -> Option<(u32, u128, u16)> {
+        let stride = packed_stride(width)?;
+        if !page.is_multiple_of(stride) {
+            return None;
+        }
+        let index = page / stride;
         if self.layout == CopyLayout::Cluster {
             let old = self.cluster_mask();
-            // Replacement can leave a gap before the lowest stored page.
+            if self.cluster_width(old) != width {
+                return None;
+            }
+            // Replacement can leave a gap before the lowest stored window.
             let first = old.trailing_zeros();
-            let (base, mask) = shift_span(self.page + first, old >> first, page);
+            let origin = self.page / stride;
+            let (base, mask) = shift_span(origin + first, old >> first, index);
             if mask.count_ones() != old.count_ones() {
                 return None;
             }
             let slots = self.back_pages.to_be_bytes().map(|slot| {
-                (self.page + u32::from(slot) - base) as u8
+                (origin + u32::from(slot) - base) as u8
             });
-            return Some((base, mask, u16::from_be_bytes(slots)));
+            return Some((base * stride, mask, u16::from_be_bytes(slots)));
         }
-        if self.bytes.len() != 3 * PAGE_BYTES {
+        if self.bytes.len() != 3 * width {
             return None;
         }
         let [hot, warm, _] = self.layout.triple_order()?;
         let pages = self.triple_pages()?;
-        let base = pages[0].min(page);
-        if pages[2].max(page) - base >= u128::BITS {
+        if pages.iter().any(|p| !p.is_multiple_of(stride)) {
             return None;
         }
-        let slots = pages.map(|p| (p - base) as u8);
+        let base = pages[0].min(page);
+        if (pages[2].max(page) - base) / stride >= u128::BITS {
+            return None;
+        }
+        let slots = pages.map(|p| ((p - base) / stride) as u8);
         let mask = slots.iter().fold(0_u128, |bits, &slot| bits | (1 << slot));
         Some((base, mask, u16::from_be_bytes([slots[hot], slots[warm]])))
     }
@@ -535,11 +565,10 @@ impl ReadCacheEntry {
     fn grow_cluster(
         &mut self, page: u32, data: &[u8], room: usize, budget: Option<&ReadCacheBudget>,
     ) -> Option<usize> {
-        if data.len() != PAGE_BYTES {
-            return None;
-        }
-        let (base, mask, preferred) = self.cluster_parts(page)?;
-        let bit = 1_u128 << (page - base);
+        let width = data.len();
+        let (base, mask, preferred) = self.cluster_parts(page, width)?;
+        let stride = (width / PAGE_BYTES) as u32;
+        let bit = 1_u128 << ((page - base) / stride);
         if mask & bit != 0 {
             return None;
         }
@@ -547,8 +576,8 @@ impl ReadCacheEntry {
         let payload = self.bytes.len() - old_tail;
         let next = mask | bit;
         let tail = if next > u128::from(u64::MAX) { WIDE_BITMAP_BYTES } else { BITMAP_BYTES.max(old_tail) };
-        let growth = PAGE_BYTES + tail - old_tail;
-        if growth > room {
+        let growth = width + tail - old_tail;
+        if growth > room || payload + width > MAX_CLUSTER_PAYLOAD {
             return None;
         }
         if let Some(ReadCacheBudget(governor, dataset)) = budget {
@@ -562,14 +591,14 @@ impl ReadCacheEntry {
             }
             return None;
         }
-        let at = Self::cluster_rank(mask, bit);
+        let at = Self::cluster_rank(mask, bit, width);
         bytes.truncate(payload);
         if at == payload {
             bytes.extend_from_slice(data);
         } else {
-            bytes.resize(payload + PAGE_BYTES, 0);
-            bytes.copy_within(at..payload, at + PAGE_BYTES);
-            bytes[at..at + PAGE_BYTES].copy_from_slice(data);
+            bytes.resize(payload + width, 0);
+            bytes.copy_within(at..payload, at + width);
+            bytes[at..at + width].copy_from_slice(data);
         }
         bytes.extend_from_slice(&next.to_le_bytes()[..tail]);
         self.bytes = bytes.into_boxed_slice();
@@ -585,45 +614,46 @@ impl ReadCacheEntry {
         if self.layout != CopyLayout::Cluster || self.chances == 0 {
             return None;
         }
-        let saved = self.bytes.len() - 2 * PAGE_BYTES;
+        let mask = self.cluster_mask();
+        let width = self.cluster_width(mask);
+        let stride = (width / PAGE_BYTES) as u32;
+        let saved = self.bytes.len() - 2 * width;
         if saved < payload.checked_add(tables)? || saved > payload.saturating_mul(2) {
             return None;
         }
         let [hot, warm] = self.back_pages.to_be_bytes();
         let low = hot.min(warm);
         let high = hot.max(warm);
-        let mask = self.cluster_mask();
         let both = (1_u128 << low) | (1_u128 << high);
         if low == high || mask & both != both {
             return None;
         }
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(2 * PAGE_BYTES).ok()?;
+        bytes.try_reserve_exact(2 * width).ok()?;
         for slot in [low, high] {
-            let at = Self::cluster_rank(mask, 1_u128 << slot);
-            bytes.extend_from_slice(&self.bytes[at..at + PAGE_BYTES]);
+            let at = Self::cluster_rank(mask, 1_u128 << slot, width);
+            bytes.extend_from_slice(&self.bytes[at..at + width]);
         }
         self.bytes = bytes.into_boxed_slice();
-        self.page += u32::from(high);
-        self.back_pages = u16::from(high - low);
+        self.page += u32::from(high) * stride;
+        self.back_pages = u16::from(high - low) * stride as u16;
         self.layout = CopyLayout::pair(hot == low);
         self.chances -= 1;
         Some(saved)
     }
 
     fn replace_cluster_page(&mut self, page: u32, data: &[u8]) -> Option<u32> {
-        if data.len() != PAGE_BYTES {
-            return None;
-        }
-        let (base, mask, preferred) = self.cluster_parts(page)?;
-        let bit = 1_u128 << (page - base);
+        let width = data.len();
+        let (base, mask, preferred) = self.cluster_parts(page, width)?;
+        let stride = (width / PAGE_BYTES) as u32;
+        let bit = 1_u128 << ((page - base) / stride);
         let tail = self.bitmap_bytes();
         if tail == BITMAP_BYTES && (mask | bit) > u128::from(u64::MAX) {
             return None;
         }
         if mask & bit != 0 {
-            let at = Self::cluster_rank(mask, bit);
-            self.bytes[at..at + PAGE_BYTES].copy_from_slice(data);
+            let at = Self::cluster_rank(mask, bit, width);
+            self.bytes[at..at + width].copy_from_slice(data);
             return Some(page);
         }
         let [hot, warm] = preferred.to_be_bytes();
@@ -631,14 +661,14 @@ impl ReadCacheEntry {
         let outgoing = cold.trailing_zeros();
         let victim = 1_u128 << outgoing;
         let kept = mask ^ victim;
-        let at = Self::cluster_rank(kept, bit);
-        let from = Self::cluster_rank(mask, victim);
+        let at = Self::cluster_rank(kept, bit, width);
+        let from = Self::cluster_rank(mask, victim, width);
         self.move_window(from, at, data);
         let end = self.bytes.len();
         self.bytes[end - tail..].copy_from_slice(&(kept | bit).to_le_bytes()[..tail]);
         self.page = base;
         self.back_pages = preferred;
-        Some(base + outgoing)
+        Some(base + outgoing * stride)
     }
 
     fn move_window(&mut self, from: usize, at: usize, data: &[u8]) {
@@ -842,7 +872,7 @@ impl ReadCache {
                     bytes -= bitmap;
                     residency.table_bytes += bitmap;
                     residency.cluster_entries += 1;
-                    residency.cluster_windows += bytes / WINDOW_UNIT;
+                    residency.cluster_windows += u64::from(entry.cluster_mask().count_ones());
                 }
                 _ => residency.three_window_entries += 1,
             }
@@ -1065,7 +1095,7 @@ impl ReadCache {
             .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
             .unwrap_or(WindowMiss {
                 ino, generation, size, header: false, body: 0, previous_body: 0,
-                older_delta: 0, cycle: false, seen_base: page, seen: [0; WIDE_BITMAP_BYTES],
+                older_delta: 0, cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
                 displaced: [0; DISPLACED_PAGES], displaced_len: 0,
             });
         miss.cycle = false;
@@ -1142,7 +1172,7 @@ impl ReadCache {
             });
             // The header has its own repeat bit. It never advances the
             // interior cycle, even when the reader repeats all three pages.
-            let with_header = len == PAGE_BYTES && (page == 0 || entry.lower_page() == Some(0));
+            let with_header = packed_stride(len).is_some() && (page == 0 || entry.lower_page() == Some(0));
             if !cycle && !with_header {
                 return entry.replace_partner(page, data);
             }
@@ -1182,7 +1212,7 @@ impl ReadCache {
                     // replacing the entire paid cluster with a single page.
                     match entry.replace_cluster_page(page, data) {
                         Some(outgoing) => outgoing,
-                        None if len == PAGE_BYTES && entry.cluster_parts(page).is_some() => return Some(false),
+                        None if entry.cluster_parts(page, len).is_some() => return Some(false),
                         None => return None,
                     }
                 } else {
@@ -2050,6 +2080,68 @@ mod tests {
             cache.invalidate(1);
             assert_eq!(governor.total_used(), 0);
         }
+    }
+
+    #[test]
+    fn packed_batches_preserve_byte_offsets_credit_and_gaps() {
+        for width in [8192, 16384, 32768, 65536, 131072] {
+            let pos = |index: u64| index * width as u64;
+            let stride = (width / PAGE_BYTES) as u32;
+            let limit = 8 * width + BITMAP_BYTES;
+            let mut cache = ReadCache::with_byte_limit(1, limit);
+            for pass in 0..2 {
+                for index in [0_u32, 2, 1, 7, 6, 4, 8, 5] {
+                    let page = index * stride;
+                    let demand = cache.repeated_window(1, pos(index.into()), width as u32, 9);
+                    assert_eq!(demand, (pass == 1).then_some(page));
+                    if demand.is_some() {
+                        cache.fill(1, demand, &vec![index as u8; width], 9);
+                    }
+                }
+            }
+            assert_eq!(cache.used_bytes(), limit);
+            let now = cache.sample().residency;
+            assert_eq!((now.cluster_windows, now.window_bytes), (8, pos(8)));
+            assert_eq!(cache.get_through_eof(1, pos(3) - 1, 2, 9), None);
+            assert_eq!(cache.get_through_eof(1, pos(4) - 1, 2, 9), None);
+            assert_eq!(cache.get_through_eof(1, pos(9) - 1, 2, 9), None);
+            assert_eq!(cache.get_through_eof(1, pos(1) - 1, 2, 9), Some(vec![0, 1]));
+            assert_eq!(cache.get_through_eof(1, pos(8) - 1, 2, 9), Some(vec![7, 8]));
+            assert_eq!(cache.get_through_eof(1, pos(8), 1, 10), None);
+            let entry = cache.data.get_mut(&1).unwrap();
+            let old = entry.bytes.clone();
+            assert_eq!(entry.grow_cluster(9 * stride, &vec![9; width], width - 1, None), None);
+            assert_eq!(entry.grow_cluster(9 * stride, &[9; PAGE_BYTES], width, None), None);
+            assert_eq!(entry.replace_cluster_page(9 * stride + 1, &vec![9; width]), None);
+            assert_eq!(entry.bytes, old);
+            assert_eq!(entry.replace_cluster_page(9 * stride, &vec![9; width]), Some(stride));
+            let saved = 6 * width + BITMAP_BYTES;
+            assert_eq!(entry.trim_to_pair(saved, 0), Some(saved));
+            assert_eq!(cache.get_through_eof(1, pos(7), 1, 9), Some(vec![7]));
+            assert_eq!(cache.get_through_eof(1, 0, 1, 9), Some(vec![0]));
+            assert_eq!(cache.get_through_eof(1, pos(9), 1, 9), None);
+        }
+    }
+
+    #[test]
+    fn packed_batches_stop_growing_at_one_mib() {
+        let mut cache = ReadCache::new(1);
+        let width = 128 * 1024;
+        for pass in 0..2 {
+            for index in 1..=9 {
+                let demand = cache.repeated_window(1, index * width, width as u32, 9);
+                assert_eq!(demand.is_some(), pass == 1);
+                if demand.is_some() {
+                    cache.fill(1, demand, &vec![index as u8; width as usize], 9);
+                }
+            }
+        }
+        assert_eq!(cache.sample().residency.cluster_windows, 8);
+        assert_eq!(cache.stats.window_displacements, 1);
+        assert_eq!(cache.used_bytes(), MAX_CLUSTER_PAYLOAD + BITMAP_BYTES);
+        assert_eq!(cache.get_through_eof(1, 9 * width, 1, 9), Some(vec![9]));
+        cache.invalidate(1);
+        assert_eq!(cache.used_bytes(), 0);
     }
 
     #[test]

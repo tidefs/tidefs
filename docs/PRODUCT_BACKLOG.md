@@ -20284,9 +20284,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, retain repeated larger buffered reads.**
-Check ordinary file reopens on a writable import without dropping Linux
-pages. Cover aligned multi-page reads under the existing Pool limits.
+**Larger buffered reads survive local reopens.** On a writable import,
+the [64 KiB comparison](../validation/mounted-ram-admission/README.md#larger-reads-across-opens)
+went from zero to 2,048 warm hits. A packed entry holds at most 1 MiB
+of payload. Pool and dataset limits still apply.
 
 **Packed reads can cover 128 pages.** With 65 consecutive pages,
 the [mounted comparison](../validation/mounted-ram-admission/README.md#reading-past-64-pages)

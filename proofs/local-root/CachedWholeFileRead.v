@@ -1139,3 +1139,34 @@ Print Assumptions packed_tail_funded.
 Print Assumptions packed_tail_no_unpaid_widen.
 Print Assumptions packed_tail_recovered.
 Print Assumptions packed_insert_preserves_prefix.
+
+(* An aligned batch is one window. The absolute base and pair distances
+   remain in 4 KiB pages. The bitmap indexes whole batches. *)
+Definition batch_index (stride page : nat) :=
+  if (0 <? stride) && (page mod stride =? 0) then Some (page / stride) else None.
+Theorem aligned_batch_exact stride page slot :
+  batch_index stride page = Some slot -> 0 < stride /\ slot * stride = page.
+Proof.
+  unfold batch_index. destruct (_ && _) eqn:E; [|discriminate].
+  rewrite andb_true_iff, Nat.ltb_lt, Nat.eqb_eq in E. intros H. inversion H. subst.
+  destruct E as [S R]. split; [exact S|].
+  pose proof (Nat.div_mod page stride ltac:(lia)) as D. rewrite R, Nat.add_0_r in D.
+  now rewrite Nat.mul_comm.
+Qed.
+Theorem batch_width_exact count unit tail :
+  0 < count -> (count * unit + tail - tail) / count = unit.
+Proof. intro H. rewrite Nat.add_sub, Nat.mul_comm. apply Nat.div_mul. lia. Qed.
+Theorem batch_trim_offsets base stride low high :
+  low < high -> 0 < stride ->
+  (base + high * stride) - (high - low) * stride = base + low * stride.
+Proof. intros. rewrite Nat.mul_sub_distr_r. nia. Qed.
+Theorem batch_growth_fits n unit cap :
+  0 < unit -> S n * unit <= cap -> n * unit < cap /\ S n <= cap / unit.
+Proof.
+  intros U Fits. split; [rewrite Nat.mul_succ_l in Fits; lia|].
+  apply Nat.div_le_lower_bound; [lia|]. now rewrite Nat.mul_comm.
+Qed.
+Print Assumptions aligned_batch_exact.
+Print Assumptions batch_width_exact.
+Print Assumptions batch_trim_offsets.
+Print Assumptions batch_growth_fits.

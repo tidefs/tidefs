@@ -369,12 +369,12 @@ preserves its activity counters.
 
 Use `one_window_entries`, `two_window_entries` and `three_window_entries`
 to count entries with up to three windows. `cluster_entries` counts
-entries with four to 64 windows. `cluster_windows` counts the windows
+entries with four to 128 windows. `cluster_windows` counts the windows
 in those entries. For example, `cluster_entries=1` and `cluster_windows=8`
-means eight pages share one eviction decision.
+means eight windows share one eviction decision.
 
 At the local byte limit, the daemon can trim a referenced entry at the
-front of the eviction queue. It keeps two pages and spends one chance.
+front of the eviction queue. It keeps two windows and spends one chance.
 A trim must cover the incoming payload and table growth without freeing
 more than twice the payload size. A later request for one of the dropped
 pages must fetch it again.
@@ -386,8 +386,9 @@ files per mount, the daemon remembers misses on the header and up to
 three interior ranges of the same length. A fifth file can displace the
 oldest hint without evicting any payload.
 
-For 4 KiB reads, each hint can track up to 128 distinct interior pages
-within a 512 KiB span. The first pass records the offsets. On the second
+For aligned power-of-two reads from 4 KiB through 128 KiB, each hint
+can track 128 positions. Each position covers one request of that size.
+The first pass records the offsets. On the second
 pass the daemon can retain the bytes. The span moves to include new
 misses and drops offsets that no longer fit. These misses count as
 `window_history_misses` only if the owner remembers displacing the page.
@@ -403,7 +404,8 @@ misses.
 
 If a reader cycles through three disjoint interior ranges, the daemon
 can retain all three in one entry. They must have the same length and
-generation. For 4 KiB reads, one of the three ranges can start at zero.
+generation. For power-of-two reads from 4 KiB through 128 KiB, one
+of the three ranges can start at zero.
 Consecutive starts in file order must be at most 255 pages apart.
 The third range needs fresh credit. Otherwise the daemon can
 replace one half of a compatible pair in place. It keeps the half that
@@ -421,13 +423,18 @@ forgets these offsets when the entry leaves the cache or the hint,
 generation or request length changes. A one-pass scan adds no offsets
 to this history.
 
-For repeated or displaced 4 KiB reads, an entry can grow from three to
-128 pages within a 512 KiB span. Each new page needs room in both
-budgets. The fourth page also needs a bitmap. It costs eight bytes for
-up to 64 positions, or 16 bytes if the pages span more than 64 positions.
-If the owner can't pay for a wider bitmap, it keeps the existing pages.
-It can still replace a page within the current bitmap. A read across a
-gap misses even if both sides are in the buffer.
+For repeated or displaced reads the daemon can pack up to 128 windows
+or 1 MiB of payload per entry, whichever comes first. The windows must
+have the same power-of-two length from 4 KiB through 128 KiB. Each must
+start at a multiple of that length. For example, an entry can hold
+128 pages of 4 KiB or eight ranges of 128 KiB.
+
+Each new window needs room in both budgets. The fourth window also
+needs a bitmap. It costs eight bytes for up to 64 positions, or 16 bytes
+if the windows span more than 64 positions. If the owner can't pay for
+a wider bitmap, it keeps the existing windows. It can still replace a
+window within the current bitmap. A read across a gap misses even if
+both sides are in the buffer.
 
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside
