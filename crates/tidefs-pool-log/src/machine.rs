@@ -26,6 +26,24 @@ struct Applied {
     filesystem_member: Option<tidefs_local_member::FilesystemVoterMember>,
 }
 impl Applied {
+    fn learner_consensus(&self) -> Option<&BlockLearner> {
+        match self.members.membership().get_node(&block_learner::LEARNER) {
+            Some(LogNode::Learner(candidate)) => Some(candidate),
+            _ => None,
+        }
+    }
+
+    fn learner_phase(&self, candidate: &BlockLearner) -> crate::transport::LearnerPhase {
+        use crate::transport::LearnerPhase;
+        if matches!(self.voting, BlockVoting::Successor(_))
+            && self.replacement.as_ref().is_some_and(|(_, plan)| plan.matches_candidate(candidate))
+        {
+            LearnerPhase::Promoted
+        } else {
+            LearnerPhase::Admitted
+        }
+    }
+
     fn held_learner(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
         if self.table.maintenance().hold != Some(hold) {
             return None;
@@ -260,25 +278,36 @@ impl Machine {
         }
     }
 
-    pub(super) fn admits_learner(&self, expected: &BlockLearner) -> bool {
-        let Ok(s) = self.0.try_lock() else { return false };
-        matches!(s.members.membership().get_node(&block_learner::LEARNER),
-            Some(LogNode::Learner(candidate)) if candidate == expected)
+    pub(super) fn learner_phase(&self, expected: &BlockLearner) -> Option<crate::transport::LearnerPhase> {
+        let s = self.0.try_lock().ok()?;
+        let candidate = s.learner_consensus()?;
+        (candidate == expected).then(|| s.learner_phase(candidate))
     }
 
     pub(super) fn learner_frontier(&self, hold: Nz) -> Option<(BlockLearner, LearnerFrontier)> {
         self.0.try_lock().ok()?.held_learner(hold)
     }
 
-    pub(super) fn check_learner_consensus(&self, local: Option<&BlockLearner>) -> std::io::Result<()> {
+    pub(super) fn check_learner_consensus(&self, slot: u64, local: Option<&BlockLearner>, reissued: bool,
+        original_pin: Option<[u8; 32]>,
+    ) -> std::io::Result<()> {
+        use crate::transport::LearnerPhase::Promoted;
+        use std::io::{Error, ErrorKind::PermissionDenied};
+        let s = self.0.lock().unwrap();
+        let admitted = s.learner_consensus();
+        if reissued && !admitted.is_some_and(|candidate| s.learner_phase(candidate) == Promoted) {
+            return Err(Error::new(PermissionDenied, "a promoted consensus reissue requires the final replacement in this journal"));
+        }
         // The journal binding pins the leaf. The admitted descriptor also
         // pins the address and name that other voters use to reach slot 4.
-        let s = self.0.lock().unwrap();
-        let admitted = s.members.membership().get_node(&block_learner::LEARNER);
-        if let Some(LogNode::Learner(expected)) = admitted {
-            if local != Some(expected) {
-                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                    "slot 4 requires the committed learner consensus identity (address, name and certificate)"));
+        if slot == block_learner::LEARNER && admitted.is_some() && local != admitted {
+            return Err(Error::new(PermissionDenied,
+                "slot 4 requires the committed learner consensus identity (address, name and certificate)"));
+        }
+        if let Some(pin) = original_pin {
+            if !admitted.is_some_and(|candidate| s.learner_phase(candidate) == Promoted && candidate.pin == pin) {
+                return Err(Error::new(PermissionDenied,
+                    "expected the original promoted consensus certificate from the final replacement in this journal"));
             }
         }
         Ok(())
@@ -289,13 +318,15 @@ impl Machine {
         (s.voting, s.replacement.clone())
     }
 
-    pub(super) fn admitted_candidate_pin(&self) -> Option<[u8; 32]> {
+    pub(super) fn candidate_consensus(&self) -> Option<(BlockLearner, crate::transport::LearnerPhase)> {
         let s = self.0.try_lock().ok()?;
         s.replacement.as_ref()?;
-        let LogNode::Learner(candidate) = s.members.membership().get_node(&block_learner::LEARNER)? else {
-            return None;
-        };
-        Some(candidate.pin)
+        let candidate = s.learner_consensus()?;
+        Some((candidate.clone(), s.learner_phase(candidate)))
+    }
+
+    pub(super) fn admits_candidate_sender(&self) -> bool {
+        self.0.try_lock().is_ok_and(|s| s.replacement.is_some() && s.learner_consensus().is_some())
     }
 
     pub(super) fn candidate_can_lead(&self) -> bool {

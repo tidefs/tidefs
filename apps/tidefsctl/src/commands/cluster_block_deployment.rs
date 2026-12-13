@@ -67,6 +67,9 @@ pub struct Args {
     /// Current client-and-server DER reissue for the original consensus name and key
     #[arg(long, conflicts_with_all = ["create", "rebuild_member"])]
     consensus_certificate: Option<PathBuf>,
+    /// Original slot 4 consensus DER, to authenticate its same-key reissue after final replacement
+    #[arg(long, conflicts_with_all = ["create", "rebuild_member", "check"])]
+    promoted_consensus_original: Option<PathBuf>,
     /// Local holder service PKCS#8 private key (DER, owner-only)
     #[arg(long)]
     holder_service_key: PathBuf,
@@ -178,6 +181,9 @@ enum LearnerCommand {
         /// Owner-only PKCS#8 key matching the learner certificate
         #[arg(long)]
         private_key: PathBuf,
+        /// Current slot 4 consensus DER; keep --certificate pointing to the original leaf
+        #[arg(long, conflicts_with_all = ["create", "rebuild_member"])]
+        consensus_certificate_reissue: Option<PathBuf>,
         #[command(flatten)]
         service: LocalServiceArgs,
         /// Absolute journal directory under a private operator-owned directory
@@ -769,6 +775,7 @@ impl Validated {
             roots.clone(),
             vec![peer_leaf],
             key(&args.private_key)?,
+            args.promoted_consensus_original.as_deref().map(leaf).transpose()?,
         )
         .map_err(|e| configuration_error("local consensus identity", e))?;
         let server = Server::for_block(
@@ -1313,9 +1320,12 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 }
             })
         }
-        LearnerCommand::Serve { candidate, private_key, service, state_dir, devices, create, rebuild_member } => {
-            let (identity, cert) = deploy.learner(&candidate, &roster)?;
-            let net = VoterNet::for_block_learner(&roster, identity, deploy.roots.clone(), vec![cert.clone()], key(&private_key)?)
+        LearnerCommand::Serve { candidate, private_key, consensus_certificate_reissue, service, state_dir, devices, create, rebuild_member } => {
+            check_address(candidate.address)?;
+            let original = leaf(&candidate.certificate)?;
+            let consensus_key_pin = public_key_pin(&original)?;
+            let net = VoterNet::for_block_learner(&roster, candidate.address, candidate.name, deploy.roots.clone(), original,
+                consensus_certificate_reissue.as_deref().map(leaf).transpose()?, key(&private_key)?)
                 .map_err(|e| configuration_error("local learner identity", e))?;
             check_directory(&state_dir, create)?;
             if devices.iter().any(|p| !p.is_absolute()) {
@@ -1327,7 +1337,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             }
             let holders = if let Some(addr) = service.service_address {
                 let svc = leaf(&service.service_certificate.expect("checked certificate argument"))?;
-                if addr == candidate.address || public_key_pin(&svc)? == public_key_pin(&cert)? {
+                if addr == candidate.address || public_key_pin(&svc)? == consensus_key_pin {
                     return Err(bad("replacement service needs a separate route and key"));
                 }
                 let server = Server::for_replacement(roster, net.clone(), addr,

@@ -22,7 +22,7 @@ pub(crate) fn member_seal(genesis: [u8; 32], pin: [u8; 32]) -> [u8; 32] {
 }
 
 /// A separate consensus identity. The leaf itself is supplied by TLS; the
-/// only trusted route and leaf digest on the voting side are in Raft's log.
+/// trusted route and original leaf digest are in Raft's log.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BlockLearner {
     pub(crate) addr: SocketAddr,
@@ -54,7 +54,7 @@ impl BlockLearner {
         addr: SocketAddr, name: String, leaf: &CertificateDer<'_>, roster: &BlockRoster,
         roots: Arc<RootCertStore>,
     ) -> io::Result<Self> {
-        let candidate = Self::service_identity(addr, name, leaf, roster)?;
+        let candidate = Self::distinct_identity(addr, name, leaf, roster)?;
         let name = ServerName::try_from(candidate.name.as_str()).map_err(io::Error::other)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let now = UnixTime::now();
@@ -67,7 +67,7 @@ impl BlockLearner {
 
     /// Check route and role separation independently of the active TLS leaf.
     /// A promoted reissue must still match this exact descriptor in the log.
-    pub(crate) fn service_identity(
+    pub(crate) fn distinct_identity(
         addr: SocketAddr, name: String, leaf: &CertificateDer<'_>, roster: &BlockRoster,
     ) -> io::Result<Self> {
         let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);

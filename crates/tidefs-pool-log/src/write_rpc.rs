@@ -555,7 +555,7 @@ impl Server {
         let (original, active) = if let Some(active) = reissue {
             let dns = tokio_rustls::rustls::pki_types::ServerName::try_from(name.clone()).map_err(io::Error::other)?;
             check_service_reissue(&original, &active, &dns, trust)?;
-            (BlockLearner::service_identity(addr, name, &original, &roster)?, active)
+            (BlockLearner::distinct_identity(addr, name, &original, &roster)?, active)
         } else {
             (BlockLearner::verified_service(addr, name, &original, &roster, trust)?, original)
         };

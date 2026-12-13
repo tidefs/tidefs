@@ -970,8 +970,8 @@ possession of the same key with a current direct server-only leaf from the
 original CA. The original leaf remains the serialized route and must not be
 replaced on disk. A renewed listener cannot supply the initial candidate
 service proof. Original and joint membership never enable a reissued slot 4
-listener. Do not change the candidate consensus identity, journal seal,
-original replacement receipt, or holder role.
+listener. This does not change the candidate consensus identity, journal
+seal, original replacement receipt, or holder role.
 
 Clients still learn the exact published route from an authenticated original
 or recover their trusted saved copy by checking the same complete final
@@ -981,6 +981,22 @@ server-name lookup, persistent write or per-message authorization check is
 required. The route alone does not grant authority: a promoted voter alone
 must refuse confirmed status and attach, and an original plus the promoted
 voter must still confirm the successor quorum before serving exact data.
+
+Slot 4 can also renew its consensus leaf separately. The original slot 4
+DER is not in the Raft log; its digest, address and name are. The promoted
+node keeps the original descriptor and journal seal on restart, checks the
+new leaf's same key, issuer, subject, name and precise dual EKU, and requires
+current direct trust for both TLS roles. It will not start renewed until it
+has replayed its committed final replacement. A surviving original can
+supply the old public DER only by matching its own committed final digest;
+it can otherwise operate without that file, but cannot count the reissue.
+Both TLS directions still check the committed candidate, and only the active
+leaves set stream deadlines. The exact leaf is required for the initial
+learner frontier proof and through joint membership. The new leaf is not
+stored in the log or a saved route and adds no peer ID or quorum. A survivor
+missing local final cannot learn it from a renewed slot 4: first have the
+other surviving original and an exact/current route apply that final entry,
+or restore quorum through the two originals.
 
 An original voter's optional colocated source does not own voter restart.
 An otherwise valid route whose source or sink leaf verifies historically

@@ -142,14 +142,15 @@ impl Voter {
         let mut applied = Machine::new(domain.clone(), Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
         let replacement_service = replacement_server.and_then(|server| server.replacement_service());
+        applied.check_learner_consensus(node, network.learner_identity(), network.learner_consensus_reissued(),
+            network.promoted_consensus_original_pin())?;
         if node == block_learner::LEARNER {
-            applied.check_learner_consensus(network.learner_identity())?;
             applied.check_candidate_service(replacement_service)?;
         }
         let membership = applied.clone();
         let voting = applied.clone();
         network.observe_learners(
-            Arc::new(move |candidate| membership.admits_learner(candidate)),
+            Arc::new(move |candidate| membership.learner_phase(candidate)),
             Arc::new(move || voting.candidate_can_lead()),
         )?;
         let genesis_seal = network.genesis_seal();
@@ -756,8 +757,8 @@ impl Voter {
         }
     }
 
-    pub(crate) fn candidate_pin(&self) -> Option<[u8; 32]> {
-        self.applied.admitted_candidate_pin()
+    pub(crate) fn candidate_consensus(&self) -> Option<(BlockLearner, transport::LearnerPhase)> {
+        self.applied.candidate_consensus()
     }
 
     pub(crate) fn holds_service(&self) -> bool {
@@ -767,7 +768,7 @@ impl Voter {
     fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
         if id == self.node || vote.leader_id.voted_for() != Some(id)
             || !(1..=block_learner::LEARNER).contains(&id)
-            || (id == block_learner::LEARNER && self.applied.admitted_candidate_pin().is_none())
+            || (id == block_learner::LEARNER && !self.applied.admits_candidate_sender())
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

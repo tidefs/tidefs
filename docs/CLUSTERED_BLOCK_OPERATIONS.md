@@ -201,8 +201,9 @@ public DER in the deployment and keep the original private key on its voter.
    voter cannot confirm a grant or reopen a writer by itself.
 
 This does not reload live credentials, replace keys or rotate a CA. It does
-not change learner or promoted credential pins, and the option cannot be
-used with `--create` or `--rebuild-member`. An expired holder-service leaf
+not change learner or promoted credential pins. Use the separate promoted
+procedure below for slot 4. The option cannot be used with `--create` or
+`--rebuild-member`. An expired holder-service leaf
 still needs separate renewal. If a key has been lost or compromised, do
 not reissue it; follow membership replacement with a surviving quorum.
 
@@ -240,6 +241,45 @@ This is a restart, not a live reload. It preserves the same private key;
 use membership replacement, not reissue, for a compromised key. It is not
 supported for new enrollment or CA replacement. Renew consensus separately.
 For a promoted service, use the procedure below.
+
+### Renew the promoted block consensus certificate
+
+Keep the original slot 4 consensus DER from the replacement. Its digest is
+part of the existing journal seal and membership. This is a same-key restart,
+not another replacement. Use a build that supports this procedure on all
+surviving voters.
+
+1. On the offline issuer, issue from the original CA using slot 4's original
+   consensus CSR and exact server name:
+
+   ```sh
+   tidefsctl cluster volume-credentials issue /offline/promoted-consensus-next \
+     --ca /offline/volume-ca --request /offline/promoted-consensus.request.der \
+     --role consensus --name promoted-peer.example.internal --days 30
+   ```
+
+2. Confirm final replacement and let both surviving originals apply it. On
+   each original voter, add `--promoted-consensus-original
+   /etc/tidefs/promoted-consensus-original.der` to its usual `cluster
+   volume-voter` command. The argument is the **original** public slot 4
+   consensus leaf, not the renewal or the service leaf. Restart one original
+   voter at a time; each checks the exact digest in its local final journal
+   before serving. Without this file an original voter can still use the
+   exact slot 4 certificate while it is current, not the reissue.
+3. Stop slot 4. In its usual `cluster volume-learner --deployment … serve`
+   command, keep the same `--certificate`, `--private-key`, consensus address
+   and name, journal, devices and service arguments. Add
+   `--consensus-certificate-reissue /etc/tidefs/promoted-consensus-next.der`
+   and restart. Confirm `volume-status` through a successor majority before
+   relying on the renewed voter. It still cannot confirm anything alone.
+
+After expiry, at least one original with the committed final configuration
+and original DER is needed to form a quorum with renewed slot 4. If neither
+original applied final, restore a quorum and finish applying it before
+switching slot 4. These arguments cannot be used for new enrollment or
+member rebuild. `volume-voter --check` does not inspect the final journal
+and does not accept `--promoted-consensus-original`. This does not reload
+live credentials, renew the separate holder service, or rotate keys or CAs.
 
 ### Renew the promoted block holder-service certificate
 

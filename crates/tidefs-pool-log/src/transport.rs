@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sequential, bounded voter frames over authenticated TLS connections.
-//! Addresses route packets; only the pinned leaf and locally enrolled voter
-//! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
+//! Addresses route packets; the committed identity and incarnation identify
+//! the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
-use crate::{block_learner::LEARNER, tls::{self, ServerRole::Consensus}, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
+use crate::{block_learner::{LEARNER, MAX_LEAF}, tls::{self, ServerRole::Consensus}, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
@@ -117,6 +117,8 @@ pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
     fn genesis_seal(&self) -> Option<[u8; 32]> { None }
     fn learner_identity(&self) -> Option<&BlockLearner> { None }
+    fn learner_consensus_reissued(&self) -> bool { false }
+    fn promoted_consensus_original_pin(&self) -> Option<[u8; 32]> { None }
 
     /// Learner replication may not disclose payload from an effective but
     /// uncommitted membership. No observer means no learner traffic.
@@ -124,7 +126,31 @@ pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
 }
 
 pub type CandidateVoting = Arc<dyn Fn() -> bool + Send + Sync>;
-pub type LearnerGate = Arc<dyn Fn(&BlockLearner) -> bool + Send + Sync>;
+pub type LearnerGate = Arc<dyn Fn(&BlockLearner) -> Option<LearnerPhase> + Send + Sync>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LearnerPhase {
+    Admitted,
+    Promoted,
+}
+
+struct PromotedOriginal {
+    leaf: CertificateDer<'static>,
+    pin: [u8; 32],
+}
+
+impl PromotedOriginal {
+    fn new(leaf: CertificateDer<'static>) -> io::Result<Self> {
+        if !(1..=MAX_LEAF).contains(&leaf.len()) { return Err(denied()); }
+        let pin = *blake3::hash(leaf.as_ref()).as_bytes();
+        Ok(Self { leaf, pin })
+    }
+
+    fn authenticates(&self, pin: [u8; 32], chain: &[CertificateDer<'_>]) -> bool {
+        let [active] = chain else { return false };
+        self.pin == pin && tls::matches_server_reissue(&self.leaf, active, Consensus)
+    }
+}
 
 struct Inner {
     domain: Domain,
@@ -132,6 +158,8 @@ struct Inner {
     wire_root: [u8; 32],
     genesis_seal: Option<[u8; 32]>,
     learner_identity: Option<BlockLearner>,
+    learner_consensus_reissued: bool,
+    promoted_consensus_original: Option<PromotedOriginal>,
     me: Sender,
     peers: [Peer; 3],
     accept: TlsAcceptor,
@@ -154,6 +182,14 @@ struct Inner {
 pub struct VoterNet(Arc<Inner>);
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
+}
+
+fn check_consensus_reissue(original: &CertificateDer<'_>, active: &CertificateDer<'_>) -> io::Result<()> {
+    if !tls::matches_server_reissue(original, active, Consensus) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+            "expected the original consensus key and subject with client and server authentication"));
+    }
+    Ok(())
 }
 
 fn exchange_deadline(local: Option<u64>, authenticated_peer: &CertificateDer<'_>) -> io::Result<Option<u64>> {
@@ -187,7 +223,7 @@ impl VoterNet {
         if domain.canonical_volume() {
             return Err(denied());
         }
-        Self::configure(domain, me, peers, roots, chain, key, None, None)
+        Self::configure(domain, me, peers, roots, chain, key, None, None, None)
     }
 
     pub fn for_block(
@@ -196,25 +232,41 @@ impl VoterNet {
         roots: RootCertStore,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
+        promoted_consensus_original: Option<CertificateDer<'static>>,
     ) -> io::Result<Self> {
-        Self::configure(roster.domain().clone(), me, roster.voters().clone(), roots, chain, key, Some(roster.seal()), None)
+        let original = promoted_consensus_original.map(PromotedOriginal::new).transpose()?;
+        Self::configure(roster.domain().clone(), me, roster.voters().clone(), roots, chain, key, Some(roster.seal()), None, original)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn for_block_learner(
         roster: &BlockRoster,
-        identity: BlockLearner,
+        addr: SocketAddr,
+        name: String,
         roots: RootCertStore,
-        chain: Vec<CertificateDer<'static>>,
+        original: CertificateDer<'static>,
+        reissue: Option<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        let leaf = chain.first().ok_or_else(denied)?;
-        let pin = *blake3::hash(leaf.as_ref()).as_bytes();
-        if identity.pin != pin || roster.contains_pin(pin) {
-            return Err(denied());
-        }
-        Self::configure(roster.domain().clone(), LEARNER, roster.voters().clone(), roots, chain, key, Some(roster.seal()), Some(identity))
+        let reissued = reissue.is_some();
+        let (identity, active) = if let Some(active) = reissue {
+            let identity = BlockLearner::distinct_identity(addr, name, &original, roster)?;
+            check_consensus_reissue(&original, &active)?;
+            let name = ServerName::try_from(identity.name.as_str()).map_err(io::Error::other)?;
+            let now = UnixTime::now();
+            tls::server_verifier(Arc::new(roots.clone()))?.verify_server_cert(&active, &[], &name, &[], now)
+                .map_err(io::Error::other)?;
+            tls::client_verifier(roots.clone())?.verify_client_cert(&active, &[], now)
+                .map_err(io::Error::other)?;
+            (identity, active)
+        } else {
+            (BlockLearner::verified(addr, name, &original, roster, Arc::new(roots.clone()))?, original)
+        };
+        Self::configure(roster.domain().clone(), LEARNER, roster.voters().clone(), roots, vec![active], key,
+            Some(roster.seal()), Some((identity, reissued)), None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn configure(
         domain: Domain,
         me: u64,
@@ -223,8 +275,11 @@ impl VoterNet {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         roster: Option<[u8; 32]>,
-        learner_identity: Option<BlockLearner>,
+        learner: Option<(BlockLearner, bool)>,
+        promoted_consensus_original: Option<PromotedOriginal>,
     ) -> io::Result<Self> {
+        let learner_consensus_reissued = learner.as_ref().is_some_and(|(_, reissued)| *reissued);
+        let learner_identity = learner.map(|(identity, _)| identity);
         let original_verifier = roster.map(|_| tls::server_verifier(Arc::new(roots.clone()))).transpose()?;
         let incarnation = if learner_identity.is_some() && me == LEARNER && roster.is_some() {
             1
@@ -233,10 +288,7 @@ impl VoterNet {
             if chain.first() != Some(&local.leaf) {
                 let [leaf] = chain.as_slice() else { return Err(denied()) };
                 let verifier = original_verifier.as_ref().ok_or_else(denied)?;
-                if !tls::matches_server_reissue(&local.leaf, leaf, Consensus) {
-                    return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                        "expected the original consensus key and subject with client and server authentication"));
-                }
+                check_consensus_reissue(&local.leaf, leaf)?;
                 let now = UnixTime::now();
                 verifier.verify_server_cert(leaf, &[], &local.name, &[], now).map_err(io::Error::other)?;
                 tls::client_verifier(roots.clone())?.verify_client_cert(leaf, &[], now).map_err(io::Error::other)?;
@@ -274,6 +326,8 @@ impl VoterNet {
             wire_root,
             genesis_seal,
             learner_identity,
+            learner_consensus_reissued,
+            promoted_consensus_original,
             me,
             peers,
             accept,
@@ -315,6 +369,22 @@ impl VoterNet {
         self.original_slot(chain).is_some()
     }
 
+    fn authenticates_candidate(&self, v: &Voter, chain: &[CertificateDer<'_>], leaf: &CertificateDer<'_>) -> bool {
+        let Some((candidate, phase)) = v.candidate_consensus() else { return false };
+        if blake3::hash(leaf.as_ref()).as_bytes() == &candidate.pin { return true; }
+        if phase != LearnerPhase::Promoted || !self.0.promoted_consensus_original.as_ref()
+            .is_some_and(|original| original.authenticates(candidate.pin, chain))
+        {
+            return false;
+        }
+        // TLS already verified client auth and key possession. Require
+        // current direct server trust and the same committed server name too.
+        let Ok(name) = ServerName::try_from(candidate.name.as_str()) else { return false };
+        self.0.original_verifier.as_ref().is_some_and(|verify| {
+            verify.verify_server_cert(leaf, &[], &name, &[], UnixTime::now()).is_ok()
+        })
+    }
+
     /// Aborting this future also aborts its connection workers. An already
     /// submitted append may still finish; disconnect does not roll it back.
     pub async fn serve(&self, l: TcpListener, v: Voter) -> io::Result<()> {
@@ -349,7 +419,7 @@ impl VoterNet {
         let leaf = chain.first().ok_or_else(denied)?;
         let from = if let Some(i) = self.original_slot(chain) {
             Sender { id: i as u64 + 1, incarnation: self.0.peers[i].incarnation.get() }
-        } else if v.candidate_pin().is_some_and(|pin| blake3::hash(leaf.as_ref()).as_bytes() == &pin) {
+        } else if self.authenticates_candidate(v, chain, leaf) {
             Sender { id: LEARNER, incarnation: 1 }
         } else {
             return Err(denied());
@@ -487,6 +557,10 @@ impl VoterNet {
 impl CanonicalNetwork for VoterNet {
     fn genesis_seal(&self) -> Option<[u8; 32]> { self.0.genesis_seal }
     fn learner_identity(&self) -> Option<&BlockLearner> { self.0.learner_identity.as_ref() }
+    fn learner_consensus_reissued(&self) -> bool { self.0.learner_consensus_reissued }
+    fn promoted_consensus_original_pin(&self) -> Option<[u8; 32]> {
+        self.0.promoted_consensus_original.as_ref().map(|original| original.pin)
+    }
 
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]> {
         let n = &self.0;
@@ -547,14 +621,14 @@ impl Link {
         } else {
             peer_index(self.to)?
         };
-        let (addr, name, incarnation, leaf, pin) = if let Some(p) = n.peers.get(i) {
+        let (addr, name, incarnation, leaf, candidate_pin) = if let Some(p) = n.peers.get(i) {
             (p.addr, p.name.clone(), p.incarnation.get(), Some(&p.leaf), None)
         } else {
             let candidate = self.learner.as_ref().ok_or_else(denied)?;
-            if !n.learner_admitted.get().is_some_and(|admits| admits(candidate)) {
-                return Err(denied());
-            }
-            (candidate.addr, ServerName::try_from(candidate.name.clone()).map_err(|_| denied())?, 1, None, Some(candidate.pin))
+            let phase = n.learner_admitted.get().and_then(|admits| admits(candidate)).ok_or_else(denied)?;
+            let may_reissue = phase == LearnerPhase::Promoted && kind != wire::LEARNER_FRONTIER;
+            (candidate.addr, ServerName::try_from(candidate.name.clone()).map_err(|_| denied())?, 1, None,
+                Some((candidate.pin, may_reissue)))
         };
         let _credit = n.egress[i][lane as usize]
             .try_acquire()
@@ -576,8 +650,10 @@ impl Link {
                 let chain = conn.peer_certificates().ok_or_else(denied)?;
                 let actual = chain.first().ok_or_else(denied)?;
                 if conn.alpn_protocol() != Some(ALPN)
-                    || match pin {
-                        Some(expected) => blake3::hash(actual.as_ref()).as_bytes() != &expected,
+                    || match candidate_pin {
+                        Some((expected, may_reissue)) => blake3::hash(actual.as_ref()).as_bytes() != &expected
+                            && !(may_reissue && n.promoted_consensus_original.as_ref()
+                                .is_some_and(|original| original.authenticates(expected, chain))),
                         None => !leaf.is_some_and(|enrolled| enrolled == actual
                             || (n.roster.is_some() && chain.len() == 1
                                 && tls::matches_server_reissue(enrolled, actual, Consensus))),
