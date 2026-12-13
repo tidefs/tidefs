@@ -40170,6 +40170,12 @@ leader, reads remained blocked until `fsync` recovered the refusal. All
 three journals retained that decision once and recorded separate refusals
 for the next overwrite and truncate. The file stayed at 442 bytes.
 
+**Taken — session 6952, clustered FUSE same-length truncate.**
+Check whether truncating to the verified current length spends append
+space or fails at capacity. Cover the clustered mount adapter,
+`FilesystemMount.v` and `validation/clustered-filesystem`. Preserve
+quorum, pending-edit and size checks, including on an empty `O_TRUNC`.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
