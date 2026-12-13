@@ -4,6 +4,8 @@
 
 use crate::FRAME_BYTES;
 
+pub mod page;
+
 pub const ARENA_SLOTS: u64 = 16_384;
 pub const SELECTOR_OFFSETS: [u64; 3] = [282_624, 286_720, 290_816];
 const MAGIC: &[u8; 8] = b"TIDERNG1";
