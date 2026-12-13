@@ -37786,6 +37786,11 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
+**Taken — read a full-sized standalone ublk range across a verified absent leaf (snajpagent).**
+Hold the sole allocation receipt for a traced 1 MiB read with the absent
+leaf on either side. Check exact zeros and data, damage refusal and
+reopen without changing the map or allocation budgets.
+
 **Standalone ublk can read a sparse 1 MiB range across two leaves outside the Pool lock.**
 On Linux, a sibling write synced while the second receipt was held during
 a single 1 MiB read at a 512 KiB offset. The baseline waited. An unreadable
