@@ -18,7 +18,7 @@ import time
 from threading import Event
 
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
-                     committed_edits, journal_edits, root_generation, root_slots, windows)
+                     committed_edits, filesystem_decisions, journal_edits, root_generation, root_slots, windows)
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -928,6 +928,12 @@ def main():
             return
 
         if args.exhaust_overwrite:
+            def refusal(prior, op, kind, offset, data=b''):
+                # Same writer, grant, leaf and inode as the last success.
+                # Neither a refusal nor its recovery advances the file root.
+                return (kind + prior[8:72] + op.to_bytes(8, 'little') + prior[80:112]
+                        + prior[144:176] * 2 + prior[176:184] + offset.to_bytes(8, 'little') + data)
+
             def resolve_write(fd, leader, pair, term):
                 replicated = args.journal_cut == 'replicated'
                 count = 36 if replicated else 39
@@ -1058,6 +1064,10 @@ def main():
                              'not all voters reached the last acknowledged edit')
                     images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
                     if args.exhaust_reply_cut and i == writes:
+                        prefix = committed_edits(journal(live[0]), writes)
+                        prior = prefix[-1][1]
+                        if not offline:
+                            leader, term = current_leader()
                         cutting.set()
                         # The lost reply could have advanced EOF. Once fsync
                         # proves refusal, the next edit needs a fresh decision.
@@ -1066,15 +1076,33 @@ def main():
                         cutting.clear()
                         wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
                                  'cut refusal did not commit exactly once')
-                        require(any(n > 68 for _, n in dropped.queue), 'no protected refusal reply discarded')
+                        require(any(s == leader and n > 68 for s, n in dropped.queue),
+                                'no protected refusal reply discarded from leader')
+                        lost = refusal(prior, writes + 1, b'NFSWRIT1', len(expected), patch)
+                        decisions = prefix + ((previous + 1, lost),)
+                        require(all(filesystem_decisions(journal(s), committed_only=True) == decisions for s in live),
+                                'cut did not commit the exact growth refusal')
                         fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
                                   'unknown refusal did not keep the holder pinned')
+                        if not offline:
+                            # Keep the old leader down through the next two decisions.
+                            live = tuple(s for s in SLOTS if s != leader)
+                            kill(leader)
+                            kill(live[1])
+                            fail_with(errno.EIO, lambda: os.fsync(opened.fileno()),
+                                      'one voter resolved a lost refusal')
+                            start('refusal-pair', live[1])
+                            wait_for(lambda: ready(term, live), 'pair did not replace the refusing leader')
+                            fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
+                                      'election alone released the pending request')
+                            print(f'voters {live} replaced voter {leader} with the refusal still pending', flush=True)
+                        previous = max(boundary(s)['committed']['index'] for s in live)
                         os.fsync(opened.fileno())
                         require(os.fstat(opened.fileno()).st_size == len(expected),
                                 'a refused extension changed the file size')
-                        require(all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
-                                'resolving the lost refusal proposed another record')
-                        previous += 1
+                        require(all(boundary(s)['committed']['index'] == previous
+                                    and filesystem_decisions(journal(s), committed_only=False) == decisions
+                                    for s in live), 'resolving the lost refusal proposed another record')
                         print('lost reply stayed pending until fsync resolved the exact refusal', flush=True)
                     try:
                         written = os.pwrite(opened.fileno(), patch, 7)
@@ -1100,6 +1128,13 @@ def main():
                           'full truncate did not use a new operation after the refusal')
                 wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in live),
                          'refused truncate was not one committed result')
+                if args.exhaust_reply_cut:
+                    decisions += (
+                        (previous + 1, refusal(prior, writes + 2, b'NFSWRIT1', 7, patch)),
+                        (previous + 2, refusal(prior, writes + 3, b'NFSSIZE1', len(expected) + 1)),
+                    )
+                    require(all(filesystem_decisions(journal(s), committed_only=True) == decisions for s in live),
+                            'later refusals lost or reused an operation')
                 require(all(fingerprint(seeded[slot][1][0]) == images[slot] for slot in SLOTS),
                         'a refused edit wrote the member')
                 if offline or timed:
@@ -1158,6 +1193,11 @@ def main():
             for i in SLOTS:
                 start('full-cold', i)
             wait_for(lambda: ready(0), 'no fresh majority after capacity run')
+            if args.exhaust_reply_cut:
+                wait_for(lambda: all(boundary(s)['committed']['index'] >= previous + 2 for s in SLOTS),
+                         'cold voter did not catch up through the last refusal')
+                require(all(filesystem_decisions(journal(s), committed_only=False) == decisions for s in SLOTS),
+                        'cold journals disagreed on the original decisions')
             replacement, owner, log = start_mount(2)
             mounted.append((replacement, owner, log))
             require((replacement / 'source').read_bytes() == expected, 'full cluster lost acknowledged bytes')

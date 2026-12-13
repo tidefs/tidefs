@@ -342,10 +342,25 @@ voter does not determine which other voter will win the election.
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
 any member bytes. Existing file descriptors, sync, cold readback and grant
-return must still work. Add `--exhaust-reply-cut` to drop the protected
-reply for a refused extension and resolve the exact result through
-`fsync`. The file size must stay unchanged, and the next write on the
-same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
+return must still work.
+
+Add `--exhaust-reply-cut` to lose the reply to a refused extension. With
+three equal members, the test stops the leader and one follower after all
+three journals commit the refusal. A lone voter must refuse `fsync`.
+Restarting just the follower restores a majority, but reads on the same
+descriptor must still fail until a second `fsync` resolves the pending
+request. The file size must stay unchanged, and the next write must get
+its own `ENOSPC` decision rather than `EIO`.
+
+In two trials on one Linux VM with the [staggered voter timings](#repeat-elections-after-a-split),
+voter 3 led in term 2. The extension was operation 8 at log index 11.
+Voters 1 and 2 committed operations 9 and 10 in term 3 at indices 13 and
+14. After restart all three journals agreed on the request IDs, operands,
+roots and log positions. The three refusals left the members unchanged.
+The [small follower variant](#follower-replay-capacity) instead holds an
+election *before* the refusal and keeps that follower offline through
+all three decisions.
+
 Admission checks the leader's current space and the replay limits recorded
 at bootstrap. For fresh append-only voters those limits exclude the
 [two-cut reserve](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).

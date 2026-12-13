@@ -40148,11 +40148,13 @@ separate lost **committed** resize still blocked writes after two syncs.
 Overwrite and rename retry passed too. This tests process restart on one
 host, not independent machine loss or follower space admission.
 
-**Taken — session 6952, clustered FUSE lost refusal across an election.**
-Stop the leader after the mount loses a write decision and before `fsync`.
-Check that the surviving pair recovers the exact result, that the next
-edit gets its own decision and that the file size stays correct. Focus on
-`validation/clustered-filesystem` and the filesystem queue in `tidefs-pool-log`.
+**Clustered FUSE lost refusal across an election.** In two
+[mounted trials](../validation/clustered-filesystem/README.md#low-capacity-fuse),
+voter 3 stopped after the mount lost the reply to a refused extension.
+One voter could not confirm the decision. After voters 1 and 2 elected a
+leader, reads remained blocked until `fsync` recovered the refusal. All
+three journals retained that decision once and recorded separate refusals
+for the next overwrite and truncate. The file stayed at 442 bytes.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

@@ -467,6 +467,14 @@ def committed_edits(journal, expected_count):
 
 
 def journal_edits(journal, expected_count, *, committed_only, candidate=False):
+    edits = filesystem_decisions(journal, committed_only=committed_only, candidate=candidate)
+    for index, payload in edits:
+        require(not payload.startswith(b'N'), f'{journal}: unexpected space refusal at index {index}')
+    require(len(edits) == expected_count, f'{journal}: got {len(edits)} edits, expected {expected_count}')
+    return edits
+
+
+def filesystem_decisions(journal, *, committed_only, candidate=False):
     image = (journal / ('image.next' if candidate else 'image')).read_bytes()
     require(image.startswith(b'TIDERA01'), 'unexpected journal boundary encoding')
     bound = json.loads(image[40:])
@@ -481,13 +489,11 @@ def journal_edits(journal, expected_count, *, committed_only, candidate=False):
         if record[16] == 2 and (not committed_only or index <= bound['committed']['index']):
             payload = record[21:]
             require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-            require(not payload.startswith((b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')),
-                    f'{journal}: unexpected space refusal at index {index}')
-            if payload.startswith((b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
+            if payload.startswith((b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1',
+                                   b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')):
                 edits.append((index, payload))
         at += (36 + length + 4095) // 4096 * 4096
-    require(at == bound['end'] and len(edits) == expected_count,
-            f'{journal}: got {len(edits)} edits, expected {expected_count}')
+    require(at == bound['end'], f'{journal}: record crossed the journal boundary')
     return tuple(edits)
 
 
