@@ -513,6 +513,32 @@ local FUSE/ublk crash tests, not timed OpenZFS or named-pack acceptance.
 | Before-first-write cold console | `4d92b46eb6c146a0149b56065ef801f19b02053d85bf76cec6396aa3e48a1626` |
 | After-first-sync cold console | `30a06eadb2c12eb1c4bf092cf22bab0052ee0db1a7ccd932ab82be562ac44647` |
 
+##### Independent signed repeat on two 64 MiB members
+
+The [disconnected receiver on `tidefs/tidefs@37a6ebc6`](../offline-transfer/README.md#signed-receiver-with-early-mirror-inventory-handoff)
+repeated all three cuts on installed Linux 7.3.8, with fresh media for
+each arm and the original readiness deadline. The full run completed
+12,289 volume and 1,536 file syncs, including 808 file syncs observed
+during volume overwrites. Both members selected inventory generation 19
+before the whole-VM cut with both writer descriptors open.
+
+| Cut | Member A selectors | Member B selectors | Acknowledged syncs before the cut |
+| --- | --- | --- | ---: |
+| Before the first selector write | 2/2 | 2/2 | 812 |
+| After the first selector sync | 2/3 | 2/2 | 810 |
+
+Both interrupted handoffs recovered the acknowledged prefix, allowing
+only the old or the complete new value of the one in-flight page. All
+three cold boots verified the live and retained data, volume rollback,
+and clean export. This verifies local recovery on the combined signed
+build, not throughput, physical power loss, or independent failure domains.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Full run and cold recovery | `0e37b8258b1aba576d819bb3f098f6b1f35781c16661ad997c5996decbff0aa4` |
+| Before-first-write cut and cold recovery | `1489a19a2900313fd53836dbddfc7c2c33f6819b11fe2583c6aa99f990e74504` |
+| After-first-sync cut and cold recovery | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
+
 #### Rebuild the tight mirror from either member
 
 Add `--mixed-sustained-survivor --jq /usr/bin/jq` to the 64 MiB
