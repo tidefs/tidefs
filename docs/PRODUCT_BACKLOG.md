@@ -7584,12 +7584,26 @@ and evidence. Archive (72,213,001 bytes) SHA-256:
 Evidence manifest SHA-256:
 `d6900703cdbf99197f3954b7cc13f17eba7c368d0c2d266d2b56b066afcf8b82`.
 
-**Taken — session b851, M2 recovery and correspondence on the alias package.**
-Reinstall `tidefs/tidefs@2076d7804` offline and exercise its mounted file and
-volume recovery, corrupt receipt refusal, and both interrupted mirror
-rebuilds. Check the rotation proof and frame/receipt correspondence from
-that same locked source. Keep the two-cut media and exact inputs; do not
-count VM loss or circuit simulation as a physical run.
+**M2 recovery and correspondence on the signed alias-removal package.**
+After a clean, disconnected install of `tidefs/tidefs@2076d7804`, the
+packaged Linux 7.3.8 kernel and CLI passed the emulated NVMe two-cut
+rehearsal, the FUSE predecessor and first-publication cuts, the damaged
+FUSE receipt refusal, and the ublk receipt-witness and no-witness cases.
+The mirror recovered from both a blank replacement and a partially
+written replacement. Each run refused the wrong replacement without
+changing the media, then resumed and verified the intended target.
+
+From the same source archive, with the locked vendor input matched to the
+package build, Coq checked disk rotation and the acknowledgement floor.
+Verus rejected both altered guards. The producer, batch, receipt and
+software Join correspondences, scheduled Kôika replay and clocked frame,
+queue and failover simulations passed. These checks do not qualify physical
+power loss, an on-board FPGA, or a full release.
+
+Guest b851 `m2-signed-alias-correspondence.DaHuDX` retains the two emulated
+NVMe images, the ublk between-selectors image, both mirror cut pairs and
+compiler and run logs. Evidence manifest SHA-256:
+`50ddb438dd1fffa22e620c8c3a22195a7509b8d17924d35b7d3784fe6db4c9b0`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
