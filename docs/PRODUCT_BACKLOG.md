@@ -2918,10 +2918,13 @@ publication, and export. Check no member writes on missing and wrong-kind
 targets, and verify a valid destroy on reopen. Filesystem destroy, resize,
 and live-owner behavior are outside this slice.
 
-**Taken — snajpagent bb61, offline dataset creation admission.** Check the
-selected catalog before writable recovery for `filesystem create` and
-`volume create` with explicit members. Keep the exact claim and handles
-through publication and export. Mounted creation and automount are unchanged.
+**Offline dataset creation checks the catalog before writing.** The previous
+`filesystem create --devices` wrote to a member even when the parent was
+missing. On Linux, filesystem and volume creation now refuse absent parents
+and duplicate names without member writes. Filesystem creation also refuses
+a missing key before writing. Valid creations keep every member write inside
+one Pool claim and export cleanly. The exact volume capacity and an empty
+named filesystem were verified after reopen. Mounted creation is unchanged.
 
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
