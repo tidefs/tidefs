@@ -91,11 +91,12 @@ Use `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `--overwrite-admission overwrite-buffered-small --expect-wait` checks the
 guarded 2 KiB case. Both second writes also touch committed bytes. Reopen
 checks the exact result of applying the two edits in order.
-For a mirror, use `overwrite-buffered-within-chunk --mirror`: both
-writes fit in one chunk. Expect the baseline to wait and the candidate
-to overlap. `overwrite-buffered-within-chunk-small --mirror` and
-`overwrite-buffered --mirror` still wait on the candidate: the former
-writes 2 KiB and the latter touches two chunks.
+On a mirror, `overwrite-buffered --mirror` crosses one chunk boundary.
+Compare `--expect-wait` on the one-chunk baseline with `--require-overlap`
+on the candidate. The existing `overwrite-buffered-within-chunk --mirror`
+case still overlaps. Use `--expect-wait` with `overwrite-buffered-small`
+or `overwrite-buffered-wide` on the candidate: one writes 2 KiB, and the
+other has an overlapping dirty extent whose union spans three chunks.
 
 Use `--overwrite-admission overwrite-eof` for a 32 KiB positioned write
 starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and

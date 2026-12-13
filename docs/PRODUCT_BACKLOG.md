@@ -44296,19 +44296,14 @@ both matched baselines waited. The fixture checked the single callback,
 neighboring bytes, and exact reopen. Cluster admission and FLUSH ordering
 are unchanged.
 
-**Taken — detach buffered mirror overwrite admission across one chunk boundary (snajpagent).**
-Extend the existing overlapping one-extent positioned write at unchanged
-EOF to two adjacent chunks. Recheck the live extent and stored grain.
-Hold the exact peer manifest read and compare unrelated mounted sync,
-a wider guarded control, and exact reopen. Publication is unchanged.
-
 **A buffered mirrored FUSE overwrite can verify the committed manifest off-lock.**
-For a 4–128 KiB positioned write overlapping the only dirty extent in
-one chunk at unchanged EOF, verify the committed layout outside the Pool
-owner and recheck the live extent before admission. An unrelated sync
+For a 4–128 KiB positioned write overlapping the only dirty extent at
+unchanged EOF, verify the committed layout outside the Pool owner when
+the union occupies at most two adjacent chunks. Recheck the live extent
+and stored grain before admission. On mounted Linux, an unrelated sync
 finished on primary and attached mounts while the exact peer manifest
-read was held. The attached baseline, 2 KiB control and two-chunk
-control waited. Both edits reopened in order; publication is unchanged.
+read was held. The crossing baseline, three-chunk and 2 KiB controls
+waited. Both edits reopened in order; publication is unchanged.
 
 **A bounded mirrored FUSE overwrite verifies its admission manifest off-lock.**
 On mounted Linux, the root file synced while a child overwrite waited on

@@ -323,8 +323,9 @@ both receipts again after the payloads. Release both pins before
 admission and recheck the selected dataset, inode version and physical
 births before using the layout. A buffered positioned write of 4–128 KiB
 can use the same verifier at unchanged EOF if it overlaps the only dirty
-extent and their union fits in one chunk. Recheck that geometry against
-the stored grain after reading. Dirty admission and durable publication
+extent and their union fits in at most two adjacent chunks. Recheck the
+live overlap and bound against the stored grain after reading. Dirty
+admission and durable publication
 stay on their existing paths. A clean `O_APPEND` of 4–128 KiB at an
 aligned EOF can use the same manifest verifier. From a partial tail,
 the append may touch that chunk and at most one new chunk. The retained
