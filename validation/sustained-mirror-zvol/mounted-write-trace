@@ -8,13 +8,15 @@ case "$1" in
         echo 0 >"$t/tracing_on"
         echo mono >"$t/trace_clock"
         grep -q '\[mono\]' "$t/trace_clock"
-        echo 8192 >"$t/buffer_size_kb"
+        kib=8192
+        [ "$(wc -l </mounted-write-offsets)" -eq 2 ] || kib=16384
+        echo "$kib" >"$t/buffer_size_kb"
         echo 0 >"$t/events/enable"
-        read -r write checkpoint </mounted-write-offsets
-        printf 'p:mounted_write/write_in /bin/tidefsctl:%s\nr:mounted_write/write_out /bin/tidefsctl:%s\n' \
-            "$write" "$write" >"$t/uprobe_events"
-        printf 'p:mounted_write/checkpoint_in /bin/tidefsctl:%s\nr:mounted_write/checkpoint_out /bin/tidefsctl:%s\n' \
-            "$checkpoint" "$checkpoint" >>"$t/uprobe_events"
+        : >"$t/uprobe_events"
+        while read -r name offset; do
+            printf 'p:mounted_write/%s_in /bin/tidefsctl:%s\nr:mounted_write/%s_out /bin/tidefsctl:%s\n' \
+                "$name" "$offset" "$name" "$offset" >>"$t/uprobe_events"
+        done </mounted-write-offsets
         echo 1 >"$t/events/mounted_write/enable"
         : >"$t/trace"
         echo M2:mixed-write-probes-armed

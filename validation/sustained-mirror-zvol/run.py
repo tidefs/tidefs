@@ -53,7 +53,7 @@ def stage(opts, power, dst):
         if opts.mounted_write_trace:
             files[HERE / 'mounted-write-trace'] = 'mounted-write-trace'
             trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
-            (root / 'mounted-write-offsets').write_text(trace['probe_offsets'](opts.cli))
+            (root / 'mounted-write-offsets').write_text(trace['probe_offsets'](opts.cli, opts.mounted_checkpoint_phases))
         for binary in binaries:
             for path in power['elf_runtime_paths'](binary):
                 target = path.relative_to('/')
@@ -117,7 +117,7 @@ def measure(opts, power, dst, arm, run):
         cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
         result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
         if trace:
-            result.update(trace['read_trace'](capture, writes, result))
+            result.update(trace['read_trace'](capture, writes, result, opts.mounted_checkpoint_phases))
     else:
         result = measure_volume(opts, power, boot, media, arm, run)
     print(json.dumps(result), flush=True)
@@ -199,7 +199,13 @@ def main():
                         help='correlate member I/O with sync calls in the smoke guest')
     parser.add_argument('--mounted-write-trace', action='store_true',
                         help='trace one exact TideFS mixed run, not timed acceptance')
+    parser.add_argument('--mounted-checkpoint-phases', action='store_true',
+                        help='attribute checkpoint subphases on the recorded 29a174f2f build')
     opts = parser.parse_args()
+    if opts.mounted_checkpoint_phases:
+        trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
+        if not opts.mounted_write_trace or opts.cli_sha256 != trace['PHASE_CLI']:
+            parser.error('--mounted-checkpoint-phases requires --mounted-write-trace and its recorded CLI')
     if opts.mounted_write_trace and opts.profile != 'mixed':
         parser.error('--mounted-write-trace needs --profile mixed')
     if (opts.profile == 'mixed') != bool(opts.zvol_id) or (opts.profile == 'mixed' and opts.phase_breakdown):
