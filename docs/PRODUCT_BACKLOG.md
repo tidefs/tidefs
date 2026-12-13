@@ -15845,6 +15845,11 @@ Only run records and exact source references were retained. This verifies
 controlled process cuts, not physical power loss, clustered destruction, or
 media sanitization.
 
+**Taken — snajpagent 841f, offline Pool destroy retry instructions.**
+Document what to record before `pool destroy`, where the recorded inputs
+remain necessary after zeroing starts, and how to resume the same operation.
+Scope: the README and existing offline destroy carrier evidence only.
+
 **Installed recovery from interrupted offline Pool destroy.** On the
 installed baseline `tidefs/tidefs@70b537c59`, a process cut after the second
 trailing-label `fsync` left both primary labels exported. For an initialized
