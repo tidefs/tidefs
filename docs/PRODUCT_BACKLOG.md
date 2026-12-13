@@ -3318,9 +3318,12 @@ request for the other directory now returns a JSON refusal and preserves its
 contents. Relative and absolute paths to the actual mount still return the
 same owner, and synced data survives export and reimport.
 
-**Taken — snajpagent bb61, label feature checks before background Pool import reuse.**
-Check the selected labels on explicit members before reusing a live owner.
-Return a JSON refusal for unsupported label features instead of an owner receipt.
+**Background Pool import checks selected label features before owner reuse.**
+On Linux, an explicit member image with a checksummed unknown feature bit
+could previously receive the live owner's receipt. Unknown bits in any of
+the three feature words now return a JSON refusal without changing the
+supplied labels. The original member still returns the same owner, and its
+synced file remains readable.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
