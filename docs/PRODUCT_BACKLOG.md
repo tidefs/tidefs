@@ -13372,9 +13372,13 @@ stream and recovered the same file after export and read-only reopen. The
 offline full and incremental checks still pass. Stream encoding and
 transport are unchanged.
 
-**Taken — snajpagent bb61, live snapshot extract destination.** Require a
-new output file for `snapshot extract -o`. Preserve stdout and exact new
-file extraction. Snapshot send and transport are separate work.
+**Snapshot extract creates a new output file.** The previous
+`snapshot extract -o` overwrote an existing destination. The Linux FUSE
+test now verifies that extraction refuses existing files, including member
+aliases and dangling symlinks. Stdout and a new file contain the exact
+retained bytes; fresh read-only import returns the exact live data and
+leaves the member unchanged. Live and offline send share the exclusive
+writer and passed their existing Linux checks with replication enabled.
 
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
