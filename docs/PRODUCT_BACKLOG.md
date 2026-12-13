@@ -29680,6 +29680,16 @@ file and all 8 MiB of each recovered volume. The test did not simulate
 power loss. Evidence:
 `8c95f4eb03463ad53bf5a6593854999b8c76f4da8c09aedf6b1404a8aa51feb7`.
 
+**Taken — session three, stock mounted singleton named-write admission.**
+Check whether a write refused before dirtying can retry after the
+existing mounted raw retirement worker makes real progress. Start with
+a matched stock FUSE/ublk baseline. Preserve the existing format,
+receipt-led selection, held reservations and durability boundary. Do
+not add a second allocator, speculative dirty edit, or filesystem sync
+policy. Verify with a clean refusal control, the retried write and cold
+readback. This is separate from session 926a's standalone mirrored
+replay trial and session five's file-sync parking work.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
