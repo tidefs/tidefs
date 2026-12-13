@@ -37245,6 +37245,11 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
+**Taken — pin the fresh leaf for a large standalone ublk write (snajpagent).**
+Exercise a 512 KiB overwrite and damage refusal on the actual carrier.
+Keep the existing map-node and leaf limits, reservation and publication
+checks, and leave mounted, clustered and zero-range admission unchanged.
+
 **Standalone ublk edits can verify two fresh leaves outside the Pool owner
 within the nine-object budget.** In a six-level map, a sibling wrote and
 synced during the held second-leaf read. The baseline and ten-object control
