@@ -1829,6 +1829,84 @@ fn offline_pool_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
+fn offline_pool_status_refuses_fifo_substituted_after_discovery() {
+    use rustix::fs::{flock, FlockOperation};
+    use std::os::unix::fs::symlink;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "fifo-after-scan");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let path = work.path().join("member-link");
+    let fifo = work.path().join("replacement");
+    symlink(&pool.member, &path).unwrap();
+    success(Command::new("mkfifo").arg(&fifo).output().unwrap());
+
+    let requests = || {
+        let mut cmd = ctl();
+        cmd.args(["pool", "status", &pool.name, "--devices"]).arg(&path);
+        cmd
+    };
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    assert_eq!(json(&mut requests())["health"], "ONLINE");
+    let before = digest();
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(uuid);
+    let gate = File::open(lock_dir).unwrap();
+    flock(&gate, FlockOperation::LockExclusive).unwrap();
+    let mut child = requests().arg("--json").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let fds = format!("/proc/{}/fd", child.id());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::read_dir(&fds).is_ok_and(|fds| fds.flatten().any(|fd| {
+            fs::read_link(fd.path()).is_ok_and(|target| target == lock_dir)
+        })) {
+            break;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("pool status did not reach import admission: {:?}", child.wait_with_output().unwrap());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Discovery is complete. A subsequent lookup now finds a FIFO with no writer.
+    let substitution = fs::rename(&fifo, &path);
+    drop(gate);
+    if let Err(error) = substitution {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("replace member link: {error}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut blocked = None;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            blocked = Some(claim.exists());
+            child.kill().unwrap();
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let result = child.wait_with_output().unwrap();
+    let claim_released = !claim.exists();
+
+    fs::remove_file(&path).unwrap();
+    symlink(&pool.member, &path).unwrap();
+    assert_eq!(json(&mut requests())["health"], "ONLINE");
+    assert_eq!(digest(), before);
+    assert!(blocked.is_none(), "FIFO reopen blocked (claim held: {blocked:?}): {result:?}");
+    assert!(claim_released);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("health").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("not a block device or regular file"), "{report}");
+}
+
+#[test]
 fn offline_snapshot_holds_requires_the_exported_roster_claim() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
