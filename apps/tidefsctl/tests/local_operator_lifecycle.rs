@@ -856,6 +856,115 @@ fn offline_snapshot_holds_requires_the_exported_roster_claim() {
 }
 
 #[test]
+fn offline_snapshot_hold_and_release_require_exclusive_admission() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "hold-writer");
+    let peer = work.path().join("hold-writer-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer];
+    let created =
+        json(
+            pool.create()
+                .arg(&members[1])
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
+    assert_eq!(created["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("initial-filesystem"),
+        &members,
+        &pool.name,
+        PoolRedundancyPolicy::Replicated { copies: 2 },
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_snapshot("retained").unwrap();
+    fs.hold_snapshot("retained").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let command = |operation| {
+        let mut cmd = ctl();
+        cmd.args(["snapshot", operation, &pool.name, "retained", "--devices"])
+            .args(&members);
+        cmd
+    };
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    let digest = || {
+        members.each_ref().map(|member| {
+            blake3::Hasher::new()
+                .update_reader(File::open(member).unwrap())
+                .unwrap()
+                .finalize()
+        })
+    };
+    let before = digest();
+    // Collect the old command outcomes for both mutations before asserting.
+    let refused = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+        let record = fs::read(&claim).unwrap();
+        let outputs = ["hold", "release"].map(|op| command(op).output().unwrap());
+        assert_eq!(fs::read(&claim).unwrap(), record);
+        outputs
+    })
+    .unwrap();
+    assert!(
+        refused.iter().all(|out| out.status.code() == Some(1)),
+        "hold mutation bypassed the Pool claim: {refused:?}"
+    );
+    for output in refused {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("no reachable live owner interface"),
+            "{output:?}"
+        );
+    }
+    assert_eq!(digest(), before);
+    assert!(!claim.exists());
+
+    let wrong_key = command("hold").env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"),
+        "{wrong_key:?}"
+    );
+    assert_eq!(digest(), before);
+    assert!(!claim.exists());
+
+    let check = |count, operation, reply| {
+        let expected = format!("snapshot hold 'retained' kind=snapshot holds={count}");
+        assert_eq!(
+            success(command(operation).output().unwrap()),
+            format!("{expected} {reply}\n").as_bytes()
+        );
+        assert!(!claim.exists());
+        assert_eq!(
+            success(command("holds").output().unwrap()),
+            format!("{expected}\n").as_bytes()
+        );
+        assert!(!claim.exists());
+    };
+    check(2, "hold", "held");
+    check(1, "release", "released");
+    check(0, "release", "released");
+    assert_eq!(
+        json(
+            ctl()
+                .args(["pool", "status", &pool.name, "--devices"])
+                .args(&members)
+        )["state"],
+        "EXPORTED"
+    );
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
