@@ -76,3 +76,35 @@ Proof.
     [discriminate|].
   rewrite andb_false_r. intros H. inversion H; subst. reflexivity.
 Qed.
+
+(* The file grant stays pinned while the mounted owner advances. A clean
+   handback conveys the owner's final Pool generation, not the wire pin.
+   Assume one history for the selected Pool and mounted dataset. *)
+Definition file_handback (pin closed : nat) (clean exported : bool) :=
+  if clean && exported && (pin <=? closed) then Some closed else None.
+Definition file_grant (floor probe mounted : nat) (same_dataset : bool) :=
+  if same_dataset && (floor <=? probe) && (probe <=? mounted)
+  then Some mounted else None.
+
+Theorem file_successor_floor pin closed clean exported floor probe mounted same next :
+  file_handback pin closed clean exported = Some floor ->
+  file_grant floor probe mounted same = Some next ->
+  clean = true /\ exported = true /\ same = true /\
+  pin <= closed /\ floor = closed /\ closed <= probe /\ probe <= next /\ next = mounted.
+Proof.
+  unfold file_handback, file_grant.
+  destruct (clean && exported && (pin <=? closed)) eqn:H; [|discriminate].
+  destruct (same && (floor <=? probe) && (probe <=? mounted)) eqn:G; [|discriminate].
+  repeat rewrite andb_true_iff in H, G.
+  repeat rewrite Nat.leb_le in H. repeat rewrite Nat.leb_le in G.
+  intros [= E] [= F]. subst floor next. repeat split; intuition.
+Qed.
+
+Theorem old_file_copy_refused pin closed floor candidate mounted :
+  file_handback pin closed true true = Some floor -> candidate < closed ->
+  file_grant floor candidate mounted true = None.
+Proof.
+  unfold file_handback. cbn. destruct (pin <=? closed); [|discriminate].
+  intros E L. inversion E; subst. apply Nat.leb_gt in L.
+  unfold file_grant. now rewrite L.
+Qed.

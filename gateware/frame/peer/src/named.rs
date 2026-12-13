@@ -106,9 +106,11 @@ impl Target<'_> {
     fn check(&self, runtime: &PoolRuntime) -> io::Result<u64> {
         let generation = runtime.generation();
         let id = runtime.dataset_catalog().lookup(self.name).map_err(error)?;
-        if id.as_bytes() != &self.dataset || generation == 0 || generation < self.minimum_generation
-        {
-            return Err(error("wrong dataset identity or regressed Pool generation"));
+        if id.as_bytes() != &self.dataset {
+            return Err(error("wrong dataset identity"));
+        }
+        if generation == 0 || generation < self.minimum_generation {
+            return Err(error("regressed Pool generation"));
         }
         Ok(generation)
     }
@@ -204,7 +206,7 @@ impl Target<'_> {
             .map_err(error)
             .and_then(|pool| PoolRuntime::open(pool).map_err(error))
             .and_then(|runtime| self.check(&runtime));
-        let generation = match probe {
+        let floor = match probe {
             Ok(generation) => generation,
             Err(e) => {
                 owner.release_for_recovery().map_err(error)?;
@@ -238,7 +240,10 @@ impl Target<'_> {
                 ..MountRuntimeOptions::default()
             },
         };
-        run_named_guest(config, persona, |dispatch| {
+        run_named_guest(config, persona, |dataset, generation, dispatch| {
+            if dataset != self.dataset || generation < floor {
+                return Err(error("filesystem changed during open"));
+            }
             let grant = ready(generation)?;
             if grant.generation != generation {
                 return Err(error("wrong filesystem grant"));
@@ -263,7 +268,6 @@ impl Target<'_> {
             }
             Ok(())
         })
-        .map_err(error)?;
-        Ok(generation)
+        .map_err(error)
     }
 }

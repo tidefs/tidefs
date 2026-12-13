@@ -175,6 +175,13 @@ pub(crate) fn run(file: bool) -> Result<()> {
         dataset: pool.dataset,
         minimum_generation: 1,
     };
+    // Save the clean export before writes. Exercise the same path, Pool
+    // UUID and dataset ID, not refusal of a foreign or damaged member.
+    let member = &pool.devices[0];
+    let older = pool.root.path().join("older");
+    if file {
+        std::fs::copy(member, &older)?;
+    }
     let (ethernet, manager) = (io::stdin(), io::stdout());
     let mut calls = Vec::new();
     let mut counts = [0usize; 5];
@@ -183,6 +190,27 @@ pub(crate) fn run(file: bool) -> Result<()> {
             ethernet: ethernet.as_fd(),
             manager: manager.as_fd(),
         };
+        if file && session == 2 {
+            let current = pool.root.path().join("current");
+            std::fs::rename(member, &current)?;
+            std::fs::rename(&older, member)?;
+            let refused = target.serve_filesystem(
+                Link {
+                    ethernet: ethernet.as_fd(),
+                    manager: manager.as_fd(),
+                },
+                key,
+                (0, 0),
+                |_| panic!("offered a grant on the pre-write filesystem"),
+                |_, _, _| panic!("served a request on the pre-write filesystem"),
+            );
+            std::fs::rename(&current, member)?;
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                "regressed Pool generation"
+            );
+            eprintln!("PASSED pre-write filesystem refused before grant");
+        }
         target.minimum_generation = if file {
             target.serve_filesystem(
                 link,

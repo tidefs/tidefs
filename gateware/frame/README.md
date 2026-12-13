@@ -348,11 +348,14 @@ The guest unbinds and rebinds the filesystem driver, remounts the export,
 then does the same driver cycle for block while the mount stays live.
 The [board model](linux/card.cpp) replaces each storage session after its
 driver resets the device. The peer drops each old owner and reimports the
-Pool. The guest checks the surviving name, mode, link count, size, missing
-temporary name and both payloads without rewriting them. Both mounts must
-finish `DESTROY`. The board must report that both MACs drained. A dropped
-connection without that confirmation is an error. Expect `PASSED Linux`
-from both owners and the guest, and a zero exit status.
+Pool. Before remounting, the file owner tries an older clean copy of the
+same Pool and dataset. It must refuse that generation before offering a
+grant, then serve the current copy. The guest checks the surviving name,
+mode, link count, size, missing temporary name and both payloads without
+rewriting them. Both mounts must finish `DESTROY`. The board must report
+that both MACs drained. A dropped connection without that confirmation
+is an error. Expect `PASSED Linux` from both owners and the guest, and a
+zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
@@ -388,10 +391,13 @@ allocate session numbers or expose a management command.
    socket, not a persistent management service.
 4. After card drain, write `D` to the management stream. A clean file
    handback also requires a completed `DESTROY`. Wait for the serving call
-   to return before replacing the owner. On loss, close management even
-   if the Ethernet descriptor doesn't report link status. Recover the
-   selected root before granting another session. Don't replay an
-   uncertain operation on the replacement.
+   to return before replacing the owner. Save its returned generation
+   as `minimum_generation` for the next import of that dataset. The file
+   owner samples it after mount close and returns it only on successful
+   export. Don't substitute the generation from the original grant.
+5. On loss, close management even if the Ethernet descriptor doesn't
+   report link status. Recover the selected root before granting another
+   session. Don't replay an uncertain operation on the replacement.
 
 A lane saves one answer. A valid retry of the final write can still name
 its **old** generation. Authenticate it before looking in the cache, then
@@ -648,10 +654,11 @@ A peer exception stops the replay rather than simulating recovery.
 
 Connect `file_*` to a second MAC with the same stream handshakes as
 `net_*`. Provision a distinct key, session, attachment and address pair.
-Set the file generation to the root admitted by the exclusive owner
-before writable takeover. The latched generation identifies the export,
-not the latest write. Set word 29 to cover the longest dispatch,
-including sync and the peer's handling of both queues.
+Set the file generation to the mounted owner's Pool generation at grant
+time. This identifies the export, not the latest write. Use the [clean
+handback](#serve-a-named-dataset-on-a-private-link) for the next floor.
+Set word 29 to cover the longest dispatch, including sync and the peer's
+handling of both queues.
 
 [FileLink](rtl/file_link.py) alternates between ready queues at frame
 boundaries. It holds the selected frame across stalls, including a stalled

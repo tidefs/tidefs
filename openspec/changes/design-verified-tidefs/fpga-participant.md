@@ -550,6 +550,28 @@ errors until the driver drains and the manager grants a replacement. Check
 that the lost write reached the named owner once and survived reopen. No
 clock ratio or latency claim follows from polling a simulated MAC.
 
+### Preserve the filesystem generation on clean handback
+
+The card pins one file generation for a session, including all its
+retries. That generation cannot describe a later durable filesystem
+publication. Returning the pre-mount probe on handback would allow the
+same Pool and dataset at that old generation to serve the next guest.
+
+Keep the probe on the held import. Check the actual mounted dataset and
+its Pool generation before programming a grant. Don't change the wire
+binding during a session. On a clean handback sample the same owner's
+Pool generation **after** closing the mount and before releasing import
+custody. Return that floor only if the export succeeds. On any failure
+require recovery instead. Don't reopen the member to obtain a floor:
+that would release the exclusion before observing the result.
+
+This adds two owner observations per session, not a read per packet.
+Refuse even a valid older copy with the same IDs before granting access,
+then reopen the current root and read the synced bytes. This check assumes
+one nonforking Pool history. It doesn't select a root after a crash or
+detect two different roots at the same generation. The manager must
+retain the handback floor and exclude old writers.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of

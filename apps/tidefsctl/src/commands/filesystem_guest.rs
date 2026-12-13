@@ -90,7 +90,10 @@ pub(super) fn run(args: Args) -> Result<(), String> {
         mount_authority: MountAuthority::standalone(),
         runtime: MountRuntimeOptions::default(),
     };
-    run_named_guest(config, (args.guest_uid, args.guest_gid), |dispatch| {
-        bound.serve_frames(dispatch, &stop).map(|_| ())
-    })
+    run_named_guest(
+        config,
+        (args.guest_uid, args.guest_gid),
+        |_, _, dispatch| bound.serve_frames(dispatch, &stop).map(|_| ()),
+    )
+    .map(|_| ())
 }

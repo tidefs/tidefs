@@ -49002,12 +49002,21 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: reject filesystem rollback on card reattachment.**
-`gateware/frame/peer` returns the generation from before the mount even
-when the guest published a later root. Use the actual named guest owner's
-close generation as the floor for the next grant. Check an older copy
-of the same Pool and dataset, then recover the current copy through the
-Linux boot. Keep the existing `tidefsctl filesystem guest` caller working.
+**Taken — FPGA gateware maintainer: validate existing Pool exports on the card.**
+The Linux test creates both datasets inside replay processes. Replace
+that shortcut with operator-created Pools and separate, unprivileged
+owners in `gateware/frame`. Exercise the same block and file paths after
+stopping and restarting those processes, including refusal of a stale
+handoff. Don't introduce another CLI or let Ethernet choose a dataset.
+
+The [named card owner](../gateware/frame/README.md#serve-a-named-dataset-on-a-private-link)
+now checks the mounted dataset ID and generation before issuing a file
+grant. On clean export it returns the Pool generation after mount close.
+In the Linux boot, an older clean copy of the same Pool and filesystem
+was refused before the second grant. The guest remounted the current
+copy and read the synced file. The [handback model](../proofs/guest-queue/CardPeer.v)
+assumes one history and a retained floor. Crash recovery and same-generation
+forks still require a trusted root selection.
 
 The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 now polls both MACs while the clock runs. On isolated TAP bridges the

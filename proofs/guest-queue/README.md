@@ -152,6 +152,13 @@ fences the session. Admission, fresh ordinals, stable tag identity and
 storage outcomes are inputs, not proofs of the Rust parser, BLAKE3 or
 safe grant replacement across restarts.
 
+For named filesystem handback, `file_successor_floor` requires clean close,
+successful export and a matching dataset. The next grant cannot precede
+the closing generation. `old_file_copy_refused` rules out an earlier
+probe even if its writable open could advance the generation. These checks
+assume the caller retains the returned floor and the selected Pool has a
+single history. They don't detect forks at the same generation.
+
 The same script checks [SectorWindow.v](SectorWindow.v) for the
 [Linux card peer](../../gateware/frame/replay/rtl_join/named.rs).
 `covered_window` uses `write_exact` and a whole-block capacity to bound

@@ -5,11 +5,17 @@ use std::io;
 /// Serve one explicitly selected Pool filesystem with the same owner,
 /// access probe and POSIX callbacks as the host mount. The trusted caller
 /// must wait for the guest transport to release all memory before returning.
+/// Pass the actual mounted dataset ID and Pool generation to the transport.
+/// Return the post-close generation only after successful label export.
 pub fn run_named_guest(
     mut config: MountConfig,
     persona: (u32, u32),
-    serve: impl FnOnce(&mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>) -> io::Result<()>,
-) -> Result<(), String> {
+    serve: impl FnOnce(
+        [u8; 16],
+        u64,
+        &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()>,
+) -> Result<u64, String> {
     if config.pool_uuid.is_none()
         || config.pool_name.is_none()
         || !config.mountpoint.as_os_str().is_empty()
@@ -48,7 +54,14 @@ pub fn run_named_guest(
         128 * 1024,
     );
     let mut barrier_failed = false;
-    let served = serve(&mut |frame, forget, capacity| {
+    let (dataset, opened) = {
+        let owner = shared_pool_owner.borrow();
+        (
+            owner.mounted_dataset_id(),
+            owner.pool_runtime().generation(),
+        )
+    };
+    let served = serve(dataset, opened, &mut |frame, forget, capacity| {
         if barrier_failed {
             return Err(io::Error::other("guest filesystem requires recovery"));
         }
@@ -85,10 +98,20 @@ pub fn run_named_guest(
         );
         return finish(Err(error), import.release_for_recovery());
     }
-    let closed = shared_pool_owner
-        .borrow_mut()
-        .close_mounted()
-        .map_err(|e| format!("close guest filesystem owner: {e}"));
+    // Closing can publish another root. Sample it before releasing custody.
+    let closed = {
+        let mut owner = shared_pool_owner.borrow_mut();
+        owner
+            .close_mounted()
+            .map_err(|e| format!("close guest filesystem owner: {e}"))
+            .and_then(|()| {
+                let generation = owner.pool_runtime().generation();
+                if generation < opened {
+                    return Err("guest Pool generation regressed at close".to_owned());
+                }
+                Ok(generation)
+            })
+    };
     drop(shared_pool_owner);
     let result = if closed.is_ok() {
         import.export()
@@ -99,12 +122,12 @@ pub fn run_named_guest(
 }
 
 fn finish(
-    result: Result<(), String>,
+    result: Result<u64, String>,
     release: Result<(), tidefs_pool_import::ImportError>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     match (result, release) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Ok(()), Err(e)) => Err(format!("export guest Pool: {e}")),
+        (Ok(generation), Ok(())) => Ok(generation),
+        (Ok(_), Err(e)) => Err(format!("export guest Pool: {e}")),
         (Err(e), Ok(())) => Err(e),
         (Err(e), Err(release)) => Err(format!(
             "{e}; additionally failed to release guest Pool: {release}"
