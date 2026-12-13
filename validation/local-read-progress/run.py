@@ -30,6 +30,7 @@ EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 OVERWRITE_ADMISSION = {
     "overwrite-sync-whole": UPDATE[:CHUNK],
     "overwrite-sync-partial": MANIFEST_PATCH,
+    "overwrite-sync-crossing": MANIFEST_PATCH,
     "overwrite-admission": MANIFEST_PATCH,
     "overwrite-small": MANIFEST_PATCH[:2048],
     "overwrite-tiny": MANIFEST_PATCH[:1024],
@@ -41,7 +42,7 @@ OVERWRITE_ADMISSION = {
     "overwrite-eof-gap-crossing": MANIFEST_PATCH,
     "overwrite-eof-gap-new-chunk": MANIFEST_PATCH,
 }
-SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial")
+SYNC_OVERWRITE = ("overwrite-sync-whole", "overwrite-sync-partial", "overwrite-sync-crossing")
 BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 # Both second writes overlap this range and also reach committed bytes.
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
@@ -332,6 +333,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     zero_reader = punch_mode in ("zero-reader", "zero-refuse")
     zero_refused = punch_mode == "zero-refuse"
     edit_reader = punch_mode == "reader" or zero_reader
+    if overwrite_admission == "overwrite-sync-crossing":
+        offset -= len(MANIFEST_PATCH) // 2
     if overwrite_admission == "overwrite-small-crossing":
         offset -= 1024
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
@@ -442,6 +445,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         window = (PAYLOAD[:EOF_TAILS[short_read]] if short_read in EOF_TAILS
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
+        if overwrite_admission == "overwrite-sync-crossing":
+            prefix = PREFIX  # Keep the seed aligned; only the edit crosses the boundary.
         readable = prefix + (SPARSE_PAYLOAD if overwrite_admission in SPARSE_SEEK else window)
         if overwrite_admission in ALLOCATE:
             tail = 4096 if overwrite_admission.endswith("short-tail") else 0
@@ -567,7 +572,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if mirror:
             child_env["TIDEFS_TEST_STALL_MEMBER"] = str(members[1])
-        if overwrite_admission == "overwrite-sync-partial":
+        if overwrite_admission in ("overwrite-sync-partial", "overwrite-sync-crossing"):
             # Find this exact old chunk on the peer after exporting the seed.
             # A large read elsewhere in the operation does not count.
             with members[1].open("rb") as peer, mmap.mmap(peer.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -575,7 +580,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert at >= 140 and media.find(PAYLOAD[:CHUNK], at + 1) == -1
                 assert media[at - 140:at - 132] == b"VLOSREC1"
                 assert media[at - 44:at - 36] == b"VFSCHNK1"
-                assert int.from_bytes(media[at - 16:at - 8], "little") == offset // CHUNK
+                last = (offset + len(OVERWRITE_ADMISSION[overwrite_admission]) - 1) // CHUNK
+                assert int.from_bytes(media[at - 16:at - 8], "little") == last
                 (row / "chunk-offset").write_text(str(at - 44))
             del child_env["TIDEFS_TEST_STALL_MANIFEST"]
             child_env.update(TIDEFS_TEST_STALL_READ="1", TIDEFS_TEST_STALL_READ_MIN=str(1 << 30),
