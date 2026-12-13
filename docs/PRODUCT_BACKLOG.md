@@ -24339,6 +24339,11 @@ writable Store open. Whole-image hashes matched before and after each
 refusal. This does not qualify production format, native, or label-only
 administration paths.
 
+**Taken — snajpagent, recognize guarded raw headers without admitting replay.**
+Validate the new header and checked tail range in the raw Store. Keep the
+format unsupported for replay; do not enable provisioning, inventory writes,
+or native admission.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
