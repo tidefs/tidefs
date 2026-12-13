@@ -1179,6 +1179,8 @@ fn handle_pool_import(
         tidefs_pool_import::verify_selected_commit_groups(&selected).unwrap_or_else(|error| {
             exit_pool_import_error(&pool_name, json, &format!("committed transaction group: {error}"))
         });
+        tidefs_pool_import::verify_selected_device_classes(&selected)
+            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         // The live owner does not open the requester's paths. Check the
         // same physical-range rule here before it can return a receipt.
         #[cfg(target_os = "linux")]

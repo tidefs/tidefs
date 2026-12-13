@@ -2516,7 +2516,7 @@ fn verify_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportErr
     ensure_pool_states_agree(report)?;
     ensure_committed_txgs_agree(report)?;
     ensure_redundancy_policies_agree(report)?;
-    ensure_device_classes_agree(report)?;
+    verify_device_class_agreement(report.members.iter().map(|member| member.device_class))?;
     ensure_feature_flags_agree(report)?;
     ensure_topology_and_lifecycle_agree(report)?;
     ensure_device_layout_records_match_feature_flags(report)?;
@@ -2769,20 +2769,22 @@ fn ensure_redundancy_policies_agree(report: &LabelAgreementReport) -> Result<(),
     Ok(())
 }
 
-fn ensure_device_classes_agree(report: &LabelAgreementReport) -> Result<(), ImportError> {
-    let first = report.members[0].device_class;
-    if report
-        .members
-        .iter()
-        .any(|member| member.device_class != first)
-    {
+/// Apply fresh import's device class rule to the selected member labels.
+pub fn verify_selected_device_classes(selected: &tidefs_pool_scan::SelectedLabels) -> Result<(), ImportError> {
+    verify_device_class_agreement(selected.entries.iter().filter_map(|entry| entry.device_class))
+}
+
+fn verify_device_class_agreement(
+    classes: impl Iterator<Item = tidefs_types_pool_label_core::DeviceClass> + Clone,
+) -> Result<(), ImportError> {
+    let mut remaining = classes.clone();
+    let Some(first) = remaining.next() else {
+        return Ok(());
+    };
+    if remaining.any(|class| class != first) {
         return Err(ImportError::SuperblockDisagreement {
             field: "device_class".to_string(),
-            values: report
-                .members
-                .iter()
-                .map(|member| member.device_class.to_string())
-                .collect(),
+            values: classes.map(|class| class.to_string()).collect(),
         });
     }
     Ok(())

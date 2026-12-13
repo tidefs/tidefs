@@ -314,6 +314,21 @@ Theorem disagreeing_selected_feature_word_denies_reuse owner incompat ro compat 
   may_reuse_feature_words owner incompat ro compat = false.
 Proof. destruct owner, incompat, ro, compat; cbn; intuition discriminate. Qed.
 
+(* Device class is read from the selected label, not inferred from the path. *)
+Definition may_reuse_device_classes owner first rest :=
+  owner && forallb (Nat.eqb first) rest.
+
+Theorem disagreeing_selected_device_class_denies_reuse owner first rest other :
+  In other rest -> first <> other ->
+  may_reuse_device_classes owner first rest = false.
+Proof.
+  intros Hin Hneq. unfold may_reuse_device_classes.
+  destruct owner; cbn; [|reflexivity].
+  destruct (forallb (Nat.eqb first) rest) eqn:Hall; [|reflexivity].
+  apply forallb_forall with (x := other) in Hall; [|exact Hin].
+  apply Nat.eqb_eq in Hall. contradiction.
+Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=
