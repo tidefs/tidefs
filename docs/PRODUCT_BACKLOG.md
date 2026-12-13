@@ -3238,9 +3238,12 @@ now refuses the unrepresentable path without an owner receipt. The exact
 valid path still reuses the owner, and the mounted file survives export
 and reimport.
 
-**Taken — snajpagent bb61, caller-relative mountpoints in background Pool import.**
-Resolve explicit relative paths from the importing CLI's working directory
-before reusing a live owner. Verify different directories with the same leaf.
+**Background Pool import keeps relative mountpoints anchored to the caller.**
+On Linux, two working directories with the same relative mountpoint name
+previously returned the same owner receipt for different directories. A
+request for the other directory now returns a JSON refusal and preserves its
+contents. Relative and absolute paths to the actual mount still return the
+same owner, and synced data survives export and reimport.
 
 **Foreground Pool import checks mountpoint encoding before discovery.**
 On Linux, foreground import previously attempted to open a member before
