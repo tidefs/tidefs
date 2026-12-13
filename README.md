@@ -277,6 +277,7 @@ directory mounted at that path for future imports.
 tidefsctl block local-packs tank/data --json status
 tidefsctl block local-packs tank/data configure /srv/tidefs/tank-packs --instance "$instance"
 tidefsctl block local-packs tank/data move 2 --instance "$instance"
+tidefsctl block local-packs tank/data coalesce 2 --instance "$instance"
 ```
 
 Set `instance` to the value from `status`. The move considers one logical
@@ -286,13 +287,20 @@ If `publication_requires_reopen` is true, the owner has fenced publication;
 recover the Pool before issuing another mutation. `moved: false` means no
 eligible raw allocation remained in that chunk.
 
+`coalesce` gathers the surviving packed ranges of one chunk into a new pack.
+It skips chunks with more than four source packs or 256 KiB of retained
+packed data. It requires space for the new pack and leaves raw ranges and
+holes unchanged. The returned `retirement_candidates` are the former pack
+keys, not a guarantee that you can retire them. An empty list means no
+coalescing took place.
+
 To free backing space, pass the pack's 64-digit hexadecimal custody filename
 to `tidefsctl block local-packs tank/data retire "$key" --instance "$instance"`.
 The Pool refuses while any volume, snapshot, or open reader can name the pack,
 or if the graph is too large to check in one turn. Retry the same key after
 releasing references. `retired: false` means no custody entry remained. Do not
 remove files by hand. The Pool cannot yet change the selected directory,
-coalesce partially live packs, or find retirement candidates automatically.
+coalesce across chunks, or schedule cleaning automatically.
 These commands do not apply to FUSE, native, mirror, S3, or cluster owners.
 
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`

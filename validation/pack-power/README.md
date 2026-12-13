@@ -250,6 +250,27 @@ Rocq checked the root equality predicate used by the installed command and
 the two namespace barriers under the model's durability assumptions. It
 does not model ext4 allocation or the carrier's worker scheduling.
 
+## Coalesce sparse ranges and reclaim backing space on ublk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce`.
+The fixture leaves four live pages, at a nonzero offset, in each of two
+64 KiB packs in the same chunk. It verifies both old packs refuse retirement,
+coalesces their surviving ranges, and checks their bytes, nearby raw ranges,
+and a hole through the original descriptor. With the backing filesystem
+constrained, a fresh pack allocation fails with `ENOSPC`. The same move succeeds
+only after the two sources retire, with the filler still in place. Three more
+coalescing and replacement cycles reuse the bounded space without closing
+the descriptor or increasing the size of the backing filesystem.
+
+The `coalesce-before` and `coalesce-after` modes instead cut at the first raw
+normal selector, immediately before its write or after its first successful
+sync. Both cold owners recover the same live and snapshot bytes. The cold
+retirement gate distinguishes the choices: before the sync only the
+unselected destination may retire, and after the sync only the two source
+packs may retire. These are isolated whole-guest kills, not physical power
+cuts. The separate fs-verity runtime test keeps both a snapshot and a reader
+on a source pack to check that coalescing does not invalidate either reference.
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
