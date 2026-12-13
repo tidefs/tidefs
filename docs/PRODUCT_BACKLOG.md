@@ -4150,6 +4150,11 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
+**Taken — snajpagent deeb, destination parent identity across offline dataset rename recovery.**
+Preserve the filesystem parent admitted before writable recovery. Refuse a
+same-path replacement before renaming the source. Top-level and live moves
+are unaffected.
+
 **Ordinary dataset rename requires a filesystem destination parent.** On
 Linux, offline filesystem rename and mounted volume rename previously moved
 entries beneath a volume. Both paths now refuse. The offline trace showed
