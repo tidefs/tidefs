@@ -2010,7 +2010,7 @@ impl PoolRuntime {
         transaction: &[(ObjectKey, Vec<u8>)],
         successor_cost: u64,
     ) -> Result<Option<PayloadClaim>> {
-        if successor_cost == 0 { return Ok(None); }
+        if successor_cost == 0 || self.pending_payload.parked() { return Ok(None); }
         let Some(plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
         else { return Ok(None); };
         let mut successor = self.payload_claim();
@@ -2041,7 +2041,9 @@ impl PoolRuntime {
         transaction: &'a [(ObjectKey, Vec<u8>)],
         successor_cost: u64,
     ) -> Result<Option<(ParkedFilesystemCheckpoint<'a>, ParkedFileWriteSlot)>> {
-        if successor_cost == 0 || self.pending_payload.parked() { return Ok(None); }
+        if successor_cost == 0 || self.pending_payload.parked() || self.root.file_reservations.total != 0 {
+            return Ok(None);
+        }
         let Some(selection) = self.raw_canonical_selection else { return Ok(None); };
         let Some(plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
         else { return Ok(None); };
@@ -2077,9 +2079,16 @@ impl PoolRuntime {
         }
         self.ensure_writable_owner("publish parked filesystem checkpoint")?;
         hold.submitted();
-        if !self.try_select_shared_checkpoint(&mut next, len, &entries, protection, false, &mut || {})? {
-            hold.settle();
-            return Ok(false);
+        match self.try_select_shared_checkpoint(&mut next, len, &entries, protection, false, &mut || {}) {
+            Ok(true) => {}
+            Ok(false) => {
+                hold.settle();
+                return Ok(false);
+            }
+            Err(error) => {
+                if !self.publication_requires_reopen() { hold.settle(); }
+                return Err(error);
+            }
         }
         self.finish_root_publication(next, len, true)?;
         hold.settle();
@@ -4128,7 +4137,11 @@ impl PoolRuntime {
     }
 
     fn ensure_publishable(&self) -> Result<()> {
-        self.ensure_writable_owner("canonical Pool publication")
+        self.ensure_writable_owner("canonical Pool publication")?;
+        if self.pending_payload.parked() {
+            return Err(PoolRuntimeError::InvalidFilesystem("a checkpoint owns the current publication turn"));
+        }
+        Ok(())
     }
 
     fn ensure_writable_owner(&self, operation: &'static str) -> Result<()> {
