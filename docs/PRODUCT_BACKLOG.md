@@ -1276,6 +1276,9 @@ evidence that it used combined file preparation.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
+   - **Taken — session six:** specify and check the remaining grant budget
+     when a dataset switches from one copy to two. Cover concurrent sibling
+     claims. No runtime, catalog or carrier changes.
    - **Clone and rollback:** implement the [sharing rule](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-shared-bytes-protected-after-promotion-or-rollback)
      in the catalog and Pool runtime. Extend the [mixed mirror test](../validation/power-cut/mixed-mirror).
      Write one clone page through ublk, leave another shared, detach,
