@@ -5,6 +5,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, SyncSender, TryRecvError};
+use tidefs_local_filesystem::{vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem, RootAuthenticationKey};
+use tidefs_local_object_store::StoreOptions;
 
 // One test-selected fsync. The real adapter still owns the only publication
 // authority. Hold its *reply and mirror settlement*, not its media barrier.
