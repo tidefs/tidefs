@@ -969,6 +969,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     reserve for arbitrary writes. Extend the single-member rollback test
     to both pairs. Check a short member, loss before selection and loss
     after success. Verify the live volume, saved file and clone on reopen.
+    **Taken — session six:** specify and check the per-member space
+    needed to recover either outcome of rollback, including a cut
+    during a retry. Scope: `pool-writeback-and-reuse.md` and the
+    `PublicationBudget.v` model. No raw layout or allocator changes.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
