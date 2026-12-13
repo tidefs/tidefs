@@ -56,6 +56,12 @@ def actor(label, path, length, offset, mode):
                     with memoryview(buf)[at:at + BLOCK] as write:
                         assert os.pwritev(fd, [write], offset + at) == BLOCK
                 buf[:] = b'\xa7' * length
+            elif mode == 'pending-known-holes':
+                expected = payload('primary-overwrite')[:BLOCK] + bytes(length - BLOCK)
+                buf[:] = expected
+                with memoryview(buf)[:BLOCK] as write:
+                    assert os.pwritev(fd, [write], offset) == BLOCK
+                buf[:] = b'\xa7' * length
             elif mode.startswith('pending-'):
                 partial = mode.endswith('partial')
                 staged = length - BLOCK if partial else length
@@ -549,6 +555,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 first = start_actor('primary', devices['primary'], 8, ALLOCATION)
             elif pending_read == 'empty-overlay':
                 first = start_actor('primary', devices['primary'], 4, ABSENT_LEAF - BLOCK, 'pending-empty-overlay')
+            elif pending_read == 'known-holes':
+                first = start_actor('primary', devices['primary'], 8, ALLOCATION - BLOCK, 'pending-known-holes')
             else:
                 blocks, at = (32, BLOCK) if wide_pending else (8, OFFSET)
                 first = start_actor('primary', devices['primary'], blocks, at, 'pending-' + pending_read)
@@ -584,6 +592,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             elif pending_read == 'empty-overlay':
                 expected = bytes(ALLOCATION)
                 direct_check(devices['primary'], empty_overlay_bytes(), ABSENT_LEAF - BLOCK)
+            elif pending_read == 'known-holes':
+                expected[-BLOCK:] = payload('primary-overwrite')[:BLOCK]
+                direct_check(devices['primary'], bytes(7 * BLOCK), ALLOCATION)
             else:
                 partial = pending_read.endswith('partial')
                 staged = (blocks - int(partial)) * BLOCK
@@ -593,7 +604,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['primary'], expected)
             direct_check(devices['sibling'], payload('sibling'))
             stop(devices)
-            source = pending_read if empty_probe or pending_read == 'empty-overlay' else 'staged'
+            source = pending_read if empty_probe or pending_read in ('empty-overlay', 'known-holes') else 'staged'
             print(f'{source} read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
             print('exact direct bytes after clean reopen', flush=True)
             assert overlap == require_overlap
@@ -1427,7 +1438,7 @@ if __name__ == "__main__":
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
-        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay'),
+        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes'),
                             help='read staged primary blocks while holding a sibling member sync')
         parser.add_argument('--unseeded-primary', action='store_true',
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
