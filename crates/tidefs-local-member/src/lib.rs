@@ -96,6 +96,7 @@ pub enum Error {
     StalePackCopy,
     AnonymousPackCapacity(io::Error),
     PackCustodyFull,
+    NodePackCustodyFull,
     AnonymousPackIo(io::Error),
     ReadOnlyPackCreate(io::Error),
     UnconfirmedPackRetirement,
@@ -285,6 +286,7 @@ impl fmt::Display for Error {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
             Self::PackCustodyFull => f.write_str("auxiliary pack custody byte limit reached"),
+            Self::NodePackCustodyFull => f.write_str("no available range in the node pack custody budget"),
             Self::AnonymousPackIo(e) => write!(f, "write or sync unnamed auxiliary pack: {e}"),
             Self::ReadOnlyPackCreate(e) => write!(f, "create anonymous auxiliary pack: {e}"),
             Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),
