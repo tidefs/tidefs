@@ -29437,6 +29437,27 @@ Strict run but still left one file 128 KiB short on the third pass.
 Focused guard and failed retry evidence:
 `5acd79df3491299e9b5fd7be4efe23c6ff03ebdce5c437616f6a01c3dd7cc270`.
 
+**Named commit cuts with both front ends attached.** On the same private
+build and 256 MiB carrier, a smaller 24-file cohort left room for the
+interrupted block write. Each of four fresh runs completed both copies
+of the cohort and 24 overlapping, synced overwrites on one ublk
+attachment. With that attachment and a FUSE file descriptor open, the
+runner stopped the owner before the first or second normal selector
+write during the next named flush. It found the staged 4 KiB on the
+member in both cases. `fsync` returned `EIO` and the old disk descriptor
+returned EOF in all four runs. Strict and Writeback both recovered the
+prior volume before the first selector, and the successor after one
+normal selector agreed with the witness. Read-only FUSE import verified
+the whole cohort and left the member digest unchanged. A new attachment
+verified all 8 MiB, synced an additional block, and both datasets passed
+another cold open.
+
+The 61-file control did not reach a selector: block-write admission
+returned `ENOSPC` after the refill. This verifies the named commit
+boundary with headroom, not the near-full admission gap, physical power
+loss or the native owner. Four cuts and near-full control:
+`fbb52fde5113b157899d1c47883c44e3462ddf1d163be6b4e8fd41954b4c8f6b`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
