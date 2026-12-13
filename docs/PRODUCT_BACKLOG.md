@@ -3516,6 +3516,11 @@ the claim. On adjacent windows, listing returned the root and integrity
 passed. Neither command changed the backing image in any case. The FUSE
 reopen returned the exact synced file, and the fixture detached its loops.
 
+**Taken — snajpagent 1c37, source of successful offline Pool status.**
+Identify ordinary `pool status --devices` results from exported member labels
+and ranges in text and JSON. Preserve health values, current refusals, and
+live owner status. Do not claim Store verification or change canonical status.
+
 **Offline Pool status checks the opened member ranges.** The previous
 `pool status --devices` reported `ONLINE` for two valid labels on overlapping
 Linux loop ranges. The [loop fixture](../validation/loop-import-overlap/README.md)
