@@ -1195,6 +1195,10 @@ evidence that it used combined file preparation.
      content map, reclaim queue and extent edits together. Count staged
      copies even when several precede one selected root. Require the full
      grant to survive all three schedules, not just the two that passed.
+     **Taken — session six:** replay the same balanced file grant beside
+     ublk. Move the fine-grained syncs from the start to the end without
+     changing the requested writes or sync count. Check both imports and
+     the remaining reservation. Validation and grant pricing only.
      **[Fit both manifests inside one grant](design/pool-writeback-and-reuse.md#fit-both-manifests-inside-one-grant).**
      Either full row list alone exceeds the available space without reuse.
      Have the filesystem quote both transitions and Pool verify the joint
