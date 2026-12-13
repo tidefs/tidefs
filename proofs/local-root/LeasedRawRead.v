@@ -816,6 +816,16 @@ Theorem mirror_sync_pair_needs_both_seeds {A : Type} left right (l r : A) :
   mirror_sync_seed_pair left right = Some (l, r) -> left = Some l /\ right = Some r.
 Proof. now destruct left, right; simpl; intros E; try discriminate; inversion E. Qed.
 
+(* In a mixed pair the manifest proves a hole, not a missing or
+   unreadable payload. The same row must still be a hole at installation. *)
+Definition mirror_sync_hole {A : Type} same_manifest still_hole (zero_seed : A) :=
+  if same_manifest && still_hole then Some zero_seed else None.
+
+Theorem mirror_sync_missing_data_cannot_supply_a_hole {A : Type}
+    same_manifest (zero_seed : A) :
+  mirror_sync_hole same_manifest false zero_seed = None.
+Proof. now destruct same_manifest. Qed.
+
 (* Second-pass FUSE verification uses one slot unless an online checkpoint
    is due. Only its admission changes, not what the pinned reads verify. *)
 Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=

@@ -1308,9 +1308,13 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(None);
         }
         let capture = |index| -> Result<Option<CapturedChunkPredecessor>> {
-            let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole() && row.placement_receipt_generation != 0) else {
-                return Ok(None);
+            let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole()) else {
+                let len = content_chunk_len(layout.chunk_size, layout.file_size, index)? as usize;
+                return Ok(Some(CapturedChunkPredecessor::Hole { index, len }));
             };
+            if row.placement_receipt_generation == 0 {
+                return Ok(None);
+            }
             let key = self.keyspace.content_chunk(inode, row.data_version, index);
             let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
                 return Ok(None);
@@ -1321,8 +1325,14 @@ impl<'a> MountedContentReadAuthority<'a> {
             }))
         };
         let Some(left) = capture(first)? else { return Ok(None); };
-        let Some(second) = second else { return Ok(Some(CapturedChunkPredecessors::One(left))); };
+        let Some(second) = second else {
+            return Ok(matches!(left, CapturedChunkPredecessor::Materialized { .. })
+                .then_some(CapturedChunkPredecessors::One(left)));
+        };
         let Some(right) = capture(second)? else { return Ok(None); };
+        if matches!((&left, &right), (CapturedChunkPredecessor::Hole { .. }, CapturedChunkPredecessor::Hole { .. })) {
+            return Ok(None);
+        }
         Ok(Some(CapturedChunkPredecessors::MirrorPair(Box::new([left, right]))))
     }
 
@@ -3569,9 +3579,16 @@ impl CapturedChunkPredecessor {
     }
 
     fn verify_mirror_seed(self, inode: InodeId) -> Result<Option<Self>> {
-        let Self::Materialized { reference, birth, payload } = self else { return Ok(None); };
-        let Some(bytes) = payload.decode(inode, &reference)? else { return Ok(None); };
-        Ok(Some(Self::Materialized { reference, birth, payload: PredecessorChunkPayload::VerifiedMirror(bytes) }))
+        match self {
+            // Only a current manifest may supply absence; a failed read is
+            // never a hole. The encoder records and rechecks this evidence.
+            Self::Hole { .. } => Ok(Some(self)),
+            Self::Materialized { reference, birth, payload } => {
+                let Some(bytes) = payload.decode(inode, &reference)? else { return Ok(None); };
+                Ok(Some(Self::Materialized { reference, birth, payload: PredecessorChunkPayload::VerifiedMirror(bytes) }))
+            }
+            Self::Replaced { .. } => Ok(None),
+        }
     }
 
     fn read_owned(self) -> Result<Option<Self>> {
