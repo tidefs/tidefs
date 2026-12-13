@@ -1116,6 +1116,13 @@ reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
 jobs remain open. No change to the foreground sync contract, and no claim
 of OpenZFS throughput or p95 parity.
 
+**Taken — session 926a, named local pack refusal before backing allocation.**
+On the existing plain raw singleton with an open ublk attachment, check
+whether a move rejected by the raw root append leaves a staged or custody
+inode charged to the backing. Check refusal and retry through the same
+attachment and exact cold bytes. Excludes auxiliary quota placement,
+mirrors, ordinary foreground writes and enabling operator pack commands.
+
 **Native Pool import refuses selected named-pack roots.** On Linux 7.3.8,
 the installed `pool import --owner kernel --no-mount` accepted a plain
 singleton in both read-only and range-writes modes. The unpatched module
