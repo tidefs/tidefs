@@ -19378,10 +19378,12 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show inode pressure replacements in Pool status.**
-Distinguish a denied request for more RAM from a successful insertion
-that reused another inode's charge. Verify the count during a strict
-mounted descriptor scan and after reimport.
+**Pool status distinguishes funded inode replacements from refusals.**
+Use `mounted_inode_cache.activity.pressure_replacements` to count the
+refused growth requests that still resulted in a local insertion. The
+[strict descriptor check](../validation/mounted-ram-admission/README.md)
+recorded four replacements while warming the cache and none over the
+next 256 hits. Reimport reset the count.
 
 **Alternating inode lookups can reuse funded records at the dataset limit.**
 After four rounds across four descriptors the [strict FUSE check](../validation/mounted-ram-admission/README.md)

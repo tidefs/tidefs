@@ -352,3 +352,22 @@ Proof. intros. unfold dataset_balance. apply Nat.eqb_neq in H. now rewrite H. Qe
 
 Print Assumptions lane_bytes_cover_live_records.
 Print Assumptions other_dataset_keeps_its_own_balance.
+
+(* Count a pressure replacement only when a refused growth request ends
+   in an insertion paid for by a local eviction. All counters saturate. *)
+Definition covers_pressure (n refused inserted evicted : nat) :=
+  n <= refused /\ n <= inserted /\ n <= evicted.
+
+Theorem pressure_replacement_counts_once cap n r i e :
+  covers_pressure n r i e ->
+  covers_pressure (arc_add cap n 1) (arc_add cap r 1)
+                  (arc_add cap i 1) (arc_add cap e 1).
+Proof. unfold covers_pressure, arc_add. lia. Qed.
+
+Theorem joined_pressure_remains_covered cap n r i e m s j f :
+  covers_pressure n r i e -> covers_pressure m s j f ->
+  covers_pressure (arc_add cap n m) (arc_add cap r s)
+                  (arc_add cap i j) (arc_add cap e f).
+Proof. unfold covers_pressure, arc_add. lia. Qed.
+Print Assumptions pressure_replacement_counts_once.
+Print Assumptions joined_pressure_remains_covered.

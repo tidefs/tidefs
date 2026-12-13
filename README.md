@@ -347,7 +347,10 @@ filesystems. `t1_hits` (recent) and `t2_hits` (frequent) count resident
 records served. A `b1_hits` or `b2_hits` signal means only a record of a
 previous eviction remained. These lookups count as `misses`, **not**
 `hits`. `budget_refusals` counts rejected inode ARC budget requests,
-not failed filesystem operations. The memory totals also cover other
+not failed filesystem operations. `pressure_replacements` counts the
+subset that still admitted the incoming record by evicting a clean
+record in the same dataset. Each such replacement also counts as one
+insertion and one eviction. The memory totals also cover other
 inode-related caches; the lookup counters cover only the inode ARC.
 
 Use `mounted_inode_cache.residency` to see what the ARC holds now.

@@ -299,6 +299,11 @@ four times, then check 256 strict `fstat` calls. Expect 256 misses with
 one hint and 256 hits with four. Verify the quiet sibling's charge,
 distinct inode numbers and exact attributes after read-only reimport.
 
+Check `pressure_replacements` in both status formats. Opening the four
+paths must leave the count unchanged. The four warm-up rounds must add
+four replacements, and the next 256 calls must add none. A read-only
+reimport must start at zero.
+
 To check adaptation, run `--inode-balance control` on the build before
 byte-weighted replacement and `--inode-balance weighted` on the new build.
 The test scans 93 files with `stat`, rereads one frequent record during

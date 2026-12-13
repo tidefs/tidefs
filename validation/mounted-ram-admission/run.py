@@ -1195,6 +1195,8 @@ def sibling_inode_budget(cli, scratch, control, balance):
                 start = activity()
                 assert start['budget_refusals'] - before_open['budget_refusals'] == 4
                 assert start['evictions'] == before_open['evictions']
+                if balance == 'alternate':
+                    assert start['pressure_replacements'] == before_open['pressure_replacements']
 
                 def cycle():
                     rows = [os.fstat(fd) for fd in fds]
@@ -1221,9 +1223,16 @@ def sibling_inode_budget(cli, scratch, control, balance):
                     assert trained['evictions'] - start['evictions'] == 4, (start, trained)
                     assert probes['misses'] == probes['budget_refusals'] == 0, probes
                     assert probes['hits'] == 256 and probes['evictions'] == 0, probes
+                    replacements = trained['pressure_replacements'] - start['pressure_replacements']
+                    assert replacements == trained['insertions'] - start['insertions'] == 4
+                    assert replacements <= trained['budget_refusals'] - start['budget_refusals']
+                    assert probes['pressure_replacements'] == 0
+                    assert f"pressure_replacements={end['pressure_replacements']}" in pool.status(text=True).split()
                 assert inode_weights()[dataset] == quiet_charge
             pool.export()
             pool.mount('cold', '--read-only', '--coherency', 'strict')
+            if balance == 'alternate':
+                assert activity()['pressure_replacements'] == 0
             for i in range(count - 4, count):
                 assert os.getxattr(paths[i], key) == value(i)
             assert os.getxattr(sentinel, key) == value(count)

@@ -458,6 +458,7 @@ pub struct InodeArcActivity {
     insertions: u64,
     evictions: u64,
     budget_refusals: u64,
+    pressure_replacements: u64,
 }
 
 impl InodeArcActivity {
@@ -472,6 +473,7 @@ impl InodeArcActivity {
         self.insertions = self.insertions.saturating_add(cache.insertions);
         self.evictions = self.evictions.saturating_add(cache.evictions);
         self.budget_refusals = self.budget_refusals.saturating_add(cache.admission_rejected_budget);
+        self.pressure_replacements = self.pressure_replacements.saturating_add(cache.pressure_replacements);
     }
 }
 
@@ -480,9 +482,9 @@ impl std::fmt::Display for InodeArcActivity {
         write!(
             f,
             "hits={} misses={} t1_hits={} t2_hits={} b1_hits={} b2_hits={} \
-             insertions={} evictions={} budget_refusals={}",
+             insertions={} evictions={} budget_refusals={} pressure_replacements={}",
             self.hits, self.misses, self.t1_hits, self.t2_hits, self.b1_hits, self.b2_hits,
-            self.insertions, self.evictions, self.budget_refusals
+            self.insertions, self.evictions, self.budget_refusals, self.pressure_replacements
         )
     }
 }
@@ -538,6 +540,7 @@ pub(crate) struct InodeCache {
     evictions_from_t1: u64,
     evictions_from_t2: u64,
     admission_rejected_budget: u64,
+    pressure_replacements: u64,
     admission_rejected_reserve: u64,
     admission_rejected_dirty_state: u64,
     poisoned_on_validate: u64,
@@ -616,6 +619,7 @@ impl InodeCache {
             evictions_from_t1: 0,
             evictions_from_t2: 0,
             admission_rejected_budget: 0,
+            pressure_replacements: 0,
             admission_rejected_reserve: 0,
             admission_rejected_dirty_state: 0,
             poisoned_on_validate: 0,
@@ -949,6 +953,9 @@ impl InodeCache {
             }
             refill = reuse;
             self.evict_slot(slot);
+            // Count only the committed exchange. A governor refusal or
+            // a search without a suitable victim is not a replacement.
+            self.pressure_replacements = self.pressure_replacements.saturating_add(1);
         } else if victims != 0 {
             let evicted = self.refill_victims(entry_size, true);
             assert_eq!(
@@ -1339,6 +1346,7 @@ mod tests {
         cache.invalidate(InodeId::new(4));
         cache.insert(InodeId::new(4), cached(4));
         assert_eq!(cache.evictions, 0);
+        assert_eq!(cache.pressure_replacements, 0);
         cache.insert(InodeId::new(5), cached(5));
         assert!(cache.resident.find(InodeId::new(5)).is_some());
         assert_eq!(cache.evictions, 1);
@@ -1346,6 +1354,13 @@ mod tests {
         cache.insert(InodeId::new(6), cached(6));
         assert_eq!(cache.evictions, 1);
         assert_eq!(governor.partition_used(home, category), cap);
+        let mut sample = InodeArcActivity::default();
+        sample.include(&cache);
+        assert_eq!(sample.pressure_replacements, 1);
+        assert!(sample.budget_refusals > sample.pressure_replacements);
+        sample.pressure_replacements = u64::MAX;
+        sample.include(&cache);
+        assert_eq!(sample.pressure_replacements, u64::MAX);
     }
 
     #[test]
