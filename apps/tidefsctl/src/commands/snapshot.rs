@@ -611,6 +611,7 @@ pub struct SnapshotSendArgs {
     pub devices: Option<Vec<PathBuf>>,
 
     /// Output path for the encoded changed-record stream
+    /// On an exported Pool with --devices, the path must not already exist.
     #[arg(long = "output", short = 'o')]
     pub output: Option<PathBuf>,
 
@@ -2706,6 +2707,10 @@ fn handle_send(args: SnapshotSendArgs) {
         encode_snapshot_send(&args, &mut fs, false)
     }.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
+    // A standalone send must never truncate an existing path. It could
+    // name the source member even when its spelling differs.
+    let create_new_output = args.devices.is_some();
+
     // Network push: send the encoded export + auth key to a remote storage-node.
     #[cfg(feature = "remote-snapshot")]
     if let Some(addr) = args.target_addr {
@@ -2742,9 +2747,9 @@ fn handle_send(args: SnapshotSendArgs) {
 
         // Also write to local file if --output was given.
         if let Some(output) = &args.output {
-            if let Err(err) = fs::write(output, &encoded) {
+            if let Err(err) = write_snapshot_send_output(output, &encoded, create_new_output) {
                 eprintln!(
-                    "tidefsctl snapshot send: also wrote to {}: {err}",
+                    "tidefsctl snapshot send: could not also write stream to {}: {err}",
                     output.display()
                 );
             }
@@ -2764,7 +2769,7 @@ fn handle_send(args: SnapshotSendArgs) {
         }
     };
 
-    if let Err(err) = fs::write(&output, &encoded) {
+    if let Err(err) = write_snapshot_send_output(&output, &encoded, create_new_output) {
         eprintln!(
             "tidefsctl snapshot send: failed to write stream to {}: {err}",
             output.display()
@@ -2778,6 +2783,27 @@ fn handle_send(args: SnapshotSendArgs) {
         crate::output::bytes(encoded.len() as u64),
         args.format
     );
+}
+
+#[cfg(feature = "replication-io")]
+fn write_snapshot_send_output(
+    path: &std::path::Path,
+    encoded: &[u8],
+    create_new: bool,
+) -> std::io::Result<()> {
+    if !create_new {
+        return fs::write(path, encoded);
+    }
+    use std::io::{Error, ErrorKind, Write};
+    let mut output = fs::OpenOptions::new().write(true).create_new(true).open(path)
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Error::new(
+                ErrorKind::AlreadyExists,
+                "offline snapshot send requires a new output file; this path already exists",
+            ),
+            _ => error,
+        })?;
+    output.write_all(encoded)
 }
 
 #[cfg(feature = "replication-io")]
