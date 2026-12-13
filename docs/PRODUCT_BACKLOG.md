@@ -24849,9 +24849,10 @@ exact trailing label may fill a missing leading label. Unlabeled partial
 creation and unknown physical geometry remain fenced. The writer and real
 power-cut qualification are still outstanding.
 
-**Taken — snajpagent, probe the guard write unit on the retained Linux handle.**
-Distinguish reported geometry from physical qualification. Exercise aligned
-and misaligned disposable mappings without granting write authority.
+**The read-only Linux guard probe checks the actual backing offset.**
+It accepted reported geometry for a loop mapping at a 4 KiB offset and
+refused one at 512 bytes, though both nodes reported zero alignment offset.
+This does not qualify either backing or authorize a guard write.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

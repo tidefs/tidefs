@@ -617,6 +617,13 @@ can test refusal or cut handling, not qualify physical writes. Qualification
 must verify that a guard write preserves both adjacent regions and that a
 flush survives power loss. A torn guard is still invalid, not clear.
 
+`probe_guarded_block_geometry` supplies only the reported-geometry check.
+It compares capacity on the retained descriptor, resolves the backing
+range, and checks logical and physical units and alignment. A loop can
+report zero alignment offset even when its backing range starts at byte
+512; compare the resolved offset as well. A successful result grants no
+custody, physical qualification, or write authority.
+
 Use the following order on the held descriptor. Sync and compare exact
 readback at each boundary before issuing the next write group:
 

@@ -80,3 +80,19 @@ Print Assumptions any_torn_write_fences.
 Print Assumptions leading_alone_does_not_authorize_creation.
 Print Assumptions exact_backup_can_fill_only_the_missing_leading_label.
 Print Assumptions without_carrier_qualification_or_custody_no_cut_admits.
+
+(* Reported Linux geometry is a necessary observation, not a physical
+   qualification. Qualification includes independent evidence of adjacent
+   region isolation and persistence. *)
+Definition may_begin probe_fits qualified held := probe_fits && qualified && held.
+
+Theorem reported_geometry_alone_never_authorizes_creation held :
+  may_begin true false held = false.
+Proof. destruct held; reflexivity. Qed.
+
+Theorem missing_or_incompatible_geometry_fences qualified held :
+  may_begin false qualified held = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions reported_geometry_alone_never_authorizes_creation.
+Print Assumptions missing_or_incompatible_geometry_fences.

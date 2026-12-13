@@ -1967,10 +1967,52 @@ fn blkgetsize64(_file: &fs::File) -> Option<u64> {
 
 /// Coordinate system of a member's half-open range on Linux.
 #[cfg(target_os = "linux")]
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LinuxRangeBacking {
     BlockParent(PathBuf),
     File(u64, u64),
+}
+
+/// Kernel observations about the held block node, not proof of write
+/// isolation or durability on its physical backing.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct LinuxBlockGeometry {
+    pub backing: LinuxRangeBacking,
+    pub start: u64,
+    pub end: u64,
+    pub logical_bytes: i32,
+    pub physical_bytes: u32,
+    pub alignment_offset: i32,
+}
+
+/// Observe block geometry on the retained descriptor. The caller must
+/// keep its mapping stable; this does not acquire a device claim.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn linux_block_geometry(file: &fs::File, capacity_bytes: u64) -> std::io::Result<LinuxBlockGeometry> {
+    use rustix::ioctl::{ioctl, Getter, Opcode};
+
+    const BLKSSZGET: Opcode = 0x1268;
+    const BLKPBSZGET: Opcode = 0x127b;
+    const BLKALIGNOFF: Opcode = 0x127a;
+    if !file.metadata()?.file_type().is_block_device() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a Linux block device"));
+    }
+    if blkgetsize64(file) != Some(capacity_bytes) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "could not confirm retained block capacity"));
+    }
+    let (backing, start, end) = linux_member_range(file, capacity_bytes)?;
+    // SAFETY: Each of these Linux block ioctls fills one 32-bit value on
+    // success: logical size and alignment are signed, physical is unsigned.
+    let (logical_bytes, physical_bytes, alignment_offset) = unsafe {
+        (
+            ioctl(file, Getter::<BLKSSZGET, i32>::new())?,
+            ioctl(file, Getter::<BLKPBSZGET, u32>::new())?,
+            ioctl(file, Getter::<BLKALIGNOFF, i32>::new())?,
+        )
+    };
+    Ok(LinuxBlockGeometry { backing, start, end, logical_bytes, physical_bytes, alignment_offset })
 }
 
 /// Resolve the byte range of a retained Linux member, checking its size

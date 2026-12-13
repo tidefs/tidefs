@@ -525,6 +525,19 @@ change applied. The fixture used the existing checkpoint wire encoders;
 it did not publish a guarded checkpoint or qualify physical guard writes.
 Log SHA-256: `056eb250153d89765f4c781069cdcf97dcab56f5d7f27ade72808ce80fd661cf`.
 
+## Observe guard geometry on a retained Linux descriptor
+
+Two read-only 64 MiB Linux loop mappings reported 512-byte logical and
+physical units and zero alignment offset. The probe returned the guard
+range translated by the aligned mapping's 4 KiB backing offset. It refused
+the second mapping, which started 512 bytes into its backing file. It also
+refused a regular-file descriptor and a mismatched capacity. Both backing
+image hashes were unchanged. This test checks a Linux observation, not
+physical write isolation or durability.
+
+Four focused checks passed at `tidefs/tidefs@a8c95cfd2`. Log SHA-256:
+`75515c54f159d468a9181b1285d5eb4fac0cd8a819ec9d497b790a2d156e692f`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

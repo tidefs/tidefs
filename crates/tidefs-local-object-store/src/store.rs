@@ -315,6 +315,8 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
     BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
 
 mod guarded_member_header;
+#[cfg(target_os = "linux")]
+pub use guarded_member_header::{probe_guarded_block_geometry, ReportedGuardGeometry};
 mod raw_framing_window;
 mod raw_inventory;
 mod raw_inventory_wire;
