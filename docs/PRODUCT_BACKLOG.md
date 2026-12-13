@@ -3044,11 +3044,12 @@ or encryption envelope it did not use. Linux checks now verify JSON refusal
 with and without explicit members, unchanged member bytes, and reuse of the
 same owner when the standard lock directory is specified.
 
-**Taken — snajpagent 1c37, exact supplied paths before Pool import owner reuse.**
-Check whether background `pool import --devices` reuses a live owner while
-ignoring an extra path. Refuse inputs not selected by Pool discovery before
-returning success, and check that exact inputs still reuse the same owner.
-Leave mountpoint cleanup and foreground import admission separate.
+**Background Pool import refuses unused paths before owner reuse.** On
+Linux, a live member plus a blank image used to return `already_owned: true`.
+Import now refuses the blank path in either order without reporting an owner
+or changing either image. Named-only and exact-device requests still reuse
+the same PID. A background startup still refuses a different Pool with the
+same name. Foreground admission and mountpoint cleanup are unchanged.
 
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
