@@ -32517,6 +32517,17 @@ are verified. The acknowledged trial spent three member barriers, so it
 is not an equal-durability performance result.
 Evidence SHA-256: `03347609689111fdea9f5ec2103f0ead1c96840e4f6f5e9abe3b8d564e2c459f`.
 
+The same candidate reused both images for a second synced 4 KiB overwrite
+on the same mounted owner. On both Strict and Writeback, the second receipt
+was verified, then the ordinary checkpoint append passed its barrier,
+before an injected `EIO` on the next 80-byte selector write. ublk returned
+`EIO` to the client. With the owner killed, read-only import returned both
+overwrites and the unchanged FUSE guard without changing the member;
+writable import returned the same full 8 MiB. The two uncut controls also
+reopened with both writes. This is a later cut on a Pool with space, not a
+proof of reserved recovery credit under pressure or physical power loss.
+Evidence SHA-256: `299d425bd82a842f9e92d2cea222837ae6cb9e7f7077f4f3d4c53a5a69fabae3`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
