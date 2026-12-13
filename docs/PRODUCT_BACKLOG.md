@@ -40445,6 +40445,12 @@ A damaged sibling still blocked a read or a verified miss. The timed
 runs overlapped. Each request still requires a fresh majority and a
 scan of the bounded namespace.
 
+**Taken — session 6952, cost of unrelated files on clustered FUSE reads.**
+Measure what one open file costs as the verified namespace grows. Check
+whether the retained walk and logical root can verify each payload once
+per call. Scope: `tidefs-local-member`, the clustered read model and
+`validation/clustered-filesystem`. Preserve damage and minority refusal.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
