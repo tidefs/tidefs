@@ -16408,6 +16408,12 @@ exported creation and all four encrypted import refusal cases still
 pass, as does the unencrypted FUSE read/write and export control.
 This does not qualify encrypted data I/O.
 
+**Taken — snajpagent ba0690, encrypted Pool envelope publication.**
+Reserve a new envelope name only after member preflight, then write it
+before zeroing or labeling any member. Refuse existing names and preserve
+their contents, including when a name aliases a member. Keep a published
+envelope if a subsequent member write fails.
+
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
