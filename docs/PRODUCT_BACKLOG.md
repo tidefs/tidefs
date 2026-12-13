@@ -4677,6 +4677,11 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
+**Taken — snajpagent deeb, canonical layout policy in selected-label admission.**
+Share the Store's layout policy check with import and administrative label
+validation. Refuse matching-capacity, checksum-valid but noncanonical layout
+records before the selected label can route work to a live owner.
+
 **Explicit-device block attach validates selected label features and layouts.**
 On Linux, a label with an unsupported feature flag previously reached the
 live owner's ublk preflight. The CLI now refuses unsupported flags, corrupt
