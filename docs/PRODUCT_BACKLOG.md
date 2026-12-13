@@ -1744,15 +1744,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Keep the general reader's first refusal and measure cold access on the
     exact two-writer export. Do not retain preflight evidence across opens
     or change mounts, repair, selection, and callers that need winners.
-    **Taken — session four: bounded exact reads for the compact mirror ceiling.**
-    Compare the current paired scalar walk with a bounded wave using the
-    existing Store read workers. Keep every exact frame, reported error
-    rank and import phase. Compare original-deadline cold opens at 1 and
-    2 GiB on the same exported mixed mirror, including verified rollback.
+    **Landed — bounded exact reads for the compact mirror ceiling.**
+    `tidefs/tidefs@77f32850b` uses the existing Store workers in bounded
+    waves while preserving the original error order and inline fallback.
     The [signed trial](../validation/sustained-mirror-zvol/README.md#bounded-receipt-reads-on-the-same-cold-mirror)
     verified six candidate boots and five control boots on the same images.
     At 2 GiB median readiness improved from 9.638 s to 8.548 s. The
-    candidate still needs the mounted cut and combined source checks.
+    mounted cut and combined Store checks passed. The fresh matched
+    suite must still pass cold readiness and sustained performance.
     The [same-media trial](../validation/sustained-mirror-zvol/README.md#compact-receipt-ceiling-on-the-same-cold-mirror)
     reduced peak owner RAM by about 95 MiB in both VM sizes. Twelve
     alternating repeats recovered cleanly; the initial 1 GiB candidate
@@ -35855,12 +35854,10 @@ path. It must leave the complete file grant and conversion workspace, plus
 normal receipt and recovery space. The ublk request still needs ordinary
 admission. No new disk format or mirror behavior is involved.
 
-**Taken — session four: restore the existing named-retirement Store tests.**
-Ten test calls still use the three-argument API after the mounted refill
-change. Keep those fixtures on ordinary maintenance admission, without a
-mounted write demand. This changes neither admission nor recovery on the
-carrier. Recheck the affected fixture groups before integrating the mirror
-receipt reader.
+**Restored — existing named-retirement Store tests.**
+`tidefs/tidefs@5e51546a9` restores ten old fixture calls without requesting
+a mounted write admission. All six affected tests passed. No runtime
+behavior changed.
 
 On one 16 MiB Linux loop member, both Strict and Writeback completed six
 8 MiB destroy/refill rounds with a pre-existing 505-block FUSE grant and the

@@ -1595,8 +1595,20 @@ compared the wave, inline, and general readers on both sides of a wave
 boundary, including a busy worker lane and conflicting frame and semantic
 errors. The model does not prove the Rust I/O or VM recovery.
 
+The reader and its regression landed together at `tidefs/tidefs@2001ca6ca`.
+The combined Store checks ran on matching source at `9f7ae6c97`. The
+six-boot mounted cut passed on both signed builds with packaged Linux
+7.3.8: it verified prior data, left both members unchanged during
+read-only recovery, and recovered the next acknowledged write. That cut
+uses a small inventory; the raw Store tests, not the cut, cross a receipt
+wave boundary. The fresh matched run uses new media and the original
+readiness deadline.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Matched cold boot log | `a2b95b2df35d82f9b4a2ca2a4ea6c80d3b314c94562e998d63766da608e36dbf` |
 | Candidate signed transfer and local gates | `2f1df7d4848ae8b5c64804f9b6fce94f8e1d7210478f68b267f456cfc09ab6ed` |
 | Model checks | `25ef4e90c7b73add8ecd1951a7b8b2b8010d2b06e8e1037f4a3a6d142dd75380` |
+| Combined Store checks | `c475c97f7c88ee0e46e0364adc1af6bc9b87bee5fdea6d07f396052a3642e82c` |
+| Signed mounted cut run | `5a6c8303309bbe15337703bc6226253f9060377803c0ae531cf138864e4b5bee` |
+| Restored named-retirement fixture checks | `4a6db7abc278b307a957502030f8c23791b220a9f5e59f0ffa1a7c31943abf0a` |
