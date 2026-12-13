@@ -7657,12 +7657,23 @@ not physical power loss or native performance. Guest b851
 `m3-signed-alias-host.qRz53S` evidence manifest:
 `d83367701b708c8c0f957609d893ef79004a2d4c8561b771895371a6f83a0e23`.
 
-**Taken — session b851, guest reset and durability on the alias package.**
-Use the exact signed `tidefs/tidefs@2076d7804` install and its unmodified
-M4 fixtures to check real guest virtiofs and vhost-user-blk. Cover named
-exports, held writes at reset, exact host readback, replacement attachment,
-and explicit block sync or selector failure. Do not count these runs as
-clustered or physical FPGA acceptance.
+**Signed install passes local guest reset and durability cases.**
+After a clean, disconnected install of `tidefs/tidefs@2076d7804`, the
+unmodified fixtures ran all seven cases through Linux guests. Named
+virtiofs refused a competing owner and did not report clean export after
+VMM loss; cold host FUSE recovered the exact synced data. The held-write
+reset cases passed on named and pinned virtiofs exports. A fresh guest and
+host FUSE verified the expected file contents, and a replacement guest
+synced a new file using the same scrubbed RAM.
+
+The named vhost-user-blk volume recovered through host ublk after clean
+and held-write resets, with exact data and holes, and refused writes on
+direct and inherited read-only attachments. A failed member barrier returned
+`EIO` and recovered the predecessor. A failed second normal selector write
+returned `EIO` and recovered the confirmed successor. The run did not test
+clustered backing, cache retention, or an on-board FPGA. Guest b851
+`m4-signed-alias-guest.ShpFf6` evidence manifest:
+`67e801a42b9dd372a73e06f8c03d792a8d9567d624153aa7c40ff552e0355ce1`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
