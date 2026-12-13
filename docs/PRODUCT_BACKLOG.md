@@ -2705,6 +2705,12 @@ before writable open if another import claim owns the Pool and no live owner
 can serve the operation. Verify durable hold and release after a clean offline
 reopen. Leave snapshot list, send, prune, and live-owner mutation unchanged.
 
+**Taken — snajpagent deeb, offline Pool setter ownership.** Hold the exact
+Pool claim and admitted roster across `pool set --devices`. On a held claim,
+route to the live owner or refuse without changing the member. Keep assignment
+preflight and clean export on success. Snapshot and dataset mutations are
+separate work.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
