@@ -28,8 +28,17 @@ try:
             assert vm.wait(10) == -9
             print(f'Killed guest at verified {pack_case} directory barrier', flush=True)
             break
+        selector = {'coalesce-before': 'before-first-selector', 'coalesce-after': 'first-selector-synced'}.get(pack_case)
+        if selector and 'M2:named-pack-' in log and f'M2:named-pack-{selector} ' not in log:
+            raise RuntimeError(f'unexpected selector boundary: {log[-1500:]}')
+        if selector and re.search(rf'(?m)^M2:named-pack-{selector} offset=\d+ generation=\d+$', log):
+            assert 'PACK-LIVE-EXIT' not in log and 'PACK-LIVE-STATUS' in log
+            vm.kill()
+            assert vm.wait(10) == -9
+            print(f'Killed guest at verified {selector}', flush=True)
+            break
         if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
-            assert not pack_case.endswith('-cut') and 'PACK-LIVE-EXIT' not in log
+            assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'coalesce':
@@ -52,6 +61,8 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'coalesce':
         assert 'PACK-COALESCE-COLD-OK' in log
+    elif pack_case in ('coalesce-before', 'coalesce-after'):
+        assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
     elif pack_case != 'placement':
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)

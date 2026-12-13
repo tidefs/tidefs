@@ -31,6 +31,8 @@ attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
+        write:coalesce-before|write:coalesce-after)
+            LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
     esac
     owner=$!
@@ -47,7 +49,10 @@ write)
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
     if [ "$pack_case" != placement ]; then
-        if [ "$pack_case" = coalesce ]; then write_coalescing; else write_retirement; fi
+        case "$pack_case" in
+            coalesce*) write_coalescing;;
+            *) write_retirement;;
+        esac
         sync
         echo "PACK-LIVE-CUT diskseq=$seq1"
         while :; do sleep 60; done
@@ -103,6 +108,8 @@ cold)
     elif [ "$pack_case" = coalesce ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         echo PACK-COALESCE-COLD-OK
+    elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ]; then
+        verify_coalesce_cut
     else
         prepare_retirement_oracle
     fi

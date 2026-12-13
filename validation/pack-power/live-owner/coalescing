@@ -22,6 +22,19 @@ write_coalescing() {
         if packs retire "$victim" --instance "$inst" >/tmp/refused 2>&1; then exit 41; fi
         grep -q 'retained by a selected root or open reader' /tmp/refused
     done
+    case "$pack_case" in
+        coalesce-before|coalesce-after)
+            sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+            printf '%s\n' "$inst" >/backing/old.instance
+            ls /backing/packs/.selected >/backing/old.packs
+            cp /tmp/victims /backing/victims
+            sync
+            touch /named-pack-selector /coalesce-selector /cut-selector
+            if [ "$pack_case" = coalesce-before ]; then touch /cut-before-selection; fi
+            touch /arm
+            packs coalesce 2 --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
     packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
     for victim in $(cat /tmp/victims); do grep -q "$victim" /tmp/coalesced; done
     [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
@@ -77,4 +90,23 @@ write_coalescing() {
     done
     sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
+}
+
+verify_coalesce_cut() {
+    compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
+    [ "${#compacted}" = 64 ]
+    if [ "$pack_case" = coalesce-before ]; then
+        for key in $(cat /backing/victims); do
+            if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 45; fi
+            grep -q 'retained by a selected root or open reader' /tmp/refused
+        done
+        packs retire "$compacted" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+    else
+        if packs retire "$compacted" --instance "$inst" >/tmp/refused 2>&1; then exit 46; fi
+        grep -q 'retained by a selected root or open reader' /tmp/refused
+        for key in $(cat /backing/victims); do
+            packs retire "$key" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+        done
+    fi
+    echo "PACK-COALESCE-CUT-RECOVERED $pack_case"
 }

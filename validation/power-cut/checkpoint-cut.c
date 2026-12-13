@@ -1009,7 +1009,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;
         int named_pack = access("/named-pack-selector", F_OK) == 0;
-        if (stat(named_pack ? "/dev/vdc" : "/dev/vda", &target) ||
+        const char *member = named_pack
+            ? (access("/coalesce-selector", F_OK) == 0 ? "/dev/vda1" : "/dev/vdc")
+            : "/dev/vda";
+        if (stat(member, &target) ||
             fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(34);
         if (opened.st_rdev != target.st_rdev && access("/hold-peer-selection", F_OK) == 0) {
