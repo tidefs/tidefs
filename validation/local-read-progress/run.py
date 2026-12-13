@@ -317,7 +317,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission,
-             old_manifest_reads, view_policy):
+             old_manifest_reads, view_policy, mirror):
     clean_env = dict(os.environ)
     zero_reader = punch_mode in ("zero-reader", "zero-refuse")
     zero_refused = punch_mode == "zero-refuse"
@@ -345,8 +345,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     mnt.mkdir()
     name = "qaprog" + secrets.token_hex(4)
     member = row / "member"
-    with member.open("xb") as f:
-        f.truncate((64 if pressure else 256) << 20)
+    members = [member, row / "peer"] if mirror else [member]
+    for path in members:
+        with path.open("xb") as f:
+            f.truncate((64 if pressure else 256) << 20)
     arm, ready, release = (row / key for key in ("arm", "ready", "release"))
     placed_b = row / "placed-b"
     os.mkfifo(release, 0o600)
@@ -373,7 +375,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         with (row / f"{phase}.log").open("xb") as log:
             limit = [] if active_worker_limit is None else ["--active-worker-limit", str(active_worker_limit)]
             process = sp.Popen([cli, "pool", "import", name, "--foreground",
-                                  "--mountpoint", mnt, *limit, "--devices", member],
+                                  "--mountpoint", mnt, *limit, "--devices", *members],
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=child_env)
         return process
 
@@ -417,7 +419,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 sp.run(["umount", point], check=True, timeout=10)
 
     try:
-        ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
+        redundancy = ["--redundancy", "replicated=2"] if mirror else []
+        ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", *members, *redundancy)
         owner = mount("initial", env)
         wait_ready(owner)
         if mode == "child" and not primary_reader:
@@ -552,6 +555,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         elif read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
+        if mirror:
+            # The first manifest payload observed on member 1 is the peer
+            # copy of the clean overwrite predecessor, not a later reread.
+            child_env["TIDEFS_TEST_STALL_MEMBER"] = str(members[1])
         if writer_manifest:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = writer_manifest
         manifest_trace = row / "old-manifest-reads"
@@ -1130,6 +1137,7 @@ if __name__ == "__main__":
         parser.add_argument("scratch", type=Path, help="existing disposable scratch directory")
         parser.add_argument("mode", choices=("same", "child"))
         parser.add_argument("--require-overlap", action="store_true")
+        parser.add_argument("--mirror", action="store_true", help="hold the peer manifest of a positioned overwrite")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
@@ -1290,6 +1298,8 @@ if __name__ == "__main__":
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
+        if args.mirror and args.overwrite_admission != "overwrite-admission":
+            parser.error("--mirror requires --overwrite-admission overwrite-admission")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit,
@@ -1300,4 +1310,4 @@ if __name__ == "__main__":
                  {"reserve": "zero-reader", "enospc": "zero-refuse"}.get(args.zero_reader, args.punch),
                  args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
-                 args.reader_manifest, args.overwrite_admission, args.old_manifest_reads, args.view_policy)
+                 args.reader_manifest, args.overwrite_admission, args.old_manifest_reads, args.view_policy, args.mirror)
