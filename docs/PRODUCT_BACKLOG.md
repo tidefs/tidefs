@@ -41529,6 +41529,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE lost ticket and withdrawal replies.**
+Withhold the first ticket and the first withdrawal confirmation in
+`validation/clustered-filesystem`. Check the exact attempt and a new
+writer without relying on the waiting CLI knowing its ticket number.
+
 **Clustered FUSE withdrawal during election.** After a routing error,
 the launcher now retries the same withdrawal within the existing
 12-second cleanup deadline. In the [mounted tests](../validation/clustered-filesystem/README.md#withdraw-during-election),
