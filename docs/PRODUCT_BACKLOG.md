@@ -30237,10 +30237,11 @@ against the installed publisher and matched zvol. The checked decision
 does not establish that the mounted owner supplies its inputs.
 
 **Taken — session four, installed shared singleton whole-guest recovery.**
-On `tidefs/tidefs@c70a3f29f`, repeat the named ublk preparation and
-selector cuts, then the fixed-working-set FUSE/ublk durability trial.
-Use the disconnected CLI and packaged kernel. This is not the near-full
-refill, intent-tail design, or OpenZFS performance comparison.
+The installed `c70a3f29f` [fixed-working-set cut and cold recovery](../validation/offline-transfer/README.md#shared-guest-cut-c70a3f29)
+passed after the mounted file and block syncs. The named ublk cut fixture
+missed the prepare stop: diagnose and restore that observation, then
+verify both cuts. This is not the near-full refill, intent-tail design,
+or OpenZFS performance comparison.
 
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the

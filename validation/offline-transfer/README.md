@@ -441,3 +441,36 @@ clustered carriers, physical power loss or sustained throughput.
 | Mounted FUSE/ublk recovery log | `12a3beb578b97caa1c881d2bb76b6e1802ca779da985b0f93aa9322fe44824e7` |
 | Native filesystem recovery log | `af64a619abdca8261d7a7d0e4517a52a498d59552512ad5506012d78fbcb1707` |
 | Native block recovery log | `a4def225049385fe6d3f19e0c64d77623bf7984d3c687685ca15d65d9083504f` |
+
+<a id="shared-guest-cut-c70a3f29"></a>
+
+### Shared FUSE and ublk recovery on `c70a3f29f`
+
+The disconnected install at `tidefs/tidefs@c70a3f29fcf6333c148ff29da2f0004744eccecd`
+passed `validation/power-cut/run.py --mixed-sustained short` with the
+installed CLI and packaged Linux 7.3.8 on KVM. On one 16 MiB raw member,
+the original ublk and FUSE descriptors acknowledged 12,288 block and
+1,536 file overwrites. QEMU received `SIGKILL` at the final acknowledgement,
+with the descriptors still open. The raw inventory selectors agreed at
+epoch 58. A fresh guest checked the exact volume, file, clone, saved file,
+and rolled-back snapshot contents, including the reserved hole.
+
+The stock `--ordinary-ublk-prefix` fixture did not reach its intended
+pre-selection stop on this build. The warm guard sync passed, then the
+guest acknowledged the armed sync instead of stopping at the required
+prepare marker. The runner rejected the trial. It did not reach the
+second cut or either recovery arm. This is not a data-loss observation.
+The fixed-working-set cut also does not qualify near-full refill,
+OpenZFS throughput or physical power loss.
+
+Rocq 9.0.1 checked the exact `PreparedReceiptWitness.v` and
+`SharedSelectorCompletion.v` modules. All 22 printed assumption checks
+were closed. The models describe selection and acknowledgement rules;
+they do not prove that the installed I/O followed those rules.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Fixed-working-set cut and recovery log | `8ed8b10ac53872e1e987f66f6dec6e562203af865bba99ac604c815384696ea6` |
+| Raw console where the prepare stop was missed | `1a54cdc22878fe17970a80118e51a8c705d4605422aa8160873a20fd0cd004bb` |
+| Selector witness model assumptions | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
+| Shared completion model assumptions | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
