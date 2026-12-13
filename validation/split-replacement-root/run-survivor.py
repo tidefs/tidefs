@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import runpy
+import secrets
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+
+home = Path(__file__).absolute().parent
+source = home.parents[1]
+cli, kernel, ublk, dest = map(lambda value: Path(value).resolve(), sys.argv[1:])
+power = runpy.run_path(str(source / 'validation/power-cut/run.py'))
+assert shutil.disk_usage(dest.parent).free > (3 << 30)
+dest.mkdir(mode=0o700)
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+with tempfile.TemporaryDirectory(dir=dest) as d:
+    stage = Path(d)
+    bins = {cli: 'bin/tidefsctl', Path('/bin/busybox'): 'bin/busybox', Path('/usr/bin/jq'): 'bin/jq'}
+    files = {home / 'init-survivor': 'init', ublk: 'ublk.ko', **bins}
+    for binary in bins:
+        for path in power['elf_runtime_paths'](binary):
+            target = str(path.relative_to('/'))
+            assert target.split('/')[0] not in ('dev', 'proc', 'sys')
+            files[path] = target
+    for src, name in files.items():
+        path = stage / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, path)
+        path.chmod(0o755)
+    (stage / 'bin/sh').symlink_to('busybox')
+    for name in ('dev', 'proc', 'sys', 'root', 'mnt', 'tmp', 'var', 'run'):
+        (stage / name).mkdir()
+    (stage / 'test-key').write_text(secrets.token_hex(32))
+    sp.run(['cc', '-std=c11', '-O2', '-Werror', '-Wall', '-Wextra', '-static',
+            source / 'validation/sustained-mirror-zvol/consumer.c', '-o', stage / 'bin/consumer'],
+           check=True, timeout=30)
+    sp.run(['cc', '-shared', '-fPIC', '-O2', '-Werror', '-Wall', '-Wextra',
+            source / 'validation/power-cut/checkpoint-cut.c', '-ldl', '-pthread',
+            '-o', stage / 'checkpoint-cut.so'], check=True, timeout=30)
+    names = ['./' + str(path.relative_to(stage)) for path in sorted(stage.rglob('*'))]
+    with (dest / 'boot.cpio').open('xb') as archive:
+        sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=stage,
+               input=('\0'.join(names) + '\0').encode(), stdout=archive, check=True, timeout=45)
+    sp.run(['gzip', '-1', dest / 'boot.cpio'], check=True, timeout=45)
+
+print('CLI/kernel/ublk:', *(digest(p) for p in (cli, kernel, ublk)), flush=True)
+
+
+def disk(path):
+    with path.open('xb') as file:
+        file.truncate(256 << 20)
+
+
+def boot(place, mode, a, *members, **checks):
+    argv = power['guest_command'](kernel, dest / 'boot.cpio.gz', mode, a, members, kvm=True)
+    return power['run_guest'](argv, place, mode, 420, **checks)
+
+
+left, right = dest / 'left.raw', dest / 'right.raw'
+disk(left)
+disk(right)
+boot(dest, 'seed', left, right, expect=('M2:survivor-seed',))
+def choices(path):
+    with path.open('rb') as file:
+        return [os.pread(file.fileno(), 80, offset) for offset in (282624, 286720, 290816)]
+
+prior = {path: choices(path) for path in (left, right)}
+for normal_a, normal_b, witness in prior.values():
+    assert len(normal_a) == 80 and any(normal_a[8:16]) and normal_a == normal_b == witness
+boot(dest, 'write', left, right, cut_when=('M2:prepare-sync-issued',
+     'M2:mixed-mirror-both-pairs-synced ', 'M2:mixed-all-prepared-before-selector '),
+     forbid=('M2:prepare-unexpected-ack',))
+for path, before in prior.items():
+    after = choices(path)
+    number = lambda prefix: int.from_bytes(prefix[:8], 'little')
+    assert len(after[2]) == 80 and after[:2] == before[:2]
+    assert number(after[2]) == number(before[2]) + 1 and number(after[2][8:]) > number(before[2][8:])
+    print(path.name, 'prior gen/birth', number(before[2]), number(before[2][8:]),
+          'prepared gen/birth', number(after[2]), number(after[2][8:]), flush=True)
+
+
+def framed_root(path, *, birth=None, key=None, at=False):
+    # These are disposable images. Compare exact framed payload bytes in
+    # the test only; the running Pool decides which receipt is authority.
+    found = []
+    with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        offset = 0
+        while (offset := media.find(b'VLOSREC1', offset)) != -1:
+            header = media[offset:offset + 96]
+            offset += 8
+            if len(header) != 96 or header[15] or (key is not None and header[56:88] != key):
+                continue
+            num = int.from_bytes(header[16:24], 'little')
+            if birth is not None and num != birth:
+                continue
+            length = int.from_bytes(header[24:32], 'little')
+            if not (18 <= length <= 2 << 20):
+                continue
+            start = offset - 8 + 96
+            body = media[start:start + length]
+            if len(body) != length or body[:10] not in (b'TFSPOOL1\x02\x00', b'TFSPOOL1\x03\x00'):
+                continue
+            found.append((num, header[56:88], body, start) if at else (num, header[56:88], body))
+    assert found, (path, birth, key)
+    return max(found)
+
+
+for side, original in (('left', left), ('right', right)):
+    loc = dest / side
+    loc.mkdir()
+    survivor, candidate = loc / 'survivor.raw', loc / 'candidate.raw'
+    shutil.copyfile(original, survivor)
+    before = digest(survivor)
+    boot(loc, 'inspect', survivor, expect=('M2:survivor-inspect',))
+    assert digest(survivor) == before, f'{side}: read-only inspection changed survivor'
+    disk(candidate)
+    previous_choices = choices(survivor)
+    num = lambda raw: int.from_bytes(raw[8:16], 'little')
+    previous_birth, key, previous_root = framed_root(survivor, birth=num(previous_choices[0]) - 1)
+    shadow_birth, _, shadow_root = framed_root(survivor, key=key)
+    assert shadow_birth == num(previous_choices[2]) - 1 > previous_birth and shadow_root != previous_root
+    mode = 'replace-cut' if side == 'left' else 'replace-cut-candidate'
+    boot(loc, mode, survivor, candidate,
+         cut_when=('M2:interrupted-rebuild-issued', 'M2:mixed-first-member-selected '),
+         forbid=('M2:interrupted-rebuild-unexpected-completion',))
+    after_choices = choices(survivor)
+    old = previous_choices[0]
+    candidate_choices = choices(candidate)
+    if side == 'left':
+        selected = [choice for choice in after_choices[:2] if choice != old]
+        assert len(selected) == 1 and after_choices[2] == selected[0]
+        assert int.from_bytes(selected[0][:8], 'little') == int.from_bytes(old[:8], 'little') + 1
+        assert all(choice[8:16] == bytes(8) for choice in candidate_choices)
+    else:
+        assert after_choices == [old] * 3
+        selected = [choice for choice in candidate_choices[:2] if any(choice[8:16])]
+        assert len(selected) == 1 and candidate_choices[2] == selected[0]
+        assert int.from_bytes(selected[0][:8], 'little') == 1
+    print(side, 'first receipt selected on', 'survivor' if side == 'left' else 'candidate',
+          'birth', num(selected[0]), flush=True)
+    corrected_birth, _, corrected_root = framed_root(survivor, key=key)
+    assert corrected_birth > shadow_birth and corrected_root == previous_root
+    assert framed_root(candidate, key=key)[2] == previous_root
+    print(side, 'source restored birth', corrected_birth, 'shadowed', shadow_birth,
+          'split source generation', int.from_bytes(selected[0][:8], 'little'), 'old birth', num(previous_choices[0]), flush=True)
+    refused = loc / 'refused'
+    refused.mkdir()
+    bad_source, bad_candidate = refused / 'survivor.raw', refused / 'candidate.raw'
+    for clean, test in ((survivor, bad_source), (candidate, bad_candidate)):
+        shutil.copyfile(clean, test)
+    birth, _, body, start = framed_root(bad_candidate, key=key, at=True)
+    assert body == previous_root and len(body) > 32
+    with bad_candidate.open('r+b', buffering=0) as media:
+        assert os.pread(media.fileno(), 1, start + 32) == body[32:33]
+        assert os.pwrite(media.fileno(), bytes([body[32] ^ 1]), start + 32) == 1
+        os.fsync(media.fileno())
+    assert choices(bad_source) == after_choices and choices(bad_candidate) == candidate_choices
+    print(side, 'corrupted candidate canonical root birth', birth, 'at byte', start + 32, flush=True)
+    boot(refused, 'refuse', bad_source, bad_candidate, cut_when=('M2:survivor-refuse',))
+    final_source = choices(bad_source)
+    # Recovery may repair the duplicate copy of the already chosen source.
+    assert final_source == after_choices or (side == 'left' and final_source == [selected[0]] * 3)
+    final_candidate = choices(bad_candidate)
+    assert final_candidate == candidate_choices or (side == 'right' and final_candidate == [selected[0]] * 3)
+    boot(refused, 'inspect-pending', bad_source, expect=('M2:survivor-inspect-pending',))
+    assert framed_root(bad_source, key=key)[2] == previous_root
+    assert framed_root(bad_candidate, key=key)[2] == body[:32] + bytes([body[32] ^ 1]) + body[33:]
+    boot(loc, 'resume', survivor, candidate, expect=('M2:survivor-resume',))
+    boot(loc, 'check', survivor, candidate, expect=('M2:mirror-seed-check-exact pages=16384',
+         'M2:survivor-predecessor-and-empty-snapshot-exact'))
+    survivor.unlink()
+    candidate.unlink()
+print('M2:both-corrupt-roots-refused-and-untouched-controls-retried', flush=True)

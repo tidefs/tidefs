@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C HOME=/root
+[ "$$" = 1 ]
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; for f in /owner.log /client.log /result; do if [ -f "$f" ]; then cat "$f"; fi; done; echo "M2:exit=$rc"; poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mode=
+for word in $(cat /proc/cmdline); do case "$word" in tidefs_m2=*) mode=${word#*=};; esac; done
+case "$mode" in seed|write|inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse|check) ;; *) exit 2;; esac
+[ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]
+[ -b /dev/vda ] && [ "$(cat /sys/block/vda/size)" = 524288 ]
+set -- /dev/vda
+if [ "$mode" = inspect ] || [ "$mode" = inspect-pending ]; then
+    [ ! -e /dev/vdb ]
+else
+    [ "$(cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    [ -b /dev/vdb ] && [ "$(cat /sys/block/vdb/size)" = 524288 ]
+    set -- "$@" /dev/vdb
+fi
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
+insmod /ublk.ko
+[ -c /dev/ublk-control ]
+pool=tidebench
+mount_owner() {
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt "$@" >/owner.log 2>&1 & owner=$!
+    i=0
+    until grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; sleep .05
+    done
+}
+attach() {
+    tidefsctl block attach "$pool/data" "$@" --queue-depth 8 >/client.log 2>&1 & client=$!
+    i=0
+    until [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /client.log; do
+        kill -0 "$client"; i=$((i+1)); [ "$i" -lt 600 ]; sleep .05
+    done
+}
+detach() { kill -TERM "$client"; wait "$client"; [ ! -e /dev/ublkb0 ]; }
+case "$mode" in
+seed)
+    tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices "$@"
+    tidefsctl volume create "$pool/data" --size 67108864 --devices "$@"
+    mount_owner --devices "$@"
+    printf 'retained filesystem bytes\n' >/guard
+    cp /guard /mnt/guard; sync
+    tidefsctl snapshot create "$pool@saved"
+    tidefsctl pool export "$pool"; wait "$owner"
+    tidefsctl snapshot create "$pool/data@saved" --devices "$@"
+    attach --devices "$@"
+    consumer seed /dev/ublkb0 smoke
+    consumer seed-check /dev/ublkb0 smoke
+    detach
+    echo M2:survivor-seed;;
+write)
+    LD_PRELOAD=/checkpoint-cut.so attach --devices "$@"
+    dd if=/dev/zero of=/attempt bs=4096 count=1
+    printf 'not committed' | dd of=/attempt conv=notrunc
+    touch /require-mirror-batch /cut-before-selection /hold-peer-selection /cut-selector /arm
+    echo M2:prepare-sync-issued
+    dd if=/attempt of=/dev/ublkb0 bs=4096 seek=6 count=1 oflag=direct conv=notrunc,fsync
+    echo M2:prepare-unexpected-ack; exit 5;;
+inspect|inspect-pending|replace-cut|replace-cut-candidate|resume|refuse)
+    if [ "$mode" != "${mode#replace-cut}" ]; then
+        LD_PRELOAD=/checkpoint-cut.so mount_owner --read-only --rebuild-only --devices /dev/vda
+    else
+        mount_owner --read-only --rebuild-only --devices /dev/vda
+    fi
+    tidefsctl device status "$pool" --json > /status
+    missing=$(jq -er '.members[] | select(.present == false) | .device_guid' /status)
+    jq -e '.access == "ReadOnly" and .health == "Degraded" and .members_present == 1 and .members_missing == 1' /status
+    printf 'retained filesystem bytes\n' >/guard
+    cmp /mnt/guard /guard
+    tidefsctl snapshot extract "$pool@saved" guard -o /saved-guard
+    cmp /saved-guard /guard
+    if touch /mnt/forbidden 2>/error; then exit 5; fi
+    grep -Fq 'Read-only file system' /error
+    case "$mode" in
+        inspect|replace-cut|replace-cut-candidate) jq -e '.replacement == null' /status;;
+        resume|refuse|inspect-pending) jq -e '.replacement != null and .replacement.old_device_guid == $missing and .replacement.complete == false and .replacement.new_device_path == "/dev/vdb" ' --arg missing "$missing" /status;;
+    esac
+    if [ "$mode" != inspect ] && [ "$mode" != inspect-pending ]; then
+        if [ "$mode" != "${mode#replace-cut}" ]; then
+            touch /observe-receipt /cut-selector /arm
+            if [ "$mode" = replace-cut-candidate ]; then touch /cut-rebuild-candidate-selector; fi
+            echo M2:interrupted-rebuild-issued
+        fi
+        if [ "$mode" = refuse ]; then
+            rc=0
+            tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result 2>/error || rc=$?
+            cat /result /error
+            [ "$rc" -ne 0 ]
+            jq -e '.topology_committed == false and .status == "refused" and .ok == false' /result
+            tidefsctl device status "$pool" --json > /after
+            jq -e '.access == "ReadOnly" and .members_present == 1 and .members_missing == 1 and .replacement.complete == false' /after
+            cmp /mnt/guard /guard
+            echo M2:survivor-refuse
+            while :; do sleep 60; done
+        fi
+        tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result
+        jq -e '.status == "completed" and .topology_committed and .namespace_read_only and .objects_failed == 0 and .objects_total > 0 and .verified_receipt_count == .objects_total' /result
+        if [ "$mode" != "${mode#replace-cut}" ]; then
+            echo M2:interrupted-rebuild-unexpected-completion
+            exit 5
+        fi
+    fi
+    tidefsctl pool export "$pool"; wait "$owner"
+    echo "M2:survivor-$mode";;
+check)
+    attach --devices "$@"
+    consumer seed-check /dev/ublkb0 smoke
+    detach
+    tidefsctl snapshot rollback "$pool/data@saved" --devices "$@"
+    attach --devices "$@"
+    truncate -s 67108864 /expected-empty
+    cmp /expected-empty /dev/ublkb0
+    detach
+    echo M2:survivor-predecessor-and-empty-snapshot-exact;;
+esac
