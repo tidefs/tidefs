@@ -224,6 +224,13 @@ target's pin and verify the entire allocation before copying the slice.
 On refusal, drop all pins and retry through the ordinary guarded reader,
 which may select the peer. Keep cross-allocation and packed reads guarded.
 
+For a clean, positioned FUSE overwrite on a complete raw mirror, verify
+both copies of a bounded predecessor manifest outside the owner. Check
+both receipts again after the payloads. Release both pins before
+admission and recheck the selected dataset, inode version and physical
+births before using the layout. Dirty admission and durable publication
+stay on their existing paths.
+
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
 below the root. Drop the pins before staging, then recheck the selected

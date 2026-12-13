@@ -60,6 +60,11 @@ the attached write replies. For the baseline use `--expect-wait`. Use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `overwrite-tiny` and `overwrite-small-crossing` use `--expect-wait`
 for the 1 KiB and cross-chunk controls. Both files are checked after reopen.
+For the same clean positioned overwrite on a complete mirror, add
+`--mirror`. The gate holds the manifest payload on the peer member.
+The unrelated root sync waits on the baseline and completes on the
+candidate; both files must reopen with exact bytes.
+
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 
