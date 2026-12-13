@@ -767,9 +767,10 @@ evidence that it used combined file preparation.
      append-only voters reserve two interruptions. The [combined VM case](../validation/clustered-filesystem/README.md#lost-reply-during-follower-replay)
      loses the reply after selection and checks the applied cursor and
      remaining space through both cuts. Keep the synced data and grant
-     return checks on each surviving pair. Measure usable capacity and
-     admission time as the offline interval grows. Reusing an intact window
-     is a control, not evidence about interruptions during publication.
+     return checks on each surviving pair. Investigate the two early
+     [write failures](../validation/clustered-filesystem/README.md#cost-of-an-offline-voter)
+     before comparing admission times. Reusing an intact window is a
+     control, not evidence about interruptions during publication.
 
 #### Reuse the operator journeys
 
@@ -38738,12 +38739,20 @@ both the sixth and seventh overwrites and lost the seventh reply. All
 three journals retained exactly seven edits in each run. These are QEMU
 stops on one host, not physical power cuts or a performance result.
 
-**Taken — session 6952, cost of a missing clustered FUSE voter.**
-Extend the mounted admission check in `validation/clustered-filesystem`
-to compare one fixed append budget with 0, 24 or 96 missed writes. Check
-usable capacity, foreground write and sync latency, time to catch up and
-service after losing the leader. This is a fixed-roster recovery check,
-not a CephFS comparison or credit renewal.
+**Clustered FUSE admission with an offline voter.** The
+[fixed-budget runs](../validation/clustered-filesystem/README.md#cost-of-an-offline-voter)
+completed 11 of 13 attempts. Each completed run synced 104 overwrites,
+refused the next write, retained the 66-frame reserve and returned the
+grant without the old leader. Median restart and catch-up time rose from
+375 ms with no missed writes to 1,875 ms with 96. A generation change
+alone could stop the timer one write early. The test now checks the
+applied count and log position in matching roots.
+
+Two runs failed with `EIO` before the planned interruption. All three
+voters agreed on the last applied write in both cases. In one, they also
+stored the next write past their recorded commit boundary. Resolve the
+uncertain write on the same mount and check the exact journal decision
+before drawing a performance conclusion. No cause established yet.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)

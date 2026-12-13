@@ -436,3 +436,69 @@ cold recovery changes only the missing root sector. All eight committed
 records must match across voters. The original FUSE descriptor and the
 replacement holder verify the final synced bytes. These are VM cuts,
 not physical media power-loss tests.
+
+### Cost of an offline voter
+
+Compare the same last 24 writes with voter 2 missing 0, 24 or 96 writes.
+Use a new work directory for each run. For example:
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --exhaust-overwrite --small-follower --offline-writes 24
+```
+
+The small voter starts with 690 free 4 KiB frames. The test spends 624
+on 104 six-byte overwrites at offset 7 and checks for 66 left at the
+allocator frontier. Each write must sync. After writes 8, 80 and 104,
+wait for the live members to apply that exact edit. Stop voter 2 at one
+of those boundaries. Even the zero case restarts the voter: it misses
+only the two refusals. Write 105 and a truncate must return `ENOSPC`
+without changing any member bytes.
+
+Measure Linux `pwrite` and `pwrite` plus `fsync` on writes 81–104,
+excluding the waits at the boundaries. The write includes FUSE and
+quorum work, not just the space check. Measure catch-up from launching
+voter 2 until its committed journal includes both refusals and its
+mirrored roots identify overwrite 104 at the expected log index. Poll
+every 5 ms. An allocator-only root change can advance the generation
+without applying a write. Restart the small voter and the other follower
+without the leader. Verify the retained file, sync, return the grant and
+check the bytes on a cold mount with a different holder.
+
+The following diagnostic used `tidefsctl` at `a2b1f21e8` (dev build,
+`--features full`, debug info off), Linux `6.8.0-147-generic`, 12 virtual
+CPUs and 24 GiB RAM. One client and three voters shared one x86-64 VM
+with ext4 member files and loopback transport. Both larger members were
+8 MiB. Series A stopped at the first failure. Series B ran the full
+rotation with the same workload and timeouts. All times are milliseconds.
+
+| Run | Missed writes planned | Pairs/s | Write p95 | Pair p95 | Catch-up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 0 | 16.417 | 75.337 | 89.613 | 375.353 |
+| A2 | 24 | 11.989 | 98.776 | 110.148 | 530.128 |
+| A3 | 96 | 5.153 | 254.482 | 311.599 | 5359.398 |
+| A4 | 24 | `EIO` | — | — | — |
+| B1 | 0 | `EIO` | — | — | — |
+| B2 | 24 | 11.684 | 95.029 | 103.443 | 416.062 |
+| B3 | 96 | 21.552 | 55.761 | 60.679 | 1620.848 |
+| B4 | 24 | 14.525 | 75.194 | 82.116 | 930.220 |
+| B5 | 96 | 11.866 | 189.572 | 268.223 | 2129.832 |
+| B6 | 0 | 11.949 | 87.469 | 105.928 | 743.043 |
+| B7 | 96 | 18.630 | 54.000 | 65.366 | 1359.845 |
+| B8 | 0 | 4.849 | 245.898 | 307.129 | 326.013 |
+| B9 | 24 | 10.025 | 115.650 | 149.019 | 602.551 |
+
+| Missed | Completed | Median pairs/s | Write p95 | Pair p95 | Catch-up | Relative to 0 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 3/4 | 11.949 | 87.469 | 105.928 | 375.353 | 1.00× |
+| 24 | 4/5 | 11.837 | 96.903 | 106.796 | 566.340 | 1.51× |
+| 96 | 4/4 | 15.248 | 122.666 | 166.794 | 1875.340 | 5.00× |
+
+The second table takes each metric's median over completed runs only.
+The ratio compares catch-up times. All completed runs preserved the
+reserve and passed both readbacks. Both `pwrite` failures preceded the
+planned stop. In A4 all three journals recorded write 37 at index 41
+but their commit boundaries and applied cursors ended at index 40. In
+B1 all ended at write 39, index 43. The test stopped without resolving
+the uncertain request. These failures and the variation in latency rule
+out a performance conclusion. This is not a matched CephFS comparison.

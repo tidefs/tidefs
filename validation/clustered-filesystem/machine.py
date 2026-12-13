@@ -514,9 +514,7 @@ def replay_count(opts):
     return 1 + opts.warm_reply_cut
 
 
-def check_applied(path, descriptor, edits):
-    # Enrollment verifies the selected prefix, not that it is the full
-    # suffix. Check its length and last position at each publication cut.
+def applied_position(path, descriptor):
     offset = int.from_bytes(descriptor[264:272], 'little')
     require(LABEL_AREA <= offset < path.stat().st_size - LABEL_AREA and offset % BLOCK == 0,
             'invalid lifecycle position')
@@ -526,6 +524,12 @@ def check_applied(path, descriptor, edits):
             'missing filesystem window binding')
     count = int.from_bytes(frame[176:184], 'little')
     index = int.from_bytes(frame[184:192], 'little')
+    return count, index
+
+
+def check_applied(path, descriptor, edits):
+    # Enrollment verifies a valid prefix, not that it includes every edit.
+    count, index = applied_position(path, descriptor)
     require(count == len(edits) and index == (edits[-1][0] if edits else 0),
             f'{path.name}: applied {count} edits at {index}, expected {len(edits)} edits')
 

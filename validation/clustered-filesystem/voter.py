@@ -15,7 +15,8 @@ import subprocess as sp
 import time
 from threading import Event
 
-from machine import BLOCK, LABEL_AREA, root_generation, root_slots, windows
+from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
+                     root_generation, root_slots, windows)
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -23,17 +24,40 @@ SLOTS = (1, 2, 3)
 ADDRS = [f'127.0.0.1:{port}' for port in (17651, 17652, 17653)]
 
 
-def wait_for(test, reason, seconds=12):
+def wait_for(test, reason, seconds=12, interval=.05):
     until = time.monotonic() + seconds
     while not test():
         require(time.monotonic() < until, reason)
-        time.sleep(.05)
+        time.sleep(interval)
 
 
 def syncfs(fd):
     if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err))
+
+
+def sync_writes(fd, first, count, *, measure=False):
+    # Keep member and journal checks outside the timed interval. Measure
+    # the same final writes regardless of when the voter stopped.
+    samples = []
+    start = time.monotonic_ns()
+    for i in range(first, first + count):
+        patch = (i + 1).to_bytes(4, 'little') + b'QA'
+        t0 = time.monotonic_ns()
+        written = os.pwrite(fd, patch, 7)
+        t1 = time.monotonic_ns()
+        require(written == len(patch), 'short measured write')
+        os.fsync(fd)
+        samples.append((t1 - t0, time.monotonic_ns() - t0))
+    elapsed = time.monotonic_ns() - start
+    if measure:
+        rank = (95 * count + 99) // 100 - 1
+        writes, pairs = map(sorted, zip(*samples))
+        print(f'overwrite+fsync: {count * 1e9 / elapsed:.3f} pairs/s; '
+              f'p95 {pairs[rank] / 1e6:.3f} ms', flush=True)
+        print(f'pwrite p95: {writes[rank] / 1e6:.3f} ms', flush=True)
+    return DATA[:7] + patch + DATA[13:]
 
 
 def main():
@@ -66,6 +90,8 @@ def main():
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
+    p.add_argument('--offline-writes', type=int, choices=(0, 24, 96),
+                   help='measure the last 24 synced writes and replay through --small-follower')
     p.add_argument('--one-short', action='store_true',
                    help='leave the small follower one frame short of seven protected overwrites')
     p.add_argument('--prior-bootstrap-cli', type=lambda path: Path(path).resolve(strict=True),
@@ -81,6 +107,9 @@ def main():
         if args.reclaim_follower or args.mount_refused or args.interrupt_waiter:
             p.error('--reclaim-peak needs its own --mounted scenario')
         args.reclaim_follower = True
+    timed = args.offline_writes is not None
+    if timed and (not args.small_follower or args.one_short or args.exhaust_reply_cut):
+        p.error('--offline-writes needs --small-follower without --one-short or --exhaust-reply-cut')
     if args.one_short and not args.small_follower:
         p.error('--one-short requires --small-follower')
     if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
@@ -142,13 +171,14 @@ def main():
     suffix = args.cold_takeover in ('suffix-short', 'suffix-fit')
     tail = {'suffix-short': 11, 'suffix-fit': 12}.get(args.cold_takeover, 6)
 
-    writes = 7 - args.one_short
+    protected = 104 if timed else 7
+    writes = protected - args.one_short
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
             _, common = lab.member(i)
             # Seed consumes 21 frames. General admission withholds 2 * 33.
-            blocks = 21 + 7 * 6 + 2 * 33 - args.one_short
+            blocks = 21 + protected * 6 + 2 * 33 - args.one_short
             if args.cold_takeover:
                 blocks = 21 + 32 + 2 * 7 + 32 + tail
             lab.run('pool', 'create', POOL, *common, '--file-devices',
@@ -736,10 +766,17 @@ def main():
             return
 
         if args.exhaust_overwrite:
-            base = {slot: mirrored_generation(slot) for slot in SLOTS}
-            require(all(base.values()), 'seed must have mirrored roots')
+            def applied(slot, count, index):
+                # A takeover can advance the generation without applying a
+                # write. Require the exact cursor in matching root copies.
+                path = seeded[slot][1][0]
+                roots = root_slots(path)
+                return (roots[:2] == roots[2:]
+                        and applied_position(path, max(roots, key=root_generation)) == (count, index))
+
+            require(all(applied(slot, 0, 0) for slot in SLOTS), 'seed must have mirrored initial cursors')
             offline = args.small_follower and args.exhaust_reply_cut
-            live = (1, 3) if offline else SLOTS
+            live = (1, 3) if offline or timed else SLOTS
             if args.small_follower:
                 leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
                 term = boundary(leader)['committed']['leader_id']
@@ -751,7 +788,22 @@ def main():
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong low-space seed')
                 expected = DATA
-                for i in range(16):
+                last_edit = 0
+                if timed:
+                    fd = opened.fileno()
+                    # Synchronize at the same boundaries even in the control.
+                    first = 0
+                    for end in (8, writes - 24, writes):
+                        expected = sync_writes(fd, first, end - first, measure=end == writes)
+                        slots = tuple(running)
+                        last_edit = boundary(leader)['committed']['index']
+                        wait_for(lambda: all(applied(slot, end, last_edit) for slot in slots),
+                                 'missing applied write before cut', interval=.005)
+                        if writes - end == args.offline_writes:
+                            kill(2)
+                            stopped = boundary(2)
+                        first = end
+                for i in range(writes if timed else 0, writes + 1):
                     if offline and i == writes:
                         stop()
                         # Starting both together lets the previous leader
@@ -803,8 +855,9 @@ def main():
                     require(i < writes, f'write {i + 1} exceeded the two-cut limit of {writes}')
                     # A durable commit index can be persisted before the
                     # follower applies the edit. Wait for its actual root.
-                    wait_for(lambda: all(mirrored_generation(slot) == base[slot] + i + 2
-                                         for slot in live), 'edit was not mirrored on each member')
+                    last_edit = previous + 1
+                    wait_for(lambda: all(applied(slot, i + 1, last_edit) for slot in live),
+                             'edit was not mirrored on each member')
                 else:
                     raise RuntimeError('did not exhaust append space')
                 wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
@@ -815,13 +868,30 @@ def main():
                          'refused truncate was not one committed result')
                 require(all(fingerprint(seeded[slot][1][0]) == images[slot] for slot in SLOTS),
                         'a refused edit wrote the member')
-                if offline:
+                if offline or timed:
+                    missed = args.offline_writes if timed else writes
                     require(boundary(2) == stopped, 'offline journal changed')
+                    if timed:
+                        require(previous - stopped['committed']['index'] == missed, 'wrong offline suffix')
+                    started = time.monotonic_ns()
                     start('capacity-catchup', 2)
                     wait_for(lambda: boundary(2)['committed']['index'] == previous + 2
-                             and mirrored_generation(2) == base[2] + writes + 1, 'offline voter failed to replay protected edits')
-                    print(f'small voter replayed {writes} edits and the refusals after missing the entire workload', flush=True)
+                             and applied(2, writes, last_edit), 'offline voter failed to replay protected edits',
+                             interval=.005)
+                    catchup = (time.monotonic_ns() - started) / 1e6
+                    if timed:
+                        target = seeded[2][1][0]
+                        tip = max(root_slots(target), key=root_generation)
+                        frontier = allocator_frontier(target.read_bytes(), tip)
+                        remaining = (target.stat().st_size - LABEL_AREA - frontier) // BLOCK
+                        print(f'small voter missed {missed} writes; catch-up {catchup:.3f} ms; '
+                              f'{remaining} append frames remain after {writes} writes', flush=True)
+                        require(remaining == 66, 'clean restart consumed the two-cut reserve')
+                    else:
+                        print(f'small voter replayed {writes} edits and the refusals after missing the entire workload', flush=True)
                 if args.small_follower:
+                    require(all(applied(slot, writes, last_edit) for slot in SLOTS),
+                            'not all voters reached the last successful overwrite')
                     require(all(boundary(s)['committed']['leader_id'] == term for s in SLOTS),
                             'leadership changed during the capacity run')
                     stop()
@@ -849,25 +919,11 @@ def main():
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong benchmark seed')
-                samples = []
-                wall = time.monotonic_ns()
-                for i in range(8 + args.measure_overwrite):
-                    if i == 8:
-                        wall = time.monotonic_ns()
-                    patch = (i + 1).to_bytes(4, 'little') + b'QA'
-                    t0 = time.monotonic_ns()
-                    require(os.pwrite(opened.fileno(), patch, 7) == len(patch), 'short measured write')
-                    os.fsync(opened.fileno())
-                    if i >= 8:
-                        samples.append(time.monotonic_ns() - t0)
-                elapsed = time.monotonic_ns() - wall
-                expected = DATA[:7] + patch + DATA[13:]
+                sync_writes(opened.fileno(), 0, 8)
+                expected = sync_writes(opened.fileno(), 8, args.measure_overwrite, measure=True)
                 require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
                         'incorrect payload or guard after measured writes')
                 require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'write changed inode')
-            ordered = sorted(samples)
-            print(f'overwrite+fsync: {len(samples) * 1e9 / elapsed:.3f} pairs/s; '
-                  f'p95 {ordered[(95 * len(samples) + 99) // 100 - 1] / 1e6:.3f} ms', flush=True)
             floor = max(boundary(i)['committed']['index'] for i in SLOTS)
             wait_for(lambda: all(boundary(i)['committed']['index'] == floor for i in SLOTS),
                      'replicas did not commit the measured writes')
