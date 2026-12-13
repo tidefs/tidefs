@@ -563,11 +563,14 @@ third, and returned its grant. No runtime change was needed. The test
 recorded each guest's clock after the targeted expiry and before any
 other certificate expired.
 
-**Taken — session nine, block client TLS route failure:** verify that a
-fresh holder can reach the current majority when an earlier voter accepts
-TCP but cannot complete TLS with its pinned service certificate. Cover the
-installed block writer and exact grant return without relaxing peer identity
-checks or retrying past a quorum decision.
+**Block holders skip unusable TLS routes without relaxing authentication.**
+Installed `--client-service-expiry` reproduced a fresh writer refusing to
+attach even though voter 2 confirmed a live quorum. The fixed writer skipped
+the expired service certificate, read both committed blocks, synced and
+verified a third, and returned its grant through the same quorum. No voter
+restarted. TLS still verifies every route independently; a malformed reply
+does not become retryable. The expired-voter and exact-return regressions
+also passed.
 
 **Promoted block voters require the committed holder-service identity.**
 The installed `--block-replace --check-promoted-service` check reproduced a

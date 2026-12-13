@@ -28,7 +28,7 @@ impl Client {
         let _credit = self.recall_credit()?;
         let round = self.next_round()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.receipt_tls, WRITE_RECEIPT_ALPN).await?;
+            let mut s = self.connect(p, &self.receipt_tls, WRITE_RECEIPT_ALPN).await?;
             let mut b = self.domain.dataset.to_vec();
             for num in [id, p.incarnation.get(), grant.get(), op.get()] {
                 b.extend(num.to_le_bytes())

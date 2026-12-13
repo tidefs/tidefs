@@ -94,7 +94,7 @@ live_clock() {
     [ "$cmd" = CLOCK ] || fail 'expected live clock command'
     set_test_expiry_clock "$bounds"
 }
-if [ "$live_consensus_expiry" = 1 ] || [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
+if [ "$live_consensus_expiry" = 1 ] || [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ] || [ "$client_service_expiry" = 1 ]; then
     case "$mode" in probe|write-after-recovery) live_clock;; esac
 fi
 if [ -n "${long_fragments:-}" ]; then
@@ -656,7 +656,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
     fi
-    if [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
+    if [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ] ||
+        { [ "$client_service_expiry" = 1 ] && [ "$mode" = write-after-recovery ]; }; then
         expected='"voter_slot":1'
         [ "$mode" != write-after-recovery ] || expected='"voter_slot":[23]'
         attempts=0

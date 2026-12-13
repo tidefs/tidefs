@@ -283,18 +283,33 @@ impl Client {
         Ok(Nz::new(n).unwrap())
     }
     async fn connect(
+        &self,
         p: &Peer,
         connector: &TlsConnector,
         alpn: &[u8],
     ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
         let tcp = TcpStream::connect(p.addr).await?;
         tcp.set_nodelay(true)?;
-        let s = connector.connect(p.name.clone(), tcp).await?;
+        // TLS failure ends this block route before any RPC is sent. The
+        // next route must independently pass the same checks.
+        let route_error = |e| {
+            if self.domain.canonical_volume() {
+                io::Error::new(io::ErrorKind::NotConnected, e)
+            } else {
+                e
+            }
+        };
+        let s = connector.connect(p.name.clone(), tcp).await.map_err(route_error)?;
         let conn = s.get_ref().1;
         if conn.alpn_protocol() != Some(alpn)
             || conn.peer_certificates().and_then(|c| c.first()) != Some(&p.leaf)
         {
-            return Err(denied());
+            return Err(if self.domain.canonical_volume() {
+                io::Error::new(io::ErrorKind::NotConnected,
+                    "voter TLS identity or protocol did not match the configured route")
+            } else {
+                denied()
+            });
         }
         Ok(s)
     }
@@ -315,7 +330,7 @@ impl Client {
         let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.pair_tls, pairing::ALPN).await?;
+            let mut s = self.connect(p, &self.pair_tls, pairing::ALPN).await?;
             q.fetch(&mut s, &p.leaf, &self.leaf, id, p.incarnation, round)
                 .await
         })
@@ -364,7 +379,7 @@ impl Client {
         let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.tls, ALPN).await?;
+            let mut s = self.connect(p, &self.tls, ALPN).await?;
             let size = wire::send_call(&mut s, &self.domain, req, id, p.incarnation, round).await?;
             wire::recv_reply(
                 &mut s,

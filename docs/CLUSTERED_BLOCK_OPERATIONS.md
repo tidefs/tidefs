@@ -80,6 +80,10 @@ Block voters check both consensus certificates against their local clock
 on each exchange, including on an existing TLS connection. A Raft request
 already submitted before expiry can still commit; an unconfirmed result
 does not prove it was rolled back.
+Holders validate each service route independently. If one route fails TLS
+authentication, the holder can try another pinned voter without sending
+the RPC to the failed route. This does not turn a malformed reply into a
+retry or an unconfirmed result into a decision.
 When a running block voter's holder-service certificate expires according
 to its local clock, it stops both listeners so the other voters can elect a
 leader that holders can reach. This neither removes the stopped voter from

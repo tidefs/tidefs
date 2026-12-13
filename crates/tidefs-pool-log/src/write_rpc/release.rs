@@ -242,7 +242,7 @@ impl Client {
         let _credit = self.recall_credit()?;
         let round = self.next_round()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.close_tls, CLOSE_ALPN).await?;
+            let mut s = self.connect(p, &self.close_tls, CLOSE_ALPN).await?;
             let mut b = scope.dataset.to_vec();
             for num in [id, p.incarnation.get(), grant.get()] {
                 b.extend(num.to_le_bytes())
@@ -301,7 +301,7 @@ impl Client {
         }
         let _credit = self.recall_credit()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.return_tls, tidefs_delegation_rpc::ALPN).await?;
+            let mut s = self.connect(p, &self.return_tls, tidefs_delegation_rpc::ALPN).await?;
             let raw = r.return_record();
             s.write_all(&raw).await?;
             s.shutdown().await?;

@@ -634,7 +634,7 @@ impl Client {
         let p = self.peer(id)?;
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
-            let mut s = Self::connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;
+            let mut s = self.connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;
             let mut b = scope.dataset.to_vec();
             for num in [id, p.incarnation.get(), operand] {
                 b.extend(num.to_le_bytes());

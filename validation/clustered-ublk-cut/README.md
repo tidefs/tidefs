@@ -140,6 +140,13 @@ running leader's holder-service certificate while its consensus certificate
 is still current. The voter must stop, and the two peers must elect a leader
 that confirms status and serves exact Linux ublk I/O without a reboot.
 
+Run `--client-service-expiry --blocks 2 --member-mib 192` to advance only
+a fresh holder's clock beyond slot 1's service certificate expiry. Slot 1
+stays reachable on the service port while slots 2 and 3 form the Raft
+majority. The holder must reject the expired TLS route, read both committed
+blocks through the healthy majority, sync and verify a third, and return
+its grant. No voter restarts.
+
 ### Signed receiver with live credential expiry
 
 The CLI installed from `tidefs/tidefs@9ea4042b3b78a26ec1f618e04b3577c7200bf7ff`

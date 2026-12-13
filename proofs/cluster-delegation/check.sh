@@ -42,6 +42,7 @@ set -- "$@" unsupported_discard_does_not_change_volume ack_requires_writable_com
 set -- "$@" zero_reply_requires_both_references_and_gate mixed_zero_reply_requires_exact_fragment_and_verified_sibling
 set -- "$@" exhausted_routes_are_unconfirmed lost_routes_do_not_mask_a_decision \
   lost_routes_do_not_mask_a_terminal_error confirmed_acquisition_has_validated_reply
+set -- "$@" rejected_block_tls_route_cannot_decide authenticated_block_route_keeps_decision
 set -- "$@" learner_cannot_complete_minority learner_egress_needs_committed_exact_identity \
   learner_admission_cannot_replace_the_first invalid_learner_leaf_cannot_admit \
   learner_ready_requires_identical_applied_closure

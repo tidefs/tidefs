@@ -68,6 +68,22 @@ Proof.
   - intros [= ->]. now left.
 Qed.
 
+(* A block client runs this classification before sending the RPC. A TLS
+   rejection cannot supply a reply, and a validated Busy or Stale reply
+   keeps its original meaning instead of being treated as another miss. *)
+Definition block_tls_observation (authenticated : bool) cause reply :=
+  if authenticated then reply else LostRoute cause.
+
+Theorem rejected_block_tls_route_cannot_decide cause reply rest :
+  observe_acquisition (block_tls_observation false cause reply :: rest) =
+  observe_acquisition rest.
+Proof. reflexivity. Qed.
+
+Theorem authenticated_block_route_keeps_decision cause decision rest :
+  observe_acquisition (block_tls_observation true cause (Validated decision) :: rest) =
+  Confirmed decision.
+Proof. reflexivity. Qed.
+
 (* An unknown reply is not a new activation. When the exact reader attempt
    already ran, retries retain the result's table and sequence even as other
    holders arrive or leave. In particular a decided Busy never issues later. *)

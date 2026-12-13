@@ -85,7 +85,7 @@ pub(super) async fn serve(
 // a standalone read must pass local admission before taking a fresh one.
 pub(super) struct WriterReadRound<'a> {
     peer: &'a Peer,
-    tls: &'a TlsConnector,
+    client: &'a Client,
     id: u64,
     round: Nz,
     _credit: tokio::sync::SemaphorePermit<'a>,
@@ -116,7 +116,7 @@ impl Client {
         let (_credit, round) = self.admission()?;
         Ok(WriterReadRound {
             peer,
-            tls: &self.writer_read_tls,
+            client: self,
             id,
             round,
             _credit,
@@ -134,7 +134,7 @@ impl WriterReadRound<'_> {
     ) -> io::Result<()> {
         let Self {
             peer: p,
-            tls,
+            client,
             id,
             round,
             _credit,
@@ -146,7 +146,7 @@ impl WriterReadRound<'_> {
                 .map_err(|_| denied())?;
             timeout(LIMIT, async {
                 phase = "connect and authenticate";
-                let mut s = Client::connect(p, tls, WRITER_READ_ALPN).await?;
+                let mut s = client.connect(p, &client.writer_read_tls, WRITER_READ_ALPN).await?;
                 let mut b = scope.dataset.to_vec();
                 for num in [id, p.incarnation.get(), grant.get()] {
                     b.extend(num.to_le_bytes())
