@@ -21988,6 +21988,10 @@ The [mounted checks](../validation/mounted-ram-admission/README.md#check-slot-de
 reported 256 expansions with room to grow. At the byte limit the owner
 fell back to replacement 1,530 times and refused no fills.
 
+**Taken — session 1550, shorten the generation check on warm reads.**
+Find the newest overlapping write without scanning older invalidations.
+Compare the result with a full scan and measure mounted reads after writes.
+
 **A managed mount can retain up to 512 returning files.**
 In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),
 the first pass kept 256 files. The second pass used spare Pool credit
