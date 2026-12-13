@@ -1568,6 +1568,11 @@ also refused retirement without unlinking at 135,121 bytes. Both cases
 recovered exact live and snapshot volumes. The fast replacement limit
 and foreground durability rules did not change.
 
+**Taken — session 926a, raw payload keys in the live local-pack retirement scan.**
+Check the ordinary singleton ublk owner with more than 1,024 sparse raw
+allocations. Do not spend the named-pack scan budget on raw volume payload
+keys that cannot name a pack. Keep metadata, pack ranges, and pins bounded.
+
 **Coalescing can reclaim part of a leaf with more than four source packs.**
 The raw singleton ublk owner coalesced the four sparse packs and left
 an omitted fifth pack untouched. [Live and cold tests](../validation/pack-power/README.md#reclaim-a-leaf-with-more-than-four-source-packs)
