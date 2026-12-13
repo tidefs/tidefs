@@ -13940,6 +13940,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial priced metadata retirement before append pressure.**
+Try one bounded exact retirement batch against the selected queue on an
+ordinary raw singleton. Measure queue shrink and cost without forcing a
+new raw inventory. Keep foreground verification unchanged.
+
 **The existing retirement turn did not sustain bounded overwrite admission.**
 A [strict FUSE trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#try-one-retirement-turn-before-admitting-an-overwrite)
 returned `EAGAIN` without changing the last acknowledged bytes. The
