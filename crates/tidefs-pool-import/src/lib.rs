@@ -1983,6 +1983,18 @@ pub fn verify_live_member_geometry(tree: &DeviceType) -> Result<(), ImportError>
     verify_opened_member_capacities(tree, &mut members)
 }
 
+/// Bind live import reuse to the labels on the same handles used for the
+/// geometry checks. A successful check grants no write custody.
+pub fn verify_live_import_members(
+    config: &PoolConfig,
+    selected: &tidefs_pool_scan::SelectedLabels,
+) -> Result<(), ImportError> {
+    let mut members = open_admitted_members(&config.device_tree, &selected.offsets, true)?;
+    verify_opened_member_capacities(&config.device_tree, &mut members)?;
+    let report = build_label_agreement_report_for_devices(&mut members, false)?;
+    verify_opened_roster(config, &report)
+}
+
 /// Verify selected member ranges before returning a live owner receipt for an
 /// explicit roster. The owner performs no I/O on these read-only handles.
 #[cfg(target_os = "linux")]
