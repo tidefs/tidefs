@@ -1,0 +1,28 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Bool.
+
+(* The requested path is separate from the privately staged file. Commit
+   checks the destination again after writing and syncing; a successful
+   commit is not a guarantee of lasting directory state after power loss. *)
+Inductive destination := Vacant | Previous | Complete.
+
+Definition publish output_written file_synced path :=
+  if output_written && file_synced then
+    match path with Vacant => Complete | _ => path end
+  else path.
+
+Theorem failed_output_leaves_requested_path_vacant synced :
+  publish false synced Vacant = Vacant.
+Proof. reflexivity. Qed.
+
+Theorem delayed_write_error_does_not_publish written :
+  publish written false Vacant = Vacant.
+Proof. destruct written; reflexivity. Qed.
+
+Theorem existing_or_concurrent_output_is_not_replaced written synced :
+  publish written synced Previous = Previous.
+Proof. destruct written, synced; reflexivity. Qed.
+
+Theorem new_output_requires_complete_synced_body written synced :
+  publish written synced Vacant = Complete -> written = true /\ synced = true.
+Proof. destruct written, synced; cbn; intuition discriminate. Qed.

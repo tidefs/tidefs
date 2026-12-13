@@ -3269,6 +3269,7 @@ impl VfsLocalFileSystem {
             }
         };
 
+        drop(fs);
         if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
             return live_admin_error(
                 1,

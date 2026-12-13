@@ -14,6 +14,7 @@ description = "TideFS local filesystem: userspace product core pending kernel ex
 
 [dependencies]
 blake3 = "=1.5.5"
+tempfile = { workspace = true }
 hashbrown = { version = "0.15", default-features = false, features = ["inline-more"] }
 zstd = { version = "0.13", default-features = false, optional = true }
 lz4_flex = { version = "0.11", optional = true }
@@ -117,7 +118,6 @@ path = "src/lib.rs"
 [dev-dependencies]
 tidefs-pool-import = { workspace = true }
 tidefs-pool-runtime = { workspace = true, features = ["root-sync-fault"] }
-tempfile = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 criterion = { workspace = true }
 proptest = { version = "=1.9.0", default-features = false, features = ["std"] }

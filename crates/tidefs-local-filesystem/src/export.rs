@@ -15,22 +15,47 @@ use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
 
-/// Write snapshot bytes to a new file without truncating an existing file or
-/// following a final symlink. An existing path could name the source member.
+/// Publish a complete snapshot output without replacing an existing path.
+/// An existing path could name the source member.
 pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
-    let mut output = std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| match error.kind() {
-            ErrorKind::AlreadyExists => Error::new(
-                ErrorKind::AlreadyExists,
-                "requires a new output file; this path already exists",
-            ),
-            _ => error,
-        })?;
-    output.write_all(bytes)
+    let occupied = || {
+        Error::new(
+            ErrorKind::AlreadyExists,
+            "requires a new output file; this path already exists",
+        )
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Err(occupied()),
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Keep staging on the target filesystem, with private directory access
+    // but the same umask-filtered file mode as ordinary output creation.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".tidefs-output-");
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+    #[cfg(unix)]
+    builder.permissions(std::fs::Permissions::from_mode(0o700));
+    let staging = builder.tempdir_in(parent)?;
+    #[cfg(unix)]
+    builder.permissions(std::fs::Permissions::from_mode(0o666));
+    let mut output = builder.tempfile_in(staging.path())?;
+    output.write_all(bytes)?;
+    output.as_file().sync_all()?;
+    output.persist_noclobber(path).map(|_| ()).map_err(|error| {
+        if error.error.kind() == ErrorKind::AlreadyExists {
+            occupied()
+        } else {
+            error.error
+        }
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
