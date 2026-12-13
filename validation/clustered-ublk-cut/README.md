@@ -1414,6 +1414,29 @@ source-route investigation and do not retry away the first failure.
 | `block-warm-2.tsv` | `9b2c441ca23d265d7e11b3de17dc1126901c53fc992b603e2a8e6e509185a9d7` |
 | `block-full-restart.log` | `2ec52939fbd116adc36e4695b4e82751fe83ce629ba63a042ac2f88eff632c51` |
 
+### Promoted consensus renewal stopped before quorum on a00ba7722
+
+On December 13, 2026 UTC, an independently signed `tidefs/tidefs@a00ba7722`
+receiver on packaged Linux 7.3.8 ran the two-block, 112 MiB promoted consensus
+renewal scenario above. The expired leaf and the wrong key, name, role, CA,
+address and original DER were refused. Neither the renewed voter alone nor
+the pair without the original slot 4 DER confirmed authority. With the
+correct DER supplied, both voters started on their saved journals, but the
+original voter did not confirm a majority within the fixture's 60-second
+window after the renewed follower booted. The run did not reach resumed
+ublk I/O or grant return. The timeout does not identify a TLS rejection
+or prove a data change. This is separate from the cold-read failures above.
+
+The earlier installed run recorded in the backlog passed both TLS directions.
+The exact combined `VolumeEnrollment.v` compiled and passed `rocqchk` for the
+final membership and original digest checks. That model does not establish
+that this Linux election and authenticated connection make progress.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Corrected signed renewal run | `4259f2d515707ffae0435baa9f5ee073197119973670dbffcf2044af9b3848c1` |
+| Combined Rocq check | `61b9d0f7c28090ac799018c2a995ad282fadca14a9bafd3bf441d18c09f3990e` |
+
 ### Signed promoted service renewal and full restart
 
 On December 13, 2026 UTC, the independently signed receiver for
