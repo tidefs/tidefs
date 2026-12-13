@@ -3935,6 +3935,12 @@ when the Pool already has an authenticated filesystem. FUSE reopened the
 canonical root and the named filesystem separately; the named ID and synced
 bytes were unchanged. Duplicate root creation still refuses.
 
+**Taken — snajpagent 1c37, reserved identity at canonical root mount.**
+Check whether read-only import exposes a `root` row with a named-dataset ID
+from an older development image. If reproduced, refuse that root without
+rewriting or migrating it, and verify that a correctly identified root and
+an independent named filesystem still reopen.
+
 **Unchanged offline Pool property updates stay read-only.** On Linux,
 repeating a stored override or clearing an absent override issued no
 member writes on a rooted singleton or a named-only mirror. Member bytes
