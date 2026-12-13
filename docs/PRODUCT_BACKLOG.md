@@ -4344,10 +4344,12 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
-**Taken — snajpagent deeb, selected transaction group agreement before dataset owner routing.**
-Refuse disagreeing selected mirror labels before explicit-device dataset
-inventory or mutation can reach the live owner. Pool import, inspection,
-and snapshot commands are separate.
+**Explicit-device dataset commands require selected transaction group agreement.**
+On Linux, `dataset list` previously returned live inventory when the supplied
+mirror labels disagreed. List and volume creation now refuse with a JSON
+stale-root error. The regression verified that the supplied mirror copies,
+live inventory, and import claim stayed unchanged. The agreeing members
+still admitted both operations. Name-only requests are unchanged.
 
 **Explicit-device dataset commands validate the selected device layouts.**
 On Linux, `dataset list` previously returned live inventory despite a corrupt
