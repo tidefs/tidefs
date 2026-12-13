@@ -498,6 +498,23 @@ mod tests {
     }
 
     #[test]
+    fn inode_writeback_keeps_other_inodes_and_existing_pending_ranges() {
+        let mut tracker = DirtyPageTracker::new();
+        let target = id(2);
+        let peer = id(3);
+        tracker.mark_dirty(target, 0, 4096);
+        tracker.mark_dirty(target, 8192, 4096);
+        tracker.mark_dirty(peer, 4096, 4096);
+        assert!(tracker.start_writeback_range(target, 0, 4096));
+        tracker.record_writeback_error(target, 8192, 4096, "retry");
+        assert_eq!(tracker.start_inode_writeback(target), vec![(8192, 4096)]);
+        assert!(tracker.start_inode_writeback(target).is_empty());
+        assert_eq!(tracker.complete_writeback_success(target, 8192, 4096), 1);
+        assert!(tracker.overlaps_lifecycle(target, 0, 4096, DirtyLifecycleState::WritebackPending));
+        assert!(tracker.overlaps_lifecycle(peer, 4096, 4096, DirtyLifecycleState::Dirty));
+    }
+
+    #[test]
     fn single_page_dirty_flush_clean_lifecycle() {
         let mut tracker = DirtyPageTracker::new();
         let ino = id(1);
