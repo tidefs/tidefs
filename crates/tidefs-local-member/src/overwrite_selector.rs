@@ -74,11 +74,12 @@ impl<'a> Selector<'a> {
     /// Called only under exclusive import custody, with old providers
     /// fenced. Allocation remains disabled until this repair and the next
     /// selected epoch handoff. No losing root is followed during repair.
-    pub fn repair(self, verify_closure: impl FnOnce(Choice) -> Result<()>) -> Result<Publisher<'a>> {
+    pub fn repair(self, verify_closure: impl FnOnce(Choice) -> Result<()>) -> Result<Publisher> {
         let copies = self.read_copies()?;
         let selected = wire::select(copies)?;
         verify_closure(selected.winner.choice())?;
         if self.read_copies()? != copies { return Err(Error::ExactChoiceChanged); }
+        let member = self.member.try_clone()?;
         if selected.repair_mask != 0 {
             let mut frame = [0; FRAME_BYTES];
             selected.winner.choice().encode(self.key, self.identity, &mut frame)?;
@@ -90,19 +91,21 @@ impl<'a> Selector<'a> {
             self.member.sync_data()?;
         }
         self.require_converged(selected.winner)?;
-        Ok(Publisher { selector: self, head: selected.winner, fenced: false })
+        Ok(Publisher { member, key: *self.key, identity: self.identity, head: selected.winner, fenced: false })
     }
 }
 
 /// The Pool owner retains this for the lifetime of one exclusive admission.
 /// No allocation or epoch ticket is granted by the selector itself.
-pub struct Publisher<'a> {
-    selector: Selector<'a>,
+pub struct Publisher {
+    member: File,
+    key: [u8; 32],
+    identity: Identity,
     head: VerifiedChoice,
     fenced: bool,
 }
 
-impl Publisher<'_> {
+impl Publisher {
     pub fn head(&self) -> Result<VerifiedChoice> {
         if self.fenced { return Err(Error::Fenced); }
         Ok(self.head)
@@ -114,24 +117,25 @@ impl Publisher<'_> {
     /// publisher. The owner must retain both closures and recover afresh.
     pub fn publish(&mut self, next: Choice, verify_prepared: impl FnOnce(Choice) -> Result<()>) -> Result<()> {
         let old = self.head()?;
-        let member = self.selector.member;
+        let member = &self.member;
+        let selector = Selector::new(member, &self.key, self.identity);
         let mut frame = [0; FRAME_BYTES];
-        let candidate = next.encode(self.selector.key, self.selector.identity, &mut frame)?;
+        let candidate = next.encode(&self.key, self.identity, &mut frame)?;
         if !candidate.immediately_follows(old) { return Err(Error::ExactChoiceChanged); }
         self.fenced = true;
-        self.selector.require_converged(old)?;
+        selector.require_converged(old)?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[WITNESS])?;
         member.sync_data()?;
-        self.selector.require_copy(WITNESS, candidate)?;
+        selector.require_copy(WITNESS, candidate)?;
         verify_prepared(next)?;
-        self.selector.require_copy(0, old)?;
-        self.selector.require_copy(1, old)?;
-        self.selector.require_copy(WITNESS, candidate)?;
+        selector.require_copy(0, old)?;
+        selector.require_copy(1, old)?;
+        selector.require_copy(WITNESS, candidate)?;
         let first = (next.generation & 1) as usize;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first])?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first ^ 1])?;
         member.sync_data()?;
-        self.selector.require_converged(candidate)?;
+        selector.require_converged(candidate)?;
         self.head = candidate;
         self.fenced = false;
         Ok(())

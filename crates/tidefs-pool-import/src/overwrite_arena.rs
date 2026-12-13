@@ -92,6 +92,7 @@ pub struct AdmittedMember {
     geometry: Geometry,
     read_only: bool,
     handoff_attempted: bool,
+    publisher: Option<overwrite_selector::Publisher>,
 }
 
 impl AdmittedMember {
@@ -139,7 +140,7 @@ impl AdmittedMember {
 
     /// Verify the graph and converge the selector copies before spending
     /// the reserved takeover page. Reissue no grants in a recovered epoch.
-    pub fn begin_writable_epoch<'a>(&'a mut self, key: &'a [u8; 32]) -> Result<WritableEpoch<'a>> {
+    pub fn begin_writable_epoch(&mut self, key: &[u8; 32]) -> Result<WritableEpoch> {
         use tidefs_canonical_frame::overwrite_arena::{ArenaRef, Choice, ARENA_SLOTS};
         if self.read_only { return Err(refusal("read-only arena cannot begin a writable epoch")); }
         if self.handoff_attempted {
@@ -192,16 +193,16 @@ impl AdmittedMember {
         }).map_err(|error| refusal(format!("select arena handoff: {error:?}")))?;
         drop(takeover);
         // Both normal copies and the witness now exclude the former root.
-        Ok(WritableEpoch { _publisher: publisher, choice, state: census })
+        self.publisher = Some(publisher);
+        Ok(WritableEpoch { choice, state: census })
     }
 
     pub fn export(self) -> Result<()> { self.owner.export() }
 }
 
-/// The converged handoff stays bound to its exclusive import claim.
-/// No allocation or write service is exposed by this type yet.
-pub struct WritableEpoch<'a> {
-    _publisher: overwrite_selector::Publisher<'a>,
+/// Initial state for the writer. Publication authority stays with the
+/// admitted member; dropping this observation does not detach it.
+pub struct WritableEpoch {
     pub choice: tidefs_canonical_frame::overwrite_arena::Choice,
     pub state: RecoveredState,
 }
@@ -250,7 +251,7 @@ pub fn admit(path: &Path, lock_dir: &Path, expected: Identity, read_only: bool) 
         import_record: record,
         persistent_carrier: false,
     };
-    Ok(AdmittedMember { owner, identity: expected, geometry, read_only, handoff_attempted: false })
+    Ok(AdmittedMember { owner, identity: expected, geometry, read_only, handoff_attempted: false, publisher: None })
 }
 
 fn identify(
