@@ -477,6 +477,48 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
 
 #[cfg(feature = "replication-io")]
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_send_refuses_existing_destinations() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-send-destination");
+    let capacity = 64 << 20;
+    File::options().write(true).open(&pool.member).unwrap().set_len(capacity).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let payload = b"synced live send destination witness";
+    let witness = pool.mount.join("witness");
+    fs::write(&witness, payload).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+
+    let existing = work.path().join("existing.vfs");
+    let alias = work.path().join("member-link");
+    fs::write(&existing, b"existing output").unwrap();
+    fs::hard_link(&pool.member, &alias).unwrap();
+    let send = |destination: &Path| {
+        ctl().args(["snapshot", "send", &pool.name, "--output"])
+            .arg(destination).output().unwrap()
+    };
+    for path in [&existing, &alias] {
+        let output = send(path);
+        assert_eq!(output.status.code(), Some(1), "{path:?}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires a new output file"), "{output:?}");
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"existing output");
+    assert_eq!(fs::metadata(&pool.member).unwrap().len(), capacity);
+    let fresh = work.path().join("fresh.vfs");
+    success(send(&fresh));
+    let stream = fs::read(fresh).unwrap();
+    assert!(stream.starts_with(b"VFSSEND1"));
+    assert!(stream.windows(payload.len()).any(|bytes| bytes == payload));
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(witness).unwrap(), payload);
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
