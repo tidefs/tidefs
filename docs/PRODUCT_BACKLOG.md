@@ -1723,10 +1723,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [Either original member rebuilt the tight mirror](../validation/power-cut/README.md#rebuild-the-tight-mirror-from-either-member)
     without its mate after acknowledged churn. Both rebuilt pairs passed
     exact live and saved reads, rollback, and export in fresh boots.
-    **Taken — session 926a, detached scrub during tight mixed reclaim.**
-    Hold one older named-volume scrub across live mixed churn and a new
-    allocation. Keep both original writers, finish the scrub on its
-    exact view, and check the same live and saved bytes after a VM cut.
+    **Fixed on `tidefs/tidefs@28e1c6def`.** A complete mounted mirror
+    keeps an older scrub's bytes and retirement nominations while it
+    reuses space. [Both 64 MiB mirror runs](../validation/power-cut/README.md#keep-an-older-scrub-while-the-tight-mirror-reuses-space)
+    allocated a new block on the original ublk descriptor with the scrub
+    still held and both original writers open. One scrub resumed and
+    verified all 32 blocks; the other stayed held through guest loss.
+    Both cold boots verified live and saved data, rollback, and export.
+    The serial ublk and timed xfstests gates are unchanged.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
@@ -42793,8 +42797,9 @@ Linux control on `dac7a047e` hit `ENOSPC` before a new allocation. The Pool
 now keeps the exact held keys and puts their outstanding retirement work
 on the existing durable release cursor before selecting an inventory that
 discards the old nomination history. It can retire unrelated keys while
-the scrub runs. Oversized scans and detached pins on standalone or mirror
-owners remain conservative. No on-disk format change.
+the scrub runs. [Complete mounted mirrors now use the same cursor](../validation/power-cut/README.md#keep-an-older-scrub-while-the-tight-mirror-reuses-space).
+Oversized scans and callers unable to drain the cursor remain conservative.
+No on-disk format change.
 
 On Linux `7.0.0-44-generic`, `182eff01d` passed both
 `--mixed-sustained short --mixed-sustained-pinned resume` and `cut`.

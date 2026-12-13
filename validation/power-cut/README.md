@@ -562,6 +562,62 @@ build, not throughput, physical power loss, or independent failure domains.
 | Before-first-write cut and cold recovery | `1489a19a2900313fd53836dbddfc7c2c33f6819b11fe2583c6aa99f990e74504` |
 | After-first-sync cut and cold recovery | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
 
+#### Keep an older scrub while the tight mirror reuses space
+
+Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
+to `--mixed-sustained concurrent --mixed-sustained-mirror
+--mixed-sustained-mirror-64m`. Both run on two 64 MiB raw members. A scrub
+holds the original 32 volume blocks while the same Pool owner serves both
+writers. No writer closes or reopens its descriptor to get space.
+
+The stock CLI at `tidefs/tidefs@81f11d75e` refused a file overwrite with
+`ENOSPC` after 585 volume and 1,125 file syncs, before the new block
+allocation. Both members had selected an ordinary span seal at generation
+8, with no inventory. The scrub verified all 32 blocks and a separate cold
+boot verified the acknowledged bytes, saved file and clone, volume rollback,
+and clean export.
+
+With `tidefs/tidefs@28e1c6def`, a complete mounted mirror can keep the
+held graph and publish its outstanding retirement keys on the existing
+release cursor before either member selects an inventory that drops the
+old nominations. The birth and reserve limits and the on-disk format are
+unchanged. [PoolCheckpointRetention.v](../../proofs/local-root/PoolCheckpointRetention.v)
+checks the per-member and split cases assuming ordered cursor publication
+and exact retention of the held graph in both plans. The runtime verifies
+both raw plans and uses the existing mirrored root and selector paths.
+
+The Linux `7.0.0-44-generic` CLI built from integration candidate
+`d3535f9a1207e97fa57f9de29ed40a3c08193e84` completed 12,289 volume and
+1,536 file syncs in each arm. At overwrite 8,192 the original ublk
+descriptor allocated, synced, and read back previously unwritten block
+48. The original clone still read zero there. With the scrub still held,
+Pool status reported one pending release plan with four objects in both
+runs. The original FUSE file and ublk volume and clone stayed open through
+the QEMU kill.
+
+| Arm | Both selector generations at allocation | Both selected inventories at cut (generation, bytes per member) | Overlapping file syncs |
+| --- | ---: | ---: | ---: |
+| Resume and verify all 32 held blocks | 16 | 20, 265,417 | 758 |
+| Keep scrub held through the cut | 15 | 19, 268,837 | 747 |
+
+Each fresh guest verified the live file and volume, the saved file and
+clone, volume rollback, and clean export. An earlier integration build
+(`c53fde27a`) also passed the 16 MiB singleton `short`/`resume` control
+and cold recovery. This checks live reuse on fixed-size members, not the
+physical address of the new allocation, a cut at an intermediate pinned
+handoff, physical power loss, or the OpenZFS timing gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mirror repeat release CLI | `ee2d60de6077a9a2be9095ad6930e9e87231ee8ae640795b478aed616323db7f` |
+| Stock refusal write console | `46e42f9071950fc6f6384f57d7f96d56a14a96df50e65e4dfc4b2c59ee70369e` |
+| Stock refusal cold console | `2c0ec1583f3bb8deab44e90cfcb89cbdb3c6595bccfc9b3c7059e6a70b4ca974` |
+| Resume write console | `4430155d3650dc5d0209d6acf8b813e3e6c6cb8eaffe112643e20dec98259ed0` |
+| Resume cold console | `e3410551dcb01b28c24baeb022f30b6161fe9a77afbe559c814da0b324a8a362` |
+| Held-through-cut write console | `78db20bdd84233acd094a9fcc92119c2f766c03381663f65101968c188b3d818` |
+| Held-through-cut cold console | `e524e1095e609945c44397b5484d3fbaea7dd258ed4e1689cae872f1a5543a47` |
+| Singleton cold console | `a39701825f5128f619e86ae1944329efc6aa8357b3f990d2ba1da49f1a06955a` |
+
 #### Rebuild the tight mirror from either member
 
 Add `--mixed-sustained-survivor --jq /usr/bin/jq` to the 64 MiB
