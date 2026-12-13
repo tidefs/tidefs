@@ -744,10 +744,11 @@ evidence that it used combined file preparation.
   separately. Measure peak charges, actual memory, central transfers,
   recall waits and mixed sync p95. Reject local credit if it slows drain,
   starves the other writer or saves no end-to-end work.
-  **Taken — session six:** measure memory on ordinary FUSE and writable
-  named ublk together, from attach through sync and reopen. Specify the
-  fixed carrier charges in the adaptive storage design. No managed reader,
-  cache policy or runtime changes.
+  [Charge the carrier first](design/adaptive-storage.md#charge-the-carrier-before-offering-worker-credit).
+  Nine runs on `0c2830283` checked depths 1, 8 and 64 with one writer
+  per carrier. Hold a completion and overlap
+  buffer growth with another transfer. At exact fit and one page short,
+  verify the reservation, refusal before exposure and credit after drain.
 - **Recover space while the Pool stays open.** Extend existing raw inventory,
   [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
   work. Alternate small random deletes with a large sequential refill.

@@ -341,6 +341,67 @@ zero under pressure or if recall stalls outweigh the savings. With multiple
 hosts, each funds its own buffers. Returning sender credit does not imply
 that the receiving host released its copy.
 
+#### Charge the carrier before offering worker credit
+
+Do not size the writable volume path as queue depth times maximum transfer.
+That would reserve 64 MiB of payload buffers at the default depth on the
+measured device. It would also miss the file receiver and the bytes still
+needed after the block request has left its queue.
+
+At `0c2830283` the two carriers handle incoming bytes differently:
+
+- The [FUSE session](../../crates/tidefs-fuser/src/session.rs) allocates
+  one reusable `16 MiB + 4096` byte receive buffer per running loop. Charge
+  its capacity even when few pages are resident. A deferred request that
+  keeps a separate copy needs its own charge before reusing the buffer.
+- The [ublk runtime](../../crates/tidefs-block-volume-adapter-ublk-control-runtime/src/lib.rs)
+  requests `max(64, 2 × queues × depth)` ring entries and maps a
+  [command array](../../crates/tidefs-ublk-abi/src/lib.rs) per queue.
+  Count the actual rounded mappings and tag state. The [data loop](../../apps/tidefs-block-volume-adapter-daemon/src/ublk_control_open/data_queue_io_loop.rs)
+  grows one transfer buffer as needed and reuses it across tags. Budget
+  for its largest allowed transfer before exposing the disk, not just
+  for the prefix used by the last write. Count each concurrent buffer if
+  dispatch becomes parallel. Keep the kernel's outstanding I/O separate.
+
+The host must fund these commitments before dividing the remaining bytes
+among workers. A buffer growing within its reservation consumes that credit
+once. Charge any overlap with its old backing during growth. A request can
+finish while its dirty data, completion or retry still holds memory. Return
+the corresponding credit only when that use ends. If a smaller configuration
+is needed, negotiate it before attachment. Never split an admitted write or
+weaken its sync guarantee to make it fit.
+
+**Installed Linux control, not a capacity limit.** On `0c2830283`, each
+fresh 512 MiB cgroup ran the driver script, CLI and owner on Linux
+`7.0.0-44-generic` x86-64. Create one 128 MiB file-backed member and one
+8 MiB named volume. Import the root with FUSE, wait for status, then attach
+the writable volume with one queue. Both `max_hw_sectors_kb` and
+`max_sectors_kb` reported 1024. Run one buffered writer per carrier.
+Start each pair together,
+write distinct data, then `fsync` both descriptors before the next pair.
+Use 4 KiB, 1 MiB and 4 KiB at offsets 0, 1 MiB and 2 MiB. Check the data
+and zero gap, detach, export, reimport, reattach and check again.
+
+Medians in KiB over depth orders `1/8/64`, `64/8/1`, `8/1/64`. Sample
+`Pss_Anon` from `smaps_rollup` after 150 ms at each boundary, summing
+the owner and foreground attach client while present. Attach cost is the
+paired increase over FUSE alone. The last column is `memory.peak` for the
+whole cgroup through the second export, not another charge to add.
+
+| Depth | Attach cost | After first pair | After 1 MiB pair | After detach | After reopened reads | Group peak |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,176 | 5,608 | 13,740 | 10,928 | 6,860 | 34,992 |
+| 8 | 2,164 | 5,592 | 13,764 | 10,948 | 6,864 | 35,388 |
+| 64 | 2,184 | 5,632 | 13,760 | 10,904 | 6,860 | 35,296 |
+
+All nine runs passed both readbacks and exports without a cgroup memory
+event. The samples include both carriers and can include memory retained
+by the allocator. They cannot identify a leak or establish that a
+full queue fits. Repeat with held completions and concurrent transfers.
+Compare live charges with allocation lifetimes, not with resident memory
+alone. Test [large imports](../../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
+separately before claiming a small-node minimum.
+
 ### Let smaller requests pass a waiting sync
 
 At `5ddbb7103` [mounted volume preparation](../../crates/tidefs-local-filesystem/src/lib.rs)
