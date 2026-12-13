@@ -9736,9 +9736,18 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     second.name.clone_from(&first.name);
     let volume = format!("{}/vol", first.name);
     let new_volume = format!("{}/new", first.name);
+    let filesystem = format!("{}/files", first.name);
+    let renamed_filesystem = format!("{}/renamed-files", first.name);
+    let renamed_volume = format!("{}/renamed-vol", first.name);
+    let rename = |kind, source, destination| {
+        let mut command = ctl();
+        command.args([kind, "rename", source, destination]);
+        command
+    };
     let prepare = |pool: &Pool<'_>, size: &str| {
         let created = json(pool.create().arg("--no-mount"));
         json(ctl().args(["volume", "create", &volume, "--size", size, "--devices"]).arg(&pool.member));
+        json(ctl().args(["filesystem", "create", &filesystem, "--no-mount", "--devices"]).arg(&pool.member));
         json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
         created["pool_guid"].as_str().unwrap().replace('-', "")
     };
@@ -9781,14 +9790,33 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
         assert!(error.contains("ambiguous live-owner identity"), "{report}");
         assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
     }
+    for (kind, source, destination) in [
+        ("volume", &volume, &renamed_volume),
+        ("filesystem", &filesystem, &renamed_filesystem),
+    ] {
+        let output = rename(kind, source, destination).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{kind} rename: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
+        assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+    }
     assert_eq!([inventory(&first), inventory(&second)], before);
     for (pool, size) in [(&first, 1 << 20), (&second, 2 << 20)] {
         assert_eq!(json(ctl().args(get).arg("--devices").arg(&pool.member))["value"], size);
     }
+    success(rename("volume", &volume, &renamed_volume).arg("--devices").arg(&first.member).output().unwrap());
+    assert!(inventory(&first).as_array().unwrap().iter().any(|row| row["name"] == renamed_volume));
+    assert_eq!(inventory(&second), before[1]);
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
     assert_eq!(json(ctl().args(get))["value"], 2 << 20);
     json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
-    assert!(inventory(&second).as_array().unwrap().iter().any(|row| row["name"] == new_volume));
+    success(rename("filesystem", &filesystem, &renamed_filesystem).output().unwrap());
+    success(rename("volume", &volume, &renamed_volume).output().unwrap());
+    let after = inventory(&second);
+    for name in [&new_volume, &renamed_filesystem, &renamed_volume] {
+        assert!(after.as_array().unwrap().iter().any(|row| row["name"] == *name));
+    }
     let unique = json(&mut import());
     assert_eq!(unique["pool_uuid"], second_uuid);
     assert_eq!(unique["pid"], explicit[1]["pid"]);
