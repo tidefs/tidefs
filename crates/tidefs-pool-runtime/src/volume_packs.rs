@@ -3,6 +3,34 @@
 
 use super::*;
 
+const COALESCING_SOURCE_LIMIT: usize = include!("named_pack_source_limit.inc");
+
+// Rank an overfull leaf by the actual distinct slices it would copy. This
+// only nominates bounded sources; the owner still authenticates their bytes
+// and applies the ordinary append bound before any namespace change.
+fn bounded_pack_sources(spans: &[volume_ranges::Span]) -> BTreeSet<ObjectKey> {
+    let candidates: BTreeSet<_> = spans.iter().filter(|span| span.pack_page.is_some())
+        .map(|span| span.reference.object_key).collect();
+    if candidates.len() <= COALESCING_SOURCE_LIMIT {
+        return candidates;
+    }
+    let slices: BTreeSet<_> = spans.iter().filter_map(|span| {
+        let first = u32::from(span.pack_page?) + u32::from(span.offset);
+        Some((span.reference.object_key, first, span.count))
+    }).collect();
+    let mut counts = BTreeMap::new();
+    for (key, _, count) in slices {
+        *counts.entry(key).or_insert(0) += usize::from(count);
+    }
+    let mut ranked: Vec<_> = counts.into_iter().map(|(key, count)| (count, key)).collect();
+    ranked.sort_unstable();
+    let mut remaining = usize::from(volume_map_wire::MAX_PACK_BLOCKS);
+    ranked.into_iter().take(COALESCING_SOURCE_LIMIT).map_while(|(count, key)| {
+        remaining = include!("named_pack_source_charge.inc")?;
+        Some(key)
+    }).collect()
+}
+
 impl PoolRuntime {
     /// Directory selected by the canonical root, not an auxiliary cache path.
     pub fn named_pack_directory(&self) -> Option<&Path> {
@@ -114,11 +142,8 @@ impl PoolVolume {
     /// name them. Raw spans and holes are untouched.
     pub fn coalesce_named_packs(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<Vec<ObjectKey>> {
         let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(Vec::new()); };
-        // Bound synchronous I/O on the serving attachment. Selection of
-        // smaller or cross-chunk turns belongs to a later scheduler.
-        let candidates = spans.iter().filter(|span| span.pack_page.is_some())
-            .map(|span| span.reference.object_key).collect::<BTreeSet<_>>();
-        if candidates.is_empty() || candidates.len() > 4 {
+        let candidates = bounded_pack_sources(&spans);
+        if candidates.is_empty() {
             return Ok(Vec::new());
         }
         let mut source = BTreeMap::new();
@@ -131,7 +156,7 @@ impl PoolVolume {
         let mut placed = BTreeMap::new();
         for span in &mut spans {
             let Some(page) = span.pack_page else { continue; };
-            let source = &source[&span.reference.object_key];
+            let Some(source) = source.get(&span.reference.object_key) else { continue; };
             let block = volume_ranges::BLOCK;
             let first = usize::from(page) * block;
             let end = first + usize::from(span.object_blocks) * block;
@@ -170,12 +195,12 @@ impl PoolVolume {
             return Ok(Vec::new());
         }
         let pack = runtime.pool.named_pack_content_key(&bytes);
-        let retired = candidates.into_iter().filter(|&key| key != pack).collect::<Vec<_>>();
+        let retired = candidates.iter().copied().filter(|&key| key != pack).collect::<Vec<_>>();
         if retired.is_empty() {
             return Ok(retired);
         }
         for span in &mut spans {
-            if span.pack_page.is_some() {
+            if include!("named_pack_retarget_selected.inc") {
                 span.reference.object_key = pack;
             }
         }

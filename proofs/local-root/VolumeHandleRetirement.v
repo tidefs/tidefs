@@ -644,3 +644,46 @@ Qed.
 Redirect "named-pack-slice-fits" Eval vm_compute in
   "retained.len() <= capacity - bytes.len()"%string.
 Print Assumptions pack_output_charge_respects_capacity.
+
+(* The oversized-leaf path takes at most four rows before charging the
+   output. Admission may stop earlier. The backend still authenticates all
+   chosen source bindings and checks the actual output charge separately. *)
+Fixpoint pack_source_prefix (capacity : nat) (rows : list nat) :=
+  match rows with
+  | nil => nil
+  | cost :: rest =>
+      if cost <=? capacity then cost :: pack_source_prefix (capacity - cost) rest else nil
+  end.
+
+Lemma charged_pack_prefix_bound rows capacity :
+  List.length (pack_source_prefix capacity rows) <= List.length rows /\
+  fold_right Nat.add 0 (pack_source_prefix capacity rows) <= capacity.
+Proof.
+  revert capacity. induction rows as [|cost rest IH]; intro capacity; cbn; [lia|].
+  destruct (cost <=? capacity) eqn:fit; cbn; [|lia].
+  apply Nat.leb_le in fit. specialize (IH (capacity - cost)). lia.
+Qed.
+
+Theorem coalescing_source_turn_bounded rows capacity :
+  let chosen := pack_source_prefix capacity (firstn 4 rows) in
+  List.length chosen <= 4 /\ fold_right Nat.add 0 chosen <= capacity.
+Proof.
+  cbn zeta. pose proof (charged_pack_prefix_bound (firstn 4 rows) capacity).
+  rewrite length_firstn in H. pose proof (Nat.le_min_l 4 (List.length rows)). lia.
+Qed.
+
+Definition retarget_pack_span {Key : Type} packed chosen (key new_key : Key) :=
+  if packed && chosen then new_key else key.
+
+Theorem omitted_pack_span_keeps_key {Key : Type} packed (key new_key : Key) :
+  retarget_pack_span packed false key new_key = key.
+Proof. now destruct packed. Qed.
+
+Redirect "named-pack-source-limit" Eval vm_compute in
+  "4"%string.
+Redirect "named-pack-source-charge" Eval vm_compute in
+  "remaining.checked_sub(count)"%string.
+Redirect "named-pack-retarget-selected" Eval vm_compute in
+  "span.pack_page.is_some() && candidates.contains(&span.reference.object_key)"%string.
+Print Assumptions coalescing_source_turn_bounded.
+Print Assumptions omitted_pack_span_keeps_key.
