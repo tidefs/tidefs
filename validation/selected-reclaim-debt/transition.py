@@ -68,7 +68,9 @@ def run(args, area):
     cold(appended, read_only=True)
     print(cold(appended, read_only=False,
                refusal=('selected reclaim debt format requires read-only open',)), flush=True)
-    for name, offset_file in [('appended', 'batch-offset'), ('frozen', 'frozen-offset')]:
+    cold(area / 'fold-prepared', read_only=True)
+
+    for name, offset_file in [('appended', 'batch-offset'), ('frozen', 'frozen-offset'), ('folded', 'inherited-offset')]:
         member = area / name
         cold(member, read_only=True)
         offset = int((area / offset_file).read_text())
