@@ -25001,6 +25001,11 @@ matched root-only daemon returned the different bytes of a same-named root
 snapshot instead. The fixed path kept the import claim until unmount and
 left the member unchanged. Legacy `--store` remains root-only.
 
+**Taken — snajpagent 326b, extract one file from an exported filesystem snapshot.**
+Add the explicit `--devices` selector without changing live-owner extraction.
+Verify exact bytes, output refusal and unchanged members without mounting
+the exported Pool.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
