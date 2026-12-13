@@ -13727,6 +13727,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, cut after the first held publication acknowledges.**
+Extend the private hosted checkpoint prepare fixture. After the later
+ordinary write makes progress in the shared lane, cut after the first
+file sync acknowledges and before asking the later file to sync. Check
+that recovery selects only the first file. No production dispatch change.
+
 **Ready file-sync grouping found no extra root selections to remove.**
 In twelve ordinary Linux FUSE runs at one to eight clients, no sampled
 consecutive ready prefix contained two selecting file syncs. The held
