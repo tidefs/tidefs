@@ -219,6 +219,79 @@ output each) and every initial set, a separate queue simulation matched
 exhaustive state search in 110,592 cases. A single forward pass missed
 reachable facts in 1,812. These counts do not measure network latency.
 
+### Which roots were current together?
+
+At `0091689c7`, [`snapshot create pool@name`](../../apps/tidefsctl/src/commands/snapshot.rs)
+targets the root filesystem, not every dataset. Keep that scope. A real
+Pool-wide operation is [export](../../apps/tidefsctl/src/commands/pool.rs).
+The [live owner](../../apps/tidefs-posix-filesystem-adapter-daemon/src/live_owner.rs)
+checks block attachments while closing admission and waits for shutdown.
+Preserve both checks if [publication splits](adaptive-storage.md#scale-the-authority-as-well-as-the-data-path).
+
+**Export needs a final decision.** Use the ordered Pool directory to bind
+one operation ID to the complete roster, bindings and authority epochs.
+Exclude concurrent reconfiguration. First bar new attachments across the
+roster and check existing ones. On a live FUSE Pool, refuse export before
+any unmount if a named volume is attached. Release the admission holds
+on a confirmed refusal. A status scan alone races a new attachment.
+
+Close new work, finish accepted writes and barriers, and fence late effects
+on every group. Reserve drain capacity before closing. Each group records
+its sealed final root and keeps the seal across takeover. The directory
+selects one export record covering every seal. No group can reopen on a
+timeout. After a lost reply, recover that decision under the same ID and
+finish shutdown before reporting success. An incomplete drain is not an
+export. Keep failed or uncertain groups closed until recovery can finish
+the operation or establish an explicit safe return to service. Import must
+check the selected roots and start new fenced epochs, not resume old grants.
+
+**A retained view of committed roots needs less.** If the caller only
+needs roots that coexisted during the operation, try one observation in
+two rounds. This is not a new snapshot command. It cannot cover dirty
+state, promise the latest roots at publication, or commit a change across
+groups. For example, read the old file root twice, sync the file, then
+write and flush a dependent volume record. Read the new volume root twice.
+Both pairs match, yet the old file and new record never existed together.
+
+1. Bind the request and its exact scope in the directory. In parallel ask
+   each current authority to pin its committed root and dependencies against
+   retirement. Bind the pin to the operation, group incarnation, authority
+   epoch, non-reused publication number and root digest. A rollback to
+   identical bytes still advances the number. Refuse wraparound.
+2. Wait for **all** first replies before issuing any second read. Read each
+   group's current decision again, not its pin. Require fresh authoritative
+   replies for this round, with matching identities and an unchanged
+   directory binding. The gap between rounds is a common point in the
+   event order. No synchronized clocks or per-write global counter are needed.
+3. Select the complete pinned vector once in the directory under the same
+   binding or record an abort. Do not mix replies from different attempts.
+   Expose only a selected view, explicitly as of that cut. A changed root,
+   missing group, stale reply or invalid epoch cannot qualify. Keep prepared
+   pins durable across owner loss. Reconcile uncertain outcomes before
+   releasing them. Fence late prepares after abort. Retire selected pins
+   only after the view and all its readers have released them.
+
+For `G` groups, use one slot per directory entry and count each reply once
+per round. Both rounds together take `O(G)` work and storage plus the pins
+and directory decision. The slowest required site limits each round. Under
+churn, skip the optimistic attempt or fall back once to a funded pause of
+new admissions across the scope. Let admitted work publish, then hold
+each drained group at its frontier until all pins are secure or refuse.
+Never loop until writers go quiet. Use the existing owner for one group.
+Do not split if the Pool cannot fund its required global operations.
+
+[`PoolCut.overlap_exact`](../../proofs/local-root/RecoveryRoutes.v) checks
+the precise limit of matching endpoint observations. For a fixed roster
+and nondecreasing versions, they guarantee a common view for every possible
+history exactly when the observation intervals share a point. Without
+overlap the roots *might* have coexisted, but the observations cannot prove
+it. `not_a_seal` shows why that point alone cannot authorize export. The
+model assumes ordered, truthful reads. It does not prove pin durability,
+membership, fencing or shutdown. An independent enumeration interleaved two
+ordered reads and one publication per group for three groups. Of 45,360
+orders, 13,440 had matching pairs. In 888 of those the roots never coexisted.
+None of the 3,240 matching cases with overlap had that failure.
+
 ## What two survivors can prove
 
 Keep the [existing first-selection boundary](pool-writeback-and-reuse.md#separate-the-canonical-receipts-identity-from-its-selection).

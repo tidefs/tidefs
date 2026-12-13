@@ -960,10 +960,15 @@ evidence that it used combined file preparation.
      both syncs succeed. Verify the surviving sibling's acknowledged data
      without reading a lost private root. Block takeover without a fence.
      Keep one group if independence cannot be proved.
-   - **Taken — session six:** specify when a Pool can combine roots
-     from independent publication groups for one cut. Check the overlap
-     rule in `RecoveryRoutes.v` and distinguish export from a retained
-     view in the mixed-dataset design. No runtime or CLI changes.
+   - **Pool export:** [seal all groups](design/mixed-dataset-recovery.md#which-roots-were-current-together)
+     before enabling independent publication. Race export with named
+     ublk attach on a live FUSE Pool. Check refusal before unmount, then
+     detach and retry. Stop one group during drain, lose the decision
+     reply and rejoin the old writer. Require no late apply and exact
+     file and volume bytes on import. Reject an old file root paired with
+     a newer dependent volume record even if each was read twice. Compare
+     single-owner and split operation through shutdown and reopen, including
+     the slowest site, pinned space and any stalls on unrelated syncs.
    - Before claiming site availability, check [one complete recovery route](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-one-recovery-route-end-to-end).
      Start with the [small voter](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      and repeat the two-survivor restart through named block I/O. Rotate the

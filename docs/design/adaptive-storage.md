@@ -582,10 +582,10 @@ binding, the next design to prove is **partitioned publication**:
    blocks both sides from guessing. Preserve old references through pins.
 4. Keep each atomic operation in one group until cross-group commit has a
    checked protocol. For instance, keep both parents of rename in one
-   filesystem authority. Require a consistent cut for Pool export, shared
-   snapshots and device removal. Forbid a split if it would make an existing
-   required operation impossible. Never approximate atomicity by a sequence
-   of independent successes.
+   filesystem authority. Require a [consistent cut](mixed-dataset-recovery.md#which-roots-were-current-together)
+   for Pool export, shared snapshots and device removal. Forbid a split if
+   it would make an existing required operation impossible. Never approximate
+   atomicity by a sequence of independent successes.
 
 This changes recovery and allocation authority. It is not a switch to enable
 with a tuning flag. The current [lock and fencing design](locking-audit-recommendation.md)

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List.
+From Stdlib Require Import Arith Bool List Lia.
 Require Import EcFailureEnvelope DatasetProtection.
 Import ListNotations.
 
@@ -160,3 +160,82 @@ Proof. repeat split; reflexivity. Qed.
 Print Assumptions closed_trace_exact.
 Print Assumptions no_mutual_credit.
 End LocalSync.
+
+Module PoolCut.
+(* Positions in an event order, not timestamps read from different nodes.
+   A version denotes a non-reused publication, not just a content digest.
+   Fix the authoritative roster and compare two observations per group. *)
+Section Observations.
+Variable roster : list nat.
+Variables first last : nat -> nat.
+Hypothesis ordered : forall g, In g roster -> first g <= last g.
+
+Definition common t :=
+  forall g, In g roster -> first g <= t <= last g.
+Definition increasing (version : nat -> nat -> nat) :=
+  forall g i j, i <= j -> version g i <= version g j.
+Definition matches (version : nat -> nat -> nat) :=
+  forall g, In g roster -> version g (first g) = version g (last g).
+Definition together (version : nat -> nat -> nat) t :=
+  forall g, In g roster -> version g t = version g (first g).
+
+Lemma barrier_sound version t :
+  common t -> increasing version -> matches version -> together version t.
+Proof.
+  intros C M E g G. destruct (C g G) as [L R].
+  pose proof (M g _ _ L). pose proof (M g _ _ R). specialize (E g G). lia.
+Qed.
+
+(* The observations alone need not tell us how long a version lasted
+   outside its interval. This history changes on both sides if possible. *)
+Definition narrow g t :=
+  if t <? first g then 0 else if t <=? last g then 1 else 2.
+
+Lemma narrow_at g t : narrow g t = 1 <-> first g <= t <= last g.
+Proof.
+  unfold narrow. destruct (Nat.ltb_spec t (first g));
+    destruct (Nat.leb_spec t (last g)); lia.
+Qed.
+
+Lemma narrow_increases : increasing narrow.
+Proof.
+  unfold increasing, narrow. intros g i j H.
+  destruct (Nat.ltb_spec i (first g)), (Nat.ltb_spec j (first g)); try lia.
+  destruct (Nat.leb_spec i (last g)), (Nat.leb_spec j (last g)); lia.
+Qed.
+
+(* Existence for each possible history, not a requirement that the
+   caller already know or choose a common position in that history. *)
+Theorem overlap_exact :
+  (exists t, common t) <->
+  (forall version, increasing version -> matches version ->
+                   exists t, together version t).
+Proof.
+  split.
+  - intros [t C] version M E. exists t. now apply barrier_sound.
+  - intro guarantee.
+    assert (start : forall g, In g roster -> narrow g (first g) = 1).
+    { intros g G. apply narrow_at. split; [reflexivity | now apply ordered]. }
+    assert (same : matches narrow).
+    { intros g G. rewrite (start g G). symmetry. apply narrow_at.
+      split; [now apply ordered | reflexivity]. }
+    destruct (guarantee narrow narrow_increases same) as [t T].
+    exists t. intros g G. apply narrow_at. rewrite (T g G). now apply start.
+Qed.
+End Observations.
+
+(* Even a shared barrier does not close admission. A later publication
+   can invalidate an export that only retained the earlier cut. *)
+Example not_a_seal :
+  let v := narrow (fun _ => 0) (fun _ => 2) in
+  increasing v /\ matches [0; 1] (fun _ => 0) (fun _ => 2) v /\
+  together [0; 1] (fun _ => 0) v 1 /\ ~ together [0; 1] (fun _ => 0) v 3.
+Proof.
+  simpl. split; [apply narrow_increases |]. split; [intros g _; reflexivity |].
+  split; [intros g _; reflexivity |]. intro E. specialize (E 0 (or_introl eq_refl)).
+  discriminate.
+Qed.
+
+Print Assumptions overlap_exact.
+Print Assumptions not_a_seal.
+End PoolCut.
