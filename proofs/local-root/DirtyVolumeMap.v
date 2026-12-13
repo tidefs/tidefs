@@ -866,3 +866,17 @@ Proof. simpl. lia. Qed.
 Theorem flush_walk_budget_stays_bounded standalone used :
   used <= flush_walk_budget standalone -> used <= 6.
 Proof. destruct standalone; simpl; lia. Qed.
+
+(* A two-level map selects three distinct root edges in one bounded
+   observation. No predecessor is usable until the live owner agrees. *)
+Definition three_bottom_flush standalone (level : nat) distinct root a b c :=
+  standalone && (level =? 1) && distinct && root && a && b && c.
+
+Theorem three_bottom_flush_requires_current_distinct_nodes standalone level distinct root a b c :
+  three_bottom_flush standalone level distinct root a b c = true ->
+  standalone = true /\ level = 1 /\ distinct = true /\ root = true /\
+  a = true /\ b = true /\ c = true /\ 3 <= 6.
+Proof.
+  unfold three_bottom_flush. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros H. repeat split; try tauto; lia.
+Qed.

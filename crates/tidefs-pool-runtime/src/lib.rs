@@ -4732,7 +4732,7 @@ impl ParkedLocalVolumeFlush {
     }
 }
 
-/// A committed map root and at most four touched descendants, pinned for reads only.
+/// A committed map root and its bounded touched descendants, pinned for reads only.
 #[must_use]
 pub struct PinnedLocalFlushMap {
     owner: Arc<PendingPayload>,
@@ -4740,7 +4740,7 @@ pub struct PinnedLocalFlushMap {
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
     level: u8,
-    paths: [Option<u64>; 2],
+    paths: [Option<u64>; 3],
 }
 
 #[must_use]
@@ -4770,13 +4770,47 @@ impl PinnedFlushPredecessor {
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
+        let [first, second, third] = self.paths;
+        if let Some(third) = third {
+            debug_assert_eq!(self.level, 1);
+            let mut node = None;
+            let (root, observed) = self.read.read_three_children(|bytes| {
+                let root = decode_volume_map_at_level(bytes, 1).ok()?;
+                let references = [first?, second?, third].map(|index| {
+                    root.children.get(&volume_map_digit(index, 1)).copied()
+                });
+                // The rewrite would consume the same captured node twice.
+                for (i, reference) in references.iter().enumerate() {
+                    if reference.is_some_and(|r| references[..i].iter().flatten().any(|other| other.object_key == r.object_key)) {
+                        return None;
+                    }
+                }
+                node = Some((root, references));
+                Some(references.map(|r| r.map(|r| (r.object_key, r.digest))))
+            })?;
+            let (node, references) = node?;
+            let mut observations = std::array::from_fn(|_| None);
+            let mut children = Vec::new();
+            for (slot, (reference, observed)) in references.into_iter().zip(observed).enumerate() {
+                if let Some((birth, bytes)) = observed {
+                    observations[slot] = Some(birth);
+                    children.push((reference?, decode_volume_map_at_level(&bytes, 0).ok()?));
+                }
+            }
+            return Some(ReadLocalFlushMap {
+                predecessor: PinnedFlushPredecessor {
+                    owner: self.owner, root: self.root, key: self.key, node: root, children: observations,
+                },
+                node, children,
+            });
+        }
         let mut node = None;
         let mut children = Vec::new();
         let (observation, observations, _) = self.read.read_two_paths(self.level,
             |bytes, level, active, (object_key, digest)| {
                 let map = decode_volume_map_at_level(bytes, level).ok()?;
                 let digits: [Option<u8>; 2] = std::array::from_fn(|slot| {
-                    self.paths[slot].filter(|_| active[slot] && level != 0)
+                    [first, second][slot].filter(|_| active[slot] && level != 0)
                         .map(|index| volume_map_digit(index, level))
                 });
                 let selected = digits.map(|digit| digit.and_then(|digit| map.children.get(&digit).copied()));
@@ -6113,22 +6147,21 @@ impl PoolVolume {
         }
         let level = self.root.geometry.map_level();
         let paths = match level {
-            0 => [None, None],
+            0 => [None, None, None],
             1..=PreparedMemberNodeWalk::MAX_PATH_LEVEL if standalone || level <= 4 => {
-                let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf >> 8);
+                let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf & !0xff);
                 let first = prefixes.next().expect("dirty range");
                 let second = prefixes.find(|&prefix| prefix != first);
-                if prefixes.any(|prefix| Some(prefix) != second) {
+                let third = prefixes.find(|&prefix| Some(prefix) != second);
+                if third.is_some() && (!(standalone && level == 1) || prefixes.any(|prefix| Some(prefix) != third)) {
                     return Ok(None);
                 }
-                let first = first << 8;
-                let second = second.map(|prefix| prefix << 8);
                 // Include absent ancestors in the bound; admission may not do I/O.
                 let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
                 if map_interior_bound(level, first, second) > budget {
                     return Ok(None);
                 }
-                [Some(first), second]
+                [Some(first), second, third]
             }
             _ => return Ok(None),
         };
@@ -12260,6 +12293,39 @@ mod tests {
         assert_eq!(volume.dirty_ranges.len(), 1);
         volume.write_blocks(&owner, 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
+        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_committed_three_bottom_flush_rechecks_the_last_node() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let branch = 256 * u64::from(BLOCKS);
+        owner.create_volume("vol", id, (4 * branch + 1) * BLOCK as u64, Vec::new(),
+                            DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        for start in [0, branch, 2 * branch] {
+            volume.write_blocks(&owner, start, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        for start in [0, branch, 2 * branch] {
+            volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
+        }
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), 3);
+        let third = read.children[2].0.object_key;
+        let prepared = read.prepare(&mut volume).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, third, b"other bytes").unwrap();
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 3);
+        volume.write_blocks(&owner, 3 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 

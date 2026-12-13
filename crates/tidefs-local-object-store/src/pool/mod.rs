@@ -2417,12 +2417,21 @@ impl PreparedMemberNodeWalk {
         Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
     }
 
-    fn read_selected_children(
+    /// Verify three direct children of an authenticated root under one pin.
+    pub fn read_three_children(
+        self,
+        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 3]>,
+    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 3])> {
+        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
+        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
+    }
+
+    fn read_selected_children<const N: usize>(
         &self,
-        selected: [Option<(ObjectKey, [u8; 32])>; 2],
+        selected: [Option<(ObjectKey, [u8; 32])>; N],
         interior: &[Option<ObservedMemberNode>],
-    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; 2]> {
-        let mut children = [None, None];
+    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; N]> {
+        let mut children = std::array::from_fn(|_| None);
         for (result, reference) in children.iter_mut().zip(selected) {
             if let Some((key, digest)) = reference {
                 if interior.iter().flatten().any(|node| node.birth.payload.key == key) {
