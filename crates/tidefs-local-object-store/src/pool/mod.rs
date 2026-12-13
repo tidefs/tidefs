@@ -27937,6 +27937,31 @@ mod tests {
     }
 
     #[test]
+    fn detached_mirror_flat_map_rechecks_both_births() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        }, &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"mirrored flat map");
+        let bytes = b"committed map";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        let plan = [Some((key, digest32(bytes))), None];
+        let prepared = pool.prepare_mirror_flat_maps(plan).unwrap().unwrap();
+        assert!(pool.devices.iter().all(|member| member.store().raw_read_pins_active()));
+        let [Some((observed, got)), None] = prepared.read() else { panic!("expected both copies"); };
+        assert_eq!(got, bytes);
+        assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
+        assert!(observed.is_current(&pool));
+        pool.devices[1].put_pool_internal(key, b"other bytes").unwrap();
+        assert!(!observed.is_current(&pool));
+        assert!(pool.prepare_mirror_flat_maps(plan).unwrap().is_none());
+        pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &receipt.encode().unwrap()).unwrap();
+        assert!(pool.prepare_mirror_flat_maps(plan).unwrap().unwrap().read()[0].is_none());
+        assert_eq!(pool.get(IoClass::Data, key).unwrap().unwrap(), bytes);
+    }
+
+    #[test]
     fn mirrored_raw_reclaim_witness_requires_both_current_payload_and_receipt_slots() {
         let dir = tempfile::tempdir().unwrap();
         let options = StoreOptions::default();
