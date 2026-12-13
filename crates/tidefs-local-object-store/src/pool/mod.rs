@@ -36123,6 +36123,106 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_prices_refill_and_changed_root_on_the_short_member() {
+        for copies in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = if copies == 1 {
+                single_regular_file_pool_config(dir.path())
+            } else {
+                let config = two_regular_file_pool_config(dir.path());
+                create_regular_file_device_with_size(&config.devices[0].path, 4 << 20);
+                config
+            };
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(copies),
+                ..Default::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, root, b"prior").unwrap();
+            pool.sync_all().unwrap();
+            let leaf = ObjectKey::from_name(b"new leaf");
+            let body = [0x72; 4096];
+            let entries = [(leaf, body.as_slice())];
+            let next = [0x31; 8192];
+            // Burn the unused numbers except the last. Only the root needs
+            // a new number, but the marker must precede the leaf everywhere.
+            let last = pool.reserved_placement_receipt_generation_through;
+            pool.next_placement_receipt_generation = last;
+            let roster = pool.class_map.get(IoClass::Data).to_vec();
+            let mut credit = pool.batch_member_credit(IoClass::Data, &roster, 2, true).unwrap();
+            let held = 8192;
+            let mut plan = RootAppendPlan {
+                key: root, len: next.len(), predecessor: None, placement: None, protected_data: Some(held),
+            };
+            pool.reserve_root_append(&mut plan, &roster, &mut credit).unwrap();
+            let capacity = |pool: &Pool, idx: usize| pool.devices[idx].store().pool_member_append_capacity().unwrap();
+            let bound: Vec<_> = roster.iter().map(|&idx| {
+                capacity(&pool, idx).1 - credit[&idx] + pool.devices[idx].payload_append_cost(body.len() as u64)
+            }).collect();
+            let short = roster.len() - 1;
+            let (total, free) = capacity(&pool, short);
+            let pad = data_append_credit(total, free) - bound[short] - held;
+            let frame = LocalObjectStore::checked_record_total_len_u64;
+            pool.devices[short].store_mut().put_prepublication_pool_internal(
+                ObjectKey::from_name(b"padding"), &vec![7; (pad - frame(0)) as usize],
+            ).unwrap();
+            pool.sync_all().unwrap();
+            assert_eq!(data_append_credit(total, capacity(&pool, short).1), bound[short] + held);
+            let before: Vec<_> = roster.iter().map(|&idx| capacity(&pool, idx).1).collect();
+            let images = || config.devices.iter()
+                .map(|member| std::fs::read(&member.path).unwrap()).collect::<Vec<_>>();
+            let old = images();
+            let mut started = false;
+            assert!(matches!(pool.put_canonical_root_with_dependencies(
+                &entries, next.len(), Some(held + 1), &mut started, |_| panic!("unfunded root"),
+            ), Err(StoreError::NoSpace)));
+            assert!(!started && !pool.mutation_requires_reopen());
+            assert_eq!(pool.next_placement_receipt_generation, last);
+            assert_eq!(pool.reserved_placement_receipt_generation_through, last);
+            assert!(images() == old);
+
+            pool.put_canonical_root_with_dependencies(
+                &entries, next.len(), Some(held), &mut started, |_| next.to_vec(),
+            ).unwrap();
+            pool.sync_all().unwrap();
+            assert!(started);
+            assert_eq!(pool.next_placement_receipt_generation, last + 2);
+            for idx in roster {
+                let (total, free) = capacity(&pool, idx);
+                let store = pool.devices[idx].store();
+                let marker = store.location_of(receipt_generation_high_water_key()).unwrap();
+                let high = read_receipt_generation_high_water(&pool.devices[idx]).unwrap().unwrap();
+                assert_eq!(high.reserved_through, pool.reserved_placement_receipt_generation_through);
+                assert!(high.reserved_through > last);
+                let mut emitted = frame(marker.payload_len);
+                let mut previous = marker.sequence;
+                for (key, size) in [(leaf, body.len()), (root, next.len())] {
+                    let (data, receipt) = store.raw_evidence_locations(key, placement_receipt_object_key(key)).unwrap();
+                    assert!(data.sequence > previous);
+                    previous = receipt.sequence;
+                    assert_eq!(data.payload_len, size as u64);
+                    assert_eq!(frame(receipt.payload_len), pool.placement_receipt_record_bytes().unwrap());
+                    emitted += frame(data.payload_len) + frame(receipt.payload_len);
+                }
+                // The quote includes possible seal gaps and barrier work;
+                // neither can be assumed to materialize on every turn.
+                let spent = before[idx] - free;
+                assert!(emitted <= spent && spent <= bound[idx]);
+                assert!(data_append_credit(total, free) >= held);
+            }
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            for (key, value, number) in [(leaf, body.as_slice(), last), (root, next.as_slice(), last + 1)] {
+                let (bytes, receipt) = cold.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+                assert_eq!(bytes, value);
+                assert_eq!(receipt.generation, number);
+            }
+        }
+    }
+
+    #[test]
     fn shared_checkpoint_leaves_held_data_on_every_member() {
         for copies in [1, 2] {
             let dir = tempfile::tempdir().unwrap();
