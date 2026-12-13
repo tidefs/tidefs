@@ -7164,6 +7164,51 @@ fn strict_exported_inspection_refuses_an_unused_opened_member() {
 }
 
 #[test]
+fn integrity_check_refuses_any_parsed_limit_before_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let missing = work.path().join("not-a-device");
+    let check = |flag, value, json| {
+        let mut cmd = ctl();
+        cmd.args([
+            "pool",
+            "integrity-check",
+            "unopened-limit-test",
+            flag,
+            value,
+        ]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.arg("--devices").arg(&missing).output().unwrap()
+    };
+    let reason = "pool integrity-check does not support --max-records or --max-bytes; omit both to run the full check";
+    for (flag, value) in [
+        ("--max-records", "0"),
+        ("--max-bytes", "0"),
+        ("--max-bytes", "16EiB"),
+        ("--max-bytes", "0.1B"),
+    ] {
+        let out = check(flag, value, true);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON limit refusal ({error}): {out:?}"));
+        assert!(out.stderr.is_empty(), "{out:?}");
+        assert_eq!(
+            report,
+            serde_json::json!({"pool":"unopened-limit-test", "pass":false, "error":reason})
+        );
+    }
+    let out = check("--max-bytes", "16EiB", false);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("tidefsctl: {reason}\n")
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
 fn explicit_pool_commands_report_early_refusals_as_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "discovery-refusal");
