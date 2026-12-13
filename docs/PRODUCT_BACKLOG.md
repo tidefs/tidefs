@@ -41906,6 +41906,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE overwrite and resize planning.**
+Measure member reads through a mounted overwrite. Use one verified
+source for the current and proposed file contents in `tidefs-local-member`.
+Check plan and apply independently, including damaged retained frames.
+
 **Clustered FUSE listings and barriers.** Each observation checks the
 retained data once. With 14 files, a [fresh listing](../validation/clustered-filesystem/README.md#listings-and-clean-file-sync)
 took 140 member reads instead of 227. A clean `fsync` took 28 instead
