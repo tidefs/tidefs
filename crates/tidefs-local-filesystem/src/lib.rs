@@ -12730,15 +12730,16 @@ impl PoolDatasetOwner {
         &self, base: &InodeRecord, live: &InodeRecord, append_len: usize, grain: u32,
     ) -> bool {
         let grain = u64::from(grain);
-        if base.size % grain != 0 || live.size <= base.size
-            || live.size.checked_add(append_len as u64).is_none_or(|end| end - base.size > grain)
+        let Some(used) = live.size.checked_sub(base.size) else { return false; };
+        if base.size % grain != 0 || used == 0 || used >= grain
+            || live.size.checked_add(append_len as u64).is_none_or(|end| end - base.size > 2 * grain)
         {
             return false;
         }
         let Some(buffer) = self.filesystem.write_buffers.get(&live.inode_id) else { return false; };
         let mut segments = buffer.segments();
         segments.len() == 1 && segments.next().is_some_and(|(start, data)| {
-            start == base.size && data.len() as u64 == live.size - base.size
+            start == base.size && data.len() as u64 == used
         })
     }
 

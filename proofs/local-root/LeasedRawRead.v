@@ -830,6 +830,19 @@ Theorem mirror_buffered_append_refuses_other_dirty_ranges {A : Type}
   mirror_buffered_append eof false aligned fits current layout = (eof, None).
 Proof. reflexivity. Qed.
 
+(* The existing buffer is a partial grain. The appended suffix may complete
+   it and extend into one more grain, but never into a third. *)
+Definition mirror_buffered_append_span (used grain len : nat) :=
+  (0 <? used) && (used <? grain) && (used + len <=? 2 * grain).
+
+Theorem mirror_buffered_append_span_bounds used grain len :
+  mirror_buffered_append_span used grain len = true ->
+  0 < used < grain /\ used + len <= 2 * grain.
+Proof.
+  unfold mirror_buffered_append_span.
+  rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. lia.
+Qed.
+
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared
    encoding is not the selected checkpoint or an fsync acknowledgement. *)
