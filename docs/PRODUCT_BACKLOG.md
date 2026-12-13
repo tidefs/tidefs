@@ -30292,6 +30292,17 @@ or qualify the format for native use. Evidence SHA-256, full then matched:
 `a0df70f93410ee81da002bc04247b101a1a25d50bb2e3f8f563973fe0e953085`,
 `3a8ab7561c561f1a7b07a3d3860753afefc70fe5aadb97a6ca776a0ae94fbbcc`.
 
+On the same 162-byte build, enabling terminal selection again did not
+restore fill-to-capacity refill. Both profiles still lost 128 KiB per
+refill, and the Writeback block writer stopped with `ENOSPC` during the
+first refill. Both cold imports recovered the acknowledged state exactly.
+One Strict quote with a named claim held was 74,726 bytes below the
+combined protection requirement. Leave terminal selection off. The
+gain from removing a sector per file can be spent during first fill;
+first-fill admission must also leave room for the next exact turnover
+and the named writer. Full-capacity repeat with terminal selection SHA-256:
+`0047ffaf136a8de6f6901108686161afaca35e9c3e38ac907fd872f57c2b70a4`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
