@@ -3717,6 +3717,11 @@ of mirrored publication. Recovery passed; neither trace qualifies timing.
 Keep both filesystem durability edges. Trace the rest of the serial
 publisher before choosing a change or re-running the timed comparison.
 
+**Taken — session 926a, isolate serial mirror publisher admission.**
+Use the unchanged ext4 recovery row to measure the remaining time between
+adapter entry, shared publisher admission and return. Preserve the two
+verified durability stages and skip rare fallbacks as a parity candidate.
+
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
