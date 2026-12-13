@@ -1295,6 +1295,131 @@ fn offline_filesystem_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+fn offline_filesystem_feature_listing_requires_the_exported_roster_claim() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "feature-list");
+    let peer = work.path().join("feature-list-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer];
+    let created =
+        json(
+            pool.create()
+                .arg(&members[1])
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
+    assert_eq!(created["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("feature-filesystem"),
+        &members,
+        &pool.name,
+        PoolRedundancyPolicy::Replicated { copies: 2 },
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_snapshot("committed").unwrap();
+    fs.feature_flags_mut()
+        .unwrap()
+        .enable_feature(
+            FeatureName::from_str("org.tidefs:posix_acl").unwrap(),
+            FeatureClass::Compat,
+        )
+        .unwrap();
+    fs.persist_feature_flags().unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    for member in &members {
+        File::options()
+            .write(true)
+            .open(member)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+            .unwrap();
+    }
+    let state = || {
+        members.each_ref().map(|member| {
+            let file = File::open(member).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            let digest = blake3::Hasher::new()
+                .update_reader(file)
+                .unwrap()
+                .finalize();
+            (digest, modified)
+        })
+    };
+    let before = state();
+    let list = || {
+        let mut command = ctl();
+        command
+            .args([
+                "filesystem",
+                "set-strategy",
+                &pool.name,
+                "--list",
+                "--devices",
+            ])
+            .args(&members);
+        command
+    };
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    let refused = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+        let record = fs::read(&claim).unwrap();
+        let output = list().output().unwrap();
+        assert_eq!(fs::read(&claim).unwrap(), record);
+        output
+    })
+    .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "feature listing bypassed the Pool claim: {refused:?}"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        stderr.contains("no reachable live owner interface")
+            || stderr.contains("refusing to fall back to direct device access"),
+        "{refused:?}"
+    );
+    assert_eq!(state(), before);
+    assert!(!claim.exists());
+
+    let wrong_key = list().env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"),
+        "{wrong_key:?}"
+    );
+    assert_eq!(state(), before);
+    assert!(!claim.exists());
+
+    let output = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(
+        output.starts_with("filesystem 'root' feature flags:\n"),
+        "{output}"
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "  compat  org.tidefs:posix_acl  (1)"),
+        "{output}"
+    );
+    assert_eq!(state(), before);
+    assert!(!claim.exists());
+}
+
+#[test]
 fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
