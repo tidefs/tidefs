@@ -61,7 +61,7 @@ pub(crate) struct DetachedWrite {
     gate: Arc<RawMutationGate>,
     install: InventoryInstall,
     transfer: crate::host_manifest_read::PendingAppend,
-    verified: bool,
+    terminal: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -74,7 +74,7 @@ impl DetachedWrite {
 #[cfg(target_os = "linux")]
 impl Drop for DetachedWrite {
     fn drop(&mut self) {
-        if !self.verified {
+        if !self.terminal {
             self.gate.fence_transition();
         }
     }
@@ -196,7 +196,7 @@ impl LocalObjectStore {
         let install = InventoryInstall { destination: at, digest: frame.digest };
         let gate = Arc::clone(self.pool_raw_mutation_allowed.as_ref().ok_or_else(invalid)?);
         match writer.post(&self.current_file, at.record_offset, &wire) {
-            Ok(Some(transfer)) => Ok(DetachedWrite { gate, install, transfer, verified: false }),
+            Ok(Some(transfer)) => Ok(DetachedWrite { gate, install, transfer, terminal: false }),
             outcome => {
                 if outcome.is_err() { self.fence_raw_checkpoint_predecessor(); }
                 Err(io_error("post hosted detached body", &self.root,
@@ -209,7 +209,7 @@ impl LocalObjectStore {
     pub(crate) fn collect_detached_body(&mut self, pending: &mut DetachedWrite,
                                        body: crate::pool::DetachedBody) -> Result<bool> {
         let at = self.trial_body_location(body.slot, body.birth, body.key, body.len, body.sum)?;
-        if pending.verified || at != pending.install.destination || self.read_only
+        if pending.terminal || at != pending.install.destination || self.read_only
             || self.raw_span_transition_uncertain
             || self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| !Arc::ptr_eq(gate, &pending.gate))
             || !pending.gate.allows_mutation()
@@ -219,10 +219,20 @@ impl LocalObjectStore {
         if pending.transfer.poll().map_err(|error| io_error("collect hosted detached body", &self.root, error))?.is_none() {
             return Ok(false);
         }
-        self.sync_replacement_stage_once()?;
-        pending.install.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)?;
-        pending.verified = true;
+        pending.terminal = true;
         Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_detached_body_after_barrier(&self, body: crate::pool::DetachedBody, write: &DetachedWrite) -> Result<()> {
+        let at = self.trial_body_location(body.slot, body.birth, body.key, body.len, body.sum)?;
+        if !write.terminal || at != write.install.destination || self.read_only || self.raw_span_transition_uncertain
+            || self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| !Arc::ptr_eq(gate, &write.gate))
+            || !write.gate.allows_mutation()
+        {
+            return Err(invalid());
+        }
+        write.install.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)
     }
 
     pub(crate) fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey,

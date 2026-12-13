@@ -2050,6 +2050,8 @@ enum BatchParent<'a> {
     Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    DetachedBody(detached_file::DetachedBody, &'a crate::store::raw_allocation_group::DetachedWrite),
 }
 
 enum CanonicalWriteStart<'a> {
@@ -10090,6 +10092,22 @@ impl Pool {
                 reused_births.insert(key, birth);
             }
         }
+        #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+        let (parent, detached_body) = match parent {
+            Some(BatchParent::DetachedBody(body, write)) => {
+                // The exact singleton member must stage a new parent and
+                // cross its normal dependency barrier. An exact parent
+                // retry must not stand in for that barrier.
+                if class != IoClass::Data || authority_indices != [0] || entries.len() != 1
+                    || absent.len() != 1 || staging.is_some() || self.trial_body_group()?.is_none()
+                {
+                    return Err(StoreError::InvalidOptions { reason: "detached body requires one new parent on its member" });
+                }
+                (None, Some((body, write)))
+            }
+            other => (other, None),
+        };
+
         if absent.is_empty() {
             // Reusing an exact batch must not bypass a pending or failed
             // authority transition just because there are no new generations.
@@ -10327,6 +10345,15 @@ impl Pool {
 
         if !newly_staged.is_empty() && shared_root.is_none() {
             self.sync_prepublication_batch(&authority_indices)?;
+            #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+            if let Some((body, write)) = detached_body {
+                let store = self.devices[0].store_mut();
+                if let Err(error) = store.verify_detached_body_after_barrier(body, write) {
+                    store.fence_raw_checkpoint_predecessor();
+                    self.fail_staged_batch_readback(&authority_indices);
+                    return Err(error);
+                }
+            }
             if authority_indices == [0] {
                 direct_member_frontier = self.direct_raw_dependency_frontier();
             }

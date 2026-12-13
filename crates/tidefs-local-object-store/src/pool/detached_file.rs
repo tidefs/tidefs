@@ -38,7 +38,7 @@ pub(super) struct State {
     #[cfg(target_os = "linux")]
     hosted_writer: Option<crate::host_manifest_read::AppendWriter>,
     #[cfg(target_os = "linux")]
-    completed_write: Option<DetachedBody>,
+    completed_write: Option<CompletedDetachedWrite>,
     #[cfg(target_os = "linux")]
     transfer_slots: Arc<AtomicU32>,
     #[cfg(target_os = "linux")]
@@ -132,8 +132,27 @@ impl PendingDetachedFileWrite {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.write.readiness() }
 }
 
+#[cfg(target_os = "linux")]
+struct CompletedDetachedWrite {
+    body: DetachedBody,
+    write: crate::store::raw_allocation_group::DetachedWrite,
+    slot: TransferSlot,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Debug for CompletedDetachedWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompletedDetachedWrite").field("body", &self.body).finish_non_exhaustive()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for CompletedDetachedWrite {
+    fn drop(&mut self) { self.slot.release(); }
+}
+
 // A writer can outlive the FUSE reply and its live Pool. Only a terminal,
-// verified collection can return this reservation to the live allocator.
+// joined transfer can return this reservation to the live allocator.
 #[cfg(target_os = "linux")]
 struct TransferSlot {
     slots: Arc<AtomicU32>,
@@ -142,7 +161,7 @@ struct TransferSlot {
 
 #[cfg(target_os = "linux")]
 impl TransferSlot {
-    fn release(self) {
+    fn release(&self) {
         self.slots.fetch_and(!self.bit, Ordering::Release);
     }
 }
@@ -193,8 +212,7 @@ impl Pool {
     fn unavailable_detached_file_slots(&self) -> u32 {
         let occupied = self.occupied_detached_file_slots();
         #[cfg(target_os = "linux")]
-        return occupied | self.detached_file.transfer_slots.load(Ordering::Acquire)
-            | self.detached_file.completed_write.map_or(0, |row| 1 << row.slot);
+        return occupied | self.detached_file.transfer_slots.load(Ordering::Acquire);
         #[cfg(not(target_os = "linux"))]
         occupied
     }
@@ -266,9 +284,14 @@ impl Pool {
         if !self.devices[0].store_mut().collect_detached_body(&mut pending.write, pending.body)? {
             return Ok(Some(pending));
         }
-        if keep { self.detached_file.completed_write = Some(pending.body); }
         self.detached_file.transfer_keys.remove(&pending.body.key);
-        pending.slot.release();
+        if keep {
+            self.detached_file.completed_write = Some(CompletedDetachedWrite {
+                body: pending.body, write: pending.write, slot: pending.slot,
+            });
+        } else {
+            pending.slot.release();
+        }
         Ok(None)
     }
 
@@ -341,7 +364,8 @@ impl PoolStoreMut<'_> {
             }
         }
         #[cfg(target_os = "linux")]
-        let completed = pool.detached_file.completed_write.filter(|body| rows.iter().any(|(key, _)| *key == body.key));
+        let completed = pool.detached_file.completed_write.as_ref().map(|completed| completed.body)
+            .filter(|body| rows.iter().any(|(key, _)| *key == body.key));
         #[cfg(not(target_os = "linux"))]
         let completed: Option<DetachedBody> = None;
         let mut bodies = Vec::with_capacity(rows.len());
@@ -364,10 +388,22 @@ impl PoolStoreMut<'_> {
             }
         }
         let leaves: Vec<_> = bodies.iter().map(|body| body.file_leaf()).collect();
-        let mut parents = pool.put_prepublication_batch_with_receipts(IoClass::Data, &[(parent, &encode(&leaves))])?;
-        let (receipt, _) = parents.pop().ok_or_else(invalid)?;
+        let payload = encode(&leaves);
+        let entries = [(parent, payload.as_slice())];
         #[cfg(target_os = "linux")]
-        { if completed.is_some() { pool.detached_file.completed_write = None; } }
+        let completed = if completed.is_some() {
+            pool.detached_file.completed_write.take()
+        } else { None };
+        #[cfg(target_os = "linux")]
+        let mut parents = if let Some(completed) = &completed {
+            pool.put_prepublication_batch_and_dependent(IoClass::Data, &entries,
+                Some(super::BatchParent::DetachedBody(completed.body, &completed.write)))?.placements
+        } else {
+            pool.put_prepublication_batch_with_receipts(IoClass::Data, &entries)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut parents = pool.put_prepublication_batch_with_receipts(IoClass::Data, &entries)?;
+        let (receipt, _) = parents.pop().ok_or_else(invalid)?;
         pool.detached_file.pending.extend(bodies.into_iter().map(|body| (body.key, body)));
         Ok(receipt)
     }
