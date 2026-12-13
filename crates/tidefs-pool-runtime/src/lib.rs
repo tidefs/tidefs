@@ -2707,12 +2707,28 @@ impl PoolRuntime {
         clone_path: &str,
         snapshot_path: &str,
     ) -> Result<VolumeCloneSummary> {
-        self.ensure_publishable()?;
-        if self.pending_metadata.is_some() {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "pending metadata must publish before volume clone creation",
-            ));
-        }
+        self.publish_volume_clone(clone_path, snapshot_path, None)
+    }
+
+    /// Check the entire clone admission without writing, and return the exact
+    /// source snapshot selected by the Pool.
+    pub fn check_volume_clone_creation(
+        &self, clone_path: &str, snapshot_path: &str,
+    ) -> Result<DatasetRootRef> {
+        Ok(self.prepare_volume_clone(clone_path, snapshot_path)?.snapshot_reference)
+    }
+
+    /// Publish only if the snapshot admitted under retained offline custody
+    /// is still selected after writable recovery.
+    pub fn create_volume_clone_from_admitted_snapshot(
+        &mut self, clone_path: &str, snapshot_path: &str, expected_snapshot: DatasetRootRef,
+    ) -> Result<VolumeCloneSummary> {
+        self.publish_volume_clone(clone_path, snapshot_path, Some(expected_snapshot))
+    }
+
+    fn prepare_volume_clone(
+        &self, clone_path: &str, snapshot_path: &str,
+    ) -> Result<PreparedVolumeClone> {
         if clone_path.contains('@') {
             return Err(PoolRuntimeError::InvalidVolume(
                 "clone target must be an ordinary dataset path",
@@ -2765,6 +2781,36 @@ impl PoolRuntime {
         next.dataset_roots.insert(clone_id, clone_reference);
         next.generation = pool_generation;
 
+        let summary = VolumeCloneSummary {
+            path: clone_path.to_string(),
+            clone_id,
+            source_snapshot_path: snapshot_path.to_string(),
+            source_snapshot_id: snapshot_id,
+            source_volume_path: source_path,
+            source_volume_id: snapshot_root.source_reference.dataset_id,
+            generation: captured_root.generation,
+            geometry: captured_root.geometry,
+            promoted: false,
+        };
+        Ok(PreparedVolumeClone { next, snapshot_reference, clone_reference, clone_bytes, summary })
+    }
+
+    fn publish_volume_clone(
+        &mut self, clone_path: &str, snapshot_path: &str, expected_snapshot: Option<DatasetRootRef>,
+    ) -> Result<VolumeCloneSummary> {
+        self.ensure_publishable()?;
+        if self.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before volume clone creation",
+            ));
+        }
+        let PreparedVolumeClone { next, snapshot_reference, clone_reference, clone_bytes, summary } =
+            self.prepare_volume_clone(clone_path, snapshot_path)?;
+        if expected_snapshot.is_some_and(|expected| expected != snapshot_reference) {
+            return Err(PoolRuntimeError::InvalidSnapshot(
+                "clone source changed during writable recovery",
+            ));
+        }
         if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(
@@ -2782,17 +2828,7 @@ impl PoolRuntime {
             self.publish_root(next)?;
         }
 
-        Ok(VolumeCloneSummary {
-            path: clone_path.to_string(),
-            clone_id,
-            source_snapshot_path: snapshot_path.to_string(),
-            source_snapshot_id: snapshot_id,
-            source_volume_path: source_path,
-            source_volume_id: snapshot_root.source_reference.dataset_id,
-            generation: captured_root.generation,
-            geometry: captured_root.geometry,
-            promoted: false,
-        })
+        Ok(summary)
     }
 
     /// Atomically sever one volume clone's snapshot lineage.
@@ -4002,6 +4038,14 @@ pub struct VolumeSnapshotRestoreResult {
     pub generation: u64,
     pub resize_generation: u64,
     pub snapshot_generation: u64,
+}
+
+struct PreparedVolumeClone {
+    next: CanonicalPoolRoot,
+    snapshot_reference: DatasetRootRef,
+    clone_reference: DatasetRootRef,
+    clone_bytes: Vec<u8>,
+    summary: VolumeCloneSummary,
 }
 
 /// Operator-visible identity and state of one Pool-backed writable clone.

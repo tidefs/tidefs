@@ -2102,6 +2102,79 @@ fn handle_clone(cmd: SnapshotCloneCommand) {
     }
 }
 
+fn create_offline_volume_clone(
+    pool: &str,
+    devices: &[PathBuf],
+    clone_name: &str,
+    source_name: &str,
+    live_args: LivePoolAdminArgs,
+) -> Result<tidefs_pool_runtime::VolumeCloneSummary, String> {
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
+
+    let operation = "clone-create";
+    let config = scan_device_pool_config(pool, devices, operation);
+    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+        "snapshot", operation, pool, config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active, false, live_args.clone(),
+    );
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
+    let options = StoreOptions::default();
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid,
+    ) {
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "snapshot", operation, pool, pool_uuid, false, live_args,
+            )
+        }
+        Err(error) => return Err(format!("offline Pool import refused: {error}")),
+    };
+    let preflight = (|| {
+        let admitted = &owner.imported().config;
+        if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err("opened member name or export state no longer matches the requested Pool".into());
+        }
+        let read_only = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+        let runtime = PoolRuntime::open(read_only)
+            .map_err(|error| format!("read-only catalog open failed: {error}"))?;
+        runtime.check_volume_clone_creation(clone_name, source_name).map_err(|error| error.to_string())
+    })();
+    let snapshot = match preflight {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            return match owner.export() {
+                Ok(()) => Err(error),
+                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+            };
+        }
+    };
+
+    let recover = |error| {
+        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+    };
+    let writable = owner
+        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
+    owner.activate_admitted_labels()
+        .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
+    let mut runtime = PoolRuntime::open(writable)
+        .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
+    let result = runtime.create_volume_clone_from_admitted_snapshot(clone_name, source_name, snapshot)
+        .map_err(|error| error.to_string());
+    if runtime.publication_requires_reopen() {
+        return Err(recover(result.err().unwrap_or_else(|| "clone creation requires reopen".into())));
+    }
+    drop(runtime);
+    match (result, owner.export()) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(format!("clone committed but Pool export failed: {error}")),
+        (Err(create), Err(export)) => Err(format!("{create}; Pool export also failed: {export}")),
+    }
+}
+
 fn handle_clone_create(args: SnapshotCloneCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot clone create");
 
@@ -2114,18 +2187,8 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
         ("source", LivePoolAdminArg::String(source_name.clone())),
     ]);
     let summary = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        with_offline_volume_snapshot_runtime(
-            &pool,
-            devices,
-            "clone-create",
-            false,
-            &live_args,
-            |runtime| {
-                runtime
-                    .create_volume_clone(&clone_name, &source_name)
-                    .map_err(|error| error.to_string())
-            },
-        )
+        create_offline_volume_clone(&pool, devices, &clone_name, &source_name, live_args)
+            .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))
     } else {
         super::live_owner::route_with_format_and_args(
             "snapshot",
