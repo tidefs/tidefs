@@ -66,6 +66,7 @@ HARD_INODE_LIMITS = sys.argv[4:] == ['hard-inode-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 RECEIPT_QUOTA_OWNER = sys.argv[4:] == ['receipt-quota-owner']
+RECEIPT_QUOTA_LIMIT = sys.argv[4:] == ['receipt-quota-limit']
 RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
@@ -86,7 +87,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1207,6 +1208,59 @@ def receipt_quota_owner(left, right):
         exact(b, 0x32)
     print('PASS: changed marker refused the receipt, preserved its charge, and reopened both members exact', flush=True)
 
+
+
+def receipt_quota_limit(left, right):
+    control = os.environ.get('TIDEFS_TEST_INSTALL_CEILING_CONTROL') == '1'
+    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48')
+    before = project_charge(21)
+    gate = ROOT / 'receipt-limit'
+    gate.mkdir()
+    with right.attached('receipt-limit-neighbor', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('receipt-limit-drift', link_sync_gate=gate, keep_link_sync=True,
+                           **policy) as (a, log):
+            seq_a = left.diskseq
+            try:
+                until(lambda: (gate / 'entered').exists() and (gate / 'entered').stat().st_size == 1,
+                      log.read_text)
+                pack, = left.packs()
+                inode, payload = pack.stat().st_ino, pack.read_bytes()
+                charged = project_charge(21)
+                assert charged == (before[0], before[1] + len(payload))
+                sp.run([ROOT / 'quota', DEVICE, '21', '28'], check=True, timeout=10)
+                assert project_charge(21) == (28, charged[1])
+                with pack_open_count(pack) as opens:
+                    (gate / 'release').touch()
+                    until(lambda: opens() >= 1, log.read_text)
+                    for _ in range(20):
+                        exact(a, 0x21)
+                        time.sleep(0.025)
+                    observed = opens()
+            finally:
+                (gate / 'release').touch()
+            assert left.diskseq == seq_a
+        report = log.read_text()
+        print(report, end='', flush=True)
+        assert 'shutdown phase: backend flush complete' in report
+        assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
+        assert project_charge(21) == (28, charged[1])
+        print(f'RECEIPT-LIMIT opens={observed} charge={charged}', flush=True)
+        if control:
+            assert observed > 1 and 'auxiliary pack reads=0 ' not in report, report
+        else:
+            assert observed == 1, observed
+            assert 'auxiliary pack reads=0 ' in report and ' retired=0 ' in report, report
+            assert 'error=Some("member I/O: auxiliary pack hard quotas exceed declared ceilings: project 28/20 KiB, group 48/48 KiB")' in report, report
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq_b
+        with left.attached('receipt-limit-reopen', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, BLOCK)
+    with right.attached('receipt-limit-neighbor-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print(f'PASS: raised hard quota {"published" if control else "refused"} the linked pack and reopened both members exact', flush=True)
 
 def retire_quota_owner(left, right):
     marker = 'user.tidefs.pack-quota-owner'
@@ -3235,6 +3289,10 @@ if QUOTA_OWNER:
 
 if RECEIPT_QUOTA_OWNER:
     receipt_quota_owner(left, right)
+    sys.exit(0)
+
+if RECEIPT_QUOTA_LIMIT:
+    receipt_quota_limit(left, right)
     sys.exit(0)
 
 if RETIRE_QUOTA_OWNER:
