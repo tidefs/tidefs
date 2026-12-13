@@ -3586,6 +3586,7 @@ fn pool_status(
                     let active = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes()));
                     dataset["mount_activity"] = json!(active.map(|s| s.activity));
                     dataset["mount_residency"] = json!(active.map(|s| s.residency));
+                    dataset["mount_history"] = json!(active.map(|s| s.history));
                 } else if let Some(stats) = arc {
                     dataset["balance"] = json!(stats.by_dataset.get(row.partition.as_bytes()));
                 }
@@ -3599,6 +3600,7 @@ fn pool_status(
             if category == DataCache {
                 status[name]["activity"] = json!(read_stats.map(|s| s.pool.activity));
                 status[name]["residency"] = json!(read_stats.map(|s| s.pool.residency));
+                status[name]["history"] = json!(read_stats.map(|s| s.pool.history));
             } else if let Some(stats) = arc {
                 status[name]["getattr"] = json!(attr_stats);
                 status[name]["activity"] = json!(stats.activity);
@@ -3639,8 +3641,10 @@ fn pool_status(
                 if let Some(stats) = read_stats.map(|s| s.pool) {
                     let _ = write!(text, "\n    activity since import: {}", stats.activity);
                     let _ = write!(text, "\n    payload now: {}", stats.residency);
+                    let _ = write!(text, "\n    read history: {}", stats.history);
                 } else {
                     text.push_str("\n    activity since import: unavailable\n    payload now: unavailable");
+                    text.push_str("\n    read history: unavailable");
                 }
             } else if let Some(stats) = arc {
                 let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);
@@ -3657,8 +3661,10 @@ fn pool_status(
                     if let Some(active) = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes())) {
                         let _ = write!(text, ", active mounts: {}", active.activity);
                         let _ = write!(text, "\n      mounted payload: {}", active.residency);
+                        let _ = write!(text, "\n      mounted history: {}", active.history);
                     } else {
                         text.push_str(", active mounts: unavailable\n      mounted payload: unavailable");
+                        text.push_str("\n      mounted history: unavailable");
                     }
                 } else if let Some(stats) = arc {
                     if let Some(balance) = stats.by_dataset.get(row.partition.as_bytes()) {

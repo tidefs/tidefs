@@ -519,6 +519,22 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Show live read history without charging file data
+
+At `tidefs/tidefs@cd8f95f03`, status reported summary repeats and
+replacements but didn't show how many files shared the available space.
+Count detailed files, occupied summary slots and the files they represent
+at status time. Count a set bit once, an ungrouped slot once and an empty
+slot zero times. Add eight slots of physical capacity per sampled mount.
+These gauges describe the fixed tables, not permission to retain bytes.
+
+Keep `history` apart from paid payload residency. Group the same sample
+under `mount_history` on existing dataset charge rows. The Pool can have
+history before any dataset has a charge. Only live mounts contribute.
+Check that reading 32 files once shows 28 summarized files and four
+detailed files with no payload, that a write drops only the matching
+file, and that reimport starts empty. Status must not change demand.
+
 ### Group short read histories for nearby inodes
 
 At `tidefs/tidefs@6a0e6bc89`, one file used a full summary even for a

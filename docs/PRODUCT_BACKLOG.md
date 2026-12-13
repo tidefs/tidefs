@@ -20570,9 +20570,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show live read history occupancy.**
-Count occupied summary slots and represented files in Pool status. Check
-that these gauges can rise while the first pass retains no file bytes.
+**Pool status shows how many files share each mount's read history.**
+On the [first pass through 32 files](../validation/mounted-ram-admission/README.md#live-read-history),
+the owner remembered four detailed histories and 28 more files in two
+summary slots. The Pool held no file data yet.
 
 **Nearby inodes can share a read summary without sharing file data.**
 The [32-file rotation](../validation/mounted-ram-admission/README.md#grouping-read-summaries)

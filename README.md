@@ -363,6 +363,19 @@ and the generation check. It ends after copying a hit or recording demand
 on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
+To see how many files share read history, check
+`mounted_read_cache.history` or the `read history` line in text status.
+`detailed_files` counts files with detailed histories. `summary_files`
+counts the other files the owner remembers. Compare `summary_slots`
+with `summary_capacity` to see how many of the eight slots per mount
+are in use. For example, 28 files can share two slots.
+
+Each active mount contributes its own counts. The same file on two
+mounts can count twice. A dataset with a payload charge shows its
+counts under `datasets[].mount_history`. The Pool can have read history
+before any dataset has a charge. To check for cached file data, use
+`residency`.
+
 To check whether the owner remembers enough files, compare these
 counters under `mounted_read_cache.activity` or a dataset's
 `mount_activity`:

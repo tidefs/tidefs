@@ -1439,3 +1439,35 @@ Print Assumptions summary_sibling_unchanged.
 Print Assumptions summary_repeats_require_match.
 Print Assumptions summary_replacement_requires_full.
 Print Assumptions summary_activity_merge.
+
+(* An ungrouped slot represents one file. Each group contributes its
+   population count, from one to 32. Retired mounts have no slots. *)
+Definition summary_slots (counts : list nat) :=
+  length (filter (fun n => negb (n =? 0)) counts).
+Definition summarized_files (counts : list nat) := fold_right Nat.add 0 counts.
+Theorem live_summary_bounds counts :
+  Forall (fun n => n <= 32) counts ->
+  summary_slots counts <= length counts /\
+  summary_slots counts <= summarized_files counts /\
+  summarized_files counts <= 32 * summary_slots counts.
+Proof.
+  unfold summary_slots, summarized_files. intro H.
+  induction H as [|[|n] rest B _ IH]; simpl; lia.
+Qed.
+Theorem live_summary_join left right :
+  summary_slots (left ++ right) = summary_slots left + summary_slots right /\
+  summarized_files (left ++ right) = summarized_files left + summarized_files right.
+Proof.
+  unfold summary_slots, summarized_files. rewrite filter_app, length_app. split; [reflexivity|].
+  induction left; simpl; lia.
+Qed.
+Theorem last_summary_member_releases_slot n rest :
+  summary_slots (S n :: rest) - summary_slots (n :: rest) = if n =? 0 then 1 else 0.
+Proof.
+  destruct n.
+  - change (S (summary_slots rest) - summary_slots rest = 1). lia.
+  - change (S (summary_slots rest) - S (summary_slots rest) = 0). lia.
+Qed.
+Print Assumptions live_summary_bounds.
+Print Assumptions live_summary_join.
+Print Assumptions last_summary_member_releases_slot.

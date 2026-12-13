@@ -290,6 +290,22 @@ impl fmt::Display for ReadCacheStats {
     }
 }
 
+/// Fixed miss history can be occupied before the first charged fill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ReadCacheHistory {
+    detailed_files: u64,
+    summary_files: u64,
+    summary_slots: u64,
+    summary_capacity: u64,
+}
+
+impl fmt::Display for ReadCacheHistory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "detailed_files={} summary_files={} summary_slots={} summary_capacity={}",
+            self.detailed_files, self.summary_files, self.summary_slots, self.summary_capacity)
+    }
+}
+
 /// A live gauge. Neither payloads nor tables survive in the retired total.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub(crate) struct ReadCacheResidency {
@@ -353,12 +369,17 @@ pub(crate) struct ReadCacheSample {
     dataset: Option<BudgetPartitionKey>,
     pub(crate) activity: ReadCacheStats,
     pub(crate) residency: ReadCacheResidency,
+    pub(crate) history: ReadCacheHistory,
 }
 
 impl ReadCacheSample {
     fn include(&mut self, mount: Self) {
         self.dataset = None;
         self.activity = self.activity.plus(mount.activity);
+        self.history.detailed_files += mount.history.detailed_files;
+        self.history.summary_files += mount.history.summary_files;
+        self.history.summary_slots += mount.history.summary_slots;
+        self.history.summary_capacity += mount.history.summary_capacity;
         let now = &mut self.residency;
         now.whole_files += mount.residency.whole_files;
         now.whole_file_bytes += mount.residency.whole_file_bytes;
@@ -1084,10 +1105,23 @@ impl ReadCache {
                 _ => residency.two_chance_bytes += bytes,
             }
         }
+        let mut history = ReadCacheHistory {
+            detailed_files: self.window_misses.iter().flatten().count() as u64,
+            summary_capacity: self.summaries.len() as u64,
+            ..ReadCacheHistory::default()
+        };
+        for summary in self.summaries.iter().flatten() {
+            history.summary_slots += 1;
+            history.summary_files += match summary.files {
+                SummaryFiles::Nearby { members, .. } => u64::from(members.count_ones()),
+                SummaryFiles::One { .. } => 1,
+            };
+        }
         ReadCacheSample {
             dataset: self.budget.as_ref().map(|budget| budget.1),
             activity: self.stats,
             residency,
+            history,
         }
     }
 
@@ -2990,6 +3024,39 @@ mod tests {
             assert_eq!(cache.stats.window_summary_repeats, files);
             assert_eq!(cache.stats.window_summary_replacements, 0);
         }
+    }
+
+    #[test]
+    fn history_samples_count_files_not_ranges_and_drop_only_live_members() {
+        let mut first = ReadCache::new(1);
+        let mut second = ReadCache::new(1);
+        let empty = first.sample().history;
+        assert_eq!(empty, ReadCacheHistory { summary_capacity: 8, ..Default::default() });
+        for ino in 0..32 {
+            assert_eq!(first.repeated_window(ino, 0, 4096, 9), None);
+            for page in [1, 2] {
+                assert_eq!(second.repeated_window(ino, page * WINDOW_UNIT, 4096, 9), None);
+            }
+        }
+        let full = ReadCacheHistory {
+            detailed_files: 4, summary_files: 28, summary_slots: 1, summary_capacity: 8,
+        };
+        assert_eq!(first.sample().history, full);
+        let mut total = first.sample();
+        total.include(second.sample());
+        assert_eq!(total.history, ReadCacheHistory {
+            detailed_files: 8, summary_files: 36, summary_slots: 9, summary_capacity: 16,
+        });
+        assert_eq!((total.residency.table_bytes, total.residency.window_bytes), (0, 0));
+        for ino in 0..28 {
+            first.invalidate(ino);
+            let now = first.sample().history;
+            assert_eq!(now.summary_files, 27 - ino);
+            assert_eq!(now.summary_slots, u64::from(ino != 27));
+        }
+        assert_eq!(first.repeated_window(31, 0, 4096, 9), Some(0));
+        first.clear();
+        assert_eq!(first.sample().history, empty);
     }
 
     #[test]

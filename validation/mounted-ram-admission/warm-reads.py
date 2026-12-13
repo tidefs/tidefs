@@ -150,6 +150,30 @@ def compare_rotation(pool, other, mode):
         paths.append((name, reads))
     pool.export()
     pool.mount('rotate', '--options', 'noatime')
+    def check_history(detailed, summarized, charged):
+        cache = pool.status()['mounted_read_cache']
+        current = cache['history']
+        assert current['detailed_files'] == detailed, current
+        assert current['summary_files'] == summarized, current
+        assert current['summary_capacity'] == 8, current
+        if summarized:
+            # Two request shapes, across at most two aligned inode groups.
+            assert 2 <= current['summary_slots'] <= 4, current
+        else:
+            assert current['summary_slots'] == 0, current
+        labels = ['read history:']
+        if charged:
+            [row] = cache['datasets']
+            assert row['mount_history'] == current, row
+            labels.append('mounted history:')
+        else:
+            assert cache['datasets'] == [] and cache['retained_bytes'] == 0, cache
+        text = pool.status(text=True).splitlines()
+        for label in labels:
+            [line] = [line for line in text if label in line]
+            assert all(f'{key}={value}' in line.split() for key, value in current.items()), line
+        print('Live history:', current, 'charged:', charged, flush=True)
+
     payload = sum(len(data) for _, _, data in paths[0][1])
     for run in range(-2, 4):
         rounds = 1 if run < 0 else (8 if grouped else 240 // files)
@@ -180,6 +204,8 @@ def compare_rotation(pool, other, mode):
                 if grouped and keep:
                     assert delta.get('window_summary_repeats', 0) == (files if run == -1 else 0), delta
                     assert delta.get('window_summary_replacements', 0) == 0, delta
+                    if mode == 'rotate-group-history' and run < 0:
+                        check_history(4, files - 4, held > 0)
             elif run >= 0:
                 assert delta.get('demand_data_misses', 0) == 0, delta
             print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, files=files,
@@ -213,10 +239,14 @@ def compare_rotation(pool, other, mode):
         os.fsync(writer.fileno())
     pool.payload_residency(windows=files - 1 if keep else 0,
                            window_bytes=payload - len(original) if keep else 0)
+    if mode == 'rotate-group-history':
+        check_history(4, files - 5, True)
     paths[0][1][1] = (changed, offset, b'new' + original[3:])
     for view in ('current', 'reimport'):
         if view == 'reimport':
             pool.mount('new-view', '--read-only')
+            if mode == 'rotate-group-history':
+                check_history(0, 0, False)
         for path, pos, data in paths[0][1]:
             with path.open('rb', buffering=0) as reader:
                 assert os.pread(reader.fileno(), len(data), pos) == data
@@ -637,7 +667,8 @@ if __name__ == '__main__':
                                           'batch-mixed', 'batch-reverse', 'batch-group-before',
                                           'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
                                           'rotate-five', 'rotate-five-before', 'rotate-stats',
-                                          'rotate-distinct', 'rotate-group-before', 'rotate-group'),
+                                          'rotate-distinct', 'rotate-group-before', 'rotate-group',
+                                          'rotate-group-history'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')

@@ -926,6 +926,27 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Live read history
+
+Run the [32-file rotation](#grouping-read-summaries) with `--cycle rotate-group`
+at `tidefs/tidefs@cd8f95f03` and `--cycle rotate-group-history` on the new
+build. The first pass showed four detailed histories and 28 files in two
+of eight summary slots. There was no payload charge or dataset row. The
+second pass charged the windows and showed the same history on the Pool
+and dataset. Overwriting one body reduced the summary count to 27 files.
+Reimport cleared all histories.
+
+Both builds served 2,048 warm hits. Median throughput rose from 3,007.5
+to 3,065.5 reopens/s, but total time including warmup rose from 809 to
+850 ms. These timings exclude status requests and show no clear speedup.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reopens/s | Median p95 µs | Batch ms | Reopens/s | p95 µs |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 809.163 | 30.490, 31.737, 30.587, 30.432 | 3007.5 | 389.9670 | 84.254, 83.251, 83.813, 86.209, 90.519, 85.365, 84.878, 87.630 | 3038, 3075, 3054, 2970, 2828, 2999, 3016, 2921 | 390.303, 388.351, 374.436, 388.708, 595.827, 393.861, 389.642, 390.292 |
+| Before | OpenZFS | 111.307 | 4.349, 1.483, 4.534, 1.482 | 20545.0 | 90.9945 | 13.992, 11.770, 13.237, 10.842, 14.149, 10.843, 13.258, 11.367 | 18297, 21751, 19339, 23611, 18093, 23609, 19309, 22521 | 145.685, 65.683, 116.306, 63.113, 195.773, 58.763, 140.630, 58.851 |
+| After | TideFS FUSE | 849.844 | 30.788, 30.952, 31.751, 33.751 | 3065.5 | 406.0005 | 84.487, 132.494, 88.316, 90.747, 82.111, 81.053, 80.849, 82.546 | 3030, 1932, 2899, 2821, 3118, 3158, 3166, 3101 | 420.816, 448.165, 509.382, 400.543, 411.458, 363.973, 359.892, 378.545 |
+| After | OpenZFS | 114.817 | 4.510, 1.647, 4.579, 1.497 | 20598.5 | 77.3150 | 15.051, 11.013, 15.163, 11.580, 14.510, 11.132, 13.411, 10.725 | 17009, 23246, 16883, 22108, 17643, 22997, 19089, 23869 | 213.679, 58.787, 198.477, 57.155, 193.963, 58.739, 95.843, 56.583 |
+
 ### Grouping read summaries
 
 In the [round-robin test](#round-robin-reopens) with 32 files, the owner
