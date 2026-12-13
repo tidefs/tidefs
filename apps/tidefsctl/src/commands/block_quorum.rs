@@ -152,14 +152,14 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
         let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
-        // The device pin can retire after kernel and provider drain, but a
-        // return must not let another holder spend this cache allowance yet.
+        // Keep a separate pin until the reader has dropped its cache and
+        // reservation. Releasing local RAM on recall cannot return the grant.
         let (residency, _) = holder
             .begin_read_view(offer.serial)
             .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
         // Declare the reservation before the cache in this scope so implicit
         // drop on an error also discards resident frames before unlocking.
-        let reservation;
+        let mut reservation;
         let cache = cache;
         let mut sink = client.canonical_frame_sink(
             first,
@@ -185,9 +185,9 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            reservation = (config.cache_frames != Some(0))
+            let host_cell = (config.cache_frames != Some(0))
                 .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
-            if let Some(admission) = &reservation {
+            if let Some(admission) = &host_cell {
                 if !admission.permits_retention() {
                     cache.set_frame_limit(0).map_err(|error| {
                         io::Error::other(format!("cache admission: {error:?}"))
@@ -198,6 +198,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                     admission.status()
                 );
             }
+            reservation = host_cell;
             match endpoint.run_peer_reader(
                 ReaderDevice {
                     client: &client,
@@ -207,6 +208,14 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 },
                 sink,
                 stop,
+                || {
+                    // The retired grant cannot publish even a prepared read.
+                    // Discard retained bytes before releasing their cell. The
+                    // queue, receive and residency pins still must drain.
+                    if reservation.is_some() && cache.set_frame_limit(0).is_ok() {
+                        drop(reservation.take());
+                    }
+                },
             ) {
                 Ok(()) => (),
                 Err(PeerReaderStop::Unused(error)) => {

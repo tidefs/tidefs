@@ -81,12 +81,14 @@ impl ManagedEndpoint {
 
     /// Run a peer-backed reader. In addition to kernel/consumer teardown, wait
     /// for the peer receive drain before releasing the local attachment pin.
+    /// `on_recall` runs only after the holder has closed admission, not after drain.
     #[cfg(feature = "delegated-peer-reader")]
     pub fn run_peer_reader<'a>(
         self,
         spec: ReaderDevice<'a>,
         sink: tidefs_pool_log::write_rpc::FrameSink<'a>,
         stop: Arc<AtomicBool>,
+        on_recall: impl FnOnce() + Send,
     ) -> Result<(), PeerReaderStop> {
         let mut allocation_attempted = false;
         let stopped = self.serve(
@@ -102,6 +104,7 @@ impl ManagedEndpoint {
                     stop.clone(),
                     Some(ready),
                     &mut allocation_attempted,
+                    on_recall,
                 )
             },
         );
