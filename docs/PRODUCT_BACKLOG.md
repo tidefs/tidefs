@@ -19346,9 +19346,16 @@ the retained member after a pathname replacement. Both label copies stayed
 unchanged; cold recovery verified the successor, sparse file and snapshot.
 The operator command and its failure reporting are not yet exposed.
 
-**Taken — snajpagent, expose one offline signed chunk move.**
-Wire `pool rebake` to the retained exported singleton. Test the command,
-including busy and wrong-key refusals, before claiming operator delivery.
+**The offline rebake command passed correctness tests but is not shipped.**
+On Linux, the private CLI candidate refused a live import, wrong key,
+hole and stale filesystem generation. It selected one successor on the
+exported member, released the claim and recovered the original sparse
+bytes on a fresh read-only mount. The OpenZFS gate remains open work:
+measure equivalent durability and availability, including exclusive
+admission through release. Test interrupted writes and a failed claim
+release at the command boundary before integrating the command.
+CLI trial log SHA-256:
+`5262d37209aa1f4946ddf3d9deb7eec414a3f2a0bb7aca6fc2cc1006f37fe5df`.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
