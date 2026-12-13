@@ -38394,6 +38394,13 @@ binding, `tidefs-pool-log` bootstrap, cluster proofs and protocol, mounted
 and VM clustered filesystem tests. No credit renewal or general allocator
 changes.
 
+**Taken — session four, independent packaged append-only replay.**
+Check the two cuts on separate overwrites and the exact missing-selector
+repair on the disconnected `5a17a5eb` install with its packaged Linux 7.3.8.
+This verifies the already landed append-only change on raw VM members. It
+does not claim fresh reclaimable-voter admission, credit renewal or general
+allocator work.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Prove a peak live-space bound on reclaimable
