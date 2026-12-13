@@ -26,6 +26,17 @@ inventory_generation() {
     [ "$#" = 2 ] && [ "$1" = "$2" ] && echo "$1"
 }
 case "$1" in
+sustained-mirror-inventory)
+    "$0" held-scrub
+    a=$(inventory_generation /dev/vda)
+    b=$(inventory_generation /dev/vdb)
+    [ "$a" -gt 2 ] && [ "$b" -gt 2 ]
+    read_status
+    plans=$(status_number pending_plans)
+    debt=$(status_number pending_objects)
+    [ "$plans" -gt 0 ] && [ "$debt" -gt 0 ]
+    echo "M2:mixed-sustained-pinned-inventories $a $b plans=$plans debt=$debt"
+    ;;
 held-scrub)
     [ ! -e /resume-release-scrub ] && kill -0 "$M2_RELEASE_SCRUB_PID"
     ;;

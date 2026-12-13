@@ -930,7 +930,11 @@ def mixed_sustained(opts):
               'short': 'M2:mixed-sustained-ack 12288 1536',
               'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap=',
               'concurrent-refusal': 'M2:mixed-overwrite-refused '}.get(profile)
-    pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
+    pinned = ('M2:mixed-release-scrub-paused ',) if opts.mixed_sustained_pinned else ()
+    if pinned and profile != 'concurrent-refusal':
+        pinned += ('M2:sustained-pinned-allocated ',)
+    if pinned and opts.mixed_sustained_mirror and profile == 'concurrent':
+        pinned += ('M2:mixed-sustained-pinned-inventories ',)
     scrub = ('M2:mixed-release-scrub-exact',)
     hold_to_cut = opts.mixed_sustained_pinned == 'cut'
     seen = boot(opts, f'mixed-sustained-write:{profile}', disk, members=peers,
@@ -1660,8 +1664,8 @@ def main():
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
-    if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
-        p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
+    if opts.mixed_sustained_mirror and not opts.mixed_sustained:
+        p.error('--mixed-sustained-mirror requires --mixed-sustained')
     concurrent = ('concurrent', 'concurrent-refusal')
     if opts.mixed_sustained_mirror_64m and (not opts.mixed_sustained_mirror or opts.mixed_sustained not in concurrent):
         p.error('--mixed-sustained-mirror-64m requires a concurrent mixed sustained mirror')
@@ -1674,8 +1678,13 @@ def main():
         p.error('--mixed-sustained-survivor requires --mixed-sustained concurrent --mixed-sustained-mirror-64m without an inventory cut')
     if opts.mixed_sustained_inventory_cut and (opts.mixed_sustained != 'concurrent' or not opts.mixed_sustained_mirror_64m):
         p.error('--mixed-sustained-inventory-cut requires --mixed-sustained concurrent --mixed-sustained-mirror-64m')
-    if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
-        p.error('--mixed-sustained-pinned requires --mixed-sustained short')
+    if opts.mixed_sustained_pinned:
+        if opts.mixed_sustained_mirror:
+            if (not opts.mixed_sustained_mirror_64m or opts.mixed_sustained_inventory_cut
+                    or opts.mixed_sustained_survivor):
+                p.error('a held mirror scrub requires the 64 MiB churn fixture without another matrix arm')
+        elif opts.mixed_sustained != 'short':
+            p.error('a held singleton scrub requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.
     opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub

@@ -552,7 +552,7 @@ static int sustained(int argc, char **argv) {
         pthread_t writer;
         unsigned overlap = 0;
         if (concurrent) {
-            if (pinned || pinned_to_cut) return 2;
+            if (clean && (pinned || pinned_to_cut)) return 2;
             if (clean) {
                 static uint64_t vs[SHORT_WRITES + 1], fs[SHORT_WRITES / 8];
                 static struct write_timing writes[SHORT_WRITES + 1];
@@ -587,6 +587,8 @@ static int sustained(int argc, char **argv) {
                 sustained_check(v, 48, 0x3ffff);
                 sustained_check(clone, 48, 0);
                 if (pinned) {
+                    if (getenv("M2_SUSTAINED_PINNED_MIRROR") && system("/release-cursor sustained-mirror-inventory"))
+                        fail("no paired inventory while scrub was held");
                     puts("M2:sustained-pinned-allocated while scrub held"); fflush(stdout);
                     if (!pinned_to_cut && system("/release-cursor finish-scrub 32"))
                         fail("finish detached scrub");
@@ -603,6 +605,9 @@ static int sustained(int argc, char **argv) {
             if (refusal) {
                 unsigned files = atomic_load(&file.synced);
                 if ((!volume_refused && !file.refused) || !overlap || !writes || !files) return 1;
+                if (pinned_to_cut && system("/release-cursor held-scrub")) fail("scrub not held at refusal");
+                if (pinned && !pinned_to_cut && system("/release-cursor finish-scrub 32"))
+                    fail("finish detached scrub at refusal");
                 printf("M2:mixed-overwrite-refused %u %u %d %d\n",
                        writes, files, volume_refused, file.refused);
                 if (fflush(stdout)) fail("announce acknowledged prefix");
@@ -622,6 +627,7 @@ static int sustained(int argc, char **argv) {
                 report_stream("file-sync", &file.timing);
                 return fflush(stdout) != 0;
             }
+            if (pinned_to_cut && system("/release-cursor held-scrub")) fail("scrub not held at cut");
             // Count the extra allocation. No final readback, close or drain before the cut.
             printf("M2:mixed-concurrent-ack %u %u synced overlap=%u\n",
                    count + 1, atomic_load(&file.synced), overlap);
