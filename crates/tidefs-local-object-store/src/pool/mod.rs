@@ -787,6 +787,24 @@ impl ReplacementReadCredit {
     }
 }
 
+/// A metadata-only quote for a plain raw dependency. It neither pins the
+/// member nor certifies the current contents of either indexed record.
+pub struct RawDependencyReadQuote {
+    key: ObjectKey,
+    birth: RawReceiptIdentity,
+    credit: ReplacementReadCredit,
+}
+
+impl RawDependencyReadQuote {
+    pub fn credit(&self) -> ReplacementReadCredit {
+        self.credit
+    }
+
+    pub fn payload_len(&self) -> u64 {
+        self.birth.payload.payload_len
+    }
+}
+
 /// Member I/O credit. Staging and canonical commit take separate balances.
 /// Neither balance pays for recovery or the final staged-root reread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17522,6 +17540,28 @@ impl Pool {
 
     fn raw_replacement_pair_bound(&self, birth: RawReceiptIdentity) -> ReplacementReadCredit {
         replacement_pair_bound(birth, |loc| self.raw_primary_store().raw_frame_read_bound(loc))
+    }
+
+    /// Price a payload and both receipt observations from the current index.
+    /// Refuse oversized records before issuing any member I/O.
+    pub fn quote_raw_dependency_read(&self, key: ObjectKey, max_payload: u64) -> Option<RawDependencyReadQuote> {
+        let birth = self.raw_replacement_pair(key)?;
+        let payload_len = birth.payload.payload_len;
+        (payload_len <= max_payload).then(|| RawDependencyReadQuote {
+            key, birth, credit: self.raw_replacement_pair_bound(birth),
+        })
+    }
+
+    /// Read only the quoted pair. A changed birth is not a new read grant.
+    pub fn read_quoted_raw_dependency(
+        &self, quote: &RawDependencyReadQuote, credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        if self.raw_replacement_pair(quote.key) != Some(quote.birth)
+            || !credit.charge(self.raw_replacement_pair_bound(quote.birth))
+        {
+            return Ok(None);
+        }
+        self.read_raw_replacement_pair(quote.key, quote.birth, None)
     }
 
     /// Quote the current exact pair without issuing member I/O.

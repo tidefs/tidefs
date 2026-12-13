@@ -7,6 +7,11 @@ pub const MAGIC: &[u8; 8] = b"VLFSRQI1";
 pub const MAX_PAGE_ENTRIES: usize = 1024;
 const ROW_BYTES: usize = 34;
 
+/// Encoded index size for a bounded page count, before reading its body.
+pub fn encoded_len(page_count: usize) -> Option<usize> {
+    MAGIC.len().checked_add(page_count.checked_mul(ROW_BYTES)?)
+}
+
 pub fn page_key(id: DatasetId, digest: &[u8; 32]) -> ObjectKey {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"tidefs:fs-reclaim-page:v1\0");

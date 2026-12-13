@@ -1,4 +1,4 @@
-From Stdlib Require Import Lists.List Logic.Classical_Prop.
+From Stdlib Require Import Bool Lia Lists.List Logic.Classical_Prop.
 Import ListNotations.
 
 (* The selector is the exact receipt-selected canonical root. Unselected
@@ -69,3 +69,22 @@ Section Freshness.
 End Freshness.
 
 Print Assumptions fresh_damage_refusal_requires_observing_each_selected_page.
+
+(* Charge the index first. No page may issue before the entire wave fits. *)
+Section ReadAdmission.
+  Variable index_reads index_bytes : nat.
+
+  Definition fits_pages reads bytes page_reads page_bytes :=
+    PeanoNat.Nat.leb (index_reads + page_reads) reads &&
+    PeanoNat.Nat.leb (index_bytes + page_bytes) bytes.
+
+  Theorem admitted_page_wave_fits_both_dimensions reads bytes page_reads page_bytes :
+    fits_pages reads bytes page_reads page_bytes = true ->
+    page_reads <= reads - index_reads /\ page_bytes <= bytes - index_bytes.
+  Proof.
+    unfold fits_pages. rewrite Bool.andb_true_iff, !PeanoNat.Nat.leb_le.
+    lia.
+  Qed.
+End ReadAdmission.
+
+Print Assumptions admitted_page_wave_fits_both_dimensions.

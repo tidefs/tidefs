@@ -2106,11 +2106,16 @@ impl PoolRuntime {
         Ok(true)
     }
 
+    /// Reference from the selected root, without a member read.
+    pub fn filesystem_reclaim_index_reference(&self, id: DatasetId) -> Option<(ObjectKey, [u8; 32])> {
+        let &digest = self.root.filesystem_reclaim_indexes.get(&id)?;
+        Some((filesystem_reclaim_index_key(id, &digest), digest))
+    }
+
     pub fn filesystem_reclaim_index(&self, id: DatasetId) -> Result<Option<Vec<u8>>> {
-        let Some(&digest) = self.root.filesystem_reclaim_indexes.get(&id) else {
+        let Some((key, digest)) = self.filesystem_reclaim_index_reference(id) else {
             return Ok(None);
         };
-        let key = filesystem_reclaim_index_key(id, &digest);
         let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
             .ok_or(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index is missing"))?;
         if receipt.payload_digest != digest {

@@ -501,6 +501,13 @@ if already ready operations can use **one** selecting publication and its
 exact predecessor. Close the group before the first read; never carry its
 result to a different publication or wait to make the group larger.
 
+Price the selected index before reading it. Once its digest verifies,
+price all selected page frames and both receipt observations per page
+before issuing any page reads. The Linux owner-held fixture checks this
+boundary at exact fit and with one request or byte missing. It bounds
+the index size, page count, and individual page payload. It does not
+fund retirement or prove that a detached result is safe to select.
+
 **Is this good enough?** It provides a way to bound work under pressure,
 not an OpenZFS or Ceph advantage. A serial client still pays for every
 selected page on each sync, and earlier joined and parallel reads did

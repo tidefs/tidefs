@@ -230,6 +230,126 @@ mod tests {
         RootAuthenticationKey, StoreOptions,
     };
 
+    use tidefs_local_object_store::pool::RawDependencyReadQuote;
+    use tidefs_pool_runtime::ReplacementReadCredit;
+
+    // Owner-held admission fixture, not a publication ticket or fallback.
+    fn check_bounded_pages(
+        runtime: &PoolRuntime,
+        keyspace: FilesystemObjectKeyspace,
+        credit: &mut ReplacementReadCredit,
+        max_pages: usize,
+        max_page_body: u64,
+    ) -> Result<bool> {
+        if max_pages > 256 {
+            return Ok(false);
+        }
+        let Some((key, digest)) = runtime.filesystem_reclaim_index_reference(keyspace.dataset_id()) else {
+            return Ok(false);
+        };
+        let pool = runtime.pool();
+        let max_index = tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(max_pages).unwrap();
+        let Some(index_quote) = pool.quote_raw_dependency_read(key, max_index as u64) else {
+            return Ok(false);
+        };
+        let Some((index, receipt)) = pool.read_quoted_raw_dependency(&index_quote, credit)? else {
+            return Ok(false);
+        };
+        if receipt.payload_digest != digest {
+            return Err(corrupt("selected mounted reclaim index digest differs"));
+        }
+        let mut plan: Vec<([u8; 32], RawDependencyReadQuote)> = Vec::new();
+        let mut remaining = *credit;
+        for (count, digest) in index_rows(&index)? {
+            let len = (count * ENTRY_BYTES) as u64;
+            if len > max_page_body {
+                return Ok(false);
+            }
+            let Some(quote) = pool.quote_raw_dependency_read(page_key(keyspace.dataset_id(), digest), len) else {
+                return Ok(false);
+            };
+            if quote.payload_len() != len {
+                return Err(corrupt("selected mounted reclaim page differs from its index"));
+            }
+            if plan.iter().any(|(prior, _)| prior == digest) {
+                return Err(corrupt("duplicate page in selected mounted reclaim index"));
+            }
+            let cost = quote.credit();
+            let (Some(reads), Some(bytes)) = (remaining.reads.checked_sub(cost.reads), remaining.bytes.checked_sub(cost.bytes)) else {
+                return Ok(false);
+            };
+            remaining = ReplacementReadCredit { reads, bytes };
+            plan.push((*digest, quote));
+        }
+        // Charge every page before the first page read can fail.
+        let mut wave = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
+        *credit = remaining;
+        for (digest, quote) in plan {
+            let Some((_, receipt)) = pool.read_quoted_raw_dependency(&quote, &mut wave)? else {
+                return Ok(false);
+            };
+            if receipt.payload_digest != digest {
+                return Err(corrupt("selected mounted reclaim page differs from its index"));
+            }
+        }
+        Ok(true)
+    }
+
+    #[test]
+    fn selected_reclaim_read_quote_refuses_an_unfunded_wave() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member.img");
+        std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), std::slice::from_ref(&path), StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let mut queue = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 2, 3] {
+            queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent));
+        }
+        let selected = encode_paged(&fs.store, keyspace, &queue, None).unwrap().unwrap();
+        selected.persist(&mut fs.store, keyspace).unwrap();
+        let PendingQueue::Paged { index, pages } = selected else { unreachable!() };
+        let pool = fs.store.pool();
+        let frontier = pool.raw_member_next_records();
+        let stats = || pool.stats();
+        let before = stats();
+        let (key, _) = fs.store.filesystem_reclaim_index_reference(keyspace.dataset_id()).unwrap();
+        let index_cost = pool.quote_raw_dependency_read(key, index.len() as u64).unwrap().credit();
+        let total = pages.iter().fold(index_cost, |sum, (key, data)| {
+            let cost = pool.quote_raw_dependency_read(*key, data.len() as u64).unwrap().credit();
+            ReplacementReadCredit { reads: sum.reads + cost.reads, bytes: sum.bytes + cost.bytes }
+        });
+        assert_eq!(before.total_read_ops, stats().total_read_ops);
+        for (mut credit, max_pages) in [(total, 2), (ReplacementReadCredit { bytes: index_cost.bytes - 1, ..total }, 3)] {
+            let original = credit;
+            assert!(!check_bounded_pages(&fs.store, keyspace, &mut credit, max_pages, ENTRY_BYTES as u64).unwrap());
+            assert_eq!(credit, original);
+            assert_eq!(before.total_read_ops, stats().total_read_ops);
+        }
+        for (mut credit, max_page_body) in [
+            (ReplacementReadCredit { reads: total.reads - 1, ..total }, ENTRY_BYTES as u64),
+            (ReplacementReadCredit { bytes: total.bytes - 1, ..total }, ENTRY_BYTES as u64),
+            (total, ENTRY_BYTES as u64 - 1),
+        ] {
+            let original = credit;
+            let start = stats();
+            assert!(!check_bounded_pages(&fs.store, keyspace, &mut credit, 3, max_page_body).unwrap());
+            assert_eq!(credit, ReplacementReadCredit { reads: original.reads - index_cost.reads, bytes: original.bytes - index_cost.bytes });
+            assert_eq!(stats().total_read_ops - start.total_read_ops, index_cost.reads);
+        }
+        let mut credit = total;
+        let start = stats();
+        assert!(check_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64).unwrap());
+        assert_eq!(credit, ReplacementReadCredit::default());
+        assert_eq!(stats().total_read_ops - start.total_read_ops, total.reads);
+        assert_eq!(stats().total_write_ops, before.total_write_ops);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
+    }
+
     #[test]
     fn first_mounted_write_does_not_queue_an_implicit_empty_predecessor() {
         let root = tempfile::tempdir().unwrap();
