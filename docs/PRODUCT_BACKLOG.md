@@ -3258,6 +3258,11 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, mounted mirror repair retry fault evidence.**
+Reproduce the ENOSPC retry failure and isolate the cut after pending intent
+but before target rewrite. Verify the untouched target and exact generation
+reused by the mounted retry.
+
 **Block admin tests distinguish parsing from filesystem dispatch.** The
 live request parser rejects retired `block send` and `block receive` names.
 The filesystem engine returns typed refusals for the daemon-owned attachment
