@@ -3178,6 +3178,10 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, mounted volume resize and destroy results.**
+Check the failing live lifecycle assertion against default human size units,
+exact machine bytes, and the published volume geometry and generation.
+
 **Offline volume destroy checks the target before opening a writer.** With
 explicit devices, `volume destroy` resolves the volume on the retained
 read-only roster, then rechecks its identity after writable recovery. The
