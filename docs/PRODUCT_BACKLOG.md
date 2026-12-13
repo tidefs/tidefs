@@ -15565,9 +15565,18 @@ worker before releasing the Pool. No mounted dispatch or timing change.
 Run log SHA-256:
 `c4d18ffd80e3c18731fe5a3561b8918db36f5d771adb7571ee6b081817da63fb`.
 
-**Taken — snajpagent, compare damaged reclaim records on the two read paths.**
-Exercise the selected-page and receipt failures on a disposable raw member.
-Do not install detached dispatch or change mounted error handling.
+**Detached reclaim readback preserves the first failed record, not every error detail.**
+On a Linux file-backed raw singleton, both paths refused damage to the
+first and last selected pages or their receipts. In two mixed-fault
+cases both stopped at the first damaged record in index order. Neither
+issued a Pool write, advanced the append frontier, or selected a root.
+Receipt damage returned the same checksum error. For page damage the
+owner reported an unreadable placement target; the worker reported the
+frame checksum mismatch. After restoring the bytes, both cold reopen
+modes verified the selected queue and the guard file. Keep mounted error
+handling unchanged. This test did not mount FUSE or measure latency.
+Run log SHA-256:
+`18c2b10d936a35fcacbd2f1736a7e4276a15889ddeec91f7dd54d1a6c99418ae`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

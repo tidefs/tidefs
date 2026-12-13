@@ -510,8 +510,16 @@ the owner keeps the Pool open through collection. The owner discards a
 completed check after a new canonical generation, even when the reclaim
 index and pages are unchanged. This tests the handoff, not mounted
 dispatch. A mounted trial must still retain the import claim through
-terminal collection, match the exact sync attempt, and check that damage
-reports match the shipped path before selection.
+terminal collection and match the exact sync attempt before selection.
+
+A Linux raw-member fault test flipped bytes in selected pages and their
+receipts. The owner and worker stopped at the same first damaged record.
+The worker reported a page checksum mismatch where the owner reported an
+unreadable placement target. Preserve the mounted failure class and
+diagnostic context at collection rather than treating a failed wave as
+stale, unfunded, or permission to retry. Check the actual `fsync` reply,
+selector, and cold reopen on the mounted path before replacing the
+shipped check. The fixture did not test that reply or cancellation.
 
 **Is this good enough?** It provides a way to bound work under pressure,
 not an OpenZFS or Ceph advantage. A serial client still pays for every

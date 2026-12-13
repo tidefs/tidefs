@@ -404,6 +404,108 @@ mod tests {
     }
 
     #[test]
+    fn detached_reclaim_page_wave_stops_at_the_first_damaged_record() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member.img");
+        std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), std::slice::from_ref(&path), "tidefs", Default::default(),
+                StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let guard = [0x31; 4096];
+        let inode = fs.create_file("/guard", 0o640).unwrap().inode_id;
+        fs.write_file_by_inode(inode, 0, &guard).unwrap();
+        fs.sync_inode(inode).unwrap();
+        let keyspace = fs.object_keyspace();
+        let mut queue = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 2, 3] {
+            queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent));
+        }
+        let selected = encode_paged(&fs.store, keyspace, &queue, None).unwrap().unwrap();
+        selected.persist(&mut fs.store, keyspace).unwrap();
+        let PendingQueue::Paged { pages, .. } = selected else { unreachable!() };
+        assert_eq!(pages.len(), 3);
+
+        let pool = fs.store.pool();
+        let location = |key| pool.raw_primary_store().location_of(key).unwrap().payload_offset;
+        let receipt_location = |key: ObjectKey| {
+            let mut hash = blake3::Hasher::new_derive_key("TideFS pool placement receipt object key v1");
+            hash.update(b"receipt");
+            hash.update(&key.as_bytes32());
+            let mut bytes = *hash.finalize().as_bytes();
+            bytes[..8].copy_from_slice(b"TFSPRCPT");
+            location(ObjectKey::from_bytes32(bytes))
+        };
+        let offsets = [location(pages[0].0), receipt_location(pages[0].0), location(pages[2].0), receipt_location(pages[2].0)];
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let original = offsets.map(|offset| {
+            let mut byte = [0];
+            disk.read_exact_at(&mut byte, offset).unwrap();
+            byte[0]
+        });
+        let frontier = pool.raw_member_next_records();
+        let canonical = pool.raw_canonical_selection().unwrap();
+        let writes = pool.stats().total_write_ops;
+        let mut observations = Vec::new();
+        for faults in [&[0][..], &[1], &[2], &[3], &[0, 3], &[1, 2]] {
+            let mut credit = ReplacementReadCredit { reads: 32, bytes: 32 << 10 };
+            let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
+                .unwrap().unwrap();
+            assert_eq!(wave.budget.reads, 9);
+            assert_eq!(credit.reads, 20);
+            let source = pool.replacement_read_source().unwrap().unwrap();
+
+            for &i in faults {
+                disk.write_all_at(&[original[i] ^ 1], offsets[i]).unwrap();
+            }
+            disk.sync_data().unwrap();
+            let before = pool.stats().total_read_ops;
+            let owner = pending_checkpoint(&fs.store, keyspace, &queue).err().expect("damaged queue must refuse preparation");
+            let middle = pool.stats().total_read_ops;
+            let worker = std::thread::scope(|scope| scope.spawn(move || wave.read(&source)).join().unwrap())
+                .err().expect("damaged queue cannot return a checked wave");
+            let end = pool.stats().total_read_ops;
+            for &i in faults {
+                disk.write_all_at(&[original[i]], offsets[i]).unwrap();
+            }
+            disk.sync_data().unwrap();
+
+            let owner = owner.to_string();
+            let worker = worker.to_string();
+            eprintln!("faults={faults:?} read_ops owner={} worker={} owner_error={owner:?} worker_error={worker:?}", middle - before, end - middle);
+            if faults.len() == 1 {
+                observations.push((owner, worker, middle - before, end - middle));
+            } else {
+                let first = &observations[faults[0]];
+                assert_eq!((owner, worker, middle - before, end - middle), *first);
+            }
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.raw_canonical_selection(), Some(canonical));
+            assert_eq!(pool.stats().total_write_ops, writes);
+            assert!(!fs.store.publication_requires_reopen());
+            assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
+        }
+        assert!(observations[0].3 < observations[2].3);
+        assert!(observations[1].3 < observations[3].3);
+        drop(disk);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        for policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
+            let mut cold = open(policy);
+            assert_eq!(load(&cold.store, keyspace).unwrap().entries(), queue.entries());
+            assert_eq!(cold.read_file("/guard").unwrap(), guard);
+            cold.recovery_policy = RecoveryPolicy::ReadOnly;
+        }
+    }
+
+    #[test]
     fn first_mounted_write_does_not_queue_an_implicit_empty_predecessor() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
