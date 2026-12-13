@@ -4582,9 +4582,11 @@ pass from one arbitrary owner. Both commands now refuse and list both UUIDs
 without changing either claim. Explicit-device status still identifies each
 Pool, and name-only status and scrub work when only one owner matches.
 
-**Taken — snajpagent 065d, unique live owner for name-only volume clone commands.**
-Refuse snapshot clone create, delete, and promote by name when two reachable
-Pools share that name. Keep explicit-device and offline clone routing unchanged.
+**Name-only volume clone commands refuse two reachable Pools with the same name.**
+On Linux, clone create, delete, and promote previously changed one arbitrary
+owner. All three now refuse and list both UUIDs without changing either
+catalog or claim. The test also verified explicit-device clone operations
+and promotion by name once only one owner matches.
 
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
