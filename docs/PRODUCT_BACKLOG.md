@@ -2709,11 +2709,13 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
-**Taken — snajpagent 1c37, offline snapshot hold mutations.** Check and fix
-ownership for explicit-device `snapshot hold` and `snapshot release`. Refuse
-before writable open if another import claim owns the Pool and no live owner
-can serve the operation. Verify durable hold and release after a clean offline
-reopen. Leave snapshot list, send, prune, and live-owner mutation unchanged.
+**Offline snapshot hold changes require exclusive Pool ownership.** With
+explicit devices, `snapshot hold` and `snapshot release` authenticate the
+exported filesystem before writable recovery and keep the admitted members
+through close and export. The Linux mirror test refused both commands under
+another claim and refused a wrong key without changing either image. After
+release, separate reopens verified the hold counts two, one, and zero. The
+mounted recovery test also passed. No power-loss cut was tested offline.
 
 **Taken — snajpagent deeb, offline Pool setter ownership.** Hold the exact
 Pool claim and admitted roster across `pool set --devices`. On a held claim,
