@@ -9976,12 +9976,25 @@ Guest b851 `m3-current-offline-host.WXhRl7` evidence manifest:
 This does not qualify mount-wide FUSE durability, performance, physical
 power loss, or clustered holder loss.
 
-**Taken — session b851, clustered filesystem cut correspondence on `921ccfd9df`.**
-Use the installed closure from the ordinary host and guest validation to
-repeat the FUSE voter-machine cut and minority rows, then the four guest
-virtiofs histories. Use the existing exact recovery and grant-return checks.
-This does not claim sustained clustered FUSE writes, peer RAM replay,
-live block promotion, or physical fencing.
+**The signed `921ccfd9df` package passes six clustered filesystem recovery rows.**
+On three separate voter VMs, FUSE recovered the second durable overwrite
+on the original descriptor after the leader VM died with its reply held.
+Cold readback checked two committed edits at index 4 on all three voters.
+With only one voter alive, the mount refused read, write, file sync and
+directory sync; cold readback found only the acknowledged edit at index 3.
+Both FUSE rows verified committed grant return and a replacement holder.
+The ARM64 virtiofs guest passed held-inode overwrite, resize, rename and
+minority `EIO`; same-descriptor `fsync` after a lost reply did not commit or
+publish a second edit. Live recall let the host FUSE successor see exact
+bytes after the drained return. When the guest stopped after a committed
+reply went missing, voter restart retained its grant and refused the
+successor; this last row did not return the grant.
+Guest b851 `m5-current-cluster-filesystem.oVmhpc` evidence manifests:
+FUSE voter cuts `de1afa3c9921c48564c3effac5cdf521b6098acf2b95ecfdfbc047c3c78a2702`;
+virtiofs `3f5853618be67feebc823a279224128333ff35c389a247005a25adb0c91f8e29`.
+The FUSE voter VMs share one physical host; the virtiofs voters were
+separate processes. Neither suite qualifies physical fencing or native
+clustered access.
 
 **Taken — session b851, native carrier admission under clustered custody.**
 Trace where the Linux block and VFS paths would acquire and relinquish
