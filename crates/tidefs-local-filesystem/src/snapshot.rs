@@ -25,11 +25,13 @@ use crate::Result;
 use crate::ROOT_INODE_ID;
 #[cfg(feature = "replication-io")]
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use tidefs_dataset_lifecycle::{
     DatasetCatalog, DatasetFlags, DatasetId, DatasetType, LifecycleRootIdentityV1, SyncGuarantee,
     TraversalRoot, TraversalRootType,
 };
 use tidefs_local_object_store::SnapshotDeadObjectCandidate;
+use tidefs_pool_runtime::DatasetRootRef;
 #[cfg(feature = "replication-io")]
 use tidefs_send_stream::{Id128 as Vfssend2Id128, SnapshotMutation, SnapshotMutationKind};
 
@@ -175,6 +177,13 @@ pub struct SnapshotRetentionReport {
     pub retained_snapshots: Vec<SnapshotSummary>,
     pub skipped_held_snapshots: Vec<SnapshotSummary>,
     pub excluded_catalog_entries: usize,
+}
+
+/// A nonempty offline prune selection verified against the read-only root.
+#[derive(Debug)]
+pub struct SnapshotPruneAdmission {
+    policy: SnapshotRetentionPolicy,
+    targets: Vec<(String, DatasetRootRef)>,
 }
 
 pub(crate) fn snapshot_record_retains_data(record: &SnapshotRecord) -> bool {
@@ -1492,22 +1501,64 @@ impl LocalFileSystem {
         policy: SnapshotRetentionPolicy,
     ) -> Result<SnapshotRetentionReport> {
         self.ensure_mutation_allowed("prune mounted filesystem snapshots")?;
-        let (names, mut report) = self.plan_snapshot_prune(policy);
+        let (names, report) = self.plan_snapshot_prune(policy);
+        self.apply_snapshot_prune(names, report)
+    }
+
+    fn apply_snapshot_prune(
+        &mut self,
+        names: Vec<String>,
+        mut report: SnapshotRetentionReport,
+    ) -> Result<SnapshotRetentionReport> {
         for name in names {
             report.pruned_snapshots.push(self.delete_snapshot(&name)?);
         }
         Ok(self.finish_snapshot_prune_report(report))
     }
 
-    /// Report a retention request that needs no deletion, without publishing.
-    /// A nonempty plan must be evaluated again by the writable owner.
-    pub fn snapshot_prune_noop_report(
+    /// Report a no-op without publishing, or admit the exact targets for deletion.
+    pub fn inspect_offline_snapshot_prune(
         &self,
         policy: SnapshotRetentionPolicy,
-    ) -> Result<Option<SnapshotRetentionReport>> {
+    ) -> Result<ControlFlow<SnapshotRetentionReport, SnapshotPruneAdmission>> {
         self.ensure_snapshot_authority_consistent()?;
-        let (names, report) = self.plan_snapshot_prune(policy);
-        Ok(names.is_empty().then(|| self.finish_snapshot_prune_report(report)))
+        let (names, report) = self.plan_snapshot_prune(policy.clone());
+        if names.is_empty() {
+            return Ok(ControlFlow::Break(self.finish_snapshot_prune_report(report)));
+        }
+        let targets = self.snapshot_prune_targets(&names)?;
+        Ok(ControlFlow::Continue(SnapshotPruneAdmission { policy, targets }))
+    }
+
+    /// Replan against the recovered root before deleting any admitted snapshots.
+    pub fn prune_admitted_snapshots(
+        &mut self,
+        admission: SnapshotPruneAdmission,
+    ) -> Result<SnapshotRetentionReport> {
+        self.ensure_mutation_allowed("prune offline filesystem snapshots")?;
+        let (names, report) = self.plan_snapshot_prune(admission.policy);
+        let targets = self.snapshot_prune_targets(&names)?;
+        if targets != admission.targets {
+            return Err(FileSystemError::Unsupported {
+                operation: "offline snapshot prune",
+                reason: "deletion set changed during writable recovery; inspect and retry",
+            });
+        }
+        self.apply_snapshot_prune(names, report)
+    }
+
+    fn snapshot_prune_targets(&self, names: &[String]) -> Result<Vec<(String, DatasetRootRef)>> {
+        let source = DatasetId::from_bytes(self.mounted_dataset_id());
+        names.iter().map(|name| {
+            let record = self.state.snapshots.get(name.as_bytes()).ok_or_else(|| {
+                FileSystemError::SnapshotNotFound { name: name.clone() }
+            })?;
+            self.ensure_snapshot_record_authority(record)?;
+            let id = snapshot_record_dataset_id_for_dataset(record, source);
+            let reference = self.store.dataset_root(id).copied()
+                .ok_or(tidefs_pool_runtime::PoolRuntimeError::MissingRoot(id))?;
+            Ok((name.clone(), reference))
+        }).collect()
     }
 
     fn plan_snapshot_prune(

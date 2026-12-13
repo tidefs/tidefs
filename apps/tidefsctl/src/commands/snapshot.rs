@@ -2873,10 +2873,10 @@ fn handle_prune(args: SnapshotPruneArgs) {
             devices,
             "prune",
             live_args,
-            |fs| fs.snapshot_prune_noop_report(policy.clone())
-                .map(|report| report.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+            |fs| fs.inspect_offline_snapshot_prune(policy.clone())
                 .map_err(|error| error.to_string()),
-            |fs, ()| prune(fs),
+            |fs, admission| fs.prune_admitted_snapshots(admission)
+                .map_err(|error| format!("failed to prune snapshots: {error}")),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(

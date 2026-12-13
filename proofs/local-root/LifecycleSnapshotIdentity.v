@@ -167,3 +167,27 @@ Proof.
   destruct (rollback_admits admitted recovered) eqn:Same; [|discriminate].
   intros H. split; [now apply rollback_admits_only_the_recovered_exact_reference|exact H].
 Qed.
+
+(* Before the first offline prune deletion, compare the entire deterministic
+   selection of names and retained references against writable recovery. *)
+Section OfflinePruneAdmission.
+  Variable target : Type.
+  Variable target_eq_dec : forall x y : target, {x = y} + {x <> y}.
+
+  Definition admit_prune (admitted recovered : list target) :=
+    if list_eq_dec target_eq_dec admitted recovered then Some recovered else None.
+
+  Theorem changed_prune_selection_deletes_nothing admitted recovered :
+    admitted <> recovered -> admit_prune admitted recovered = None.
+  Proof.
+    unfold admit_prune.
+    destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
+  Qed.
+
+  Theorem admitted_prune_deletes_only_selected_targets admitted recovered deletions :
+    admit_prune admitted recovered = Some deletions -> deletions = admitted.
+  Proof.
+    unfold admit_prune.
+    destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
+  Qed.
+End OfflinePruneAdmission.

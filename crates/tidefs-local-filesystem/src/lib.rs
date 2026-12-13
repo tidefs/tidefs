@@ -695,7 +695,7 @@ use crate::orphan_cleanup::OrphanCleanupStats;
 pub use crate::records::SnapshotKind;
 pub use crate::snapshot::{
     BookmarkSummary, CloneSummary, HoldInfo, PromoteReport, SnapshotDescriptor, SnapshotHoldChange,
-    SnapshotRetentionPolicy, SnapshotRetentionReport,
+    SnapshotPruneAdmission, SnapshotRetentionPolicy, SnapshotRetentionReport,
 };
 #[cfg(feature = "replication-io")]
 pub use crate::snapshot::{
