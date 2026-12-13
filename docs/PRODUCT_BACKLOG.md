@@ -745,14 +745,12 @@ evidence that it used combined file preparation.
   recall waits and mixed sync p95. Reject local credit if it slows drain,
   starves the other writer or saves no end-to-end work.
   [Charge the carrier first](design/adaptive-storage.md#charge-the-carrier-before-offering-worker-credit).
-  Nine runs on `0c2830283` checked depths 1, 8 and 64 with one writer
-  per carrier. Hold a completion and overlap
-  buffer growth with another transfer. At exact fit and one page short,
-  verify the reservation, refusal before exposure and credit after drain.
-  **Taken — session six:** extend the mixed memory control in the
-  adaptive storage design with observed Linux queue occupancy and file
-  sync under concurrent named ublk writes. Check both after reopen. No
-  admission or scheduler changes.
+  In the [4 MiB burst](design/adaptive-storage.md#separate-queue-occupancy-from-bytes-awaiting-sync)
+  on `0c2830283`, file sync returned with block writes still in flight.
+  Reducing concurrency from 64 to one barely changed memory after sync.
+  Track retained bytes independently of tag return. Hold a completion
+  during buffer growth. At exact fit and one page short, verify the
+  reservation, refusal before exposure and credit after drain.
 - **Recover space while the Pool stays open.** Extend existing raw inventory,
   [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
   work. Alternate small random deletes with a large sequential refill.

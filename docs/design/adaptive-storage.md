@@ -377,8 +377,8 @@ fresh 512 MiB cgroup ran the driver script, CLI and owner on Linux
 8 MiB named volume. Import the root with FUSE, wait for status, then attach
 the writable volume with one queue. Both `max_hw_sectors_kb` and
 `max_sectors_kb` reported 1024. Run one buffered writer per carrier.
-Start each pair together,
-write distinct data, then `fsync` both descriptors before the next pair.
+Start each pair together, write distinct data, then `fsync` both
+descriptors before the next pair.
 Use 4 KiB, 1 MiB and 4 KiB at offsets 0, 1 MiB and 2 MiB. Check the data
 and zero gap, detach, export, reimport, reattach and check again.
 
@@ -401,6 +401,50 @@ full queue fits. Repeat with held completions and concurrent transfers.
 Compare live charges with allocation lifetimes, not with resident memory
 alone. Test [large imports](../../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
 separately before claiming a small-node minimum.
+
+#### Separate queue occupancy from bytes awaiting sync
+
+Keeping just one block write in flight did not make a 4 MiB burst cheap
+in memory. With one or 64 writes outstanding at a time, the owner and
+attach client still held about 22 MiB of anonymous memory after both
+syncs. Limit outstanding **bytes through publication** separately from
+device tags. A free tag says nothing about a dirty copy it left behind.
+
+Repeat the `0c2830283` setup above with one depth-64 queue. Use 64 writer
+threads with separate aligned buffers. Give each a distinct 64 KiB direct
+write at a 128 KiB stride on the same volume. Keep the input and number
+of threads fixed. Change only how many writers can enter `pwrite` at once.
+
+1. Write 4 KiB to a new file. Wait for idle FUSE and block counters. Pause
+   the foreground Pool owner on the disposable guest. Issue the first set
+   of volume writes. Require the device's `inflight` write count to equal
+   the requested concurrency. Start file `fsync` and require exactly one
+   request waiting on the only FUSE connection. Check both again after
+   150 ms, before resuming the owner.
+2. Time from resume to file sync return and separately from resume through
+   volume `fsync`. Admit another block write on each return until all 64
+   have run. Sync the volume once after all writes return. Check the file,
+   every written range and every zero gap before export and after reimport.
+
+Medians over `64/8/1`, `1/8/64`, `8/64/1` with fresh media. Pending and
+synced are `Pss_Anon` in KiB as above, with synced sampled 150 ms after
+volume sync. Peak includes the driver and runs through the second export.
+
+| Initial writes in flight | Pending KiB | Synced KiB | Peak KiB | File sync ms | Through volume sync ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,388 | 22,840 | 52,612 | 12.478 | 81.905 |
+| 8 | 5,388 | 22,816 | 52,856 | 12.852 | 77.453 |
+| 64 | 5,396 | 22,860 | 52,844 | 12.664 | 74.268 |
+
+In three additional controls with no block writes, median synced memory
+was 5,532 KiB and file sync took 12.327 ms. With 64 outstanding, Linux
+still reported 62 or 63 writes in flight when sampled after file sync.
+All readbacks passed. These paused bursts show that the file could make
+progress. They do not measure steady-state fairness or attribute retained
+memory to a specific buffer. To check a proposed admission limit, hold
+the byte count fixed and trace each charge through release, including
+copies kept after a request returns. Compare the same run without pauses
+before drawing latency conclusions.
 
 ### Let smaller requests pass a waiting sync
 
