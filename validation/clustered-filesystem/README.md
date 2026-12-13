@@ -65,6 +65,20 @@ unmounted. A third, separately enrolled holder must then mount and
 read the unchanged file. To shut down an already mounted writer, use
 `umount`; the handoff signal handling only covers the queued wait.
 
+<a id="interrupt-after-activation"></a>
+**Interrupt after activation.** Pass `--issue-cut signal` or
+`--issue-cut timeout` to stop a queued writer after the voters issue
+its grant but before it receives the offer. The relay pauses the next
+poll until the first writer unmounts and returns its grant. It then
+forwards the poll but withholds the reply. The test sends `SIGTERM`
+or lets the two-second handoff expire.
+
+The waiter must withdraw the same attempt, learn the issued grant number
+and return that grant without mounting. The three journals must agree
+on the original ticket, activation, recall and release. A third writer
+must mount, read the unchanged file and return its own grant. Both
+cases passed twice on a single Linux VM with a stable leader.
+
 <a id="queued-writer-with-failed-stderr"></a>
 **Queued writer with failed stderr.** Pass `--waiter-log-full` to send
 the second writer’s diagnostics to `/dev/full`. The fixture checks the

@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import RETURN_REPLIES, ObservationStreams, ReturnReply, relays
+from reply_cut import RETURN_REPLIES, IssueReply, ObservationStreams, ReturnReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -107,6 +107,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--issue-cut', choices=('signal', 'timeout'),
+                   help='stop a queued FUSE writer after activation but before its offer arrives')
     p.add_argument('--waiter-pipe', choices=('ready', 'full', 'timeout'),
                    help='queue with stderr piped; timeout keeps a full pipe until withdrawal')
     p.add_argument('--waiter-log-full', action='store_true', help='send the queued writer diagnostics to /dev/full')
@@ -168,6 +170,9 @@ def main():
     if args.waiter_pipe and (args.waiter_log_full or (args.waiter_pipe == 'timeout' and args.interrupt_waiter)):
         p.error('choose one waiter output sink and one reason to withdraw')
     waiter = args.interrupt_waiter or args.waiter_log_full or args.waiter_pipe
+    if args.issue_cut and waiter:
+        p.error('--issue-cut needs a separate queued writer run')
+    waiter = waiter or args.issue_cut
     if waiter and (args.mount_refused or args.virtiofs or args.overwrite or args.resize or args.rename_preflight
                    or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
                    or args.measure_overwrite or args.reclaim_follower):
@@ -544,6 +549,57 @@ def main():
             rows.append((term, index, payload))
         return rows
 
+    def check_unused_offer(target, waiting, log):
+        leader, term = current_leader()
+        match = re.search(r'queued writer ticket (\d+);', log.read_text())
+        require(match, 'no ticket before activation')
+        ticket = int(match[1])
+
+        def history(slot):
+            return [(t, i, p) for t, i, p in journal_commands(journal(slot), committed_only=True)
+                    if i >= ticket]
+
+        hold.allow_poll.set()
+        slot, size = dropped.get(timeout=3)
+        cutting.clear()  # The same protocol carries the later withdrawal.
+        require(slot == leader and size > 68 and waiting.poll() is None and not target.is_mount(),
+                'no protected offer held for the waiting writer')
+        issued = history(leader)
+        # Queue writer 2, release grant 1, activate the original ticket.
+        require([p[5] for _, _, p in issued] == [9, 6, 4]
+                and issued[0][1] == ticket and issued[2][2][48:] == struct.pack('<Q', ticket)
+                and issued[1][2][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
+                'the held reply did not follow release and activation of the queued ticket')
+        if args.issue_cut == 'signal':
+            waiting.terminate()
+            hold.resume.set()
+        status = waiting.wait(timeout=18)
+        hold.resume.set()
+        message = log.read_text()
+        cause = 'operation interrupted' if args.issue_cut == 'signal' else 'timed out'
+        require(status == 1 and not target.is_mount()
+                and f'{cause}; unused grant returned; no filesystem mounted' in message,
+                f'waiting writer failed to return the unused grant: {status}: {message}')
+        # Withdrawal reports the issued serial, not another queue entry.
+        # Only recall and release of that serial may follow activation.
+        wait_for(lambda: all(len(history(s)) >= 5 for s in SLOTS), 'missing unused grant return')
+        rows = history(leader)
+        require(all(history(s) == rows for s in SLOTS) and rows[:3] == issued
+                and [p[5] for _, _, p in rows[3:]] == [5, 6]
+                and all(t == term and p[:5] == b'TDLG\x01' and p[8:40] == bytes.fromhex(POOL + FS)
+                        for t, _, p in rows), 'inconsistent activation or unused grant history')
+        _, recall, _ = rows[3]
+        _, release, payload = rows[4]
+        owner = bytes.fromhex('bb' * 16) + struct.pack('<Q', 1)
+        require(rows[0][2][48:] == owner + struct.pack('<Q', 1) + certificate('w2.der').read_bytes()
+                and all(p[48:80] == owner + struct.pack('<Q', 2) for _, _, p in rows[3:])
+                and payload[80:104] == struct.pack('<QQQ', term, 1, recall)
+                and payload[104:] == certificate('w2.der').read_bytes()
+                and f'previously issued unused grant 2 returned at committed index {release}' in message,
+                f'wrong holder, recall or release for the unused grant: {message}')
+        print(f'{args.issue_cut}: ticket {ticket} activated at {issued[-1][1]}, grant 2 returned at {release}',
+              flush=True)
+
     def check_return_reply(leader, term, pair, after):
         original = return_history(leader, after)
         recall = args.return_cut == 'recall'
@@ -664,6 +720,8 @@ def main():
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
     hold = ReturnReply(args.return_cut) if args.return_cut in RETURN_REPLIES else None
+    if args.issue_cut:
+        hold = IssueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -766,6 +824,8 @@ def main():
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
             if hold:
                 stack.callback(hold.resume.set)
+            if args.issue_cut:
+                stack.callback(hold.allow_poll.set)
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         if args.reclaim_follower or args.small_follower or args.cold_takeover:
             for i in (1, 3):
@@ -782,8 +842,8 @@ def main():
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             target, argv = mount_cmd(2)
             log = args.work / 'holder-2.log'
-            timeout = args.waiter_pipe == 'timeout'
-            withdraw = args.interrupt_waiter or timeout
+            timeout = args.waiter_pipe == 'timeout' or args.issue_cut == 'timeout'
+            withdraw = args.interrupt_waiter or args.waiter_pipe == 'timeout'
             blocked = args.waiter_pipe in ('full', 'timeout')
             with ExitStack() as streams_out:
                 out = streams_out.enter_context(log.open('wb'))
@@ -812,6 +872,9 @@ def main():
             if not args.waiter_log_full and not args.waiter_pipe:
                 wait_for(lambda: 'queued writer ticket' in log.read_text(), 'missing queue diagnostic')
             require(not target.is_mount(), 'waiting holder attached before grant return')
+            if args.issue_cut:
+                cutting.set()
+                require(hold.poll.wait(timeout=3), 'no queued poll to activate')
             if withdraw:
                 if args.interrupt_waiter:
                     waiting.terminate()
@@ -820,7 +883,9 @@ def main():
                 require(status == 1, 'withdrawn mount did not return its normal error status')
             sp.run(['umount', first[0]], timeout=10, check=True)
             require(first[1].wait(timeout=15) == 0, f'first holder handback failed: {first[2].read_text()}')
-            if not withdraw:
+            if args.issue_cut:
+                check_unused_offer(target, waiting, log)
+            elif not withdraw:
                 wait_for(lambda: waiting.poll() is not None or target.is_mount(), 'handoff did not finish')
                 attached = target.is_mount()
                 if attached:
@@ -842,14 +907,17 @@ def main():
                         'second holder did not report queue and exact withdrawal')
             third = start_mount(3, '--handoff-timeout', '4')
             mounted.append(third)
-            if not withdraw:
+            if not (withdraw or args.issue_cut):
                 require(attached and status == 0, 'queued writer failed to mount and hand back its grant')
             require((third[0] / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
             sp.run(['umount', third[0]], timeout=10, check=True)
             require(third[1].wait(timeout=15) == 0, f'third holder handback failed: {third[2].read_text()}')
             require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
                     'writer handoff changed the filesystem')
-            result = 'ticket withdrew' if withdraw else 'queued writer mounted and returned its grant'
+            if args.issue_cut:
+                result = 'unused grant returned'
+            else:
+                result = 'ticket withdrew' if withdraw else 'queued writer mounted and returned its grant'
             print(f'cluster FUSE: {result}; distinct successor read exact bytes', flush=True)
             return
         if args.mount_refused:

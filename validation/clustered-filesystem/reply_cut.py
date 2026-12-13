@@ -18,6 +18,15 @@ class ReturnReply:
         self.resume = Event()
 
 
+class IssueReply:
+    protocol = b'tidefs-acquire/1'
+
+    def __init__(self):
+        self.poll = Event()
+        self.allow_poll = Event()
+        self.resume = Event()
+
+
 class ObservationStreams:
     def __init__(self):
         self.lock = Lock()
@@ -115,6 +124,12 @@ class Exchange(BaseRequestHandler):
                     return
             protocol = relay.hold.protocol if relay.hold else EDIT
             selected = relay.offers_alpn(hello, protocol)
+            if selected and isinstance(relay.hold, IssueReply) and relay.cutting.is_set():
+                # Park the next queue poll until the first writer returns.
+                # Its response must be an activation, not another ticket.
+                relay.hold.poll.set()
+                if not relay.hold.allow_poll.wait(timeout=6):
+                    return
             with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
                 server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                 server.sendall(hello)
