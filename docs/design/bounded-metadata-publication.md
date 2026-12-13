@@ -99,6 +99,29 @@ Once the row does the same work, use its matched timings and a bound on
 unchanged-namespace reads to choose between verified incremental admission
 and full revalidation; do not lower the durability boundary to gain speed.
 
+## Move a regular file between two native directories
+
+For a vacant destination, reuse the existing directory remove and insert
+planners under one Pool owner, old root, and I/O lock. Stage both changed
+parent trees and inode records before publishing one authenticated successor.
+The file retains its inode and data. Its ctime and both parents' ctime and
+mtime advance together; only the parents' entry counts change. Do not copy
+file data or create a transient public name.
+
+Two independent transactions would expose a lost name or an extra link
+across a cut. Instead use the existing selector and exact replan check:
+the prepared suffix identifies both parents, but recovery must reproduce
+and authenticate every changed object, receipt, and Pool root before making
+both edits visible. Invalid or ambiguous prepared images must not be sealed.
+This adds work for two directory paths, not a second graph or barrier cycle.
+The existing full verification cost still dominates on slow members and
+serializes other namespace calls, so this is not a performance redesign.
+
+Test a held source descriptor, unchanged siblings, both parent counts and
+the two selector states through native and FUSE on one member. Refuse an
+occupied target in this lane; directory moves, replacement, and exchange
+require separate lifetime or cycle verification.
+
 ## Keep native foreground work proportional to the change
 
 **Measured limit.** On Linux 7.3.8, the native writer at `dcbcb972e`

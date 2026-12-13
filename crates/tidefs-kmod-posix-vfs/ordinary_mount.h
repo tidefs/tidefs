@@ -29,10 +29,11 @@ int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t
 			 struct tidefs_ordinary_attr *child_attr,
 			 struct tidefs_ordinary_attr *parent_attr);
 
-int tidefs_ordinary_rename(const void *mount, u64 parent, u64 child, u64 victim,
+int tidefs_ordinary_rename(const void *mount, u64 parent, u64 destination, u64 child, u64 victim,
                            const u8 *from, size_t from_len, const u8 *to, size_t to_len,
                            s64 stamp, struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr,
+                           struct tidefs_ordinary_attr *destination_attr,
                            struct tidefs_ordinary_attr *victim_attr);
 
 int tidefs_ordinary_unlink(const void *mount, u64 parent, u64 child,
@@ -416,7 +417,7 @@ static int tidefs_ordinary_create_file(struct mnt_idmap *idmap,
 	return tidefs_ordinary_create_inode(idmap, parent, dentry, mode, false);
 }
 
-/* VFS holds the parent exclusively and updates the dcache on success. */
+/* VFS holds both parents exclusively and updates the dcache on success. */
 static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *old_dir,
                                        struct dentry *from, struct inode *new_dir,
                                        struct dentry *to, unsigned int flags)
@@ -424,33 +425,39 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(old_dir->i_sb);
 	struct inode *source = d_inode(from);
 	struct inode *victim = d_inode(to);
-	struct tidefs_ordinary_attr child, parent, displaced;
+	struct tidefs_ordinary_attr child, parent, destination, displaced;
 	int rc;
 
 	if (sb_rdonly(old_dir->i_sb))
 		return -EROFS;
-	if (flags & ~RENAME_NOREPLACE || old_dir != new_dir || !S_ISREG(source->i_mode))
+	if (flags & ~RENAME_NOREPLACE || !S_ISREG(source->i_mode))
 		return -EOPNOTSUPP;
 	if (victim && flags & RENAME_NOREPLACE)
 		return -EEXIST;
-	if (victim && !S_ISREG(victim->i_mode))
+	if (victim && (old_dir != new_dir || !S_ISREG(victim->i_mode)))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	if (victim && atomic_read(&victim->i_writecount) > 0) {
 		rc = -EOPNOTSUPP;
 		goto unlock;
 	}
-	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, source->i_ino,
+	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, new_dir->i_ino,
+				   source->i_ino,
 				   victim ? victim->i_ino : 0,
 				   from->d_name.name, from->d_name.len,
 				   to->d_name.name, to->d_name.len, ktime_get_real_ns(),
-				   &child, &parent, &displaced);
+				   &child, &parent, &destination, &displaced);
 	if (!rc) {
 		if (victim) {
 			clear_nlink(victim);
 			victim->i_private = view;
 			inode_set_ctime_to_ts(victim, ns_to_timespec64(displaced.times[2]));
-			i_size_write(old_dir, parent.size);
+		}
+		i_size_write(old_dir, parent.size);
+		if (old_dir != new_dir) {
+			i_size_write(new_dir, destination.size);
+			inode_set_mtime_to_ts(new_dir, ns_to_timespec64(destination.times[1]));
+			inode_set_ctime_to_ts(new_dir, ns_to_timespec64(destination.times[2]));
 		}
 		inode_set_ctime_to_ts(source, ns_to_timespec64(child.times[2]));
 		inode_set_mtime_to_ts(old_dir, ns_to_timespec64(parent.times[1]));

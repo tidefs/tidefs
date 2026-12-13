@@ -27,7 +27,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth'):
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -72,6 +72,9 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'growrepair': 'M3:ordinary-growrepair-cut',
               'dircreate': 'M3:ordinary-dircreate-cut',
               'dirsync': 'M3:ordinary-dirsync-cut',
+              'crosslive': 'M3:ordinary-crosslive-cut',
+              'crossfault': 'M3:ordinary-crossfault-cut',
+              'crossrepair': 'M3:ordinary-crossrepair-cut',
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
               'metasync': 'M3:ordinary-metasync-cut',
@@ -124,7 +127,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault',
-                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault'}
+                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
             output += '\n' + signals.pop(0) + '\n'
@@ -137,7 +140,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                            ['M3:ordinary-native-write-ack'] if phase == 'write' else []), (signals, output[-6000:])
         assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
         assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
-    assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
+    assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'Oops:', 'rcu: stall')), output[-6000:]
     return output
 
 
@@ -1027,6 +1030,67 @@ def selected_before_retirement(disk):
     arm.unlink()
 
 
+def native_cross_rename(fill):
+    slots = (282624, 286720, 290816)
+    tag = f'cross-fill{fill}'
+    seed = work / f'{tag}-seed.raw'
+
+    def run(image, phase, label, fault=None):
+        log = boot(image, 'inline', phase, f'{tag}-{label}', fault,
+                   extra=f'tidefs_create_fill={fill}')
+        return re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE)
+
+    def selectors(image):
+        with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    with seed.open('xb') as f:
+        f.truncate(96 << 20)
+    run(seed, 'crossseed', 'seed')
+    identity = run(seed, 'crossold', 'before')
+    old = selectors(seed)
+    gen, birth = struct.unpack_from('<QQ', old[0])
+    assert old == [old[0]] * 3 and len(identity) == 1
+    for armed in (False, True):
+        label = 'prepared' if armed else 'acknowledged'
+        arm = work / f'{tag}-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, arm], check=True)
+        fault = None
+        if armed:
+            cfg = evidence / f'{tag}-selector-fault.conf'
+            cfg.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                           f'sector = "{slots[(gen + 1) & 1] // 512}"\n')
+            fault = f'blkdebug:{cfg}:{arm}'
+        observed = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
+        stage = selectors(arm)
+        witness = stage[2]
+        assert u64(witness, 0) == gen + 1 and u64(witness, 8) > birth
+        if armed:
+            assert stage[:2] == old[:2] and not observed
+            assert run(arm, 'crossold', 'prepared-old') == identity
+            assert selectors(arm) == stage
+            broken = work / f'{tag}-damaged.raw'
+            sp.run(['cp', '--sparse=always', arm, broken], check=True)
+            with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_WRITE) as image:
+                where = image.rfind(b'destination')
+                assert where > 294912 and image[where - 4:where] == (11).to_bytes(4, 'little')
+                image[where] ^= 0x80
+                image.flush()
+                os.fsync(f.fileno())
+            run(broken, 'crossrefuse', 'prepared-damaged')
+            assert selectors(broken) == stage
+            broken.unlink()
+            assert run(arm, 'crossrepair', 'prepared-sealed') == identity
+        else:
+            assert observed == identity
+        assert selectors(arm) == [witness] * 3
+        assert run(arm, 'crossnew', f'{label}-native') == identity
+        assert run(arm, 'crossfuse', f'{label}-fuse') == identity
+        arm.unlink()
+    seed.unlink()
+
+
+
 for shape in ('inline', 'indexed', 'sparse'):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
@@ -1091,3 +1155,6 @@ for shape in ('inline', 'indexed', 'sparse'):
                 selected_before_retirement(changed)
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')
+
+for fill in (0, 20):
+    native_cross_rename(fill)

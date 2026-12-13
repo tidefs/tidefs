@@ -7087,14 +7087,24 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
-**Taken — session b851, native cross-directory rename to a vacant name.**
-On an ordinary native named filesystem, move one regular file between two
-existing directories on the same mount. Both parent edits must publish in
-one authenticated transaction. Reproduce the refusal on the mounted path,
-then check old-or-new recovery on both sides of selection; require exact
-native and FUSE readback. This does not claim replacement, directory moves,
-exchange, or performance parity. Keep the scope on native VFS and its
-ordinary recovery decoder; leave userspace manifest publication alone.
+**Ordinary native cross-directory rename to a vacant name.** The baseline
+returned `EOPNOTSUPP` and left the member unchanged. The native writer now
+publishes both parent edits and the source inode metadata in one authenticated
+transaction. A cut before either normal selector leaves the old namespace
+visible; writable recovery seals only a prepared graph reproduced from
+that old state. A damaged prepared destination was refused without changing
+the member. After acknowledgment or repair, both native VFS and FUSE read
+back the same inode, mode and bytes with only the new name present. The
+live test also held the source descriptor across the move and checked
+both parents' counts and timestamps. Both inline and indexed parents
+passed, including the indexed recovery case that exposed excess kernel
+stack use in the first candidate. The namespace proof suite checked 143
+closed theorems. The 286-boot VFS and block regression used production
+module builds with the Linux 7.3.8 fixture kernel and prior fixture CLI.
+Evidence manifest SHA-256:
+`423a17dddd8f55971cc9136ce2afbc2b0e31351f2670968f6beab38ebc9da886`.
+This does not qualify cross-directory replacement, directory moves, exchange,
+performance parity, or physical-power recovery.
 
 **Ordinary native directory sync reports the live writer fence.**
 After a successful namespace edit, `fsync` on a directory descriptor now

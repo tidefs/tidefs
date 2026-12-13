@@ -191,6 +191,65 @@ enum Mutation<'a> {
     Unlink(&'a unlink::Unlink<'a>),
 }
 
+// Keep publication-only locals out of the cold repair frame.
+#[inline(never)]
+fn publish_mutation(
+    member: &Member,
+    held: ordinary::receipt::VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: ordinary::pool_root_wire::Dataset,
+    root: &wire::Commit,
+    state: envelope::Verified,
+    request: Mutation<'_>,
+    started: &mut bool,
+    frontier: &mut Option<WriteBase>,
+    key: &[u8; 32],
+    head: u64,
+    resident: Option<&namespace::Namespace>,
+) -> Result<VerifiedMount> {
+    let (graph, placement) = match request {
+        Mutation::Create(r) => (
+            create::plan(&held, reference, root, &state, r, key, None)?,
+            None,
+        ),
+        Mutation::Grow(r) => {
+            let (graph, birth) = growth::plan(&held, reference, root, &state, r, key, None)?;
+            (graph, Some(birth))
+        }
+        Mutation::Rename(r) => (
+            rename::plan(&held, reference, root, &state, r, key, None)?,
+            None,
+        ),
+        Mutation::Unlink(r) => (
+            unlink::plan(&held, reference, root, &state, r, key, None)?,
+            None,
+        ),
+    };
+    let mut base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
+    if let Some(birth) = placement {
+        if base.first_placement_generation()? != birth {
+            return Err(ordinary::dirty());
+        }
+    }
+    drop(state);
+    let previous_span = base.span;
+    publish_graph(
+        member,
+        &mut base,
+        &graph,
+        started,
+        (head == 0).then_some(key),
+    )?;
+    drop(graph);
+    let (namespace, writer) = verify_published(member, &base, key, head, resident)?;
+    // Rebuild once after rotation; the inventory and append window have
+    // changed. A subsequent confirmed non-rotating write can retain again.
+    if base.span == previous_span {
+        *frontier = Some(base);
+    }
+    Ok((namespace, write::Ranges::default(), Some(writer)))
+}
+
 fn verify_root_once(
     member: &Member,
     target: &str,
@@ -273,47 +332,10 @@ fn verify_root_once(
         if !owned || !writable || !ranges.is_empty() {
             return Err(ordinary::unsupported());
         }
-        let (graph, placement) = match request {
-            Mutation::Create(r) => (
-                create::plan(&held, reference, &root, &state, r, key, None)?,
-                None,
-            ),
-            Mutation::Grow(r) => {
-                let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
-                (graph, Some(birth))
-            }
-            Mutation::Rename(r) => (
-                rename::plan(&held, reference, &root, &state, r, key, None)?,
-                None,
-            ),
-            Mutation::Unlink(r) => (
-                unlink::plan(&held, reference, &root, &state, r, key, None)?,
-                None,
-            ),
-        };
-        let mut base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
-        if let Some(birth) = placement {
-            if base.first_placement_generation()? != birth {
-                return Err(ordinary::dirty());
-            }
-        }
-        drop(state);
-        let previous_span = base.span;
-        publish_graph(
-            member,
-            &mut base,
-            &graph,
-            started,
-            (head == 0).then_some(key),
-        )?;
-        drop(graph);
-        let (namespace, writer) = verify_published(member, &base, key, head, resident)?;
-        // Rebuild once after rotation; the inventory and append window have
-        // changed. A subsequent confirmed non-rotating write can retain again.
-        if base.span == previous_span {
-            *frontier = Some(base);
-        }
-        return Ok(Some((namespace, write::Ranges::default(), Some(writer))));
+        return publish_mutation(
+            member, held, row, reference, &root, state, request, started, frontier,
+            key, head, resident,
+        ).map(Some);
     }
     if let Some((mode, started)) = fold {
         if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
@@ -754,6 +776,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
 unsafe extern "C" fn tidefs_ordinary_rename(
     mount: *const c_void,
     parent: u64,
+    destination: u64,
     child: u64,
     victim: u64,
     from: *const u8,
@@ -763,6 +786,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
     stamp: i64,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
+    destination_attr: *mut namespace::Attr,
     victim_attr: *mut namespace::Attr,
 ) -> i32 {
     // C owns both dentries and holds the mount I/O mutex during publication.
@@ -777,6 +801,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let request = rename::Rename {
                 parent,
+                destination,
                 child,
                 victim,
                 from: slice::from_raw_parts(from, from_len),
@@ -809,12 +834,15 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                 .filter(|_| started)
                 .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
-                if ns.lookup(parent, request.to)? != child || ns.lookup(parent, request.from)? != 0
+                if ns.lookup(destination, request.to)? != child || ns.lookup(parent, request.from)? != 0
                 {
                     return Err(ordinary::dirty());
                 }
                 *child_attr = ns.attr(child)?;
                 *parent_attr = ns.attr(parent)?;
+                if destination != parent {
+                    *destination_attr = ns.attr(destination)?;
+                }
                 if let Some((pin, total, attr)) = detached {
                     if ns.attr(victim).is_ok() {
                         return Err(ordinary::dirty());

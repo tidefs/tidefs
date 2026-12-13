@@ -15,7 +15,7 @@ signal() {
         M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
-        M3:ordinary-foldretirefault-cut)
+        M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut)
             # Record the same kernel error before permitting the host to cut.
             # Kernel logging can lag the failed syscall.
             tries=0
@@ -77,6 +77,63 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
+crossseed)
+    tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+    tidefsctl filesystem create "$target" --no-mount --devices "$f"
+    import
+    $bb mkdir -m 701 /child/a
+    $bb mkdir -m 705 /child/b
+    printf '%s\n' 'cross parent durable bytes' >/child/a/source
+    $bb chmod 640 /child/a/source
+    : >/child/a/sentinel
+    : >/child/b/sentinel
+    $bb chmod 601 /child/a/sentinel
+    $bb chmod 602 /child/b/sentinel
+    if [ "$create_fill" -gt 0 ]; then
+        tail=$($bb printf '%0240d' 0)
+        for dir in a b; do
+            n=0
+            while [ "$n" -lt "$create_fill" ]; do
+                : >"/child/$dir/entry-$n-$tail"
+                n=$((n+1))
+            done
+        done
+    fi
+    $bb sync -f /child/a/source
+    export_pool
+    echo M3:ordinary-named-crossseed-verified;;
+crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    access=read-only
+    case "$phase" in crosslive|crossfault|crossrepair|crossrefuse) access=range-writes;; esac
+    tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+    if [ "$phase" = crossrefuse ]; then
+        $bb sha256sum "$f" >/before
+        if tidefsctl filesystem mount "$target" /native --owner kernel "--$access"; then exit 49; fi
+        $bb sha256sum -c /before
+    elif [ "$phase" != crossfuse ]; then
+        tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+        $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+        case "$phase" in
+        crosslive|crossfault) /bin/check-cross "$phase" /native;;
+        crossrepair) /bin/check-cross crossnew /native;;
+        *) /bin/check-cross "$phase" /native;;
+        esac
+        case "$phase" in
+        crosslive|crossfault|crossrepair)
+            signal "M3:ordinary-$phase-cut"
+            while :; do $bb sleep 1; done;;
+        esac
+        $bb umount /native
+    fi
+    tidefsctl pool export "$p" --owner kernel
+    if [ "$phase" = crossfuse ]; then
+        import
+        /bin/check-cross crossnew /child
+        export_pool
+    fi
+    echo "M3:ordinary-named-$phase-verified";;
 seed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"
     tidefsctl filesystem create "$target" --no-mount --devices "$f"

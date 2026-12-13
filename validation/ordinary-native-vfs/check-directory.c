@@ -79,7 +79,6 @@ static int check_rename(int fd, const char *phase, int fill)
         }
         parent = attr(fd, "subdir");
         CHECK(parent.st_size == 1 + fill);
-        CHECK(renameat(fd, from, fd, "moved-out") == -1 && errno == EOPNOTSUPP);
         CHECK(renameat2(fd, from, fd, "subdir/z", RENAME_EXCHANGE) == -1);
         if (fault) {
             CHECK(renameat(fd, from, fd, to) == -1 && errno == EIO);

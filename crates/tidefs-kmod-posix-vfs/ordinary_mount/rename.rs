@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One durable same-parent move of a regular inode, optionally replacing its last-link destination.
+//! One durable move of a regular inode. Only same-parent moves may replace a last link.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
@@ -23,10 +23,12 @@ use crate::{
 use kernel::{error::code, prelude::*};
 
 const FIXED: usize = 6;
+const CROSS_FIXED: usize = FIXED + 2;
 const ROW: usize = wire::MANIFEST_ROW_BYTES;
 
 pub(super) struct Rename<'a> {
     pub(super) parent: u64,
+    pub(super) destination: u64,
     pub(super) child: u64,
     pub(super) victim: u64,
     pub(super) from: &'a [u8],
@@ -54,16 +56,19 @@ pub(super) fn plan(
     key: &[u8; 32],
     before: Option<u64>,
 ) -> Result<KVVec<NewObject>> {
-    if !valid(r.from) || !valid(r.to) || r.parent == r.child || r.from == r.to || r.child == 0 {
+    let cross = r.parent != r.destination;
+    if !valid(r.from) || !valid(r.to) || r.parent == r.child || r.destination == r.child
+        || (!cross && r.from == r.to) || r.child == 0
+    {
         return Err(code::EINVAL);
     }
     if state.namespace.lookup(r.parent, r.from)? != r.child {
         return Err(code::ENOENT);
     }
-    if r.victim == r.child || r.victim == r.parent {
+    if (cross && r.victim != 0) || r.victim == r.child || r.victim == r.parent {
         return Err(unsupported());
     }
-    if state.namespace.lookup(r.parent, r.to)? != r.victim {
+    if state.namespace.lookup(r.destination, r.to)? != r.victim {
         return Err(if r.victim == 0 { code::EEXIST } else { dirty() });
     }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
@@ -105,14 +110,16 @@ pub(super) fn plan(
             metadata_key(id, &wire::directory_name(tx, r.parent)),
             metadata_key(id, &wire::superblock_name(tx)),
             metadata_key(id, &wire::manifest_name(tx)),
+            metadata_key(id, &wire::inode_name(tx, r.destination)),
+            metadata_key(id, &wire::directory_name(tx, r.destination)),
         ];
-        if keys.iter().copied().all(vacant) {
+        if keys[..if cross { 7 } else { 5 }].iter().copied().all(vacant) {
             chosen = Some(keys);
             break;
         }
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
-    let [pkey, ikey, dkey, skey, mkey] = chosen.ok_or(code::ENOSPC)?;
+    let [pkey, ikey, dkey, skey, mkey, npkey, ndkey] = chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
     let mut sb = alloc(&state.superblock)?;
     let mut retirement = (r.victim != 0)
@@ -122,7 +129,9 @@ pub(super) fn plan(
     let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
     let mut parent = None;
     let mut source = None;
+    let mut destination = None;
     let mut directory = None;
+    let mut new_directory = None;
     let mut sb_index = None;
     let mut removed = false;
     while !rows.is_empty() {
@@ -136,11 +145,13 @@ pub(super) fn plan(
         }
         match row[0] {
             1 => sb_index = Some(at),
-            2 if parent.is_none() || source.is_none() || (r.victim != 0 && !removed) => {
+            2 if parent.is_none() || source.is_none() || (cross && destination.is_none())
+                || (r.victim != 0 && !removed) => {
                 let bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     match u64_at(&bytes, 12)? {
                         n if n == r.parent => parent = Some((at, bytes)),
+                        n if cross && n == r.destination => destination = Some((at, bytes)),
                         n if n == r.child => source = Some((at, bytes)),
                         n if n == r.victim => {
                             removed = true;
@@ -150,30 +161,35 @@ pub(super) fn plan(
                     }
                 }
             }
-            3 if directory.is_none() => {
+            3 if directory.is_none() || (cross && new_directory.is_none()) => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
-                if u64_at(&old, 12)? == r.parent {
+                let owner = u64_at(&old, 12)?;
+                if owner == r.parent || (cross && owner == r.destination) {
                     let prior = directory_edit::page_edges(rows);
-                    let edit = directory_edit::rename(
-                        &old,
-                        prior,
-                        &objects,
-                        id,
-                        selected.transaction,
-                        tx,
-                        generation,
-                        r.from,
-                        r.to,
-                        r.child,
-                        r.victim,
-                        vacant,
-                    )?;
+                    let (slot, key, edit) = if owner != r.parent {
+                        (&mut new_directory, ndkey, directory_edit::insert(
+                            &old, prior, &objects, id, selected.transaction,
+                            tx, generation, r.to, r.child, 2, vacant,
+                        )?)
+                    } else if cross {
+                        (&mut directory, dkey, directory_edit::unlink(
+                            &old, prior, &objects, id, selected.transaction,
+                            tx, generation, r.from, r.child, vacant,
+                        )?)
+                    } else {
+                        (&mut directory, dkey, directory_edit::rename(
+                            &old, prior, &objects, id, selected.transaction,
+                            tx, generation, r.from, r.to, r.child, r.victim, vacant,
+                        )?)
+                    };
                     let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
-                    replace_edge(&mut edge, dkey, &edit.root);
+                    replace_edge(&mut edge, key, &edit.root);
                     manifest.extend_from_slice(&edge, GFP_KERNEL)?;
                     manifest.extend_from_slice(&edit.edges, GFP_KERNEL)?;
                     rows = &rows[prior.len()..];
-                    directory = Some(edit);
+                    if slot.replace(edit).is_some() {
+                        return Err(dirty());
+                    }
                     continue;
                 }
             }
@@ -196,28 +212,38 @@ pub(super) fn plan(
     if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || u32_at(&source, 44)? != 1 {
         return Err(unsupported());
     }
-    let changed = r
-        .stamp
+    let mut changed = r.stamp
         .max((u64_at(&parent, MTIME_OFFSET)? as i64).saturating_add(1))
         .max((u64_at(&parent, CTIME_OFFSET)? as i64).saturating_add(1))
-        .max((u64_at(&source, CTIME_OFFSET)? as i64).saturating_add(1)) as u64;
-    for (i, bytes, k) in [
-        (parent_idx, &mut parent, pkey),
-        (source_idx, &mut source, ikey),
-    ] {
+        .max((u64_at(&source, CTIME_OFFSET)? as i64).saturating_add(1));
+    if cross {
+        let (_, target) = destination.as_ref().ok_or_else(unsupported)?;
+        if u32_at(target, 28)? != 1 {
+            return Err(unsupported());
+        }
+        changed = changed
+            .max((u64_at(target, MTIME_OFFSET)? as i64).saturating_add(1))
+            .max((u64_at(target, CTIME_OFFSET)? as i64).saturating_add(1));
+    }
+    let changed = changed as u64;
+    let mut update = |at, bytes: &mut [u8], k, delta| -> Result<()> {
         let rev = u64_at(bytes, 136)?.checked_add(1).ok_or(code::EOVERFLOW)?;
         set64(bytes, 68, generation);
         set64(bytes, 136, rev);
         set64(bytes, CTIME_OFFSET, changed);
-        if i == parent_idx {
+        if let Some(delta) = delta {
             set64(bytes, 60, generation);
             set64(bytes, MTIME_OFFSET, changed);
-            if r.victim != 0 {
-                let count = u64_at(bytes, 52)?.checked_sub(1).ok_or_else(dirty)?;
-                set64(bytes, 52, count);
-            }
+            let count = u64_at(bytes, 52)?.checked_add_signed(delta).ok_or_else(dirty)?;
+            set64(bytes, 52, count);
         }
-        replace_edge(&mut manifest[i..i + ROW], k, bytes);
+        replace_edge(&mut manifest[at..at + ROW], k, bytes);
+        Ok(())
+    };
+    update(parent_idx, &mut parent, pkey, Some(if cross || r.victim != 0 { -1 } else { 0 }))?;
+    update(source_idx, &mut source, ikey, None)?;
+    if let Some((at, target)) = destination.as_mut() {
+        update(*at, target, npkey, Some(1))?;
     }
     let edit = directory.ok_or_else(dirty)?;
     if manifest.len() > wire::MANIFEST_INLINE_BYTES {
@@ -228,20 +254,114 @@ pub(super) fn plan(
         set64(&mut manifest, at, v);
     }
     let signed = successor(tx, generation, &sb, &manifest, key)?;
-    let digest = *blake3::hash(&signed).as_bytes();
-    let root_key = volume_keys_wire::semantic(&id, 1, generation, &digest, name_key);
+    let root_key = signed_root_key(id, generation, &signed);
     let mut graph = edit.pages;
-    for (bytes, k) in [
-        (parent, pkey),
-        (source, ikey),
-        (edit.root, dkey),
-        (sb, skey),
-        (manifest, mkey),
-        (signed, root_key),
-    ] {
+    let new_root = if cross {
+        let new_edit = new_directory.ok_or_else(dirty)?;
+        for page in new_edit.pages {
+            graph.push(page, GFP_KERNEL)?;
+        }
+        Some(new_edit.root)
+    } else {
+        None
+    };
+    for (bytes, k) in [(parent, pkey), (source, ikey), (edit.root, dkey)] {
+        push(&mut graph, bytes, k)?;
+    }
+    if let Some((_, target)) = destination {
+        push(&mut graph, target, npkey)?;
+        push(&mut graph, new_root.ok_or_else(dirty)?, ndkey)?;
+    }
+    for (bytes, k) in [(sb, skey), (manifest, mkey), (signed, root_key)] {
         push(&mut graph, bytes, k)?;
     }
     Ok(graph)
+}
+
+// The hasher's temporary state must not share the directory planning frame.
+#[inline(never)]
+fn signed_root_key(id: [u8; 16], generation: u64, signed: &[u8]) -> Key {
+    let digest = *blake3::hash(signed).as_bytes();
+    volume_keys_wire::semantic(&id, 1, generation, &digest, name_key)
+}
+
+// The five consecutive typed records identify the cross-parent request,
+// not its authority. An exact replan and receipt check still precede seal.
+#[inline(never)]
+fn recover_cross(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+    old: &wire::Commit,
+    new: &wire::Commit,
+    state: &envelope::Verified,
+    key: &[u8; 32],
+    started: &mut bool,
+    rows: &[u8],
+) -> Result<bool> {
+    let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
+    let Some(suffix) = prepared.sequence.checked_sub(2 * CROSS_FIXED as u64) else {
+        return Ok(false);
+    };
+    let id = reference.id;
+    let objects = held.objects();
+    let mut slots = [None; 5];
+    for (i, edge) in rows.chunks_exact(ROW).enumerate() {
+        let k: Key = edge[4..36].try_into().map_err(|_| dirty())?;
+        let Some(delta) = held.index.sequence(k).and_then(|n| n.checked_sub(suffix)) else {
+            continue;
+        };
+        if matches!((delta, edge[0]), (0 | 2 | 6, 2) | (4 | 8, 3)) {
+            slots[(delta / 2) as usize] = Some((edge, (i + 1) * ROW, k));
+        }
+    }
+    let [Some((_, _, parent_key)), Some((child_edge, _, _)), Some((a_edge, a_at, _)),
+         Some((_, _, destination_key)), Some((b_edge, b_at, _))] = slots else {
+        return Ok(false);
+    };
+    let a = read_edge(&objects, a_edge, wire::DIRECTORY_PAGE_MAX)?;
+    let b = read_edge(&objects, b_edge, wire::DIRECTORY_PAGE_MAX)?;
+    let parent = u64_at(&a, 12)?;
+    let destination = u64_at(&b, 12)?;
+    if parent == destination || old.inode_count != new.inode_count
+        || parent_key != metadata_key(id, &wire::inode_name(new.transaction, parent))
+        || destination_key != metadata_key(id, &wire::inode_name(new.transaction, destination))
+    {
+        return Err(dirty());
+    }
+    let source = read_edge(&objects, child_edge, 144)?;
+    let child = u64_at(&source, 12)?;
+    let mut from = None;
+    for i in 0.. {
+        let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
+        if target == child && from.replace(entry).is_some() {
+            return Err(dirty());
+        }
+    }
+    let (to, b_pages) = directory_edit::prepared_entry(
+        &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child,
+    )?;
+    let a_pages = directory_edit::prepared_pages(
+        &a, directory_edit::page_edges(&rows[a_at..]), &objects, id, new.transaction,
+    )?;
+    let pages = a_pages + b_pages;
+    let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
+    let r = Rename {
+        parent,
+        destination,
+        child,
+        victim: 0,
+        from: from.ok_or_else(dirty)?,
+        to: &to,
+        stamp: u64_at(&source, CTIME_OFFSET)? as i64,
+    };
+    let graph = plan(held, reference, old, state, &r, key, Some(first))?;
+    if graph.len() != CROSS_FIXED + pages {
+        return Err(dirty());
+    }
+    verify_prepared_graph(held, row, reference, &graph)?;
+    prepared.seal(held, started)?;
+    Ok(true)
 }
 
 // Two new inode rows and a parent table distinguish rename from growth and
@@ -271,6 +391,9 @@ pub(super) fn recover(
     let rows = manifest.get(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
     if rows.len() % ROW != 0 {
         return Err(dirty());
+    }
+    if recover_cross(held, row, reference, old, new, state, key, started, rows)? {
+        return Ok(true);
     }
     let mut table = None;
     let mut child = None;
@@ -328,6 +451,7 @@ pub(super) fn recover(
     }
     let r = Rename {
         parent,
+        destination: parent,
         child,
         victim,
         from: prior.ok_or_else(dirty)?,
