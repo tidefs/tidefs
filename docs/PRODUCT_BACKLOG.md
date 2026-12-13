@@ -2960,11 +2960,12 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
-**Taken — snajpagent 326b, JSON refusals during offline dataset discovery.**
-Use the existing dataset failure report when an explicit `--devices` scan,
-assembly, or Pool name check fails under `--json`. Verify list and volume
-property refusals without changing member bytes. Text diagnostics and live
-routing remain separate.
+**Early offline dataset refusals preserve JSON output.** A missing or blank
+member, or a member that belongs to a different Pool, now returns the existing
+failure object under `--json`. The Linux check covered `dataset list`,
+`filesystem list`, `volume list`, and `volume get`. It verified nonzero exits
+without inventory rows or property values, unchanged member bytes, and
+the existing text diagnostics when JSON is not requested.
 
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with
