@@ -624,9 +624,11 @@ can take one unreferenced entry from a larger sibling. The entry must
 cover all extra bytes and leave the donor at least as large as the
 recipient. For a window, the entry must also fit within twice the
 additional charge. Busy mounts and unsuitable entries are skipped.
-Each mount keeps four groups of refusals. Whole files in the same
-aligned block of 32 inode numbers can share a group if their lengths and
-generations match. A window needs its own group. Each file must repeat
+Each mount keeps four groups of refusals. Whole files from the same
+cache generation can share a group. One group can track up to 32
+neighboring inode numbers at a common length, or up to 15 at different
+lengths. The second layout requires exact multiples of 512 bytes from
+512 to 130,560 bytes. A window needs its own group. Each file must repeat
 its own refused read. A new range replaces that file's old hint, and
 invalidation removes it. After a sibling funds a whole file, the owner
 keeps the other refusals from that group. The next file still needs its

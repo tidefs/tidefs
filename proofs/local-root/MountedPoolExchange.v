@@ -68,7 +68,7 @@ Qed.
 Print Assumptions only_same_refused_window_reclaims.
 
 (* The four slots hold groups, not individual whole-file requests.
-   Group identity includes the generation, length and copy type.
+   For bitmaps, group identity includes generation, length and copy type.
    A window is a singleton with an exact inode and page. *)
 Record refusal := Refusal { failed : window; partial : bool }.
 Definition group_key r :=
@@ -105,8 +105,44 @@ Proof.
     rewrite Nat.setbit_neq, Nat.clearbit_neq by congruence. now split.
 Qed.
 
+(* A mixed group holds fifteen separate lengths for one generation.
+   A cell is absent (zero) or a positive count of whole 512-byte units. *)
+Definition size_code bytes :=
+  if (bytes mod 512 =? 0) && (bytes / 512 <=? 255) then bytes / 512 else 0.
+Definition size_update (cells : nat -> nat) i code j :=
+  if (i / 15 =? j / 15) && (i mod 15 =? j mod 15) then code else cells j.
+Theorem size_code_exact bytes : size_code bytes <> 0 ->
+  size_code bytes <= 255 /\ 512 * size_code bytes = bytes.
+Proof.
+  unfold size_code. destruct (_ && _) eqn:E; [|contradiction].
+  apply andb_true_iff in E as [Aligned Fits]. apply Nat.eqb_eq in Aligned.
+  apply Nat.leb_le in Fits. pose proof (Nat.div_mod bytes 512 ltac:(lia)). lia.
+Qed.
+Theorem size_update_exact cells i code j :
+  size_update cells i code j = if i =? j then code else cells j.
+Proof.
+  unfold size_update. destruct (Nat.eqb_spec i j) as [-> | Different].
+  - now rewrite !Nat.eqb_refl.
+  - destruct (_ && _) eqn:E; [|reflexivity].
+    apply andb_true_iff in E as [Block Slot]. apply Nat.eqb_eq in Block.
+    apply Nat.eqb_eq in Slot. pose proof (Nat.div_mod i 15 ltac:(lia)).
+    pose proof (Nat.div_mod j 15 ltac:(lia)). lia.
+Qed.
+Theorem mixed_conversion_exact i j a b k :
+  i <> j -> size_code a <> 0 -> size_code b <> 0 ->
+  let pair := size_update (size_update (fun _ => 0) i (size_code a)) j (size_code b) in
+  512 * pair k = if i =? k then a else if j =? k then b else 0.
+Proof.
+  intros Other A B. cbv zeta. rewrite !size_update_exact.
+  apply size_code_exact in A. apply size_code_exact in B.
+  destruct (Nat.eqb_spec i k), (Nat.eqb_spec j k); intuition congruence.
+Qed.
+Print Assumptions size_code_exact.
+Print Assumptions size_update_exact.
+Print Assumptions mixed_conversion_exact.
+
 (* The adapter removes an inode from its old group before recording a
-   new range. Interpret each group by the requests its live bits name. *)
+   new range. Interpret each group by the requests its live bits or cells name. *)
 Definition forget (key : nat) (prior : list refusal) :=
   filter (fun r => negb (ino (failed r) =? key)) prior.
 Theorem invalidation_forgets_refusal key r prior :
@@ -140,7 +176,7 @@ Print Assumptions another_member_preserves_first.
 Print Assumptions invalidation_forgets_refusal.
 Print Assumptions repeat_requires_latest_refusal.
 
-(* The repeat promoted its group. A funded file consumes its own bit.
+(* The repeat promoted its group. A funded file consumes its own hint.
    No older group contributes hints. Windows are singletons. *)
 Definition after_fill (sibling : bool) (r : refusal) (front : list refusal) :=
   if sibling && negb (partial r) then forget (ino (failed r)) front else nil.

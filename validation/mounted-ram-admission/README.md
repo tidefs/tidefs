@@ -1706,6 +1706,28 @@ unmounted. All eight files matched after a read-only reimport. The
 separate `--window-pressure alternate` check still reported three
 deferrals, two grants and 35 hits.
 
+### Rotate mixed file sizes at the Pool limit
+
+With eight different lengths, the mounted owner served 128 of 128 warm
+reads from cache, up from zero. Run `--file-pressure mixed-control` with
+`tidefs/tidefs@c2c48a34b` and `--file-pressure mixed` with the size table.
+Use the same three datasets as `--file-pressure rotate`, but fill both
+children first. Read eight consecutive files from the `noatime` root,
+starting at 92 KiB and adding 512 bytes per file. All eight inode numbers
+must fall in the same aligned block of 15.
+
+Neither first pass moved any credit. On the second pass, the new owner
+received 768,736 bytes including tables, in eight grants. The old owner
+continued to defer all eight files. The 128 warm reads took 315 ms before
+and 124 ms after in one pair of debug runs. The new owner served eight
+more hits after a sibling unmounted. All eight files matched after a
+read-only reimport.
+
+The root's `noatime` policy matters. In a separate run on a child mount,
+the new owner admitted all eight files but served only the page-aligned
+file from cache on the next pass. The child did not use the root's
+short-reply path for reads that cross EOF.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare

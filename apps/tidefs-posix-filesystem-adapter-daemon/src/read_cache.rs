@@ -545,28 +545,90 @@ struct RefusedFill {
     bytes: usize,
 }
 
-// A window names one exact inode. Whole files in the same aligned
-// block share a slot only when their generation and length agree.
+// A slot has 15 bytes after its range tag. Zero marks an empty size
+// cell. Keep a full-width length when the file cannot be encoded exactly.
+const SIZE_CELLS: usize = 15;
+const SIZE_UNIT: usize = 512;
+
+fn size_code(bytes: usize) -> Option<u8> {
+    if bytes == 0 || !bytes.is_multiple_of(SIZE_UNIT) {
+        return None;
+    }
+    u8::try_from(bytes / SIZE_UNIT).ok()
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RefusedRange {
-    Files(u32),
-    Window(u32),
+    Files { bits: u32, bytes: usize },
+    Sizes([u8; SIZE_CELLS]),
+    Window { page: u32, bytes: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
 struct RefusalGroup {
     first: u64,
     generation: u64,
-    bytes: usize,
     range: RefusedRange,
 }
 
 impl RefusalGroup {
-    fn contains(&self, ino: u64) -> bool {
-        match self.range {
-            RefusedRange::Window(_) => self.first == ino,
-            RefusedRange::Files(bits) => self.first == ino / 32 * 32 && bits & (1 << (ino % 32)) != 0,
+    fn new(key: RefusedFill) -> Self {
+        let RefusedFill { ino, generation, window, bytes } = key;
+        let (first, range) = match window {
+            Some(page) => (ino, RefusedRange::Window { page, bytes }),
+            None => (ino - ino % 32, RefusedRange::Files { bits: 1 << (ino % 32), bytes }),
+        };
+        Self { first, generation, range }
+    }
+
+    fn include(&mut self, key: RefusedFill) -> bool {
+        if self.generation != key.generation || key.window.is_some() {
+            return false;
         }
+        if let RefusedRange::Files { bits, bytes } = &mut self.range {
+            if *bytes == key.bytes {
+                if self.first != key.ino - key.ino % 32 {
+                    return false;
+                }
+                *bits |= 1 << (key.ino % 32);
+                return true;
+            }
+        }
+        let Some(code) = size_code(key.bytes) else { return false };
+        let index = key.ino % SIZE_CELLS as u64;
+        let first = key.ino - index;
+        match &mut self.range {
+            RefusedRange::Sizes(sizes) if self.first == first => sizes[index as usize] = code,
+            // Never break up a bitmap shared by equal-length files.
+            RefusedRange::Files { bits, bytes } if bits.is_power_of_two() => {
+                let Some(saved) = size_code(*bytes) else { return false };
+                let ino = self.first + u64::from(bits.trailing_zeros());
+                let Some(old) = ino.checked_sub(first) else { return false };
+                if old >= SIZE_CELLS as u64 {
+                    return false;
+                }
+                let mut sizes = [0; SIZE_CELLS];
+                sizes[old as usize] = saved;
+                sizes[index as usize] = code;
+                self.first = first;
+                self.range = RefusedRange::Sizes(sizes);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn get(&self, ino: u64) -> Option<RefusedFill> {
+        let index = ino.checked_sub(self.first)?;
+        let (window, bytes) = match self.range {
+            RefusedRange::Window { page, bytes } if index == 0 => (Some(page), bytes),
+            RefusedRange::Files { bits, bytes } if index < 32 && bits & (1 << index) != 0 => (None, bytes),
+            RefusedRange::Sizes(sizes) if index < SIZE_CELLS as u64 && sizes[index as usize] != 0 => {
+                (None, usize::from(sizes[index as usize]) * SIZE_UNIT)
+            }
+            _ => return None,
+        };
+        Some(RefusedFill { ino, generation: self.generation, window, bytes })
     }
 }
 
@@ -579,63 +641,59 @@ enum FillFunding {
 struct RefusalHistory([Option<RefusalGroup>; 4]);
 
 impl RefusalHistory {
-    fn index(&self, ino: u64) -> Option<usize> {
-        self.0.iter().position(|row| row.as_ref().is_some_and(|group| group.contains(ino)))
+    fn find(&self, ino: u64) -> Option<(usize, RefusedFill)> {
+        self.0.iter().enumerate().find_map(|(i, row)| Some((i, row.as_ref()?.get(ino)?)))
     }
 
     fn repeat(&mut self, key: RefusedFill) -> bool {
-        let RefusedFill { ino, generation, window, bytes } = key;
-        let bit = 1 << (ino % 32);
-        let (first, range) = match window {
-            Some(page) => (ino, RefusedRange::Window(page)),
-            None => (ino / 32 * 32, RefusedRange::Files(bit)),
-        };
-        // Forget even an incompatible refusal: changing range and then
-        // returning to the original range must not qualify as a repeat.
-        let same = self.forget(ino) == Some(key);
-        let mut group = RefusalGroup { first, generation, bytes, range };
-        let mut index = self.0.len() - 1;
-        if window.is_none() {
-            for (i, row) in self.0.iter().enumerate() {
-                let Some(old) = row else { break };
-                if old.first == first && old.generation == generation && old.bytes == bytes {
-                    if let RefusedRange::Files(bits) = old.range {
-                        group.range = RefusedRange::Files(bits | bit);
-                        index = i;
-                        break;
-                    }
-                }
+        if let Some((index, old)) = self.find(key.ino) {
+            if old == key {
+                self.0[..=index].rotate_right(1);
+                return true;
             }
+            // A change of range or generation cancels the previous refusal.
+            self.remove(index, key.ino);
         }
-        self.0.copy_within(..index, 1);
-        self.0[0] = Some(group);
-        same
+        if let Some(index) = self.0.iter_mut().flatten().position(|group| group.include(key)) {
+            self.0[..=index].rotate_right(1);
+        } else {
+            self.0.rotate_right(1);
+            self.0[0] = Some(RefusalGroup::new(key));
+        }
+        false
     }
 
-    fn forget(&mut self, ino: u64) -> Option<RefusedFill> {
-        let index = self.index(ino)?;
-        let group = self.0[index].as_mut()?;
-        let window = match group.range {
-            RefusedRange::Window(page) => Some(page),
-            RefusedRange::Files(_) => None,
-        };
-        let old = RefusedFill { ino, generation: group.generation, window, bytes: group.bytes };
-        if let RefusedRange::Files(bits) = &mut group.range {
-            *bits &= !(1 << (ino % 32));
-            if *bits != 0 {
-                return Some(old);
-            }
+    fn forget(&mut self, ino: u64) {
+        if let Some((index, _)) = self.find(ino) {
+            self.remove(index, ino);
         }
-        self.0[index..].rotate_left(1);
-        self.0[self.0.len() - 1] = None;
-        Some(old)
+    }
+
+    fn remove(&mut self, index: usize, ino: u64) {
+        let group = self.0[index].as_mut().expect("found refusal");
+        let offset = ino - group.first;
+        let empty = match &mut group.range {
+            RefusedRange::Window { .. } => true,
+            RefusedRange::Files { bits, .. } => {
+                *bits &= !(1 << offset);
+                *bits == 0
+            }
+            RefusedRange::Sizes(sizes) => {
+                sizes[offset as usize] = 0;
+                *sizes == [0; SIZE_CELLS]
+            }
+        };
+        if empty {
+            self.0[index..].rotate_left(1);
+            self.0[self.0.len() - 1] = None;
+        }
     }
 
     fn after_fill(&mut self, ino: u64, funding: FillFunding) {
         match funding {
             FillFunding::Local => self.clear(),
             FillFunding::Sibling => {
-                // repeat() promoted this file's group. Consume its bit,
+                // repeat() promoted this file's group. Consume its hint,
                 // keeping only other refusals from that group. A window
                 // occupies a slot alone, so it leaves no hints behind.
                 self.0[1..].fill(None);
@@ -2268,6 +2326,65 @@ mod tests {
     }
 
     #[test]
+    fn mixed_refusals_preserve_exact_lengths_through_grants_and_invalidation() {
+        let mut history = RefusalHistory::default();
+        let file = |ino| RefusedFill {
+            ino, generation: 1, window: None, bytes: (ino as usize + 1) * SIZE_UNIT,
+        };
+        for ino in 0..15 {
+            assert!(!history.repeat(file(ino)));
+        }
+        assert!(history.0[1].is_none());
+        assert!(!history.repeat(file(15)));
+        history.forget(4);
+        assert!(history.repeat(file(14)));
+        history.after_fill(14, FillFunding::Sibling);
+        for ino in 0..16 {
+            if matches!(ino, 4 | 14 | 15) {
+                assert!(history.find(ino).is_none());
+            } else {
+                assert_eq!(history.find(ino), Some((0, file(ino))));
+            }
+        }
+        for changed in [
+            RefusedFill { bytes: file(1).bytes, ..file(0) },
+            RefusedFill { generation: 2, ..file(0) },
+            RefusedFill { window: Some(0), ..file(0) },
+        ] {
+            assert!(!history.repeat(changed));
+            assert!(!history.repeat(file(0)));
+            assert!(history.repeat(file(1)));
+        }
+    }
+
+    #[test]
+    fn mixed_refusals_never_round_or_break_up_a_shared_bitmap() {
+        let mut history = RefusalHistory::default();
+        let file = |ino, bytes| RefusedFill { ino, generation: 1, window: None, bytes };
+        for bytes in [0, 511, 513, 256 * SIZE_UNIT, usize::MAX] {
+            history.clear();
+            assert!(!history.repeat(file(0, bytes)));
+            assert!(!history.repeat(file(1, SIZE_UNIT)));
+            assert!(history.0[1].is_some());
+            assert!(history.repeat(file(0, bytes)));
+            assert!(!history.repeat(file(0, SIZE_UNIT)));
+        }
+        history.clear();
+        for ino in [1, 2, 31] {
+            assert!(!history.repeat(file(ino, SIZE_UNIT)));
+        }
+        assert!(!history.repeat(file(3, 255 * SIZE_UNIT)));
+        assert!(!history.repeat(file(4, 2 * SIZE_UNIT)));
+        assert_eq!(history.find(3), Some((0, file(3, 255 * SIZE_UNIT))));
+        for ino in [1, 2, 31] {
+            assert_eq!(history.find(ino), Some((1, file(ino, SIZE_UNIT))));
+        }
+        history.forget(3);
+        history.forget(4);
+        assert_eq!(history.find(31), Some((0, file(31, SIZE_UNIT))));
+    }
+
+    #[test]
     fn changing_a_member_replaces_only_its_own_refusal() {
         let mut history = RefusalHistory::default();
         let a = RefusedFill { ino: 0, generation: 1, window: None, bytes: 4096 };
@@ -2298,12 +2415,12 @@ mod tests {
         }
         assert!(history.repeat(file(1)));
         history.after_fill(1, FillFunding::Sibling);
-        assert_eq!(history.index(1), None);
-        assert_eq!(history.index(32), None);
-        assert_eq!(history.index(5), None);
+        assert_eq!(history.find(1), None);
+        assert_eq!(history.find(32), None);
+        assert_eq!(history.find(5), None);
         assert!(history.repeat(file(2)));
         history.after_fill(2, FillFunding::Sibling);
-        assert_eq!(history.index(2), None);
+        assert_eq!(history.find(2), None);
         assert!(history.repeat(file(31)));
         history.after_fill(31, FillFunding::Sibling);
         assert!(history.0.iter().all(Option::is_none));
@@ -4466,7 +4583,7 @@ mod tests {
             assert_eq!(cache.order, [1, 2, 3, 4]);
             assert_eq!(cache.sample().residency.two_chance_bytes, 12);
             assert_eq!(governor.total_used(), charge);
-            assert!(cache.denied.index(ino).is_none());
+            assert!(cache.denied.find(ino).is_none());
         }
         assert_eq!((cache.stats.refused_fills, cache.stats.evictions), (4, 0));
         for ino in 5..=8 {

@@ -1472,9 +1472,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
-    # The import's noatime policy belongs to the root, not its children.
-    # Place the partial reader there and fill both child caches first.
-    bulk, reader = (waiting, pool.mnt) if window else (pool.mnt, waiting)
+    # Only the root inherits noatime on import. Use it for windows and
+    # for whole files that end partway through a Linux page.
+    mixed = rotation in ('mixed', 'mixed-control')
+    root_reader = window or mixed
+    bulk, reader = (waiting, pool.mnt) if root_reader else (pool.mnt, waiting)
     alternating = window in ('alternate', 'alternate-control')
     size, request = 96 << 10, (80 if alternating else 64) << 10
     if rotation:
@@ -1486,7 +1488,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     limit = PAYLOAD_LIMIT // 2
     headroom = 24 << 10  # Leave room for each full dataset's retained tables.
     waiting_data = b'w' * request
-    neighbors = [(reader / f'neighbor-{i}', bytes([i]) * request) for i in range(1, 8)] if rotation else []
+    neighbors = []
+    if rotation:
+        for i in range(1, 8):
+            length = request + (i * 512 if mixed else 0)
+            neighbors.append((reader / f'neighbor-{i}', bytes([i]) * length))
     if window:
         waiting_data += b'x' * request + b'y' * request
 
@@ -1541,7 +1547,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             ids.append(UUID(created['id']).hex)
         full_id, child_id = ids
         assert len({ROOT, full_id, child_id}) == 3
-        bulk_id, waiting_id = (child_id, ROOT) if window else (ROOT, child_id)
+        bulk_id, waiting_id = (child_id, ROOT) if root_reader else (ROOT, child_id)
         for directory, seed in ((bulk, 1), (full, 75)):
             for path, data in batch(directory, seed):
                 assert path.write_bytes(data) == len(data)
@@ -1549,7 +1555,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             assert path.write_bytes(data) == len(data)
         assert (reader / 'keep').write_bytes(waiting_data) == len(waiting_data)
         for path, data in neighbors:
-            assert path.write_bytes(data) == request
+            assert path.write_bytes(data) == len(data)
         if alternating:
             assert (reader / 'other').write_bytes(other_data) == len(other_data)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
@@ -1594,11 +1600,14 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 copies = len(files)
                 inos = [os.fstat(f.fileno()).st_ino for f, _ in files]
                 assert inos == list(range(inos[0], inos[0] + copies)), inos
+                if mixed:
+                    assert inos[0] // 15 == inos[-1] // 15, inos
+                control = rotation in ('control', 'mixed-control')
 
                 def rotate():
                     for f, data in files:
-                        os.posix_fadvise(f.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-                        assert os.pread(f.fileno(), request, 0) == data
+                        os.posix_fadvise(f.fileno(), 0, len(data), os.POSIX_FADV_DONTNEED)
+                        assert os.pread(f.fileno(), len(data), 0) == data
 
                 rotate()
                 pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
@@ -1610,11 +1619,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     begin = time.perf_counter_ns()
                     rotate()
                     elapsed += time.perf_counter_ns() - begin
-                    if rotation == 'rotate':
+                    if rotation in ('rotate', 'mixed'):
                         grants = copies
                         initial_hits = (turn - 1) * copies
                     else:
-                        grants = 0 if rotation == 'control' else turn
+                        grants = 0 if control else turn
                         initial_hits = grants * (grants - 1) // 2
                     refused = (turn + 1) * copies - grants - initial_hits
                     pool.activity(hits=initial_hits, refused_fills=refused, pressure_deferrals=refused,
@@ -1626,7 +1635,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 elapsed = time.perf_counter_ns() - begin
                 activity = pool.activity()
                 print('Rotation: warm hits, reads, ns:', activity['hits'] - initial_hits, 16 * copies, elapsed, flush=True)
-                if rotation == 'control':
+                if control:
                     refused += 16 * copies
                     pool.activity(hits=0, refused_fills=refused, sibling_evictions=0, **pressure_counts(deferred=refused))
                     assert retained(charges) == before
@@ -1701,7 +1710,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             losses = [before[key] - after[key] for key in (bulk_id, full_id)]
             assert all(loss >= 0 and loss % size == 0 for loss in losses), (before, after)
             assert sum(losses) == copies * size, (before, after)
-            retained_waiting = copies * request + (resident - small if refill else 0)
+            pass_bytes = sum(len(data) for _, data in files) if rotation else copies * request
+            retained_waiting = pass_bytes + (resident - small if refill else 0)
             assert retained_waiting <= after[waiting_id] <= retained_waiting + (32 << 10)
             filled = pool.activity(hits=initial_hits, refused_fills=refused, sibling_evictions=copies,
                                    evictions=copies + int(refill),
@@ -1716,7 +1726,9 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             for _ in range(rounds):
                 repeat()
             hits = rounds * copies + initial_hits
-            pool.activity(hits=hits, hit_bytes=hits * request, fills=filled['fills'],
+            # All hits in the mixed run come from complete passes.
+            hit_bytes = (hits // copies) * pass_bytes if mixed else hits * request
+            pool.activity(hits=hits, hit_bytes=hit_bytes, fills=filled['fills'],
                           misses=filled['misses'], sibling_evictions=copies)
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
             full_reads.close()
@@ -1727,7 +1739,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 k: v for k, v in after.items() if k != full_id}
             repeat()
             hits += copies
-            pool.activity(hits=hits, hit_bytes=hits * request, sibling_evictions=copies)
+            pool.activity(hits=hits, hit_bytes=hit_bytes + pass_bytes, sibling_evictions=copies)
             check_credit(waiting_id, want)
             if window:
                 pool.activity(window_hits=hits, window_hit_bytes=hits * request,
@@ -2887,7 +2899,7 @@ if __name__ == '__main__':
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
-    mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate'),
+    mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate', 'mixed-control', 'mixed'),
                       help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')

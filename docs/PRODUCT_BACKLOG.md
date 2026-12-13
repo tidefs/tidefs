@@ -24642,10 +24642,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, mixed file sizes at the Pool payload ceiling.**
-Remember separate lengths for neighboring whole files in the local FUSE
-read cache. Compare rotating files of more than four lengths. Keep the
-history within 128 bytes and check each inode and length before a grant.
+**The mounted owner tracks mixed file lengths within 128 bytes.**
+[Eight different file sizes](../validation/mounted-ram-admission/README.md#rotate-mixed-file-sizes-at-the-pool-limit)
+went from zero to 128 hits in 128 warm reads on the `noatime` root.
+On a child mount, only the page-aligned file hit on the first pass after
+admission. Check short replies across EOF without losing access-time
+updates or serving an old file size after an extension.
 
 **A sibling grant preserves other refusals from the same whole-file group.**
 [Eight neighboring files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)

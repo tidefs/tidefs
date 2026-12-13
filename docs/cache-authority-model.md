@@ -1167,10 +1167,19 @@ refusals for two files erased each other's demand. At
 `tidefs/tidefs@08bc3137b`, a rotation of five whole files displaced each
 refusal before it could repeat. Keep four inline groups per mount,
 most recently used first.
-A whole-file group covers one aligned block of 32 inode numbers with
-the same generation and length. Set one bit per refused inode. A window
-uses a slot of its own with the exact inode, page, generation and length.
-A header on page zero cannot match a whole file.
+Whole files with the same generation and length share a bitmap over
+one aligned block of 32 inode numbers. A window uses a slot of its own
+with the exact inode, page, generation and length. A header on page zero
+cannot match a whole file.
+
+At `tidefs/tidefs@c2c48a34b`, five different lengths could displace all
+four groups on each pass. Give a singleton bitmap a second layout for
+mixed lengths. Store one byte per inode in an aligned block of 15, with
+zero for an absent file and 1–255 for its exact length in 512-byte units.
+Convert only if both files share that block and generation and both
+lengths fit without rounding. Keep a bitmap with multiple members intact.
+Use the original full length for a file that cannot share a size table.
+Never treat a neighboring file's length as proof of this file's demand.
 
 Only an exact repeat can ask a sibling for credit. Before adding a new
 range or generation for the same inode, remove its old membership. An
@@ -1184,15 +1193,17 @@ At `tidefs/tidefs@6cc368db8`, each successful fill cleared every hint.
 Eight neighboring whole files needed 36 deferrals and nine passes to
 warm up. When a sibling funds a repeated whole file, keep only the
 other refused files in its group. The repeat moved that group to the
-front. Consume the funded bit and discard the other groups. At most
-31 bits survive. A local fill, a window fill or a cache reset clears
+front. Clear the funded bit or length and discard the other groups. At
+most 31 files remain. A local fill, a window fill or a cache reset clears
 all groups. A failed transfer leaves the repeat eligible for a retry.
 The hints confer no credit. Price each fill and check its donor again.
 
 Compare eight files from one group at the Pool limit. The first pass
 must not move any charge. On the second pass, check for the same total
-credit and donor losses as the nine-pass warmup. Check distinct ranges,
-group boundaries, invalidation and a partial-read rotation as controls.
+credit and donor losses as the nine-pass warmup. Also rotate eight
+different lengths and check the exact byte counts through unmount.
+Check distinct ranges, group boundaries, invalidation and a partial-read
+rotation as controls.
 
 For a window, skip cold victims larger than twice the
 net growth, including table charges and local replacement credit. The
