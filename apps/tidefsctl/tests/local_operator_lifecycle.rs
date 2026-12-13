@@ -3577,6 +3577,62 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_strictatime_writeback_close_preserves_explicit_atime() {
+    use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
+    use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "strictatime-writeback-close");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&["--options", "strictatime", "--writeback-cache"]);
+    let unread = pool.mount.join("unread");
+    let accessed = pool.mount.join("accessed");
+    let payload = b"payload";
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: 1_200_000_000, tv_nsec: 5678 },
+        last_modification: Timespec { tv_sec: 0, tv_nsec: UTIME_OMIT },
+    };
+    let exact = (1_200_000_000, 5678);
+    let atime = |path: &Path| {
+        let attr = fs::metadata(path).unwrap();
+        (attr.atime(), attr.atime_nsec())
+    };
+
+    fs::write(&unread, payload).unwrap();
+    let first = File::open(&unread).unwrap();
+    let second = File::open(&unread).unwrap();
+    futimens(&first, &times).unwrap();
+    assert_eq!(atime(&unread), exact);
+    drop(first);
+    drop(second);
+
+    fs::write(&accessed, payload).unwrap();
+    let mut reader = File::open(&accessed).unwrap();
+    utimensat(CWD, &accessed, &times, AtFlags::empty()).unwrap();
+    let before = fs::metadata(&accessed).unwrap();
+    let mut bytes = [0; 7];
+    reader.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, payload);
+    drop(reader);
+    let after = fs::metadata(&accessed).unwrap();
+    assert!(atime(&accessed) > exact, "an actual read did not advance atime");
+    assert_eq!(
+        (after.ctime(), after.ctime_nsec()),
+        (before.ctime(), before.ctime_nsec())
+    );
+    assert_eq!(atime(&unread), exact, "closing unread handles overwrote explicit atime");
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(atime(&unread), exact, "reopen lost the explicit atime");
+    assert!(atime(&accessed) > exact, "reopen lost the observed read atime");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
     check_mounted_explicit_atime(&[], false);
 }
