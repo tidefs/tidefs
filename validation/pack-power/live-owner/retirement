@@ -97,6 +97,53 @@ write_retirement() {
     printf '%s\n' "$inst" >/backing/old.instance
 }
 
+write_unbound() {
+    attach_pack_fixture
+    head -c 65536 /dev/urandom >/tmp/orphan-data
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 2097152 /tmp/orphan-data
+    fd-check write 3145728 /tmp/new
+    touch /arm-pack-stage
+    if packs move 2 --instance "$inst" >/tmp/refused 2>&1; then exit 38; fi
+    grep -q 'Input/output error' /tmp/refused
+    [ ! -e /arm-pack-stage ]
+    retired=$(ls /backing/packs | grep -Fxv "$snapshot_pack")
+    [ "${#retired}" = 64 ]
+    [ "$(stat -c %h "/backing/packs/$retired")" = 1 ]
+    [ ! -e "/backing/packs/.selected/$retired" ]
+    packs status | grep -q '"publication_requires_reopen":[[:space:]]*false'
+    fd-check read 2097152 /tmp/orphan-data
+    echo "PACK-UNBOUND-STAGED $retired"
+
+    fill_backing
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 39; fi
+    grep -q 'No space left on device' /tmp/refused
+    [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    if ! packs retire "$retired" --instance "$inst" >/tmp/retired 2>&1 ||
+            ! grep -q '"retired":[[:space:]]*true' /tmp/retired; then
+        cat /tmp/retired
+        if [ -e "/backing/packs/$retired" ]; then echo PACK-UNBOUND-NOT-RECLAIMED; fi
+        exit 40
+    fi
+    [ ! -e "/backing/packs/$retired" ]
+    freed=$(stat -f -c %f /backing)
+    [ "$freed" -ge $((before+16)) ]
+    packs retire "$retired" --instance "$inst" | grep -q '"retired":[[:space:]]*false'
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-16)) ]
+    echo "PACK-UNBOUND-REUSE before=$before freed=$freed after=$after"
+    fd-check read 2097152 /tmp/orphan-data
+    fd-check read 3145728 /tmp/new
+    fd-check read 1048576 /tmp/first-live
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    rm /backing/fill
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$retired" >/backing/victim
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+}
+
 prepare_retirement_oracle() {
     victim=$(cat /backing/victim)
     snapshot_pack=$(cat /backing/snapshot.pack)

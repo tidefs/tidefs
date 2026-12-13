@@ -29,7 +29,7 @@ ctl() { /bin/tidefsctl "$@"; }
 packs() { ctl block local-packs "$target" --json "$@"; }
 attach() {
     case "$mode:$pack_case" in
-        write:staging-cut|write:custody-cut)
+        write:staging-cut|write:custody-cut|write:unbound)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-before|write:coalesce-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
@@ -51,6 +51,7 @@ write)
     if [ "$pack_case" != placement ]; then
         case "$pack_case" in
             coalesce*) write_coalescing;;
+            unbound) write_unbound;;
             *) write_retirement;;
         esac
         sync
@@ -105,6 +106,11 @@ cold)
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    elif [ "$pack_case" = unbound ]; then
+        [ ! -e "/backing/packs/$(cat /backing/victim)" ]
+        test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
+        [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+        echo PACK-UNBOUND-COLD-OK
     elif [ "$pack_case" = coalesce ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         echo PACK-COALESCE-COLD-OK

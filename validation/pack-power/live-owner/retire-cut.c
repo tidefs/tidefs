@@ -14,12 +14,18 @@ int fsync(int fd)
     int rc = sync_real(fd);
     int saved = errno;
     if (rc) return rc;
-    if (access("/arm-pack-retirement", R_OK)) goto unarmed;
     char proc[64], actual[128], stage[32], key[65], path[192];
     snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
     ssize_t len = readlink(proc, actual, sizeof actual - 1);
     if (len < 0) goto unarmed;
     actual[len] = '\0';
+    /* Fail after the staging directory sync, before the move can bind a
+     * custody name. The next command runs on the same owner. */
+    if (!strcmp(actual, "/backing/packs") && !unlink("/arm-pack-stage")) {
+        errno = EIO;
+        return -1;
+    }
+    if (access("/arm-pack-retirement", R_OK)) goto unarmed;
     FILE *arm = fopen("/arm-pack-retirement", "re");
     if (!arm) _exit(71);
     if (fscanf(arm, "%31s %64[0123456789abcdef]", stage, key) != 2 || strlen(key) != 64 || fclose(arm))

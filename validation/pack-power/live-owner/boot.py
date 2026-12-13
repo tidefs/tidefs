@@ -41,6 +41,8 @@ try:
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
+            if pack_case == 'unbound':
+                assert re.search(r'PACK-UNBOUND-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'coalesce':
                 assert re.search(r'PACK-COALESCE before=\d+ freed=\d+ after=\d+', log)
                 assert len(re.findall(r'PACK-COALESCE-CHURN cycle=\d+', log)) == 3
@@ -63,6 +65,8 @@ try:
         assert 'PACK-COALESCE-COLD-OK' in log
     elif pack_case in ('coalesce-before', 'coalesce-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
+    elif pack_case == 'unbound':
+        assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case != 'placement':
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
