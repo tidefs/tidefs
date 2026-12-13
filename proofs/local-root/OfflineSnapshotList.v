@@ -213,13 +213,16 @@ Theorem invalid_snapshot_layout_denies_preflight encrypted :
 Proof. now destruct encrypted. Qed.
 
 (* The same selected labels must agree before routing or opening offline. *)
-Definition admits_snapshot_member_agreement commit_groups feature_words device_classes :=
-  commit_groups && feature_words && device_classes.
+Definition admits_snapshot_member_agreement commit_groups feature_words device_classes pool_states lifecycle :=
+  commit_groups && feature_words && device_classes && pool_states && lifecycle.
 
-Theorem admitted_snapshot_members_agree commit_groups feature_words device_classes :
-  admits_snapshot_member_agreement commit_groups feature_words device_classes = true ->
-  commit_groups = true /\ feature_words = true /\ device_classes = true.
-Proof. destruct commit_groups, feature_words, device_classes; simpl; intuition discriminate. Qed.
+Theorem admitted_snapshot_members_agree commit_groups feature_words device_classes pool_states lifecycle :
+  admits_snapshot_member_agreement commit_groups feature_words device_classes pool_states lifecycle = true ->
+  commit_groups = true /\ feature_words = true /\ device_classes = true /\
+  pool_states = true /\ lifecycle = true.
+Proof. destruct commit_groups, feature_words, device_classes, pool_states, lifecycle; simpl; intuition discriminate. Qed.
+
+Print Assumptions admitted_snapshot_members_agree.
 
 (* An authenticated reference supplies data; an absent or explicit hole
    supplies only zeros. Setting the staged length preserves trailing holes. *)
