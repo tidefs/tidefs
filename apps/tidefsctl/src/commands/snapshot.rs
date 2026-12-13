@@ -3147,8 +3147,37 @@ fn snapshot_send_live_args(args: &SnapshotSendArgs) -> Result<LivePoolAdminArgs,
 }
 
 #[cfg(feature = "replication-io")]
+enum SnapshotSendDestination<'a> {
+    File(&'a Path),
+    #[cfg(feature = "remote-snapshot")]
+    Remote {
+        address: SocketAddr,
+        output: Option<&'a Path>,
+    },
+}
+
+#[cfg(feature = "replication-io")]
+impl<'a> SnapshotSendDestination<'a> {
+    fn from_args(args: &'a SnapshotSendArgs) -> Result<Self, &'static str> {
+        let output = args.output.as_deref();
+        #[cfg(feature = "remote-snapshot")]
+        if let Some(address) = args.target_addr {
+            return Ok(Self::Remote { address, output });
+        }
+
+        output.map(Self::File).ok_or(if cfg!(feature = "remote-snapshot") {
+            "--output or --target-addr required"
+        } else {
+            "--output required"
+        })
+    }
+}
+
+#[cfg(feature = "replication-io")]
 fn handle_send(args: SnapshotSendArgs) {
     let _guard = super::authz::require_local_only("snapshot send");
+    let destination = SnapshotSendDestination::from_args(&args)
+        .unwrap_or_else(|error| volume_snapshot_exit("send", error.into(), false));
     let header_ids = SnapshotSendHeaderIds::parse(&args)
         .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
@@ -3168,65 +3197,16 @@ fn handle_send(args: SnapshotSendArgs) {
         encode_snapshot_send(&args, &header_ids, &mut fs, false)
     }.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
-    // Network push: send the encoded export + auth key to a remote storage-node.
-    #[cfg(feature = "remote-snapshot")]
-    if let Some(addr) = args.target_addr {
-        let node_id = args.node_id.unwrap_or(1);
-        let server_node_id = args.server_node_id.unwrap_or(2);
-        let auth_key = super::root_authentication_key_or_exit("snapshot send");
-        let req = build_push_message(&encoded, &auth_key.as_bytes32());
-
-        let response = match transport_request(node_id, server_node_id, addr, req) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("tidefsctl snapshot send: transport to {addr}: {e}");
-                process::exit(1);
-            }
-        };
-
-        match parse_snapshot_push_reply(&response) {
-            Some(SnapshotPushReply::Ack(message)) => {
-                println!(
-                    "pushed stream to {addr}: {message} ({}, format={})",
-                    crate::output::bytes(encoded.len() as u64),
-                    args.format.label()
-                );
-            }
-            Some(SnapshotPushReply::Error(message)) => {
-                eprintln!("tidefsctl snapshot send: remote error: {message}");
-                process::exit(1);
-            }
-            None => {
-                eprintln!("tidefsctl snapshot send: bad response from {addr}");
-                process::exit(1);
-            }
-        }
-
-        // Also write to local file if --output was given.
-        if let Some(output) = &args.output {
-            if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(output, &encoded) {
-                eprintln!(
-                    "tidefsctl snapshot send: could not also write stream to {}: {err}",
-                    output.display()
-                );
-            }
-        }
-        return;
-    }
-
-    // Local file output.
-    let output = match &args.output {
-        Some(p) => p.clone(),
-        None => {
-            #[cfg(feature = "remote-snapshot")]
-            eprintln!("tidefsctl snapshot send: --output or --target-addr required");
-            #[cfg(not(feature = "remote-snapshot"))]
-            eprintln!("tidefsctl snapshot send: --output required");
-            process::exit(1);
+    let output = match destination {
+        SnapshotSendDestination::File(path) => path,
+        #[cfg(feature = "remote-snapshot")]
+        SnapshotSendDestination::Remote { address, output } => {
+            push_snapshot_send(&args, address, output, &encoded);
+            return;
         }
     };
 
-    if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(&output, &encoded) {
+    if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(output, &encoded) {
         eprintln!(
             "tidefsctl snapshot send: failed to write stream to {}: {err}",
             output.display()
@@ -3240,6 +3220,55 @@ fn handle_send(args: SnapshotSendArgs) {
         crate::output::bytes(encoded.len() as u64),
         args.format.label()
     );
+}
+
+#[cfg(feature = "remote-snapshot")]
+fn push_snapshot_send(
+    args: &SnapshotSendArgs,
+    addr: SocketAddr,
+    output: Option<&Path>,
+    encoded: &[u8],
+) {
+    let node_id = args.node_id.unwrap_or(1);
+    let server_node_id = args.server_node_id.unwrap_or(2);
+    let auth_key = super::root_authentication_key_or_exit("snapshot send");
+    let req = build_push_message(encoded, &auth_key.as_bytes32());
+
+    let response = match transport_request(node_id, server_node_id, addr, req) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("tidefsctl snapshot send: transport to {addr}: {e}");
+            process::exit(1);
+        }
+    };
+
+    match parse_snapshot_push_reply(&response) {
+        Some(SnapshotPushReply::Ack(message)) => {
+            println!(
+                "pushed stream to {addr}: {message} ({}, format={})",
+                crate::output::bytes(encoded.len() as u64),
+                args.format.label()
+            );
+        }
+        Some(SnapshotPushReply::Error(message)) => {
+            eprintln!("tidefsctl snapshot send: remote error: {message}");
+            process::exit(1);
+        }
+        None => {
+            eprintln!("tidefsctl snapshot send: bad response from {addr}");
+            process::exit(1);
+        }
+    }
+
+    // Also write to local file if --output was given.
+    if let Some(output) = output {
+        if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(output, encoded) {
+            eprintln!(
+                "tidefsctl snapshot send: could not also write stream to {}: {err}",
+                output.display()
+            );
+        }
+    }
 }
 
 #[cfg(feature = "replication-io")]
