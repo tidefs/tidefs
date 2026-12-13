@@ -3469,6 +3469,11 @@ Both create and resize retain their text-mode behavior, and the offline
 mirror check confirmed exact capacity after valid creation and resize.
 Command-line syntax errors are unchanged.
 
+**Taken — snajpagent deeb, offline filesystem destroy without a default root.**
+Authenticate the named leaf without mounting it. Preserve child and snapshot
+refusals and verify that the exact named filesystem is gone after export.
+Live destruction and the shared catalog recovery handoff are separate.
+
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
 was missing. The Linux FUSE trace now shows no member writes for a missing
