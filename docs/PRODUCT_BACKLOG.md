@@ -1059,10 +1059,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
     spent 169.865 s preparing the queue in 7,731 calls without entering
     publication. The separate barrier took 5.352 s. Exact cold recovery
     passed; throughput still was not qualified.
-    **Taken — session four:** remove repeated queue preparation in this
-    volume-triggered drain. Preserve fresh predecessor checks, reclaim
-    reservations, admission and barriers. Keep this separate from session
-    six's protection walk and the combined file-sync staging work.
+    **Shipped — optional volume turn with no file handoff.** The
+    [installed candidate](../validation/sustained-mirror-zvol/README.md#nominate-file-reclaim-before-the-mounted-volume-drain)
+    recovered exactly in all three pairs. Median throughput rose from
+    30.545 to 55.911 writes/s across revisions, short of OpenZFS at
+    419.567 writes/s. Volume `pwrite` fell to 15–16 s after the last file
+    sync; the remaining volume `fsync` took 58–60 s. File throughput and
+    cold readiness still missed the target. Recheck the published build
+    and isolate the patch against its exact parent before attributing
+    the timing gain. Active handoffs still verify the selected queue.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit

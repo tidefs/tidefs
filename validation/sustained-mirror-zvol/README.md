@@ -1005,6 +1005,50 @@ and durability ordering while removing redundant preparation.
 | Runner output | `55697713ac9b12baa49cf7a3dd6763e00af8d723152cddcd703da39d7d138ded` |
 | Cold reopen and rollback console | `cc789a356e44b05011d22f7fe658cab8157ecbdffea05e5e118c1cdf4d0f71ab` |
 
+### Nominate file reclaim before the mounted volume drain
+
+The signed offline install of `tidefs/tidefs@70dfd862` passed all three
+matched mixed recovery runs on Linux `7.0.0-44-generic`. Each arm synced
+1,536 file writes and 12,289 volume writes on a two-member 256 MiB mirror,
+exported cleanly, and recovered the live data, snapshots and clone before
+verifying rollback. The same change landed on `master` as
+implementation `tidefs/tidefs@6c5e9bcc` and regression `tidefs/tidefs@6c4eb1c3`.
+
+| Median | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Sustained writes/s through export | 55.911 | 419.567 |
+| File writes/s | 9.002 | 350.078 |
+| Volume writes/s | 49.845 | 374.169 |
+| Volume write-and-sync p95 (ms) | 120.681 | 3.047 |
+| Import to the first verified read (s) | 22.041 | 6.345 |
+
+After the last file `fsync`, TideFS spent 14.980–16.098 s in volume
+`pwrite` and 58.428–59.674 s in volume `fsync`. The earlier
+`tidefs/tidefs@29a174f2` runs on the same setup spent 182.353–219.321 s
+in `pwrite` and 61.649–73.263 s in `fsync`. This is a comparison between
+revisions, not a patch-only measurement. File sync and the remaining
+volume `fsync` still dominate. The candidate missed the performance target
+and the 5% repeatability bound; the exact published revision and the
+no-patch parent of the candidate are being tested separately.
+
+The [design](../../docs/design/pool-writeback-and-reuse.md#nominate-before-preparing-the-optional-file-drain)
+limits this change to an optional volume-triggered turn with no eligible
+file reclaim in the bounded batch. `VolumeNoHandoffDrain.v` checks the
+cursor and authority rules assuming an exclusive mounted owner and the
+same generation's protection set. The raw-mirror regression independently
+exercises an all-protected batch, successful handoff on the next batch,
+and refusal of that handoff when its selected queue page is missing.
+Neither the model nor the regression establishes a throughput gain.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed offline transfer manifest | `12d5cbde136f9d539c832d2132d2c1477588e1b5f379cb1dd277625ff87a1a3c` |
+| Installed CLI | `7d49cdce9ca2680ba99045b41069a47b0bbc46b59d36a949b5e865a7ec5ab776` |
+| Rocq check log | `3606e5d2f4829233f0c637a0d16f52ca52b981d7e87f5364d6ea3d91794c071d` |
+| Raw-mirror regression and existing mounted idle tests | `10a380e395aef71a26f5922fd7617e331f24189922c8c1254671f88382f8e2aa` |
+| Matched measurements | `ba40084751b5364067d279817f7ba1ebe3a63fded2700cc5be515ebc92834a76` |
+| Write and cold recovery console manifest | `d560fcf6026d3b9d4abddfa1bfec6037030b56a34256c36c412cffa23f2cbd1b` |
+
 
 ## Adjacent normal selector write trial
 
