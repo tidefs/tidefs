@@ -29399,6 +29399,12 @@ and after export, refuse cross-pool rename, and check fully qualified mounts
 and volume clone operations. Offline `volume list-props` still needs an
 initialized filesystem root; the selector change does not remove that dependency.
 
+**Taken — snajpagent: inspect offline volume properties on a block-only Pool.**
+Exercise `volume get` and `volume list-props` with explicit members and no
+initialized filesystem root. Read the selected volume catalog under local
+import exclusion, confirm exact geometry, and verify that the commands do
+not change the member. Live routing and filesystem properties are not in scope.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2701 | `9df56593d` reports the locked member without guessing who holds the lock; other lock errors retain their OS cause. The installed default `290339e25` CLI on Linux `6.8.0-147-generic` refused normal and `--zero` creates held by an independent lock, on regular-file members and on Linux loop block devices. Full member digests were unchanged, the earlier lock was released, and retry after release created an exported mirror. Loop run SHA-256: `fb9899195aed15165066aa502f0dead5eb0cd5e8dd3703d7e96a250ea5eeb4b8`. Exclusive open and imported-owner takeover policy are unchanged. |
