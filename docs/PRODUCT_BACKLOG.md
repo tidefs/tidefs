@@ -1136,11 +1136,18 @@ qualification programs. Extend the linked fixtures where a case is missing.
     `PublicationBudget.Restore` checks the arithmetic, not these prices.
     Extend the single-member test to both pairs, one short member and
     a cut during retry. Verify both possible selections on cold reopen.
-    **Taken — session e384, local mirrored volume rollback:** couple the
-    restored volume root and Pool publication in `tidefs-pool-runtime`.
-    Check per-member refusal before staging and exact cold rollback without
-    consuming sibling grants or the next recovery's space. Existing mount,
-    ublk and offline command authority stay unchanged.
+    **Coupled admission on a complete mirror:** the restored volume root
+    and Pool checkpoint now share one per-member plan before either append.
+    It preserves outstanding writes, file reservations and the existing
+    recovery reserve. The Linux tests reproduced the old path advancing
+    both tails with a held sibling write; the new refusal left both tails
+    unchanged. With credit restored, both the rollback and the sibling
+    flush survived reopen. The offline CLI also withholds clean export
+    after an uncertain selection: a failed member selector write left
+    `ACTIVE` labels and a cold read verified the selected volume and clone.
+    **Taken — session e384, near-full mirrored rollback:** find safe space
+    for the complete plan on the 64 MiB pairs without weakening the
+    reserve. The admission fix alone does not make the short pair payable.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
