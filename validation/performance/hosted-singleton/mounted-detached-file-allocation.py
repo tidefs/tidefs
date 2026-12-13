@@ -106,7 +106,7 @@ cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
-cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub'])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
@@ -402,6 +402,19 @@ def hosted_ingress(first, A, B, C):
             line(a, b'synced')
             assert a.wait(timeout=5) == 0
             assert locations(B)[0][0] == a_offset
+            if args.write_ingress == 'scrub':
+                target = ('pool', 'scrub', name)
+                scrub(*target, clean=True)
+
+                def check_exact_damage():
+                    report = scrub(*target, clean=False)
+                    assert report['blocks_unreadable'] + report['blocks_corrupt'] == 1, report
+                    assert report['findings'][0]['block_id']['kind'] == 'content-chunk', report
+                    assert (point / 'target').read_bytes() == B
+                    assert (point / 'file').read_bytes() == A
+
+                corrupt_and_restore(b_offset, check_exact_damage)
+                scrub(*target, clean=True)
             export()
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
         mount('ingress-reopen', '--read-only')

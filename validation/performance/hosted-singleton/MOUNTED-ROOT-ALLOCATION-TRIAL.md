@@ -318,3 +318,17 @@ that race outside the passing matrix.
 | Linux ingress regression log | `f1eff2ef7b9e36834b0bacbefd703cab7cd6deeda7426aced01ab08c4940e57a` |
 | Linux `chmod` probe log | `325a37c178db5169b50e3914ab37fdf6b5e848d0efca1737a6b97d0a2700a7cc` |
 | Linux rename probe log | `45afebb588b5e7e18a32618a4a7745af80929b01c96868c9c80d7253b9147e99` |
+
+#### Scrub checks the selected body
+
+Run `--write-ingress scrub`. After both writes completed, the mounted Pool
+scrubbed all six blocks clean. Changing one byte in B's exact frame produced
+one unreadable content chunk with a checksum mismatch. The same-mount reads
+of A and the guard returned exact bytes. After the test restored the byte,
+scrub found all six blocks clean again and read-only import verified all
+three files. This is a detection test; no repair ran.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Linux ingress scrub runner | `ab3748a6962dfe868a0e98ce1422a7952d689f5f614aececa5d5d5a917dd63de` |
+| Linux ingress scrub log | `65736bcb6f977849550dbf0c87661469de66e871e8812094f718ff800558a5eb` |
