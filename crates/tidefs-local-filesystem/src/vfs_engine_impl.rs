@@ -1365,6 +1365,10 @@ impl VfsLocalFileSystem {
         if request.command == LivePoolAdminCommand::SnapshotExtract {
             return self.fs.handle_live_snapshot_extract_request(request);
         }
+        #[cfg(feature = "replication-io")]
+        if request.command == LivePoolAdminCommand::SnapshotSend {
+            return self.fs.handle_live_snapshot_send_request(request);
+        }
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
                 if let Some(mounted_path) = self.live_mounted_access_readonly_change_target(request)
@@ -1461,10 +1465,6 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::SnapshotRollback => self.live_snapshot_rollback(&args, units),
                     LivePoolAdminCommand::SnapshotScrub => {
                         self.live_snapshot_scrub(pool, &args, wants_json)
-                    }
-                    #[cfg(feature = "replication-io")]
-                    LivePoolAdminCommand::SnapshotSend => {
-                        self.live_snapshot_send(&args, wants_json, units)
                     }
                     command => {
                         let (command_name, operation) = command.parts();
@@ -3133,88 +3133,6 @@ impl VfsLocalFileSystem {
             Err(error) => live_admin_report_text(1, format!("snapshot scrub: {selector} failed: {error}")),
         }
     }
-
-    #[cfg(feature = "replication-io")]
-    fn live_snapshot_send(
-        &self,
-        args: &Value,
-        wants_json: bool,
-        units: ByteUnits,
-    ) -> LivePoolAdminResponse {
-        let mut fs = self.fs.borrow_mut();
-        let plan = match live_snapshot_send_plan(args, &mut fs) {
-            Ok(plan) => plan,
-            Err(err) => return live_admin_error(1, err),
-        };
-
-        if let LiveSnapshotSendDestination::TargetAddress {
-            target_addr,
-            output,
-        } = &plan.destination
-        {
-            let output_note = output
-                .as_ref()
-                .map(|path| format!("; requested output {} was not written", path.display()))
-                .unwrap_or_default();
-            return live_admin_error(
-                1,
-                format!(
-                    "snapshot send: live owner target-address send to {target_addr} is not implemented; remote admission and response surfacing are not yet wired{output_note}"
-                ),
-            );
-        }
-
-        let output = match &plan.destination {
-            LiveSnapshotSendDestination::Output(output) => output,
-            LiveSnapshotSendDestination::TargetAddress { .. } => unreachable!(),
-        };
-        let stream = match live_snapshot_send_export(&mut fs, &plan) {
-            Ok(stream) => stream,
-            Err(err) => {
-                return live_admin_error(
-                    1,
-                    format!(
-                        "snapshot send: failed to export {} stream: {err}",
-                        plan.mode.label()
-                    ),
-                )
-            }
-        };
-
-        drop(fs);
-        if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
-            return live_admin_error(
-                1,
-                format!(
-                    "snapshot send: failed to write stream to {}: {err}",
-                    output.display()
-                ),
-            );
-        }
-
-        if wants_json {
-            live_admin_ok_json(json!({
-                "output": output.display().to_string(),
-                "bytes": stream.encoded.len(),
-                "format": plan.format.label(),
-                "incremental": plan.mode.is_incremental(),
-                "roots": stream.roots_len,
-                "records": stream.total_records,
-                "payload_bytes": stream.payload_bytes,
-            }))
-        } else {
-            live_admin_ok_text(format!(
-                "wrote {} stream to {} ({}, format={}, roots={}, records={}, payload={})",
-                plan.mode.label(),
-                output.display(),
-                units.display(stream.encoded.len() as u64),
-                plan.format.label(),
-                stream.roots_len,
-                stream.total_records,
-                units.display(stream.payload_bytes as u64),
-            ))
-        }
-    }
 }
 
 fn mounted_canonical_verifier_report(fs: &mut PoolDatasetOwner) -> OnlineVerifierReport {
@@ -3477,6 +3395,94 @@ impl SharedPoolDatasetOwner {
             }))
         } else {
             live_admin_ok_bytes_hex(&bytes)
+        })
+    }
+
+    /// Capture the stream under the Pool borrow, but publish its output
+    /// without holding the Pool or the FUSE engine.
+    #[cfg(feature = "replication-io")]
+    pub fn handle_live_snapshot_send_request(
+        &self,
+        request: &LivePoolAdminRequest,
+    ) -> std::result::Result<LivePoolAdminResponse, Errno> {
+        let mut fs = self.borrow_mut();
+        fs.ensure_mutation_allowed("administer mounted pool")
+            .map_err(|error| map_errno(&error))?;
+        if let Err(error) = request.validate_version() {
+            return Ok(live_admin_typed_error(error));
+        }
+        let args = live_admin_args_to_json(&request.args);
+        let plan = match live_snapshot_send_plan(&args, &mut fs) {
+            Ok(plan) => plan,
+            Err(err) => return Ok(live_admin_error(1, err)),
+        };
+
+        if let LiveSnapshotSendDestination::TargetAddress {
+            target_addr,
+            output,
+        } = &plan.destination
+        {
+            let output_note = output
+                .as_ref()
+                .map(|path| format!("; requested output {} was not written", path.display()))
+                .unwrap_or_default();
+            return Ok(live_admin_error(
+                1,
+                format!(
+                    "snapshot send: live owner target-address send to {target_addr} is not implemented; remote admission and response surfacing are not yet wired{output_note}"
+                ),
+            ));
+        }
+
+        let output = match &plan.destination {
+            LiveSnapshotSendDestination::Output(output) => output,
+            LiveSnapshotSendDestination::TargetAddress { .. } => unreachable!(),
+        };
+        let stream = match live_snapshot_send_export(&mut fs, &plan) {
+            Ok(stream) => stream,
+            Err(err) => {
+                return Ok(live_admin_error(
+                    1,
+                    format!(
+                        "snapshot send: failed to export {} stream: {err}",
+                        plan.mode.label()
+                    ),
+                ));
+            }
+        };
+
+        drop(fs);
+        if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
+            return Ok(live_admin_error(
+                1,
+                format!(
+                    "snapshot send: failed to write stream to {}: {err}",
+                    output.display()
+                ),
+            ));
+        }
+
+        Ok(if request.output.wants_json() {
+            live_admin_ok_json(json!({
+                "output": output.display().to_string(),
+                "bytes": stream.encoded.len(),
+                "format": plan.format.label(),
+                "incremental": plan.mode.is_incremental(),
+                "roots": stream.roots_len,
+                "records": stream.total_records,
+                "payload_bytes": stream.payload_bytes,
+            }))
+        } else {
+            live_admin_ok_text(format!(
+                "wrote {} stream to {} ({}, format={}, roots={}, records={}, payload={})",
+                plan.mode.label(),
+                output.display(),
+                request.byte_units.display(stream.encoded.len() as u64),
+                plan.format.label(),
+                stream.roots_len,
+                stream.total_records,
+                request.byte_units.display(stream.payload_bytes as u64),
+            ))
         })
     }
 

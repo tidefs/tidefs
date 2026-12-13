@@ -38,3 +38,11 @@ Proof. reflexivity. Qed.
 Theorem mounted_output_rejects_reentrant_lock captured pool_borrowed :
   may_write_on_mount captured pool_borrowed true = false.
 Proof. destruct captured, pool_borrowed; reflexivity. Qed.
+
+Definition send_on_mount encoded pool_borrowed engine_locked synced path :=
+  publish (may_write_on_mount encoded pool_borrowed engine_locked) synced path.
+
+Theorem mounted_send_requires_encoded_bytes_and_released_locks encoded borrowed locked synced :
+  send_on_mount encoded borrowed locked synced Vacant = Complete ->
+  encoded = true /\ borrowed = false /\ locked = false /\ synced = true.
+Proof. destruct encoded, borrowed, locked, synced; cbn; intuition discriminate. Qed.
