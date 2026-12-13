@@ -90,7 +90,8 @@ int main(int argc, char **argv)
         marker("FS-REPLACEMENT-EXACT");
         return 0;
     }
-    int lost = !strcmp(argv[1], "lost");
+    int replay = !strcmp(argv[1], "lost-replay");
+    int lost = replay || !strcmp(argv[1], "lost");
     if (!lost && strcmp(argv[1], "first"))
         return 4;
     int fd = open(SOURCE, operation != RENAME ? O_RDWR : O_RDONLY);
@@ -104,7 +105,7 @@ int main(int argc, char **argv)
         return 5;
     marker("FS-READY-WRITE");
     if (reuse || split) {
-        if (operation != OVERWRITE || lost || require_command("WARM\n"))
+        if (operation != OVERWRITE || (lost && !replay) || require_command("WARM\n"))
             return 11;
         for (int i = 1; i <= (split ? 5 : 7); ++i) {
             char data[6] = {'P', 'R', 'E', 'F', 'I', '0' + i};
@@ -137,6 +138,12 @@ int main(int argc, char **argv)
         if (result != -1 || errno != EIO || pread(fd, &byte, 1, 0) != -1 || errno != EIO)
             return 9;
         marker("FS-EDIT-REPLY-LOST");
+        if (replay) {
+            if (require_command("MINORITY\n") || rejected("pending fsync", fsync(syncfd))
+                || rejected("pending pread", pread(fd, &byte, 1, 0)))
+                return 14;
+            marker("FS-PENDING-MINORITY-REFUSED");
+        }
     } else {
         if (result != (operation == OVERWRITE ? (ssize_t)sizeof(patch) - 1 : 0) || fsync(syncfd))
             return 6;

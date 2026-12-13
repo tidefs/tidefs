@@ -277,8 +277,8 @@ placement so it does not stop at an allocator-only takeover. The runner
 compares the committed edit across both cuts and checks the exact backup
 sector survives and is mirrored on the final restart. It also checks the
 surviving and cold quorums, clean grant return, fresh mounted readback and
-each member's apply cursor. This option runs separately from `--reply-cut`
-and `--measure-raw-frontier`. Add `--abandoned-frame` to plant a nonzero
+each member's apply cursor. Run `--measure-raw-frontier` separately.
+Add `--abandoned-frame` to plant a nonzero
 frame within the original voter’s reservation after the first cut. The
 second cut checks that replay placed the new catalog beyond that reservation
 and did not overwrite the abandoned frame.
@@ -305,6 +305,39 @@ point. Check its journal against the first six edits, then run the exact-fit
 replay and root repair checks. Each member starts with 108 frames after
 enrollment: 42 for the seven edits and 33 for each of the two interruptions.
 Bootstrap withholds exactly the 66 frames needed for the two cuts here.
+
+### Lost reply during follower replay
+
+Run `machine.py` with `--raw-members --replay-cut --repair-full-window
+--reply-cut --replay-voter 2`. The default edit is rename. Use `--resize`
+or `--overwrite` for a file edit. Add `--split-replay-cut` to the overwrite
+case to interrupt two different edits and lose the seventh reply. Use a
+fresh output directory for each run. Do not combine this case with
+`--warm-reply-cut` or `--repeat-replay-cut`.
+
+The switch withholds the final edit reply. Once the chosen follower has
+staged the edit but not written its backup root, the runner stops both
+that voter and the sender. The original mount must report `EIO` on the
+edit, a pending read and a sync with only one voter. Check the same
+committed entries on both stopped disks: the sender must have applied
+the edit and the follower must still be one edit behind.
+
+Recover the follower with the cuts described above. Check the applied
+count and last edit index at each cut. The same file or directory handle
+must sync through the repaired pair. Restart just that pair, verify the
+held file and return the grant before starting the old leader and a
+replacement writer. Compare the repaired member against the image from
+between root copies, both after sync and at the end. Only the missing
+primary sector may change. Check each final cursor against the full edit
+list, not just a valid prefix. A duplicate edit or a committed space
+refusal fails the run.
+
+Repeat with `--replay-voter 1` and `--replay-voter 3`. If the chosen voter
+leads at startup, the runner stops it and waits for a new majority before
+rejoining it and mounting. Check the reported pairs: choosing the replay
+voter does not determine which other voter will win the election.
+
+### Low-capacity FUSE
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing

@@ -758,14 +758,12 @@ evidence that it used combined file preparation.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
      The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      checks admission before commit at exact fit and one frame short. Fresh
-     append-only voters reserve two interruptions. VM tests cut the same
-     pending edit twice or two different edits on one voter. Combine these
-     cuts with a lost reply after selection. Compare stranded frames and
-     verified cursor with the reservation on each restart. Rotate the
-     interrupted voter. Preserve earlier synced data and grant return on
-     every surviving pair. Measure usable capacity and admission time as
-     the offline interval grows. Reusing an intact window is a control,
-     not evidence about interruptions during publication.
+     append-only voters reserve two interruptions. The [combined VM case](../validation/clustered-filesystem/README.md#lost-reply-during-follower-replay)
+     loses the reply after selection and checks the applied cursor and
+     remaining space through both cuts. Keep the synced data and grant
+     return checks on each surviving pair. Measure usable capacity and
+     admission time as the offline interval grows. Reusing an intact window
+     is a control, not evidence about interruptions during publication.
 
 #### Reuse the operator journeys
 
@@ -38599,12 +38597,18 @@ power loss.
 | 19 reclaimable frames | `ba1b4a84ae08de6b7a50ae74f316d039756fb3679f66702e701d4d36b4d530ae` |
 | Rocq 9.0.1 | `0565252a8ce01272f593c099002cad48ea1f2910a3590fba89656debf5f331e7` |
 
-**Taken — session 6952, recover a lost committed reply at exact fit.**
-Combine interrupted raw voter replay with a lost edit reply on the
-original FUSE mount. Check a surviving pair, the exact journal entries,
-member images and handback through `validation/clustered-filesystem`.
-This covers the replay admission acceptance case above, not the packaged
-single-fault run or reservation renewal.
+**Lost clustered FUSE reply during raw follower replay.** With the CLI
+built from `a2b1f21e8`, five [combined VM runs](../validation/clustered-filesystem/README.md#lost-reply-during-follower-replay)
+covered all three interrupted voters and all three surviving pairs. With
+only one voter, sync and read returned `EIO`. The original mount resolved
+the pending edit with the repaired voter, read the exact bytes after a
+cold restart of that pair and returned its grant before the old leader
+rejoined. Only the missing primary root sector changed during repair.
+
+The single-edit runs covered rename, overwrite and resize. Two runs cut
+both the sixth and seventh overwrites and lost the seventh reply. All
+three journals retained exactly seven edits in each run. These are QEMU
+stops on one host, not physical power cuts or a performance result.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)

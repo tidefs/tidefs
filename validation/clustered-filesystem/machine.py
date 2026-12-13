@@ -420,7 +420,9 @@ class Machines:
                     for dest, (_, peer, _, _) in list(self.active.items()):
                         if dest != slot and (frame[:6] == self.mac[dest] or frame[0] & 1):
                             if self.intercept(slot, dest, frame):
-                                if self.leader_at_cut == slot:
+                                # Combined cuts withhold the reply now, but let
+                                # the commit reach the target before killing both.
+                                if self.leader_at_cut == slot and not self.opts.replay_cut:
                                     self.stop(slot, cut=True)
                                     print(f'killed leader VM {slot} before its TLS edit reply reached FUSE', flush=True)
                                     break
@@ -475,6 +477,8 @@ def committed_edits(journal, expected_count):
         if record[16] == 2 and index <= bound['committed']['index']:
             payload = record[21:]
             require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
+            require(not payload.startswith((b'NFSRENA1', b'NFSWRIT1', b'NFSSIZE1')),
+                    f'{journal}: unexpected space refusal at index {index}')
             if payload.startswith((b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
                 edits.append((index, payload))
         at += (36 + length + 4095) // 4096 * 4096
@@ -510,6 +514,22 @@ def replay_count(opts):
     return 1 + opts.warm_reply_cut
 
 
+def check_applied(path, descriptor, edits):
+    # Enrollment verifies the selected prefix, not that it is the full
+    # suffix. Check its length and last position at each publication cut.
+    offset = int.from_bytes(descriptor[264:272], 'little')
+    require(LABEL_AREA <= offset < path.stat().st_size - LABEL_AREA and offset % BLOCK == 0,
+            'invalid lifecycle position')
+    with path.open('rb', buffering=0) as f:
+        frame = os.pread(f.fileno(), BLOCK, offset)
+    require(frame[:8] == b'TIDEFRM\0' and frame[64:76] == b'TIDELEAF\x01\0\x0b\0',
+            'missing filesystem window binding')
+    count = int.from_bytes(frame[176:184], 'little')
+    index = int.from_bytes(frame[184:192], 'little')
+    require(count == len(edits) and index == (edits[-1][0] if edits else 0),
+            f'{path.name}: applied {count} edits at {index}, expected {len(edits)} edits')
+
+
 def check_sealed_records(opts, root):
     # The ext4 journal may still require replay after SIGKILL. Work only on
     # copies; neither the original media nor the TideFS journal is repaired.
@@ -527,9 +547,10 @@ def check_sealed_records(opts, root):
                 verify_closed_member(verify, device, root, i, scratch / 'journal')
         else:
             verify_closed_member(verify, scratch / 'member', root, i, scratch / 'journal')
-        # The installed verifier above checks the exact member apply cursor.
         count = replay_count(opts)
         edits = committed_edits(scratch / 'journal', count)
+        path = raw if opts.raw_members else scratch / 'member'
+        check_applied(path, max(root_slots(path), key=root_generation), edits)
         if opts.reuse_cut or opts.split_replay_cut:
             require([payload[184:] for _, payload in edits[:-1]] ==
                     [(7).to_bytes(8, 'little') + f'PREFI{i}'.encode() for i in range(1, count)],
@@ -616,6 +637,7 @@ def cut_crossing(opts, m, slot, member, before):
     limit = int.from_bytes(seal[40:48], 'little')
     require(seal == other and limit == frontier + 32 * BLOCK,
             f'crossing batch stranded {(limit - frontier) // BLOCK} frames, expected 32')
+    check_applied(member, stable, records[:-1])
     abandoned = member.read_bytes()[frontier:limit]
     m.start(slot, 'between-cuts', root_cut='backup')
     m.wait('crossing voter back in service', lambda: m.quorum(VOTERS), 45)
@@ -625,23 +647,46 @@ def cut_crossing(opts, m, slot, member, before):
     require(selected[:2] == selected[2:] and root_generation(latest) == root_generation(stable) + 2
             and latest[136:200] != stable[136:200] and allocator_frontier(image, latest) == limit + 7 * BLOCK
             and image[frontier:limit] == abandoned, 'wrong takeover or replay at the crossing')
+    check_applied(member, latest, records)
     print('sixth overwrite abandoned 32 frames across the seal and replayed in seven', flush=True)
     return selected, records
 
 
 def interrupted_replay(opts, m, root, slot, member, before, image, prefix):
     m.wait('follower paused before its backup root write', lambda: m.heard(slot, 'FS-HOLD-ROOT backup '))
+    if opts.reply_cut:
+        m.wait('withheld committed edit reply', lambda: m.leader_at_cut is not None)
+        require(m.leader_at_cut != slot, 'replay target sent the edit reply')
+        m.stop(m.leader_at_cut, cut=True)
     m.stop(slot, cut=True)
     first_slots = root_slots(member)
     require(first_slots[:2] == first_slots[2:], 'first cut left an unmatched root copy')
     seed_catalog = max(before, key=root_generation)[136:200]
     stable = max(first_slots, key=root_generation)
     require(stable[136:200] == seed_catalog, 'first cut already selected an edited catalog')
-    m.wait('FUSE mutation and fsync from the surviving quorum', lambda: m.heard(4, 'FS-ACKED-EDIT'))
+    if opts.reply_cut:
+        m.wait('kernel reports EIO and keeps the edit pending', lambda: m.heard(4, 'FS-EDIT-REPLY-LOST'))
+        m.drop_edit = False
+        require(len(m.active) == 2 and 4 in m.active, 'expected a holder and one voter')
+        m.send(4, 'MINORITY')
+        m.wait('pending fsync and read refused without quorum',
+               lambda: m.heard(4, 'FS-PENDING-MINORITY-REFUSED'), 65)
+    else:
+        m.wait('FUSE mutation and fsync from the surviving quorum', lambda: m.heard(4, 'FS-ACKED-EDIT'))
     count = replay_count(opts)
     scratch = cold_journal(opts, slot, 'before-replay')
     journal = scratch / 'journal'
     first = committed_edits(journal, count)
+    check_applied(member, stable, first[:-1])
+    if opts.reply_cut:
+        dropped = cold_journal(opts, m.leader_at_cut, 'lost-reply') / 'journal'
+        require(committed_edits(dropped, count) == first, 'reply and replay journals disagree')
+        source = opts.output / f'member-{m.leader_at_cut}.raw'
+        selected = root_slots(source)
+        require(selected[:2] == selected[2:], 'reply sent before both root copies')
+        check_applied(source, max(selected, key=root_generation), first)
+        print(f'leader {m.leader_at_cut} lost reply at index {first[-1][0]}; minority refused pending sync',
+              flush=True)
     if opts.split_replay_cut:
         seal, other = windows(member)
         frontier = allocator_frontier(member.read_bytes(), stable)
@@ -682,6 +727,7 @@ def interrupted_replay(opts, m, root, slot, member, before, image, prefix):
         require(roots[:2] == roots[2:] and root_generation(retry) == root_generation(stable) + 1
                 and retry[136:200] == seed_catalog, 'retry selected more than the allocator')
         stable = retry
+        check_applied(member, stable, first[:-1])
         scratch = cold_journal(opts, slot, f'retry-journal-{remaining}')
         require(committed_edits(scratch / 'journal', count) == first, 'retry changed the pending edit')
         seal, other = windows(member)
@@ -710,6 +756,8 @@ def interrupted_replay(opts, m, root, slot, member, before, image, prefix):
             and backup[72:104] == primary[-32:]
             and after[1 - parity] == after[3 - parity],
             'final cut did not leave exactly one new, linked catalog in the backup')
+    check_applied(member, primary, first[:-1])
+    check_applied(member, backup, first)
     if abandoned_limit is not None:
         with member.open('rb', buffering=0) as f:
             require(os.pread(f.fileno(), BLOCK, abandoned_limit - BLOCK) == ABANDONED,
@@ -748,7 +796,19 @@ def workload(opts):
         m.start(1, 'initial', 'bootstrap', root_cut=initial_cut)
         m.wait('initial majority', lambda: m.quorum(VOTERS), 45)
         leader = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
-        m.start(4, 'consumer', 'lost' if opts.reply_cut else 'first')
+        combined = opts.replay_cut and opts.reply_cut
+        rotated = opts.replay_voter == leader
+        if rotated:
+            # Bootstrap always starts at slot 1. Make it a follower when
+            # requested, before mounting or issuing any filesystem edits.
+            m.stop(leader, cut=True)
+            pair = tuple(i for i in VOTERS if i != leader)
+            m.wait('new leader without replay target', lambda: m.quorum(pair), 45)
+            m.start(leader, 'rotated', root_cut=initial_cut)
+            m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
+            leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
+        mode = 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first'
+        m.start(4, 'consumer', mode)
         m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
         if opts.measure_raw_frontier:
             samples = {i: len(m.member_reads(i)) for i in VOTERS}
@@ -760,7 +820,7 @@ def workload(opts):
                         'a raw voter scanned the append suffix before service')
         replay_witness = None
         if opts.replay_cut:
-            follower = next(i for i in VOTERS if i != leader)
+            follower = opts.replay_voter or next(i for i in VOTERS if i != leader)
             member = opts.output / f'member-{follower}.raw'
             if opts.reuse_cut or opts.split_replay_cut:
                 warm = REUSE_WARM if opts.reuse_cut else CROSS_WARM
@@ -790,7 +850,13 @@ def workload(opts):
             if opts.repair_full_window or opts.reuse_cut:
                 pre_cold_image = member.read_bytes()
                 repair_at = (1 + replay_witness[1]) * BLOCK
-            leader = follower  # the only stopped voter, not the elected leader
+            if combined:
+                # Resolve through the interrupted follower, not the original
+                # leader. Never replace the client's mount or descriptor.
+                leader = m.leader_at_cut
+                m.start(follower, 'repair')
+            else:
+                leader = follower  # the only stopped voter, not the elected leader
         elif opts.reply_cut:
             m.wait('committed reply dropped and leader stopped', lambda: m.leader_at_cut is not None)
             leader = m.leader_at_cut
@@ -828,25 +894,35 @@ def workload(opts):
                 m.start(slot, 'cold')
             m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
         else:
-            m.wait('surviving majority', lambda: m.quorum(others))
+            m.wait('surviving majority', lambda: m.quorum(others), 45)
         m.send(4, 'CHECK')
         m.wait('open descriptor and exact bytes from a majority',
                lambda: m.heard(4, 'FS-SURVIVING-QUORUM-EXACT'))
         if not opts.minority:
             for slot in others:
                 m.stop(slot, cut=True)
-            for slot in VOTERS:
+            if combined:
+                require(member.read_bytes() == pre_cold_image[:repair_at] + replay_witness[2]
+                        + pre_cold_image[repair_at + BLOCK:], 'fsync changed more than the missing root')
+                print(f'original descriptor synced through pair {others} after replay', flush=True)
+            cold = others if combined else VOTERS
+            for slot in cold:
                 m.start(slot, 'cold')
-            m.wait('cold majority', lambda: m.quorum(VOTERS), 45)
+            m.wait('cold majority', lambda: m.quorum(cold), 45)
         m.send(4, 'CHECK')
         m.wait('cold read and clean holder return', lambda: 4 not in m.active)
         require(m.heard(4, 'FS-COLD-QUORUM-EXACT'), 'cold readback marker missing')
+        if combined:
+            print(f'cold pair {others} returned the grant without leader {leader}', flush=True)
+            m.start(leader, 'cold')
+            m.wait('all three original voters', lambda: m.quorum(VOTERS), 45)
         m.start(5, 'replacement', 'replacement')
         m.wait('replacement readback and committed return', lambda: 5 not in m.active)
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
-        require(len(m.boots) == 8 + opts.replay_cut + retry_cuts(opts) + opts.split_replay_cut, f'wrong independent boot count: {len(m.boots)}')
+        expected = 8 + opts.replay_cut + retry_cuts(opts) + opts.split_replay_cut + combined + rotated
+        require(len(m.boots) == expected, f'wrong independent boot count: {len(m.boots)}')
     if opts.repair_full_window or opts.reuse_cut:
         after = member.read_bytes()
         require(after == pre_cold_image[: repair_at] + replay_witness[2] + pre_cold_image[repair_at + BLOCK:],
@@ -880,6 +956,8 @@ def main():
                    help='leave one voter alive after an acknowledged overwrite and verify refusal')
     p.add_argument('--replay-cut', action='store_true',
                    help='cut before the raw follower backup root, then before the primary during cold replay')
+    p.add_argument('--replay-voter', type=int, choices=VOTERS,
+                   help='choose the interrupted follower; elect a different leader first if needed')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
     p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
@@ -915,8 +993,13 @@ def main():
     if args.minority and (args.operation != 'overwrite' or args.reply_cut or args.replay_cut
                           or args.measure_raw_frontier):
         p.error('--minority requires --overwrite and its own cut scenario')
-    if args.replay_cut and (not args.raw_members or args.reply_cut or args.measure_raw_frontier):
-        p.error('--replay-cut requires raw members and its own cut/counter scenario')
+    if args.replay_voter and not args.replay_cut:
+        p.error('--replay-voter requires --replay-cut')
+    if args.replay_cut and (not args.raw_members or args.measure_raw_frontier):
+        p.error('--replay-cut requires raw members without counter sampling')
+    if args.replay_cut and args.reply_cut and (not args.repair_full_window or args.warm_reply_cut
+                                               or args.repeat_replay_cut):
+        p.error('combined cuts need --repair-full-window without --warm-reply-cut or --repeat-replay-cut')
     if args.reuse_cut and (not args.replay_cut or args.operation != 'overwrite' or args.repair_full_window
                            or args.abandoned_frame or args.member_mib != 8):
         p.error('--reuse-cut requires --raw-members --replay-cut --overwrite and its own compact size')
