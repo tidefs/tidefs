@@ -16928,6 +16928,11 @@ sync completed and both cold imports verified the overwrite. Keep
 member reads off the receive loop when a sync is parked. Production
 dispatch is unchanged.
 
+**Taken — snajpagent, collect a parked sync while a disjoint read is held.**
+On the private mount, put the disjoint read on a bounded worker. Check
+that collection can refuse before publication, the read retains custody
+through collection, and the same descriptor can retry after drain.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
