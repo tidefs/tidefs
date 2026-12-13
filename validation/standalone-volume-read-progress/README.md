@@ -57,8 +57,10 @@ writes during the hold or mounted and clustered carriers.
 Use `--interior-read 1 --hold-volume-map --primary-blocks 8` to hold the
 bottom map of a two-level volume map. On the candidate, add
 `--require-overlap`. Use `--interior-read 1 --hold-volume-map --absent-leaf
---require-overlap` for a hole that the bottom map proves. With
-`--interior-read 2`, the deeper map still holds the Pool lock.
+--require-overlap` for a hole that the bottom map proves. Use
+`--interior-read 5` for the deepest supported map. A build that detaches
+only one interior node still waits at that depth; the current build must
+allow overlap, refuse a damaged map and reopen exact bytes.
 
 Use `--hold-volume-map --primary-blocks 8` to hold the map for a populated
 32 KiB request. Use `--hold-volume-map --absent-leaf` for a 4 KiB read of
