@@ -685,6 +685,11 @@ evidence that it used combined file preparation.
     exposed another rebuild refusal that is now fixed. Both selection
     orders resumed with the same candidate and cold-checked the prior
     volume and snapshot without the original mate.
+    **Taken — session b851, signed mirror pre-selection rebuild and split receipt.**
+    Repeat the existing split-replacement and damaged-root fixture on the
+    exact installed `tidefs/tidefs@149c5fa8f` closure and its Linux 7.3.8
+    kernel. Exercise both isolated survivors and both replacement selector
+    orders; do not use the rebuilt-pair grant fixture as evidence for this cut.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
