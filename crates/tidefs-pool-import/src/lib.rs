@@ -518,6 +518,30 @@ impl PoolImportOwner {
     }
 
     fn activate_writer(&mut self) -> Result<Vec<DeviceHandle>, ImportError> {
+        if let OwnedLabels::PendingActivation {
+            devices, held_writer_generation: None, ..
+        } = &self.labels
+        {
+            // Mounted activation precedes writable Pool open. Check the
+            // verified, retained roster before either path can change labels.
+            let first = devices.first().ok_or_else(|| ImportError::Assembly {
+                msg: "missing verified carrier member".into(),
+            })?;
+            let label = first.admitted_label.as_deref().ok_or_else(|| ImportError::Assembly {
+                msg: "missing verified carrier label".into(),
+            })?;
+            let leaves = self.imported.config.device_tree.collect_leaves();
+            let guids = leaves.iter().map(|leaf| leaf.device_guid);
+            if let Some(roster) = decode_topology_roster_owned(label, &first.device_path)? {
+                if roster.iter().copied().ne(guids.clone()) {
+                    return Err(ImportError::Assembly {
+                        msg: "writable pool topology does not match the durable member roster".into(),
+                    });
+                }
+            }
+            tidefs_local_object_store::pool::validate_placement_replay_roster(guids)
+                .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        }
         let OwnedLabels::PendingActivation { mut devices, recovery_commit_group, held_writer_generation } =
             std::mem::replace(&mut self.labels, OwnedLabels::Active)
         else {

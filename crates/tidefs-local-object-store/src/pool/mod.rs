@@ -1494,6 +1494,26 @@ fn placement_target_device_id(target: &PlacementReceiptTarget) -> u64 {
     placement_device_id(&target.device_guid)
 }
 
+fn collect_placement_replay_ids(
+    device_guids: impl IntoIterator<Item = [u8; 16]>,
+) -> Option<BTreeSet<u64>> {
+    let mut keys = BTreeSet::new();
+    device_guids
+        .into_iter()
+        .all(|guid| keys.insert(placement_device_id(&guid)))
+        .then_some(keys)
+}
+
+/// Require a one-to-one replay key for every identity in the admitted roster.
+/// Call this before any write, even if the current placement needs one copy.
+pub fn validate_placement_replay_roster(device_guids: impl IntoIterator<Item = [u8; 16]>) -> Result<()> {
+    collect_placement_replay_ids(device_guids)
+        .map(drop)
+        .ok_or(StoreError::InvalidOptions {
+            reason: "pool topology contains ambiguous placement replay IDs",
+        })
+}
+
 fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
     let Some(replay_receipt) = receipt.planner_replay_receipt.as_ref() else {
         return true;
@@ -2892,15 +2912,9 @@ fn checked_successor_topology_generation(current: u64) -> Option<u64> {
 }
 
 fn replacement_roster_replay_ids(roster: &[[u8; 16]]) -> Result<BTreeSet<u64>> {
-    let mut ids = BTreeSet::new();
-    for guid in roster {
-        if !ids.insert(placement_device_id(guid)) {
-            return Err(StoreError::InvalidOptions {
-                reason: "replacement roster has ambiguous placement replay IDs",
-            });
-        }
-    }
-    Ok(ids)
+    collect_placement_replay_ids(roster.iter().copied()).ok_or(StoreError::InvalidOptions {
+        reason: "replacement roster has ambiguous placement replay IDs",
+    })
 }
 
 fn generate_replacement_device_guid(
@@ -5238,6 +5252,15 @@ impl Pool {
             }
             // Legacy path: no labels present, create a fresh pool identity.
             return Self::create(config, properties, options);
+        }
+
+        if mode == PoolOpenMode::Writable {
+            if device_guids != durable_device_guids {
+                return Err(StoreError::InvalidOptions {
+                    reason: "writable pool topology does not match the durable member roster",
+                });
+            }
+            validate_placement_replay_roster(durable_device_guids.iter().copied())?;
         }
 
         if let Some(recovered_redundancy_policy) = label_redundancy_policy {
@@ -14801,13 +14824,7 @@ impl Pool {
         }
         // Planner replay records project each GUID to its first 64 bits.
         // Full-GUID uniqueness alone does not make that locator one-to-one.
-        let mut unique_replay_device_ids = BTreeSet::new();
-        if !self
-            .device_guids
-            .iter()
-            .map(placement_device_id)
-            .all(|device_id| unique_replay_device_ids.insert(device_id))
-        {
+        if collect_placement_replay_ids(self.device_guids.iter().copied()).is_none() {
             return Err(StoreError::InvalidOptions {
                 reason: "device removal placement replay IDs are ambiguous",
             });
