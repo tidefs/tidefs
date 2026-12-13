@@ -13286,10 +13286,13 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
-**Taken — snajpagent deeb, live snapshot send destination.** Apply the
-same exclusive output creation to the mounted owner. Use one writer for
-local streams and verify the live route refuses an existing member alias
-without damaging the Pool. Keep transport and encoding unchanged.
+**Live snapshot send also creates a new output file.** The previous FUSE
+owner overwrote an existing destination. The live and offline senders now
+share the exclusive file open. The mounted Linux regression refused a member
+hard link and an existing stream, then wrote the synced payload to a new
+stream and recovered the same file after export and read-only reopen. The
+offline full and incremental checks still pass. Stream encoding and
+transport are unchanged.
 
 **Taken — snajpagent bb61, live snapshot extract destination.** Require a
 new output file for `snapshot extract -o`. Preserve stdout and exact new
