@@ -1335,6 +1335,42 @@ publication. Across 33,408 synthetic boundary cases, 2,424 passed both
 tests. Pricing only one final sync admitted 17,223 additional cases that
 failed some grouping. The model does not verify the installed allocator.
 
+#### Put the small syncs last
+
+When a manifest grows with each write, the same number of syncs can cost
+much more at the end of a fill than at the start. Use the latest possible
+publication points to stress a proposed layout. **Do not impose a sync
+limit on the caller.** For an ordinary grant keep the all-singles bound
+above unless the implementation can prove a tighter publication bound.
+
+Keep the same cost assumptions and require each member's fee to be
+nondecreasing with progress. Suppose `n` whole units will reach storage
+in `m` nonempty publications of at most `L` units each, `m <= n <= m × L`.
+Number the publications from one. Publication `i` cannot finish more than
+`i × L` units or leave fewer than `m - i` units. Fill each batch to the
+limit while leaving at least one unit per remaining publication. That
+schedule reaches the smaller bound at every step:
+
+```text
+x[i] = min(i × L, n - m + i)
+```
+
+Publishing at `s + x[i]` maximizes the bill on every member at once.
+For a linear price, sum the two arithmetic progressions in constant
+work. Let `T(j) = j × (j+1) / 2` and `q = floor((n-m)/(L-1))` for `L > 1`.
+Use `q = 0` for `L = 1`. The per-member bill is
+
+```text
+rows = m × s + T(m) + (L-1) × T(q) + (m-q) × (n-m)
+bill = n × U + m × A + B × rows
+```
+
+Count actual publications, including intermediate manifests, not just
+`fsync` calls. Use checked arithmetic. [`SyncCuts.latest_fits` and
+`latest_bound`](../proofs/local-root/TargetBatch.v) prove the schedule is
+legal and maximizes the bill. Enumeration through 13 units and limits
+1–16 checked 107,221 schedules against the latest points and the row sum.
+
 #### When to index mirror capacity
 
 **Do not rewrite every entry for a common receipt charge.** Starting at

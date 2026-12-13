@@ -1023,6 +1023,76 @@ Proof.
   specialize (IH (S start)). cbn [reserve]. nia.
 Qed.
 
+(* Fixed number of nonempty publications, at most limit units apiece.
+   Delay each cut as far as possible, leaving one unit for each later cut. *)
+Section Ordered.
+Variable limit : nat.
+Fixpoint latest n m := match m with
+  | 0 => []
+  | S j => let k := Nat.min limit (n-j) in k :: latest (n-k) j
+  end.
+
+Lemma first_batch n j : S j <= n -> n <= limit * S j ->
+  let k := Nat.min limit (n-j) in
+  0 < k /\ k <= limit /\ j <= n-k /\ n-k <= limit*j.
+Proof. rewrite Nat.mul_succ_r. nia. Qed.
+
+Theorem latest_fits n m : m <= n -> n <= limit*m ->
+  partition n (latest n m) /\ length (latest n m) = m /\
+  Forall (fun k => k <= limit) (latest n m).
+Proof.
+  revert n. induction m as [|m IH]; intros n A B.
+  - rewrite Nat.mul_0_r in B. replace n with 0 by lia. repeat split; constructor.
+  - destruct (first_batch _ _ A B) as [P [L [M N]]].
+    destruct (IH _ M N) as [[F E] [H T]]. cbn [latest length].
+    split.
+    + split; [constructor; assumption|cbn [fold_right]; lia].
+    + split; [congruence|constructor; assumption].
+Qed.
+
+Variable per_unit : nat -> nat.
+Variable fee : nat -> nat -> nat.
+Hypothesis rising : forall d i j, i <= j -> fee i d <= fee j d.
+
+(* The latest schedule is already ahead by delta units at this cut.
+   Compare the two remaining bills after accounting for those units. *)
+Lemma suffix_bill start n m delta batches d :
+  m <= n -> n <= limit*m -> partition (n+delta) batches -> length batches = m ->
+  Forall (fun k => k <= limit) batches ->
+  bill per_unit fee start batches d <= delta*per_unit d +
+    bill per_unit fee (start+delta) (latest n m) d.
+Proof.
+  revert start n delta batches. induction m as [|m IH]; intros start n delta [|x rest] A B [P E] H L;
+    try discriminate; [cbn [bill]; lia|].
+  inversion P as [|? ? X R]; subst. inversion L as [|? ? Y T]; subst.
+  cbn [length] in H. injection H as H. cbn [fold_right] in E.
+  destruct (first_batch _ _ A B) as [K [D [M N]]].
+  cbn [bill latest]. set (k := Nat.min limit (n-m)) in *.
+  assert (W : m <= fold_right Nat.add 0 rest).
+  { rewrite <- H. clear -R. induction R; cbn [length fold_right]; lia. }
+  assert (XK : x <= delta+k) by (unfold k; lia).
+  assert (Q : partition (n-k+(delta+k-x)) rest).
+  { split; [exact R|unfold k in *; lia]. }
+  specialize (IH (start+x) (n-k) (delta+k-x) rest M N Q H T).
+  replace (start+x+(delta+k-x)) with (start+delta+k) in IH by lia.
+  pose proof (rising d (start+x) (start+delta+k) ltac:(lia)).
+  assert (U : (delta+k-x)*per_unit d+x*per_unit d = delta*per_unit d+k*per_unit d).
+  { rewrite <- !Nat.mul_add_distr_r. f_equal. lia. }
+  lia.
+Qed.
+
+Theorem latest_bound start n m batches d :
+  m <= n -> n <= limit*m -> partition n batches -> length batches = m ->
+  Forall (fun k => k <= limit) batches ->
+  bill per_unit fee start batches d <= bill per_unit fee start (latest n m) d.
+Proof.
+  intros A B P H L. pose proof (suffix_bill start n m 0 batches d A B) as S.
+  rewrite !Nat.add_0_r in S. exact (S P H L).
+Qed.
+End Ordered.
+
+Print Assumptions latest_fits.
+Print Assumptions latest_bound.
 Print Assumptions settle.
 Print Assumptions exact.
 Print Assumptions adaptive.

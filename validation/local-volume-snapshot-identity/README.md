@@ -246,6 +246,44 @@ protected append reserve after allowing for the terminator. This scan
 does not identify the first check that refused the write or establish
 which records could have been reused in time.
 
+### Reverse the sync intervals on the same grant
+
+**Putting the small syncs last broke the reservation.** On the same
+`3e9f6fc58` install, repeat the [balanced replay](#change-only-the-file-sync-interval)
+from the original three images for each run. Keep the 16 KiB writes,
+their contents, the source volume overwrite and the live attachment.
+Plan 710 file syncs in both runs. Sync every 16 KiB for 10 MiB and every
+MiB for 70 MiB, then try the opposite order on restored images. Do not
+close or reopen at the change of interval.
+
+| Small syncs | Syncs completed | Bytes synced | Reserved after import | Content manifests | Transaction manifests | Total log growth |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 710 | 83,886,080 | 0 | 33,108,720 | 37,320,312 | 324,021,513 |
+| Last | 432 | 79,331,328 | 4,554,752 | 147,958,704 | 165,363,328 | 527,563,516 |
+
+The second run finished 70 MiB and 362 more writes before `pwrite`
+returned `ENOSPC`. Neither run had a short write or a failed sync. All
+exports succeeded. Both new owners recovered the synced bytes, zero tail,
+volume and clone contents, catalog IDs and snapshot properties. The second
+run still exited 1. This was a clean restart, not a power cut.
+
+The last three columns count bytes as above. Each completed file sync
+had one new content manifest and one transaction manifest. Matching both
+copies to receipts and checking the [ordered chunk rows](../../docs/design/bounded-metadata-publication.md#derive-transaction-chunk-rows-from-the-file-map)
+gave 408,960 references per list across the first run, but 1,846,503
+across the shorter second run. Those two manifest types grew by
+242,893,000 bytes more in the failed run. All other log growth combined
+was **smaller** by 39,350,997 bytes. The third member ended 985,734 bytes
+below the protected append reserve after allowing for the terminator.
+
+Even perfect placement could not finish that schedule **without reuse or
+a layout change**. The [full payload and receipt budget](../../docs/design/pool-writeback-and-reuse.md#fit-both-manifests-inside-one-grant)
+leaves 469,114,280 bytes for everything else. Across all 710 planned
+syncs, [putting the small syncs last](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#put-the-small-syncs-last)
+would copy 3,231,360 references per list. At two copies of 40 and 44
+bytes each, the rows alone need 542,868,480 bytes. This is a projection,
+not an explanation of the exact refusal offset.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

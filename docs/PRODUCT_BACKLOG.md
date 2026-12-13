@@ -1214,10 +1214,12 @@ evidence that it used combined file preparation.
      content map, reclaim queue and extent edits together. Count staged
      copies even when several precede one selected root. Require the full
      grant to survive all three schedules, not just the two that passed.
-     **Taken — session six:** replay the same balanced file grant beside
-     ublk. Move the fine-grained syncs from the start to the end without
-     changing the requested writes or sync count. Check both imports and
-     the remaining reservation. Validation and grant pricing only.
+     [Reverse the same 710 planned sync intervals](../validation/local-volume-snapshot-identity/README.md#reverse-the-sync-intervals-on-the-same-grant).
+     On `3e9f6fc58`, syncing the first 10 MiB in 16 KiB steps worked.
+     Syncing the last 10 MiB that way left 4,554,752 bytes unspent at
+     `ENOSPC`. Require both orders to finish beside the attached volume.
+     [Price the latest publication points](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#put-the-small-syncs-last)
+     when comparing designs. Never assume a limit on user syncs.
      **[Fit both manifests inside one grant](design/pool-writeback-and-reuse.md#fit-both-manifests-inside-one-grant).**
      Either full row list alone exceeds the available space without reuse.
      Have the filesystem quote both transitions and Pool verify the joint
