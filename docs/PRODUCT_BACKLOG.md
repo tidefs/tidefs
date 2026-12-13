@@ -1896,6 +1896,10 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
+**Taken — Pool cache delivery: register named pack CLI admission.**
+Fix `block local-packs` aborting in assertion-enabled builds. Preserve the
+local-only guard and live owner routing; verify the ordinary Linux ublk CLI.
+
 **Experimental — open a sealed pack once per named ublk leaf read.**
 On Linux 7.0.0-44, `tidefs/tidefs@17dcea65d` opened the pack once rather
 than eight times for a 64 KiB direct read across eight stored allocations
