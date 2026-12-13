@@ -13744,10 +13744,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, split file chunk preparation from its binding.**
-Give the existing encoder an identity-free preparation step and keep the
-inode, version, and chunk index in the owner's binding step. Preserve the
-wire bytes, plain-path copy count, and ordinary mounted dispatch.
+**Prepare chunk payloads before binding their filesystem identity.**
+The encoder can choose stored bytes without an inode, version, or chunk
+index. Binding adds those fields and copies the stored bytes into the
+existing frame. Plain input remains borrowed until that copy. The
+[mounted comparison](../validation/chunk-payload-binding/README.md)
+found identical frames and exact cross-build reopen for plain, Zstd, and
+LZ4 writes. The ordinary dispatcher still runs both steps.
 
 **The private hosted checkpoint did not select a later unsynced write.**
 The shared write worker completed the later file's body during the hold.

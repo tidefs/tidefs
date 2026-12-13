@@ -149,6 +149,14 @@ If the successor charge or dependency check fails, keep the current
 ordered path or wait within the existing request bound. Do not add a
 per-mount executor or a gather timer.
 
+The [chunk encoder split](../../validation/chunk-payload-binding/README.md)
+lets a worker choose stored bytes without selecting an inode version. The
+next producer trial must still keep the request's input lease and policy
+until collection. A plain or rejected-compression result should name that
+same input instead of sending a second plaintext copy. The owner checks
+the live request and binds the final identity before checksumming or
+sealing the full frame. Do not treat a codec result as a placement receipt.
+
 The first held test must show both ordinary request ingress and terminal
 work in the shared lane before releasing the first barrier. An aborted
 unselected commit must leave the acknowledged predecessor recoverable.
