@@ -1711,6 +1711,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     and witness routine occupied 29.537 s of that interval, versus 2.153 s
     inside the pair but outside the seal frames. Measure the actual member
     sync boundary before changing the join or the prefix readback.
+    The [same captured run](../validation/sustained-mirror-zvol/README.md#member-sync-during-receipt-selection)
+    spent 36.794 of 62.152 s in member `fdatasync` across preparation and
+    receipt selection. Readback-only changes cannot close this gap. Keep
+    the two ordered receipt choices while testing the serial overwrite
+    route below without a full checkpoint for each reply.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit

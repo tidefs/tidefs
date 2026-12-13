@@ -1342,6 +1342,35 @@ successful entry/exit pairs on the actual member threads before reporting.
 | Write and cold recovery console manifest | `d560fcf6026d3b9d4abddfa1bfec6037030b56a34256c36c412cffa23f2cbd1b` |
 
 
+#### Member sync during receipt selection
+
+A replay of the same captured `tidefs/tidefs@6c4eb1c3` run found two
+successful member `fdatasync` calls, one on the Pool worker and one on
+its peer, in each of the 11,013 shared receipt-selection frames after
+the last file sync. The replay matched the descriptor numbers to calls
+inside the two member preparation barriers. It counted overlap once
+and reproduced the receipt-frame wall time with the original parser.
+
+| Receipt selection after the last file sync | Wall seconds |
+| --- | ---: |
+| Entire receipt-selection frame | 15.793 |
+| Inside the member `fdatasync` calls | 12.943 |
+| Outside those calls | 2.850 |
+
+Member `fdatasync` in preparation and receipt selection together occupied
+36.794 of the 62.152 s tail. Those phases do not overlap. This is system
+call wall time, not measured device flush time or an estimate of all
+avoidable time. The existing model checks the interval accounting, not
+which bytes a device persists. Leave ordered receipt choices and their
+readback checks intact. Removing readback alone cannot account for this
+gap; test the [serial overwrite path](../../docs/design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+that avoids a full root checkpoint on each sync.
+
+| Selection replay evidence | SHA-256 |
+| --- | --- |
+| Replay against the captured trace above | `ba018cbce53e1acb1d32cb8fc39888e0a2269fe602c6ddd949e28a301979b6d7` |
+| Rechecked interval model log | `ec4f38fad2fa4d2932ea8434bc43f360c6202b666ed466e87762058087fcf5c2` |
+
 ## Adjacent normal selector write trial
 
 Do not ship the contiguous prepared-selector write. It replaced two
