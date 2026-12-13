@@ -3168,10 +3168,11 @@ fn handle_extract(args: SnapshotExtractArgs) {
             volume_snapshot_exit("extract", format!("failed to write output {}: {error}", path.display()), false)
         });
     }
-    super::live_owner::route_with_args(
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
         "snapshot",
         "extract",
         &pool_name,
+        false,
         super::live_owner::live_admin_args([
             (
                 "snapshot_name",
