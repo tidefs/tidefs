@@ -7804,11 +7804,24 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
-**Taken — session b851, M2 recovery and correspondence on the open-writer package.**
-Use the exact signed `tidefs/tidefs@d9e08a7ee` installation and locked build
-inputs for the M2 cut, refusal and correspondence cases. Include interrupted
-replacement of a mirrored member: recover the selected root, not an
-unselected prepare. The physical NVMe campaign is separate.
+**The signed `d9e08a7ee` package passes the expanded M2 VM checks.**
+After an empty-store offline install, the packaged CLI and Linux 7.3.8
+passed the emulated NVMe cuts, FUSE predecessor and first-publication cuts,
+and the FUSE and ublk damaged-receipt refusals. The ublk receipt-witness
+case recovered the live volume and snapshot exactly. The mirror rebuilt
+from a read-only survivor after cuts before the first replacement write
+and after 16 candidate syncs. Both retries refused a different target
+without changing the media and kept the original replacement GUID. A cold
+read-only reopen verified the live files and retained snapshot. These two
+replacement cuts do not include a prepare-only cut on the original mirror.
+
+The signed revision's exact source and locked vendor inputs passed the
+rotation and acknowledgement-floor proofs, the Verus guard mutation checks,
+and software-to-Kôika and clocked RTL correspondence for frame, receipt,
+and publication histories. Evidence: `m2-signed-open-writer-correspondence.2QYiIh`,
+SHA-256 `c3c1f1c9e865267218165ae6cb5708026c85d2a2f9949e575bdc9d50970276b6`.
+The [physical NVMe test](../validation/power-cut/PHYSICAL.md) and on-board
+FPGA acceptance still require hardware.
 
 **Signed install passes native alias unlink with an open writer.**
 `tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
