@@ -745,8 +745,42 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     assert!(status["mountpoint"].is_null());
     assert!(status["carrier_statfs"].is_null());
     assert!(status["physical_capacity"]["total_bytes"].as_u64().unwrap() > 0);
+    let custom_lock = work.path().join("custom-locks");
+    let envelope = work.path().join("missing-envelope");
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    for (flag, value, reason) in [
+        ("--lock-dir", &custom_lock, "standard /run/tidefs/import lock directory"),
+        ("--encryption-envelope", &envelope, "device-level encryption is not supported"),
+    ] {
+        for explicit in [false, true] {
+            let mut cmd = ctl();
+            cmd.args(["pool", "import", &pool.name, "--json", flag]).arg(value);
+            if explicit {
+                cmd.arg("--devices").arg(&pool.member);
+            }
+            let output = cmd.output().unwrap();
+            if output.status.success() {
+                pool.export();
+                panic!("unsupported import option {flag} reported success: {output:?}");
+            }
+            assert_eq!(output.status.code(), Some(1), "{flag}: {output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        }
+    }
+    assert!(!custom_lock.exists() && !envelope.exists());
+    assert_eq!(digest(), before);
     let again = json(ctl()
-        .args(["pool", "import", &pool.name, "--devices"])
+        .args(["pool", "import", &pool.name, "--lock-dir", "/run/tidefs/import", "--devices"])
         .arg(&pool.member));
     assert_eq!(again["pid"], imported["pid"]);
     assert_eq!(again["already_owned"], true);
