@@ -21954,6 +21954,12 @@ This qualifies the reference workload, not a TideFS comparison or
 separate-host durability. The first attempt timed out mapping RBD; the
 passing run bypassed the udev wait and verified the device in sysfs.
 
+**Taken — Pool cache delivery:** test whether a managed block reader
+bypassed by the same dataset's node RAM reservation can retain verified
+bytes on the same ublk device after that reservation returns. Keep the
+pinned policy and hard cap, and do not add a per-read probe or change
+quorum or grant return. Compare bypass and promotion on Linux ublk/RXE.
+
 **Fixed — a recalled managed ublk reader releases node RAM before teardown.**
 Once authenticated recall closes read admission, the reader drops its retained
 frames before releasing the host cell. It keeps the grant pin until the device
