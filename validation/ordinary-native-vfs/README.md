@@ -120,3 +120,18 @@ selector after the witness write, the live owner must fence both sync
 forms and further I/O. A cold read-only boot must leave the member intact
 and report the old committed timestamps; a fresh writable owner must
 repair the prepared checkpoint and recover the new timestamps.
+
+## Offline package with the checked successor index
+
+The unchanged runner passed 258 guest boots on the [offline install of
+`tidefs/tidefs@fea336e2`](../offline-transfer/README.md#offline-verified-fea336e2).
+It used the receiver's Linux `7.3.8` kernel, CLI and both native modules.
+The run exercised native namespace and block publications, refusal on
+faulted or damaged state, and exact cold readback through native and FUSE.
+The console manifest SHA-256 is `a622eea99355b537db23f890b25492961e02df610828005724bfbf497e648687`.
+
+Rocq 9.0.1 rechecked [`NativeSuccessorHandoff.v`](../../proofs/local-namespace/NativeSuccessorHandoff.v)
+before the run. The model requires identical bindings from the confirmed
+publisher index and cold discovery. It does not verify the Linux I/O path.
+This run predates native frontier retention in `tidefs/tidefs@ddb0e6d3`.
+It does not qualify performance or physical power loss.
