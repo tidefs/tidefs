@@ -315,13 +315,12 @@ that reading one leaves the other's inode and payload counters and
 charges unchanged. Reimport the second Pool and check that the first
 still serves its header and keeps its earlier hit count.
 
-Use `--window-pressure alternate-control` with the single-refusal
-owner and `--window-pressure alternate` with four hints. Alternate
-80 KiB reads from two files under Pool pressure. Neither first refusal
-can move a charge. After 18 more rounds, the control must report 36
-more refusals. The new owner must retain both windows, reclaim two
-96 KiB entries and serve 33 hits. Check two more hits after unmounting
-a sibling and verify file contents after reimport.
+Alternate 80 KiB reads from two files under Pool pressure. Neither first
+refusal can move a charge. After 18 more rounds, the single-refusal
+owner (`--window-pressure alternate-control`) must report 36 more
+refusals. With `--window-pressure alternate`, expect two grants on
+the first retry pass and 34 hits in the next 17 rounds. Check two more
+hits after unmounting a sibling and verify file contents after reimport.
 
 Use `--window-pressure control` before window exchange and
 `--window-pressure funded` with exchange enabled. Both fill the child
@@ -1703,8 +1702,8 @@ Passes 2–9 took 242 ms with `reset` and 130 ms with `rotate` in one
 pair of debug builds. Build work overlapped the runs. Use the hit counts
 to assess admission. Both owners served eight more hits after a sibling
 unmounted. All eight files matched after a read-only reimport. The
-separate `--window-pressure alternate` check still reported three
-deferrals, two grants and 35 hits.
+window check at `tidefs/tidefs@3ee7a5235` reported three deferrals, two
+grants and 35 hits. Use `--window-pressure alternate-before` to repeat it.
 
 ### Rotate mixed file sizes at the Pool limit
 
@@ -1754,11 +1753,19 @@ in both cases and compare it with the same dataset in text status.
 
 The child reported eight files in one refusal group. The root showed
 history but no refusals after its first two partial reads. The next two
-reads left two refused windows in two groups. After the first grant,
-only the second file's renewed refusal remained. Both runs ended with
-zero remembered refusals. Unmounting one sibling reduced the Pool's
-group capacity from 12 to 8. After reimport, both lists were empty
-before the first read.
+reads left two refused windows in two groups. Check `refused_windows`
+after each retry, before reading either file again:
+
+| `--window-pressure` | After first retry | After second retry | Grants on that pass |
+|---|---:|---:|---:|
+| `alternate-before` on `tidefs/tidefs@3f51e9a40` | 0 | 1 | 1 |
+| `history` | 1 | 0 | 2 |
+
+The first grant used to erase both refusals. The second file had to
+miss again to qualify. Keeping its refusal saves one 80 KiB miss.
+In both runs, check for two 96 KiB donor evictions, two hits after a
+sibling unmounts and a drop in group capacity from 12 to 8. After
+reimport, check that both lists are empty before the first read.
 
 ### Track refill pressure by dataset
 
@@ -1773,7 +1780,8 @@ unmounting a sibling, then export and reimport to check the reset.
 | `--pool-payload` | 1 | 0 | 1 | 65,724 |
 | `--refused-refill` | 1 | 0 | 1 | 61,440 |
 | `--window-pressure funded` | 3 | 1 | 1 | 65,724 |
-| `--window-pressure alternate` | 3 | 0 | 2 | 164,036 |
+| `--window-pressure alternate-before` | 3 | 0 | 2 | 164,036 |
+| `--window-pressure history` | 2 | 0 | 2 | 164,036 |
 
 Each grant matched the receiver's net charge increase. The first 64 KiB
 file needed 188 bytes of tables. With 256 entries resident, the receiver

@@ -651,9 +651,10 @@ neighboring inode numbers at a common length, or up to 15 at different
 lengths. The second layout requires exact multiples of 512 bytes from
 512 to 130,560 bytes. A window needs its own group. Each file must repeat
 its own refused read. A new range replaces that file's old hint, and
-invalidation removes it. After a sibling funds a whole file, the owner
-keeps the other refusals from that group. The next file still needs its
-own credit. A local fill or a window fill clears all four groups.
+invalidation removes it. When a sibling funds a copy, the owner removes
+only that file's hint. Two windows from different files can both get
+space on the same pass. The owner checks each donor and charges each
+copy separately. A fill from local credit clears all four groups.
 The read still returns the verified data even when no copy fits.
 
 `mounted_inode_cache.activity` reports inode lookups across the Pool's

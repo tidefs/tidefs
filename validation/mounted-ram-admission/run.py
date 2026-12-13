@@ -1472,7 +1472,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
-    history = rotation == 'history' or window == 'history'
+    history = rotation == 'history' or window in ('history', 'alternate-before')
     if rotation == 'history':
         rotation = 'child'
     if window == 'history':
@@ -1482,7 +1482,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     mixed = rotation in ('mixed', 'mixed-control', 'child', 'child-before')
     root_reader = window or rotation in ('mixed', 'mixed-control')
     bulk, reader = (waiting, pool.mnt) if root_reader else (pool.mnt, waiting)
-    alternating = window in ('alternate', 'alternate-control')
+    alternating = window in ('alternate', 'alternate-control', 'alternate-before')
     size, request = 96 << 10, (80 if alternating else 64) << 10
     if rotation:
         # Leave space for the requester's table growth, but not another
@@ -1686,10 +1686,13 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 for f in (pending, second):
                     os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
 
-                def both():
-                    probe(request)
+                def read_second():
                     os.posix_fadvise(second.fileno(), request, request, os.POSIX_FADV_DONTNEED)
                     assert os.pread(second.fileno(), request, request) == other_data[request:2*request]
+
+                def both():
+                    probe(request)
+                    read_second()
 
                 both()  # First partial misses never request a fill.
                 if history:
@@ -1706,14 +1709,23 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     return
                 if history:
                     check_history(0, 2, 2, charged=False)
-                both()  # The first success clears both hints.
-                pool.activity(hits=0, window_refused_fills=3, window_fills=1, sibling_evictions=1)
-                pool.activity(pressure_deferrals=3, pressure_retry_failures=0, sibling_grants=1)
+                reset = window == 'alternate-before'
+                probe(request)
+                pool.activity(hits=0, window_refused_fills=2, window_fills=1, sibling_evictions=1)
                 if history:
-                    check_history(0, 1, 1, charged=True)
-                both()  # First file hits, second now qualifies again.
-                refused = 3
-                initial_hits = 1
+                    remaining = 0 if reset else 1
+                    check_history(0, remaining, remaining, charged=True)
+                read_second()
+                refused = 3 if reset else 2
+                grants = 1 if reset else 2
+                pool.activity(hits=0, window_refused_fills=refused, window_fills=grants,
+                              pressure_deferrals=refused, pressure_retry_failures=0,
+                              sibling_grants=grants, sibling_evictions=grants)
+                if history:
+                    remaining = 1 if reset else 0
+                    check_history(0, remaining, remaining, charged=True)
+                both()  # Both must hit unless the first grant forgot the second refusal.
+                initial_hits = 1 if reset else 2
             elif window:
                 os.posix_fadvise(pending.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
                 # A 96 KiB victim is too large for 32 KiB of growth.
@@ -2977,7 +2989,8 @@ if __name__ == '__main__':
                       help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
-    mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control', 'history'),
+    mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control',
+                                                   'alternate-before', 'history'),
                       help='check repeated partial reads at the mounted Pool payload limit')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')

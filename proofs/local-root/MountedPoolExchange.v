@@ -176,33 +176,38 @@ Print Assumptions another_member_preserves_first.
 Print Assumptions invalidation_forgets_refusal.
 Print Assumptions repeat_requires_latest_refusal.
 
-(* The repeat promoted its group. A funded file consumes its own hint.
-   No older group contributes hints. Windows are singletons. *)
-Definition after_fill (sibling : bool) (r : refusal) (front : list refusal) :=
-  if sibling && negb (partial r) then forget (ino (failed r)) front else nil.
+(* Interpret pending as the live members across all four groups. Each
+   inode appears at most once. A grant consumes that inode, including
+   for a window. An ordinary local fill ends the pressure history. *)
+Definition after_fill (sibling : bool) (r : refusal) (pending : list refusal) :=
+  if sibling then forget (ino (failed r)) pending else nil.
 
-Theorem grant_retains_only_neighbors sibling r front candidate :
-  In candidate (after_fill sibling r front) <->
-  sibling = true /\ partial r = false /\ In candidate front /\
-  ino (failed candidate) <> ino (failed r).
+Theorem grant_keeps_independent_refusals sibling r pending candidate :
+  In candidate (after_fill sibling r pending) <->
+  sibling = true /\ In candidate pending /\ ino (failed candidate) <> ino (failed r).
 Proof.
-  unfold after_fill. destruct sibling, (partial r); simpl; try intuition discriminate.
+  unfold after_fill. destruct sibling; [|simpl; intuition discriminate].
   unfold forget. rewrite filter_In, negb_true_iff, Nat.eqb_neq. intuition.
 Qed.
 
-Theorem grant_reduces_pending r front :
-  In r front -> length (after_fill true r front) < length front.
+Theorem two_grants_preserve_other_requests a b pending candidate :
+  In candidate (after_fill true b (after_fill true a pending)) <->
+  In candidate pending /\ ino (failed candidate) <> ino (failed a) /\
+  ino (failed candidate) <> ino (failed b).
+Proof. rewrite !grant_keeps_independent_refusals. intuition. Qed.
+
+Theorem grant_reduces_pending r pending :
+  In r pending -> length (after_fill true r pending) < length pending.
 Proof.
-  intro Present. unfold after_fill. destruct (partial r).
-  - destruct front; [contradiction | simpl; lia].
-  - simpl. unfold forget. induction front as [|a rest IH]; [contradiction |].
-    simpl. destruct (ino (failed a) =? ino (failed r)) eqn:Same.
-    + simpl. apply Nat.lt_succ_r. apply filter_length_le.
-    + simpl. apply (proj1 (Nat.succ_lt_mono _ _)). apply IH. destruct Present as [Equal|Later].
-      * subst a. now rewrite Nat.eqb_refl in Same.
-      * assumption.
+  intro Present. unfold after_fill, forget. induction pending as [|a rest IH]; [contradiction |].
+  simpl. destruct (ino (failed a) =? ino (failed r)) eqn:Same.
+  - simpl. apply Nat.lt_succ_r. apply filter_length_le.
+  - simpl. apply (proj1 (Nat.succ_lt_mono _ _)). apply IH. destruct Present as [Equal|Later].
+    + subst a. now rewrite Nat.eqb_refl in Same.
+    + assumption.
 Qed.
-Print Assumptions grant_retains_only_neighbors.
+Print Assumptions grant_keeps_independent_refusals.
+Print Assumptions two_grants_preserve_other_requests.
 Print Assumptions grant_reduces_pending.
 
 (* Count decoded live members, not refusal events. A page-zero window
@@ -220,9 +225,9 @@ Theorem refusal_counts_combine a b :
   refused_files (a ++ b) = refused_files a + refused_files b /\
   refused_windows (a ++ b) = refused_windows a + refused_windows b.
 Proof. unfold refused_files, refused_windows. now rewrite !filter_app, !length_app. Qed.
-Theorem grant_lowers_refusal_counts r front :
-  In r front -> let next := after_fill true r front in
-  refused_files next + refused_windows next < refused_files front + refused_windows front.
+Theorem grant_lowers_refusal_counts r pending :
+  In r pending -> let next := after_fill true r pending in
+  refused_files next + refused_windows next < refused_files pending + refused_windows pending.
 Proof. intro Present. cbv zeta. rewrite !refusal_counts_partition. now apply grant_reduces_pending. Qed.
 
 (* Split a live history by membership in the same charge snapshot used

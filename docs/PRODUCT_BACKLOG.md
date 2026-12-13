@@ -25001,10 +25001,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, independent retries for mounted read-cache space.**
-Keep other files' refusal records when a sibling funds a repeated read.
-Check that separate windows qualify in one pass without extra donor
-losses. Preserve generation checks, invalidation and the four-group bound.
+**A sibling grant consumes only the funded file's refusal.**
+[Two alternating windows](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
+received space on the same retry pass. Deferrals fell from three to
+two. Both runs transferred 164,036 bytes and evicted two cold 96 KiB
+entries. A local fill still clears all four groups.
 
 **Pool status shows remembered refusals before the first payload charge.**
 [Mounted checks](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
@@ -25027,7 +25028,6 @@ went from zero to 128 hits in 128 warm reads on the `noatime` root.
 [Eight neighboring files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)
 warmed in two passes instead of nine. Deferrals fell from 36 to eight
 with the same eight donor evictions and 754,400 bytes transferred.
-A grant still discards other groups, including windows.
 
 **The mounted owner remembers refused whole files in groups.**
 At the Pool payload ceiling, [eight rotating files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)

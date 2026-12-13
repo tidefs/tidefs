@@ -718,13 +718,9 @@ impl RefusalHistory {
     fn after_fill(&mut self, ino: u64, funding: FillFunding) {
         match funding {
             FillFunding::Local => self.clear(),
-            FillFunding::Sibling => {
-                // repeat() promoted this file's group. Consume its hint,
-                // keeping only other refusals from that group. A window
-                // occupies a slot alone, so it leaves no hints behind.
-                self.0[1..].fill(None);
-                self.forget(ino);
-            }
+            // A transfer covers one file. Other requests still need their
+            // own exact repeat and a fresh donor check.
+            FillFunding::Sibling => self.forget(ino),
         }
     }
 
@@ -2376,8 +2372,9 @@ mod tests {
         history.forget(4);
         assert!(history.repeat(file(14)));
         history.after_fill(14, FillFunding::Sibling);
-        for ino in 0..16 {
-            if matches!(ino, 4 | 14 | 15) {
+        assert_eq!(history.find(15), Some((1, file(15))));
+        for ino in 0..15 {
+            if matches!(ino, 4 | 14) {
                 assert!(history.find(ino).is_none());
             } else {
                 assert_eq!(history.find(ino), Some((0, file(ino))));
@@ -2443,29 +2440,19 @@ mod tests {
     }
 
     #[test]
-    fn sibling_grant_consumes_one_file_and_drops_unrelated_groups() {
+    fn sibling_grants_consume_only_the_funded_inode_across_groups() {
         let mut history = RefusalHistory::default();
         let file = |ino| RefusedFill { ino, generation: 1, window: None, bytes: 4096 };
-        let window = RefusedFill { window: Some(0), ..file(5) };
-        for key in [file(1), file(2), file(31), file(32), window] {
+        let header = RefusedFill { window: Some(0), ..file(5) };
+        let middle = RefusedFill { window: Some(8), ..file(6) };
+        for key in [file(1), file(2), file(31), file(32), header, middle] {
             assert!(!history.repeat(key));
         }
-        assert!(history.repeat(file(1)));
-        history.after_fill(1, FillFunding::Sibling);
-        assert_eq!(history.find(1), None);
-        assert_eq!(history.find(32), None);
-        assert_eq!(history.find(5), None);
-        assert!(history.repeat(file(2)));
-        history.after_fill(2, FillFunding::Sibling);
-        assert_eq!(history.find(2), None);
-        assert!(history.repeat(file(31)));
-        history.after_fill(31, FillFunding::Sibling);
-        assert!(history.0.iter().all(Option::is_none));
-
-        assert!(!history.repeat(window));
-        assert!(!history.repeat(file(1)));
-        assert!(history.repeat(window));
-        history.after_fill(5, FillFunding::Sibling);
+        for key in [file(1), header, file(32), middle, file(2), file(31)] {
+            assert!(history.repeat(key));
+            history.after_fill(key.ino, FillFunding::Sibling);
+            assert_eq!(history.find(key.ino), None);
+        }
         assert!(history.0.iter().all(Option::is_none));
     }
 
@@ -2489,7 +2476,7 @@ mod tests {
         assert!(cache.denied.repeat(file(32, 4096)));
         cache.denied.after_fill(32, FillFunding::Sibling);
         assert_eq!(cache.sample().history, ReadCacheHistory {
-            refused_files: 1, refusal_groups: 1, ..empty
+            refused_files: 2, ..full
         });
         cache.clear();
         assert_eq!(cache.sample().history, empty);

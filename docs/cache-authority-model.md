@@ -849,8 +849,8 @@ one window, including a header at page zero. Count occupied groups and
 capacity separately. Sample the four groups with the existing miss
 history. Do not update counters on the read path. Only active mounts
 contribute. A repeat can move a group without increasing its count.
-After a grant the funded hint disappears. Other members of the same
-whole-file group can remain. No hint reserves space.
+After a sibling grant, remove the funded inode's hint and keep the
+others, including windows. No hint reserves space.
 
 Keep the governor's positive charges in `datasets`. For a mount with
 history but no matching charge, report the dataset key and its history
@@ -1234,12 +1234,21 @@ allocate, reserve credit or consult the history on a payload hit.
 
 At `tidefs/tidefs@6cc368db8`, each successful fill cleared every hint.
 Eight neighboring whole files needed 36 deferrals and nine passes to
-warm up. When a sibling funds a repeated whole file, keep only the
-other refused files in its group. The repeat moved that group to the
-front. Clear the funded bit or length and discard the other groups. At
-most 31 files remain. A local fill, a window fill or a cache reset clears
-all groups. A failed transfer leaves the repeat eligible for a retry.
-The hints confer no credit. Price each fill and check its donor again.
+warm up. Keeping the rest of the funded group fixed the single-group
+case. At `tidefs/tidefs@3ee7a5235`, two windows still took three
+refusals because the first grant forgot the other file.
+
+When a sibling funds a repeated read, remove only that inode from the
+four groups. The exact repeat promoted its group to the front. Drop the
+group when its last member leaves. Keep the order of the others. A
+local fill or a cache reset clears all groups. Failed transfers consume
+no hint. The owner can now transfer space sooner on a second pass over
+several groups, but must price each fill and check its donor again.
+
+Alternate distinct windows at the Pool limit. Neither the first partial
+reads nor the first refusals may evict a sibling. Check that the next
+pass funds the windows with the same total donor loss and credit as
+before. Changing the range or generation still requires a new refusal.
 
 Compare eight files from one group at the Pool limit. The first pass
 must not move any charge. On the second pass, check for the same total
