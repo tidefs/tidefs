@@ -4904,6 +4904,9 @@ impl FuseVfsAdapter {
         .into_iter()
         .next()
         .unwrap()?;
+        // A successful mkdir changes the parent's link count. Evict its
+        // previous attributes while the engine still serializes cache fills.
+        self.invalidate_inode_metadata_local(parent);
         self.record_dentry_child_mutation(parent, name);
         self.dentry_invalidations
             .lock()
@@ -5014,6 +5017,7 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        self.invalidate_inode_metadata_local(parent);
         drop(e);
 
         // Capacity tracking for freed space is handled by the engine's
@@ -5149,11 +5153,10 @@ impl FuseVfsAdapter {
         let engine_fh = fh
             .map(|fh| self.resolve_file_handle(ino, fh, 0))
             .and_then(|x| x.ok());
-        let engine_attr = {
-            let e = self.engine.lock().unwrap();
-            e.getattr(InodeId::new(ino), engine_fh.as_ref(), ctx)
-        };
-        let inode_attr = match engine_attr {
+        // Keep the engine through the cache fill. A directory mutation
+        // must not evict an old snapshot only for this read to restore it.
+        let engine = self.engine.lock().unwrap();
+        let inode_attr = match engine.getattr(InodeId::new(ino), engine_fh.as_ref(), ctx) {
             Ok(attr) => attr,
             Err(Errno::ENOENT | Errno::ESTALE) => {
                 // A saved unlink reply only covers a lookup reference to
@@ -5174,6 +5177,7 @@ impl FuseVfsAdapter {
             cache_ttl,
         );
         self.getattr_cache.lock().unwrap().insert(ino, attr_out, cache_ttl, std::time::Instant::now());
+        drop(engine);
         Ok(attr_out)
     }
 
