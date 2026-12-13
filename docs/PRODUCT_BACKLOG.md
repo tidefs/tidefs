@@ -3609,10 +3609,12 @@ injection verified that both labels remained `ACTIVE` and a read-only reopen
 found the renamed volume and snapshot with their original identities and
 data. The old CLI left a stale import record after the same label failure.
 
-**Taken — snajpagent 326b, final export after an offline volume property edit.**
-Release the ordinary claim when a final label write fails after `volume set`
-commits. Verify the failure report, labels, and persisted property on a
-mirror. Do not change no-op edits, resize, or live owner routes.
+**Final export failure after offline `volume set` releases the claim.**
+Linux fault injection verified that a failed final mirror label write after
+`volume set` reports a committed property and a failed export in JSON. No
+import claim remains, both labels stay `ACTIVE`, and a read-only reopen
+finds the new property on the same volume. The old CLI left a stale import
+record. No-op edits remain read-only; resize and live routes are unchanged.
 
 **Taken — snajpagent 841f, nonwriting offline mapped-tail shrink refusal.**
 Check the selected volume map on the read-only roster before starting
