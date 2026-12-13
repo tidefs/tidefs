@@ -188,6 +188,11 @@ pub enum CreateError {
         /// Exact reason the state is not safe to continue.
         reason: String,
     },
+    /// Creation could not assign a unique placement replay key to this member.
+    ReplayKeyConflict {
+        device_path: PathBuf,
+        reason: &'static str,
+    },
     /// Pool-owned object-store bootstrap rejected the media.
     Store(StoreError),
     /// No devices were specified.
@@ -255,6 +260,14 @@ impl std::fmt::Display for CreateError {
             } => write!(
                 f,
                 "refusing ambiguous pool-creation media {}: {reason}",
+                device_path.display()
+            ),
+            Self::ReplayKeyConflict {
+                device_path,
+                reason,
+            } => write!(
+                f,
+                "refusing pool creation on {}: {reason}",
                 device_path.display()
             ),
             Self::Store(error) => write!(f, "Pool object-store bootstrap failed: {error}"),
@@ -726,6 +739,33 @@ fn store_encryption_config(config: &PoolCreateConfig) -> Option<StoreEncryptionC
 // PoolCreator
 // ---------------------------------------------------------------------------
 
+// Pool placement replay projects the first eight bytes of the full GUID.
+fn replay_key(guid: &[u8; 16]) -> [u8; 8] {
+    guid[..8].try_into().unwrap()
+}
+
+const DEVICE_GUID_ATTEMPTS: usize = 8;
+
+fn generate_device_guid(
+    device_path: &Path,
+    used_keys: &mut BTreeSet<[u8; 8]>,
+    next_guid: &mut impl FnMut() -> Result<[u8; 16], std::io::Error>,
+) -> Result<[u8; 16], CreateError> {
+    for _ in 0..DEVICE_GUID_ATTEMPTS {
+        let guid = next_guid().map_err(|e| CreateError::Io {
+            device_path: Some(device_path.to_path_buf()),
+            msg: format!("generate device GUID: {e}"),
+        })?;
+        if used_keys.insert(replay_key(&guid)) {
+            return Ok(guid);
+        }
+    }
+    Err(CreateError::ReplayKeyConflict {
+        device_path: device_path.to_path_buf(),
+        reason: "could not generate a unique device replay key",
+    })
+}
+
 /// Creates TideFS pools on byte-addressable device paths.
 ///
 /// This is the bootstrap path: it writes dual-copy BLAKE3-verified pool
@@ -766,7 +806,7 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, false)
+        Self::create_pool_inner(devices, config, false, filesystem_uuid)
     }
 
     /// Write zeroes to all admitted fresh members before initializing the pool.
@@ -775,13 +815,14 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, true)
+        Self::create_pool_inner(devices, config, true, filesystem_uuid)
     }
 
     fn create_pool_inner(
         devices: &[PathBuf],
         config: &PoolCreateConfig,
         zero_devices: bool,
+        mut next_device_guid: impl FnMut() -> Result<[u8; 16], std::io::Error>,
     ) -> Result<PoolCreateOutcome, CreateError> {
         // Operator authorization boundary: pool create requires local execution.
         let _guard = LocalOnlyGuard::new("pool create")?;
@@ -854,15 +895,28 @@ impl PoolCreator {
 
         // Phase 2: compute the exact intended label and layout for every
         // member, preserving all identity from a coherent retry.
+        // Reserve every durable key first, even for a member after a blank one.
+        let mut used_keys = BTreeSet::new();
+        for (handle, state) in handles.iter().zip(&label_states) {
+            if let CreationLabelState::Retry { valid, .. } = state {
+                if !used_keys.insert(replay_key(&valid.label.device_guid)) {
+                    return Err(CreateError::ReplayKeyConflict {
+                        device_path: handle.device_path.clone(),
+                        reason: "existing members share a device replay key",
+                    });
+                }
+            }
+        }
         let mut labels: Vec<PoolLabelV1> = Vec::with_capacity(device_count as usize);
         let mut device_layouts: Vec<DeviceLayoutV1Bytes> =
             Vec::with_capacity(device_count as usize);
         for (handle, state) in handles.iter().zip(&label_states) {
             let device_guid = match state {
-                CreationLabelState::Blank => filesystem_uuid().map_err(|e| CreateError::Io {
-                    device_path: None,
-                    msg: format!("generate device GUID: {e}"),
-                })?,
+                CreationLabelState::Blank => generate_device_guid(
+                    &handle.device_path,
+                    &mut used_keys,
+                    &mut next_device_guid,
+                )?,
                 CreationLabelState::Retry { valid, .. } => valid.label.device_guid,
             };
             let mut label = PoolLabelV1::new(pool_guid, device_guid, &config.pool_name);

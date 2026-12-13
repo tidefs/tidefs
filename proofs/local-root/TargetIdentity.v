@@ -65,6 +65,30 @@ Proof.
 Qed.
 End Roster.
 
+(* Fresh creation reserves all durable keys before looking at random draws.
+   The draw list is bounded by the caller's attempt limit. *)
+Definition fresh_key (used draws : list nat) :=
+  find (fun k => negb (existsb (Nat.eqb k) used)) draws.
+
+Theorem fresh_key_reserves used draws k :
+  NoDup used -> fresh_key used draws = Some k -> NoDup (k :: used).
+Proof.
+  intros U F. unfold fresh_key in F. apply find_some in F as [_ F].
+  apply negb_true_iff in F. constructor; [|exact U]. intro I.
+  assert (E : existsb (Nat.eqb k) used = true).
+  { apply existsb_exists. exists k. split; [exact I|apply Nat.eqb_refl]. }
+  congruence.
+Qed.
+
+Theorem exhausted_draws_are_all_used used draws :
+  fresh_key used draws = None -> forall k, In k draws -> In k used.
+Proof.
+  unfold fresh_key. intros F k I.
+  pose proof (@find_none nat (fun x => negb (existsb (Nat.eqb x) used)) draws F k I) as E.
+  apply negb_false_iff in E. apply existsb_exists in E as [other [I' K]].
+  now apply Nat.eqb_eq in K; subst.
+Qed.
+
 (* For a strict cap of one, a domain key must not split a real domain.
    Reversing this implication also rules out false refusals from merging
    independent domains. Both maps are total on the admitted targets. *)
@@ -113,5 +137,7 @@ Qed.
 Print Assumptions ordered_targets.
 Print Assumptions resolver_exists.
 Print Assumptions replacement_scope_unique.
+Print Assumptions fresh_key_reserves.
+Print Assumptions exhausted_draws_are_all_used.
 Print Assumptions preserves_separation.
 Print Assumptions exact_partition.
