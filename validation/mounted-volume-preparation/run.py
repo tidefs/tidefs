@@ -31,6 +31,8 @@ THIRD_PAYLOAD = b'E' * (8 * BLOCK)
 BLOCK_PAYLOADS = {'volume': PAYLOAD, 'sibling': SECOND_PAYLOAD, 'third': THIRD_PAYLOAD}
 LARGE_PAYLOAD = PAYLOAD * 3
 BOUNDARY = 1 << 20
+MAPLESS_LEN = 64 * 1024
+MAPLESS_START = BOUNDARY - MAPLESS_LEN // 2
 RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
 DEEP_RADIX_BOUNDARY = 256 * OUTER_RADIX_BOUNDARY
@@ -202,7 +204,30 @@ def check_allocation_damage(member, disk, allocation, receipt):
     print('damaged allocation refused without changing the caller buffer; restored range exact', flush=True)
 
 
+def mapless_read_image(staged):
+    if not staged:
+        return bytes(MAPLESS_LEN)
+    half = MAPLESS_LEN // 2
+    return bytes(half - BLOCK) + DIRTY_BLOCK + bytes(BLOCK) + PREFIX + bytes(half - 2 * BLOCK)
+
+
 def actor(kind, path):
+    if kind in ('read-mapless', 'read-mapless-staged'):
+        staged = kind.endswith('staged')
+        fd = os.open(path, (os.O_RDWR if staged else os.O_RDONLY) | os.O_DIRECT)
+        try:
+            if staged:
+                block_io(fd, BOUNDARY - BLOCK, DIRTY_BLOCK, write=True)
+                block_io(fd, BOUNDARY + BLOCK, PREFIX, write=True)
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            block_io(fd, MAPLESS_START, mapless_read_image(staged))
+            print('done', flush=True)
+            if staged:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
     if kind in ('read-pending-cross', 'read-pending-cross-partial'):
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
         try:
@@ -450,7 +475,10 @@ def scenario(cli, work, mode):
     edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
     edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
-    pending_read = mode.startswith('block-read-pending-')
+    mapless_read = mode.startswith('block-read-mapless-')
+    mapless_staged = mode.startswith('block-read-mapless-staged-')
+    mapped_control = mode == 'block-read-mapless-mapped-serial'
+    pending_read = mode.startswith('block-read-pending-') or mapless_read
     pending_cross = mode.startswith('block-read-pending-cross-')
     dirty_read = mode.startswith('block-read-dirty')
     zero_read = mode.startswith('block-read-zero')
@@ -1226,6 +1254,11 @@ def scenario(cli, work, mode):
             for disk in disks.values():
                 fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
                 try:
+                    if mapless_read:
+                        if mapped_control:
+                            block_io(fd, 0, PREFIX, write=True)
+                            os.fsync(fd)
+                        continue
                     if not first_map and not plan_empty:
                         block_io(fd, 0, PREFIX, write=True)
                     if flat_rewrite or branch_hold:
@@ -1302,6 +1335,8 @@ def scenario(cli, work, mode):
                 if leaf_gap_edit:
                     kind += '-edit'
                 block = start(kind, disks['volume'])
+            elif mapless_read:
+                block = start('read-mapless-staged' if mapless_staged else 'read-mapless', disks['volume'])
             elif pending_cross:
                 kind = 'read-pending-cross-partial' if mode.endswith('partial') else 'read-pending-cross'
                 block = start(kind, disks['volume'])
@@ -1494,6 +1529,9 @@ def scenario(cli, work, mode):
                         block_io(fd, offset - 2 * BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX[:BLOCK] + bytes(size)
                                  + PAIR_PREFIX[-BLOCK:] + bytes(BLOCK))
+                    elif mapless_read:
+                        block_io(fd, 0, PREFIX if mapped_control else bytes(BLOCK))
+                        block_io(fd, MAPLESS_START, mapless_read_image(mapless_staged))
                     elif pending_cross:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
@@ -1647,6 +1685,9 @@ if __name__ == '__main__':
                                              'block-read-two-edits-plain', 'block-read-three-edits',
                                              'block-read-three-edits-overlap', 'block-read-three-edits-plain',
                                              'block-read-four-edits',
+                                             'block-read-mapless-empty-serial', 'block-read-mapless-empty-overlap',
+                                             'block-read-mapless-staged-serial', 'block-read-mapless-staged-overlap',
+                                             'block-read-mapless-mapped-serial',
                                              'block-read-pending-serial', 'block-read-pending-overlap',
                                              'block-read-pending-partial', 'block-read-pending-plain',
                                              'block-read-pending-cross-serial', 'block-read-pending-cross-overlap',
