@@ -7676,6 +7676,13 @@ clustered backing, cache retention, or an on-board FPGA. Guest b851
 `m4-signed-alias-guest.ShpFf6` evidence manifest:
 `67e801a42b9dd372a73e06f8c03d792a8d9567d624153aa7c40ff552e0355ce1`.
 
+**Taken — session b851, clustered file grant handoff on the alias package.**
+Use the exact signed `tidefs/tidefs@2076d7804` install and its unmodified
+fixtures to check FUSE unmount during a voter election, the corresponding
+minority refusal, and clustered virtiofs return after recall. The package
+includes the retrying idle return used by both carriers. Keep process losses
+distinct from physical fencing of an undrained attachment.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
