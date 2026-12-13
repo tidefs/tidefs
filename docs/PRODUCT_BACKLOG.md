@@ -8154,6 +8154,11 @@ the live carrier, the mounted named filesystem. Text states that the report
 does not cover the whole Pool; JSON adds `scope` and `dataset_path`. Early
 refusals still report no filesystem evidence, and verifier verdicts are unchanged.
 
+**Taken — snajpagent 065d, explicit offline integrity checks for named filesystems.**
+Let `pool integrity-check --devices` select one exact filesystem dataset in
+an exported Pool, including Pools without a default root. Do not mount,
+write, check a sibling instead, or alter the canonical member verifier.
+
 **Shipped — explicit-device Pool status honors local import exclusion
 (`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
 while the read-only FUSE owner still held the Pool. The new status path
