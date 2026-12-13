@@ -969,3 +969,16 @@ Theorem two_level_read_checks_each_observed_birth root interior leaf :
   two_level_read_current root interior leaf = true ->
   root = true /\ interior = true /\ leaf = true.
 Proof. unfold two_level_read_current. rewrite !andb_true_iff. tauto. Qed.
+
+(* Releasing the walk pin allows reuse. The owner checks every observed
+   interior birth, even on a path that ended with an absent child. *)
+Definition bounded_volume_walk_current (level budget : nat) root leaf (interior : list bool) :=
+  (level <=? budget) && root && forallb (fun current => current) interior && leaf.
+
+Theorem bounded_volume_walk_checks_all_observed_births level budget root leaf interior :
+  bounded_volume_walk_current level budget root leaf interior = true ->
+  level <= budget /\ root = true /\ (forall node, In node interior -> node = true) /\ leaf = true.
+Proof.
+  unfold bounded_volume_walk_current. rewrite !andb_true_iff, Nat.leb_le, forallb_forall.
+  tauto.
+Qed.

@@ -4398,7 +4398,7 @@ pub struct PreparedVolumeMapRead<'a> {
 pub struct ResolvedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
     map: ObservedMemberNode,
-    interior: Option<ObservedMemberNode>,
+    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
     within: usize,
     len: usize,
     leaf: Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>,
@@ -4416,12 +4416,13 @@ impl<'a> PreparedVolumeMapRead<'a> {
             Some(child.map(|child| (child.object_key, child.digest)))
         };
         let observed = if self.level == 0 {
-            self.read.read(|bytes| select(bytes, 0)).map(|(root, leaf)| (root, None, leaf))
+            self.read.read(|bytes| select(bytes, 0))
+                .map(|(root, leaf)| (root, std::array::from_fn(|_| None), leaf))
         } else {
-            // Admission allows only one interior level and this walk selects one path.
+            // The existing walk has a fixed node budget; select only one path.
             self.read.read_two_paths(self.level, |bytes, level, _, _| {
                 Some([select(bytes, level)?, None])
-            }).map(|(root, [interior, ..], [leaf, _])| (root, interior, leaf))
+            }).map(|(root, interior, [leaf, _])| (root, interior, leaf))
         };
         released();
         let (map, interior, child) = observed?;
@@ -4443,7 +4444,7 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
         if pool.mutation_requires_reopen() || !self.map.is_current(pool)
-            || self.interior.as_ref().is_some_and(|node| !node.is_current(pool))
+            || self.interior.iter().flatten().any(|node| !node.is_current(pool))
         {
             return Ok(None);
         }
@@ -4922,7 +4923,8 @@ impl PoolVolume {
         let chunk = offset / VOLUME_CHUNK_SIZE;
         let pool = runtime.pool();
         let level = self.root.geometry.map_level();
-        if self.export_pin.is_none() || level > u8::from(allow_interior)
+        let max_level = if allow_interior { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 0 };
+        if self.export_pin.is_none() || level > max_level
             || len == 0 || len > PAYLOAD_BLOCKS * BLOCK || within + len > VOLUME_CHUNK_SIZE
             || self.dirty_ranges.contains_key(&(chunk as u64)) || pool.mutation_requires_reopen()
         {
@@ -11403,6 +11405,36 @@ mod tests {
         let read = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[5; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 6, 4).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_walks_only_one_clean_leaf_to_the_depth_limit() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let capacity = (1_u64 << 60) + BLOCK as u64;
+        pool.create_volume("vol", DatasetId::from_bytes([5; 16]), capacity, Vec::new(),
+                           DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
+        assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
+        assert!(volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().unwrap().read().unwrap();
+        assert_eq!(map.interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned data read");
+        };
+        assert_eq!(read.read().unwrap().unwrap(), vec![2; BLOCK]);
+        let absence = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS), 1, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Complete(bytes)) = absence.finish(&pool, true).unwrap() else {
+            panic!("expected verified absence");
+        };
+        assert_eq!(bytes, vec![0; BLOCK]);
+        volume.write_blocks(&pool, 3, &[3; BLOCK]).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().is_none());
     }
 
     #[test]
