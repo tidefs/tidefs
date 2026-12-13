@@ -2956,11 +2956,12 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
-**Taken — snajpagent 326b, offline volume resize source admission.**
-For `volume resize --devices`, refuse a missing or wrong-kind target before
-activating a writer, and keep the admitted members through a valid resize and
-export. Check exact member bytes on refusal and committed geometry on success.
-Mounted resize, mapped-tail protection, and rename remain separate.
+**Offline volume resize validates the target before activation.** The old
+`volume resize --devices` wrote four times to the mirror while refusing a
+missing volume, then restored the original bytes. Linux traced no member
+writes for either a missing volume or a filesystem target after the fix.
+The same test grew a valid volume from 8 to 16 MiB and read the committed
+capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
