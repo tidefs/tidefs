@@ -3313,6 +3313,26 @@ mod dataset_lifecycle_command_tests {
     }
 
     #[test]
+    fn create_admission_rejects_a_same_name_replacement_parent() {
+        let mut catalog = catalog_with(&[("parent", DatasetType::Filesystem)]);
+        let child = "parent/child";
+        let admitted = require_create_admission(&catalog, child, "parent").unwrap();
+        assert_eq!(admitted, Some(fixture_dataset_id("parent")));
+        recheck_create_admission(&catalog, child, "parent", admitted).unwrap();
+
+        create_entry(&mut catalog, "replacement", DatasetType::Filesystem);
+        catalog.rename("parent", "previous").unwrap();
+        catalog.rename("replacement", "parent").unwrap();
+        assert_eq!(
+            recheck_create_admission(&catalog, child, "parent", admitted).unwrap_err(),
+            "create parent identity changed during writable recovery",
+        );
+        let fresh = require_create_admission(&catalog, child, "parent").unwrap();
+        assert_eq!(fresh, Some(fixture_dataset_id("replacement")));
+        recheck_create_admission(&catalog, child, "parent", fresh).unwrap();
+    }
+
+    #[test]
     fn create_admission_rejects_missing_parent() {
         let catalog = catalog_with(&[]);
 
