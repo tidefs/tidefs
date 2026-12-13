@@ -2162,6 +2162,13 @@ refused ext4 on a loop whose backing file lived on the serving disk.
 Independent loop backing accepted pack placement on the original
 descriptor, and a cold boot matched both complete images.
 
+**Taken — session 926a, ext4 pack backing with an external journal.**
+Check the held backing directory's live journal device as well as its
+ext4 data device. Reproduce a journal on the serving ublk disk; verify
+refusal before configure effects, an independent backing control on the
+same attachment, and cold live and snapshot bytes. No change to format
+or to serial durability.
+
 **Live ublk pack admission follows bounded block dependencies.**
 The [real ublk test](../validation/pack-power/README.md#refuse-stacked-backing-that-depends-on-the-serving-ublk-disk)
 refused ext4 above two layers on the serving disk. Independent
