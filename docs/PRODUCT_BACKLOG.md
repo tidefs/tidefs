@@ -15869,9 +15869,14 @@ bytes. The detached consumer is test-only; mounted publication is unchanged.
 Run log SHA-256:
 `7653f0a8a40779ae42f6b46512b676fb924bb6fc1f1ab3dda80dfa27e8f46910`.
 
-**Taken — snajpagent, own the staged state of a combined filesystem checkpoint.**
-Exercise selection and stale refusal on a raw singleton. Keep the mounted
-path strict and synchronous until the handoff is qualified.
+**The combined checkpoint owns its sealed bytes and tentative queue.**
+On a Linux file-backed singleton, a test held the candidate separately
+from the live queue while a worker checked the selected pages. A stale
+result left the live queue and selected root unchanged and issued no
+writes. A fresh result selected through the ordinary checkpoint code;
+both cold reopen modes recovered the exact queue and file data. Mounted
+publication still checks predecessor pages synchronously. Run log SHA-256:
+`3fca92fb94356d444198108f1158596e71a4d7a33d348ff3cce35c6421ab4f5a`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

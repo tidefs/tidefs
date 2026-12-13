@@ -466,6 +466,50 @@ pub(crate) struct FilesystemStatePublication {
     pub(crate) sealed_metadata: Vec<TransactionManifestEntry>,
 }
 
+// Bytes and write effects belong to one candidate, not to the live queue.
+// This value carries no guard; the synchronous caller still holds both.
+struct CombinedFilesystemCheckpoint {
+    publication: FilesystemStatePublication,
+    root_bytes: Vec<u8>,
+    unwritten_bytes: u64,
+    entries: Vec<(ObjectKey, Vec<u8>)>,
+    candidate: BPlusTreeReclaimQueue,
+}
+
+impl CombinedFilesystemCheckpoint {
+    fn select(
+        self,
+        runtime: &mut PoolRuntime,
+        queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+    ) -> Result<FilesystemStatePublication> {
+        let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let update = DatasetRootUpdate {
+            dataset_id,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: self.publication.root.generation,
+            bytes: &self.root_bytes,
+            unwritten_bytes: self.unwritten_bytes,
+        };
+        let reclaim = match &pending {
+            Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
+                Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate { dataset_id, index, pages })
+            }
+            Some(crate::reclaim_persistence::PendingQueue::Inline(..)) => {
+                return Err(FileSystemError::CorruptState {
+                    reason: "combined checkpoint prepared a mutable reclaim queue",
+                });
+            }
+            None => None,
+        };
+        if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+        }
+        *queue = self.candidate;
+        Ok(self.publication)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn persist_state(
     store: &mut LocalObjectStore,
@@ -689,35 +733,23 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             if queue.encoded_len() <= 64 * 1024 && obsolete.len() <= 256 {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
-                let pending = crate::reclaim_persistence::pending_checkpoint(
-                    runtime, keyspace, &candidate,
-                )?;
-                let reclaim = match &pending {
-                    Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) => {
-                        Some(tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
-                            dataset_id: source_dataset_id,
-                            index,
-                            pages,
-                        })
-                    }
-                    Some(crate::reclaim_persistence::PendingQueue::Inline(..)) => {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "combined checkpoint prepared a mutable reclaim queue",
-                        });
-                    }
-                    None => None,
+                let checkpoint = CombinedFilesystemCheckpoint {
+                    publication: FilesystemStatePublication {
+                        root: signed,
+                        inode_writes: writes.inodes,
+                        directory_write_ids: writes.directories,
+                        extent_map_write_ids: writes.extent_maps,
+                        sealed_metadata,
+                    },
+                    unwritten_bytes: updates[0].unwritten_bytes,
+                    root_bytes: bytes,
+                    entries,
+                    candidate,
                 };
-                if !runtime.try_publish_combined_filesystem_checkpoint(&updates[0], reclaim, &entries)? {
-                    runtime.publish_filesystem_checkpoint_fallback(&updates[0], reclaim, &entries)?;
-                }
-                *queue = candidate;
-                return Ok(FilesystemStatePublication {
-                    root: signed,
-                    inode_writes: writes.inodes,
-                    directory_write_ids: writes.directories,
-                    extent_map_write_ids: writes.extent_maps,
-                    sealed_metadata,
-                });
+                let pending = crate::reclaim_persistence::pending_checkpoint(
+                    runtime, keyspace, &checkpoint.candidate,
+                )?;
+                return checkpoint.select(runtime, &mut queue, pending);
             }
             // Oversized queue candidates retain the existing unbounded path.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
@@ -1840,6 +1872,114 @@ pub(crate) fn next_mounted_commit_transaction_id(
 #[cfg(test)]
 mod prior_manifest_tests {
     use super::*;
+
+    #[test]
+    fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {
+        use crate::reclaim_persistence::{self, tests::{prepare_bounded_pages, CheckedQueue}};
+        use crate::{LocalFileSystem, ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily, RecoveryPolicy};
+        use tidefs_local_object_store::StoreOptions;
+        use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, ReplacementReadCredit, ROOT_DATASET_ID};
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let devices = [member];
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), &devices, "tidefs", Default::default(), StoreOptions::default(), auth, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/guard", 0o640).unwrap();
+        let data = [0x55; 4096];
+        fs.write_file("/guard", 0, &data).unwrap();
+        fs.sync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        let queue = Mutex::new(BPlusTreeReclaimQueue::new());
+        let entry = |prefix| {
+            ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent)
+        };
+        queue.lock().unwrap().insert(entry(1));
+        let Some(reclaim_persistence::PendingQueue::Paged { index, pages }) =
+            reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &queue.lock().unwrap()).unwrap()
+        else { panic!("expected a predecessor index") };
+        fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+            dataset_id: ROOT_DATASET_ID, index: &index, pages: &pages,
+        }).unwrap();
+
+        let stage = |runtime: &PoolRuntime| {
+            let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
+            let (state, root) = crate::recovery::load_canonical_committed_state_for_dataset(
+                runtime, ROOT_DATASET_ID, auth,
+            ).unwrap();
+            let tx = next_mounted_commit_transaction_id(state.generation, &root.summary()).unwrap();
+            let (sealed, entries) = stage_state_with_pool_at_transaction(
+                runtime.pool(), &state, TransactionIdentity::VacantRingSuccessor(tx),
+                auth, Some(&prior), None, true,
+            ).unwrap();
+            let mut candidate = queue.lock().unwrap().clone();
+            candidate.insert(entry(2));
+            CombinedFilesystemCheckpoint {
+                root_bytes: encode_root_commit(&sealed.signed),
+                publication: FilesystemStatePublication {
+                    root: sealed.signed,
+                    inode_writes: sealed.writes.inodes,
+                    directory_write_ids: sealed.writes.directories,
+                    extent_map_write_ids: sealed.writes.extent_maps,
+                    sealed_metadata: sealed.sealed_metadata,
+                },
+                unwritten_bytes: state.space_accounting.counters().reserved_bytes,
+                entries,
+                candidate,
+            }
+        };
+        let prepare = |runtime: &PoolRuntime| {
+            let mut credit = ReplacementReadCredit { reads: 16, bytes: 32 << 10 };
+            let wave = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096).unwrap().unwrap();
+            let source = runtime.pool().replacement_read_source().unwrap().unwrap();
+            // Both the sealed candidate and the check are owned; the live
+            // queue need not hold a guard while the member read is in flight.
+            std::thread::spawn(move || wave.read(&source).unwrap().unwrap())
+        };
+
+        let stale = stage(&fs.store);
+        let worker = prepare(&fs.store);
+        assert!(queue.try_lock().is_ok());
+        fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+            dataset_id: ROOT_DATASET_ID, index: &index, pages: &[],
+        }).unwrap();
+        let selected = fs.store.pool().raw_canonical_selection().unwrap();
+        let writes = fs.store.pool().stats().total_write_ops;
+        let live = queue.lock().unwrap().entries();
+        assert!(matches!(worker.join().unwrap().encode(&fs.store, &stale.candidate), CheckedQueue::Stale));
+        assert_eq!(queue.lock().unwrap().entries(), live);
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selected));
+        assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+
+        let checkpoint = stage(&fs.store);
+        let checked = prepare(&fs.store).join().unwrap();
+        let CheckedQueue::Current(pending) = checked.encode(&fs.store, &checkpoint.candidate)
+        else { panic!("fresh checkpoint was withdrawn") };
+        assert_eq!(queue.lock().unwrap().entries(), live);
+        let publication = checkpoint.select(&mut fs.store, &mut queue.lock().unwrap(), pending).unwrap();
+        assert_ne!(fs.store.pool().raw_canonical_selection(), Some(selected));
+        assert_eq!(queue.lock().unwrap().entries(), reclaim_persistence::load(&fs.store, keyspace).unwrap().entries());
+        let want = queue.lock().unwrap().entries();
+        fs.store.pool_mut().sync_all().unwrap();
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+
+        for policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
+            let mut cold = open(policy);
+            assert_eq!(cold.selected_committed_root_summary().unwrap(), publication.root.summary());
+            assert_eq!(cold.read_file("/guard").unwrap(), data);
+            assert_eq!(reclaim_persistence::load(&cold.store, keyspace).unwrap().entries(), want);
+            cold.recovery_policy = RecoveryPolicy::ReadOnly;
+        }
+    }
 
     fn manifest_entry(
         role: TransactionManifestObjectRole,

@@ -232,7 +232,7 @@ fn encode_paged_from_checked_index(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         LocalFileSystem, ReclaimObjectKey, ReclaimQueueFamily, RecoveryPolicy,
@@ -242,7 +242,7 @@ mod tests {
     use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
     use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
 
-    struct ReclaimReadWave {
+    pub(crate) struct ReclaimReadWave {
         predecessor: FilesystemRootReplacement,
         index: RawDependencyReadQuote,
         index_bytes: Vec<u8>,
@@ -251,15 +251,15 @@ mod tests {
         budget: ReplacementReadCredit,
     }
 
-    struct CheckedReclaimReadWave(ReclaimReadWave);
+    pub(crate) struct CheckedReclaimReadWave(ReclaimReadWave);
 
-    enum CheckedQueue {
+    pub(crate) enum CheckedQueue {
         Stale,
         Current(Option<PendingQueue>),
     }
 
     impl ReclaimReadWave {
-        fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
+        pub(crate) fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
             let mut budget = self.budget;
             for (digest, quote) in &self.pages {
                 let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
@@ -282,7 +282,7 @@ mod tests {
                 && wave.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
         }
 
-        fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
+        pub(crate) fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
             if !self.is_current(runtime) {
                 return CheckedQueue::Stale;
             }
@@ -297,7 +297,7 @@ mod tests {
     }
 
     // Admission fixture, not a publication ticket or fallback.
-    fn prepare_bounded_pages(
+    pub(crate) fn prepare_bounded_pages(
         runtime: &PoolRuntime,
         keyspace: FilesystemObjectKeyspace,
         credit: &mut ReplacementReadCredit,
