@@ -2539,17 +2539,15 @@ impl PoolRuntime {
         self.restore_volume_snapshot_inner(path, true)
     }
 
-    fn restore_volume_snapshot_inner(
-        &mut self,
+    /// Validate the exact rollback target without opening the Pool writable.
+    pub fn check_volume_snapshot_rollback(&self, path: &str) -> Result<()> {
+        self.volume_snapshot_rollback_roots(path).map(drop)
+    }
+
+    fn volume_snapshot_rollback_roots(
+        &self,
         path: &str,
-        offline: bool,
-    ) -> Result<VolumeSnapshotRestoreResult> {
-        self.ensure_publishable()?;
-        if self.pending_metadata.is_some() {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "pending metadata must publish before volume snapshot restore",
-            ));
-        }
+    ) -> Result<(DatasetId, SnapshotRoot, String, VolumeRoot, PoolVolume)> {
         let (snapshot_id, snapshot_reference, snapshot_root) = self.open_volume_snapshot(path)?;
         let (source_path, captured_root) =
             self.validate_volume_snapshot(path, snapshot_reference, &snapshot_root)?;
@@ -2562,6 +2560,22 @@ impl PoolRuntime {
                 "restore target already matches the captured volume state",
             ));
         }
+        Ok((snapshot_id, snapshot_root, source_path, captured_root, current))
+    }
+
+    fn restore_volume_snapshot_inner(
+        &mut self,
+        path: &str,
+        offline: bool,
+    ) -> Result<VolumeSnapshotRestoreResult> {
+        self.ensure_publishable()?;
+        if self.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before volume snapshot restore",
+            ));
+        }
+        let (snapshot_id, snapshot_root, source_path, captured_root, current) =
+            self.volume_snapshot_rollback_roots(path)?;
 
         let generation = next_generation(current.root.generation.max(captured_root.generation))?;
         let resize_generation = next_generation(

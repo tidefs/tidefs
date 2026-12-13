@@ -10539,13 +10539,14 @@ impl PoolDatasetOwner {
         Ok(summary)
     }
 
-    pub fn rollback_to_snapshot(
-        &mut self,
-        name: impl AsRef<str>,
-    ) -> Result<SnapshotRollbackReport> {
-        self.ensure_mutation_allowed("rollback mounted filesystem to snapshot")?;
+    /// Authenticate a data-retaining rollback target without modifying the filesystem.
+    pub fn check_snapshot_rollback(&self, name: &str) -> Result<()> {
+        self.snapshot_rollback_state(name).map(drop)
+    }
+
+    fn snapshot_rollback_state(&self, name: &str) -> Result<(SnapshotRecord, FileSystemState)> {
         self.ensure_snapshot_authority_consistent()?;
-        let name = snapshot_name_bytes(name.as_ref())?;
+        let name = snapshot_name_bytes(name)?;
         let snapshot = self
             .filesystem
             .state
@@ -10562,20 +10563,30 @@ impl PoolDatasetOwner {
             });
         }
         self.ensure_snapshot_record_authority(&snapshot)?;
-        let previous_state = self.filesystem.state.clone();
         let root = root_commit_from_summary(&snapshot.root);
         let dataset_id = self.object_keyspace().dataset_id();
-        let mut restored = load_state_from_transaction_pool_for_dataset(
+        let restored = load_state_from_transaction_pool_for_dataset(
             self.store.pool(), dataset_id, &root, self.filesystem.root_authentication_key,
         )?;
-        let allocator = allocator_from_committed_extents(&restored)?;
         let reserved = restored.space_accounting.counters().reserved_bytes;
         if reserved != committed_extent_usage(&restored)?.unwrap_or_default().1 {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot accounting does not match unwritten extents",
             });
         }
-        let held = self.store.filesystem_reserved_bytes(dataset_id);
+        Ok((snapshot, restored))
+    }
+
+    pub fn rollback_to_snapshot(
+        &mut self,
+        name: impl AsRef<str>,
+    ) -> Result<SnapshotRollbackReport> {
+        self.ensure_mutation_allowed("rollback mounted filesystem to snapshot")?;
+        let (snapshot, mut restored) = self.snapshot_rollback_state(name.as_ref())?;
+        let previous_state = self.filesystem.state.clone();
+        let allocator = allocator_from_committed_extents(&restored)?;
+        let reserved = restored.space_accounting.counters().reserved_bytes;
+        let held = self.store.filesystem_reserved_bytes(self.object_keyspace().dataset_id());
         if reserved > held {
             self.check_unwritten_growth(held, reserved - held)?;
         }

@@ -14,11 +14,11 @@ use std::process;
 use clap::{Args, Subcommand};
 use tidefs_local_filesystem::{
     HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
-    MountedAccessReadonlyProbe, MountedAccessReadonlyProbeConfig, RecoveryPolicy,
-    SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy, SnapshotRetentionReport,
+    RecoveryPolicy, RootAuthenticationKey, SnapshotDescriptor, SnapshotKind,
+    SnapshotRetentionPolicy, SnapshotRetentionReport,
     SnapshotSummary,
 };
-use tidefs_local_object_store::{pool::AdmittedPoolOpen, PoolRedundancyPolicy, StoreOptions};
+use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
     PoolRuntime, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
     VolumeSnapshotSummary,
@@ -1062,7 +1062,7 @@ fn with_offline_volume_snapshot_runtime<T>(
                 &StoreOptions::default(),
             )
             .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
-            Ok(run(&mut runtime)?)
+            run(&mut runtime)
         },
     )
 }
@@ -1084,7 +1084,7 @@ fn with_offline_snapshot_import<T>(
     operation: &str,
     json: bool,
     live_args: &LivePoolAdminArgs,
-    run: impl FnOnce(&std::path::Path, PoolRedundancyPolicy) -> Result<T, OfflineSnapshotError>,
+    run: impl FnOnce(&std::path::Path, PoolRedundancyPolicy) -> Result<T, String>,
 ) -> T {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
@@ -1123,18 +1123,10 @@ fn with_offline_snapshot_import<T>(
     }
     let metadata_dir =
         super::offline_pool::metadata_dir("snapshot", operation, &imported.pool_uuid);
-    let result = match run(
+    let result = run(
         &metadata_dir,
         PoolRedundancyPolicy::from_label_policy(imported.redundancy_policy),
-    ) {
-        Ok(value) => Ok(value),
-        Err(OfflineSnapshotError::Refused(error)) => Err(error),
-        Err(OfflineSnapshotError::NeedsReopen(error)) => volume_snapshot_exit(
-            operation,
-            format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome"),
-            json,
-        ),
-    };
+    );
     let export_result = import_owner
         .export()
         .map_err(|err| format!("failed to export Pool after snapshot {operation}: {err}"));
@@ -1590,125 +1582,157 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
             "snapshot", "rollback", &pool, false, live_args,
         );
     };
-    let response = with_offline_snapshot_import(
-        &pool,
-        devices,
-        "rollback",
-        false,
-        &live_args,
-        |metadata_dir, policy| {
-            use tidefs_dataset_lifecycle::DatasetType;
-            let options = StoreOptions::default();
-            let source_type = {
-                let runtime = PoolRuntime::open_block_devices_read_only(
-                    metadata_dir,
-                    devices,
-                    &pool,
-                    policy,
-                    &options,
-                )
-                .map_err(|err| format!("failed to inspect canonical Pool catalog: {err}"))?;
-                let catalog = runtime.dataset_catalog();
-                let dataset_id = catalog.lookup(&source).map_err(|_| {
-                    format!(
-                        "snapshot source '{source}' does not exist in the canonical Pool catalog"
-                    )
-                })?;
-                let (_, _, source_type, _, _, _) =
-                    catalog.get_by_id(&dataset_id).ok_or_else(|| {
-                        format!("snapshot source '{source}' lost its catalog identity")
-                    })?;
-                if source_type == DatasetType::Filesystem {
-                    catalog.snapshot_lookup(&target).map_err(|err| {
-                        format!("no filesystem snapshot '{target}' in the canonical Pool catalog: {err}")
-                    })?;
-                }
-                source_type
-            };
-            match source_type {
-                DatasetType::Filesystem => rollback_offline_filesystem(
-                    metadata_dir,
-                    devices,
-                    &pool,
-                    policy,
-                    &source,
-                    &target,
-                    options,
-                ),
-                DatasetType::Volume => {
-                    let mut runtime = PoolRuntime::open_block_devices(
-                        metadata_dir,
-                        devices,
-                        &pool,
-                        policy,
-                        &options,
-                    )
-                    .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
-                    let result = match runtime.restore_offline_volume_snapshot(&target) {
-                        Ok(result) => result,
-                        Err(error) if runtime.publication_requires_reopen() => {
-                            return Err(OfflineSnapshotError::NeedsReopen(error.to_string()));
-                        }
-                        Err(error) => return Err(OfflineSnapshotError::Refused(error.to_string())),
-                    };
-                    Ok(format!(
-                        "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
-                        result.snapshot.path, result.snapshot.source_path, crate::output::bytes(result.geometry.capacity_bytes),
-                        result.generation, result.resize_generation, result.snapshot_generation,
-                    ))
-                }
-                DatasetType::Snapshot => Err(format!(
-                    "snapshot source '{source}' is itself a snapshot, not a filesystem or volume"
-                )
-                .into()),
-            }
-        },
-    );
+    let response = rollback_exported_snapshot(&pool, devices, &source, &target, live_args)
+        .unwrap_or_else(|error| volume_snapshot_exit("rollback", error, false));
     println!("{response}");
 }
 
-fn rollback_offline_filesystem(
-    metadata_dir: &std::path::Path,
-    devices: &[PathBuf],
+enum OfflineRollbackTarget {
+    Volume,
+    Filesystem(RootAuthenticationKey),
+}
+
+fn inspect_offline_rollback(
+    pool: Pool,
+    options: &StoreOptions,
+    source: &str,
+    target: &str,
+) -> Result<OfflineRollbackTarget, String> {
+    use tidefs_dataset_lifecycle::DatasetType;
+
+    let runtime = PoolRuntime::open(pool)
+        .map_err(|error| format!("failed to inspect canonical Pool catalog: {error}"))?;
+    let catalog = runtime.dataset_catalog();
+    let dataset_id = catalog.lookup(source).map_err(|_| {
+        format!("snapshot source '{source}' does not exist in the canonical Pool catalog")
+    })?;
+    let (_, _, source_type, _, _, _) = catalog.get_by_id(&dataset_id)
+        .ok_or_else(|| format!("snapshot source '{source}' lost its catalog identity"))?;
+    match source_type {
+        DatasetType::Volume => {
+            runtime.check_volume_snapshot_rollback(target).map_err(|error| error.to_string())?;
+            Ok(OfflineRollbackTarget::Volume)
+        }
+        DatasetType::Filesystem => {
+            catalog.snapshot_lookup(target).map_err(|error| {
+                format!("no filesystem snapshot '{target}' in the canonical Pool catalog: {error}")
+            })?;
+            let key = super::required_root_authentication_key("snapshot rollback")?;
+            let fs = LocalFileSystem::open_mounted_on_pool(
+                runtime.into_pool(), source, options.clone(),
+                LocalStorageAllocatorPolicy::default(), key, RecoveryPolicy::ReadOnly,
+            ).map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+            if fs.mounted_access_readonly().map_err(|error| error.to_string())? {
+                return Err(format!("filesystem '{source}' is read-only"));
+            }
+            let snapshot = target.rsplit_once('@').expect("parsed snapshot target").1;
+            fs.check_snapshot_rollback(snapshot).map_err(|error| error.to_string())?;
+            Ok(OfflineRollbackTarget::Filesystem(key))
+        }
+        DatasetType::Snapshot => Err(format!(
+            "snapshot source '{source}' is itself a snapshot, not a filesystem or volume"
+        )),
+    }
+}
+
+fn rollback_exported_snapshot(
     pool: &str,
-    policy: PoolRedundancyPolicy,
+    devices: &[PathBuf],
+    source: &str,
+    target: &str,
+    live_args: LivePoolAdminArgs,
+) -> Result<String, String> {
+    let operation = "rollback";
+    let config = scan_device_pool_config(pool, devices, operation);
+    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+        "snapshot", operation, pool, config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active, live_args.clone(),
+    );
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid,
+    ) {
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "snapshot", operation, pool, pool_uuid, false, live_args,
+            )
+        }
+        Err(error) => return Err(format!("pool import failed: {error}")),
+    };
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
+    let options = StoreOptions::default();
+    let preflight = (|| {
+        let read_only = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+        if read_only.config().name != pool {
+            return Err("opened member name no longer matches the requested Pool".into());
+        }
+        inspect_offline_rollback(read_only, &options, source, target)
+    })();
+    let admitted = match preflight {
+        Ok(admitted) => admitted,
+        Err(error) => return match owner.export() {
+            Ok(()) => Err(error),
+            Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+        },
+    };
+
+    let recover = |error| {
+        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+    };
+    let writable = owner
+        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
+    owner.activate_admitted_labels().map_err(|error| recover(format!("activate Pool labels: {error}")))?;
+    let result = match admitted {
+        OfflineRollbackTarget::Filesystem(key) => {
+            rollback_offline_filesystem(writable, source, target, options, key)
+        }
+        OfflineRollbackTarget::Volume => {
+            let mut runtime = PoolRuntime::open(writable)
+                .map_err(|error| recover(format!("failed to open canonical Pool runtime: {error}")))?;
+            match runtime.restore_offline_volume_snapshot(target) {
+                Ok(result) => Ok(format!(
+                    "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
+                    result.snapshot.path, result.snapshot.source_path,
+                    crate::output::bytes(result.geometry.capacity_bytes), result.generation,
+                    result.resize_generation, result.snapshot_generation,
+                )),
+                Err(error) if runtime.publication_requires_reopen() => {
+                    Err(OfflineSnapshotError::NeedsReopen(error.to_string()))
+                }
+                Err(error) => Err(OfflineSnapshotError::Refused(error.to_string())),
+            }
+        }
+    };
+    let result = match result {
+        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(recover(error)),
+        Err(OfflineSnapshotError::Refused(error)) => Err(error),
+        Ok(value) => Ok(value),
+    };
+    let exported = owner.export().map_err(|error| format!("export Pool: {error}"));
+    match (result, exported) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(recover(error)),
+        (Err(error), Err(export)) => Err(recover(format!("{error}; additionally {export}"))),
+    }
+}
+
+fn rollback_offline_filesystem(
+    writable: Pool,
     source: &str,
     target: &str,
     options: StoreOptions,
+    key: RootAuthenticationKey,
 ) -> Result<String, OfflineSnapshotError> {
     let snapshot = target.rsplit_once('@').expect("parsed snapshot target").1;
-    let root_authentication_key = super::required_root_authentication_key("snapshot rollback")?;
-    let access = LocalFileSystem::probe_named_pool_filesystem_dataset_access_readonly(
-        metadata_dir,
-        pool,
-        policy,
-        source,
-        MountedAccessReadonlyProbeConfig {
-            pending_removal_recovery_key: None,
-            options: options.clone(),
-            allocator_policy: LocalStorageAllocatorPolicy::default(),
-            encryption: None,
-            compression: None,
-            block_devices: Some(devices),
-        },
-    )
-    .map_err(|err| format!("failed to resolve access policy for '{source}': {err}"))?;
-    if access != MountedAccessReadonlyProbe::Resolved(false) {
-        return Err(format!("filesystem '{source}' is read-only or has no published root").into());
-    }
-    let mut fs = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
-        metadata_dir, pool, policy, source,
-        LocalFileSystemOpenConfig {
-            options,
-            allocator_policy: LocalStorageAllocatorPolicy::default(),
-            root_authentication_key,
-            encryption: None,
-            compression: None,
-            log_device_device_path: None,
-            recovery_policy: RecoveryPolicy::default(),
-            block_devices: Some(devices),
-        },
-    ).map_err(|err| format!("failed to reopen filesystem '{source}': {err}"))?;
+    let mut fs = LocalFileSystem::open_mounted_on_pool(
+        writable, source, options, LocalStorageAllocatorPolicy::default(), key,
+        RecoveryPolicy::default(),
+    ).map_err(|error| OfflineSnapshotError::NeedsReopen(
+        format!("failed to reopen filesystem '{source}': {error}"),
+    ))?;
     let result = fs.rollback_to_snapshot(snapshot);
     if let Err(error) = fs.ensure_mutation_allowed("close after snapshot rollback") {
         let detail = result.err().unwrap_or(error);
