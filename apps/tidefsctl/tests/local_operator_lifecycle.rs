@@ -475,6 +475,94 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     pool.export();
 }
 
+#[cfg(feature = "replication-io")]
+#[test]
+fn offline_snapshot_send_reads_committed_roots_without_writing() {
+    use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "send-read-only");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let output_path = work.path().join("stream.vfs");
+    let send = || {
+        let mut command = ctl();
+        command.args(["snapshot", "send", &pool.name, "--output"])
+            .arg(&output_path).arg("--devices").arg(&pool.member);
+        command
+    };
+    let refuse = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert!(!output_path.exists(), "a refused send created a stream");
+    };
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    refuse(send().output().unwrap(), "read-only open requires an existing canonical filesystem root");
+    assert_eq!(digest(), before);
+
+    let members = std::slice::from_ref(&pool.member);
+    let base = {
+        let mut root = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), members, &pool.name, PoolRedundancyPolicy::default(),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::default(),
+        ).unwrap();
+        root.create_file("/file", 0o644).unwrap();
+        root.write_file("/file", 0, b"before").unwrap();
+        root.sync_all().unwrap();
+        let base = root.create_snapshot("base").unwrap().source_root;
+        root.write_file("/file", 0, b"new committed data for the offline sender").unwrap();
+        root.sync_all().unwrap();
+        root.close_mounted().unwrap();
+        base
+    };
+    let before = digest();
+    let key = [base.transaction_id, base.generation, base.superblock_checksum.get()]
+        .into_iter().flat_map(u64::to_le_bytes).map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    refuse(send().args(["--incremental", "--from-root", "xyz"]).output().unwrap(), "hex string must have even length");
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let output = send().output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(!output_path.exists());
+        },
+    ).unwrap();
+    assert_eq!(digest(), before);
+
+    for (format, incremental) in [("vfssend1", false), ("vfssend1", true), ("vfssend2", false), ("vfssend2", true)] {
+        let mut command = send();
+        command.args(["--format", format]);
+        if incremental {
+            command.args(["--incremental", "--from-root", &key]);
+        }
+        success(command.output().unwrap());
+        let stream = fs::read(&output_path).unwrap();
+        let payload = b"new committed data for the offline sender";
+        assert!(stream.windows(payload.len()).any(|bytes| bytes == payload));
+        if format == "vfssend1" {
+            let decoded = ChangedRecordExport::decode(&stream).unwrap();
+            assert_eq!(decoded.incremental, incremental);
+            assert_eq!(decoded.from_root, incremental.then_some(base.clone()));
+            assert!(decoded.current_root.generation > base.generation);
+        } else {
+            assert_eq!(&stream[..8], b"VFSSEND2");
+            assert_eq!(u16::from_le_bytes(stream[10..12].try_into().unwrap()) & 1, u16::from(incremental));
+            if incremental {
+                assert_eq!(&stream[44..52], &base.transaction_id.to_le_bytes());
+                assert_eq!(&stream[52..60], &base.generation.to_le_bytes());
+            }
+        }
+        fs::remove_file(&output_path).unwrap();
+        assert_eq!(digest(), before);
+    }
+}
+
 #[test]
 fn offline_snapshot_list_reads_exported_members_without_activation() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
