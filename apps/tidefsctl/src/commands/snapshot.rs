@@ -2675,10 +2675,14 @@ fn change_snapshot_hold(
                 .map_err(|error| format!("failed to {operation} '{name}': {error}")),
             |fs, admitted| mutate(fs, Some(admitted)),
         )
+    } else if let Some(pool) = pool.as_deref() {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", operation, pool, false, live_args,
+        );
     } else {
         let mut fs = open_filesystem_with_live_args(
             backing_dir,
-            pool.as_deref(),
+            None,
             None,
             operation,
             RecoveryPolicy::default(),
@@ -2835,10 +2839,14 @@ fn handle_holds(args: SnapshotHoldsArgs) {
             .as_deref()
             .expect("explicit devices require a Pool name");
         inspect_exported_snapshot_holds(pool, devices, name.as_deref(), live_args)
+    } else if let Some(pool) = pool.as_deref() {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "holds", pool, false, live_args,
+        );
     } else {
         let fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
-            pool.as_deref(),
+            None,
             None,
             "holds",
             RecoveryPolicy::ReadOnly,
