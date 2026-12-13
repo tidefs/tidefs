@@ -276,6 +276,22 @@ cold console SHA-256 was
 This verifies the previously refused volume pair, not every possible
 history or completion of the full mixed overwrite workload.
 
+The signed default install from `tidefs/tidefs@203c9726398109e7f05b2b6946a6f4f5c3c85c12`
+passed a fresh 64 MiB raw mirror run with the packaged `7.3.8` kernel and
+built-in ublk. The file writer hit `ENOSPC` on `pwrite` after 1,034 file
+syncs and 1,011 volume syncs. Both copies of each member's inventory selector
+agreed at epoch 8. The host killed QEMU while the descriptors remained open.
+The next guest verified both live prefixes, the saved file, and the clone.
+It exported, rolled back the volume offline, then verified the restored
+volume, unchanged clone and live file before the final clean export.
+The [same signed receiver](../offline-transfer/README.md#same-build-election-sync-and-tight-mirror-recovery)
+also passed the local install gates and clustered FUSE pending-sync checks.
+This verifies recovery after refusal, not completion of the full workload
+or physical power-loss durability.
+
+Run log SHA-256:
+`a4b94bc35ef0065be85aa9f84ae8cd0a018b5d08d471b900285192343c5b3cbb`.
+
 **Earlier runs on `0c2830283`: both recovered their last synced bytes;
 neither finished the workload.** Two fresh 64 MiB pairs used the
 [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).

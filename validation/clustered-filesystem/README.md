@@ -1045,6 +1045,21 @@ The first sync must return `EIO`. Restore a second voter and wait for a
 new term. Reads must still fail until a second sync recovers the original
 request. Both tests check cold readback and grant return.
 
+The signed default CLI from `tidefs/tidefs@203c9726398109e7f05b2b6946a6f4f5c3c85c12`
+passed both variants on the Linux `6.8` FUSE mount. After loss of the leader,
+the first `fsync` succeeded in 1.761 s on the original descriptor. After loss
+of a leader and follower, the first `fsync` returned `EIO` in 2.507 s. Once
+the surviving pair committed a new term, the second `fsync` confirmed both
+edits on the original descriptor without republication. Both runs verified
+cold readback and committed handback. These are individual process cuts,
+not election latency bounds or physical host-loss tests.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Election with a majority | `2b2b1ff3b3971ba8f2147b18829c1314e049d5dc3943f6c00736d4c402385ecc` |
+| Minority and recovery on the same descriptor | `7e332bd1a666e47c8c13ef8f35275e1926e1f12d290d1fe3f41e6b2054950ad8` |
+| Combined Rocq check, including `pending_sync_bounded` | `4ca0706a6209e06015a6c6b8ec1150736826b843dc3eae60d4714294faf7f8ca` |
+
 ### Retry a failed file sync
 
 Use `--mounted --overwrite --sync-minority` to stop the leader and one

@@ -880,3 +880,21 @@ rejoin path, or application performance.
 | Signed transfer manifest | `7db5149840dbc65017d576101e155343f56ae71c4baca0e8cde78daa9ce3e7e0` |
 | Receiver runtime manifest | `79dab57007db459284891c18071521bdba3bcabdba888474dd9bed5964989a05` |
 | Offline install and local gates | `261fa71dee8776d18aadcb4adbf95239800d527891f8aa7fbdebf6f912f8edc5` |
+
+### Same-build election sync and tight mirror recovery
+
+The default install from `tidefs/tidefs@203c9726398109e7f05b2b6946a6f4f5c3c85c12`
+verified 28 closure paths, refused all eight invalid bundle controls, and
+passed M2, native FUSE, and native block on packaged Linux `7.3.8`. The same
+installed CLI passed [clustered FUSE pending sync during election and minority
+recovery](../clustered-filesystem/README.md#sync-a-pending-overwrite-during-election)
+and [cold rollback after a 64 MiB mixed mirror refusal](../power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite).
+The receiver used a disposable signer. These runs do not qualify the full
+mixed workload, RXE, or performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `d695d9fe39183d6907627af05bd02f5524b3d01c88a2efd1e6ec44548ff7286b` |
+| Receiver runtime manifest | `c024fcfd43c3f233c9828571481bba990261655aad1800dfc2d9c200ff439ed8` |
+| Offline install and local gates | `40efd3464101fffb0b29f4d9443d1ee18614d795ee4fc4b351e373ae453e54bc` |
+| Combined carrier run | `69db7fb285de5d8488ff6ff40bcd684b411f5045b4a6521f1432e37fb656e9c3` |
