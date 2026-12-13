@@ -10613,14 +10613,53 @@ impl PoolDatasetOwner {
         }
         self.ensure_snapshot_authority_consistent()?;
         self.sync_all()?;
+        self.export_selected_changed_records(None)
+    }
+
+    /// Export the already-selected root from a read-only Pool inspection.
+    /// A caller must retain the import claim until the export is complete.
+    /// Unlike a mounted writer's export, this never flushes or publishes.
+    #[cfg(feature = "replication-io")]
+    pub fn export_inspected_changed_records(
+        &mut self,
+        from_root: Option<&CommittedRootSummary>,
+    ) -> Result<ChangedRecordExport> {
+        if !self.store.pool().is_read_only()
+            || self.filesystem.mounted_dataset_id != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes()
+        {
+            return Err(FileSystemError::Unsupported {
+                operation: "export inspected filesystem changed records",
+                reason: "offline send requires the root filesystem of a read-only Pool",
+            });
+        }
+        self.ensure_snapshot_authority_consistent()?;
+        self.export_selected_changed_records(from_root)
+    }
+
+    #[cfg(feature = "replication-io")]
+    fn export_selected_changed_records(
+        &mut self,
+        from_root: Option<&CommittedRootSummary>,
+    ) -> Result<ChangedRecordExport> {
         let current_root = self.selected_current_root_summary()?;
-        export_changed_records_from_root(
-            self.store.pool_mut(),
-            &current_root,
-            &self.filesystem.state,
-            self.filesystem.root_authentication_key,
-            self.filesystem.placement_epoch,
-        )
+        if let Some(from_root) = from_root {
+            export_incremental_changed_records(
+                self.store.pool_mut(),
+                from_root,
+                &current_root,
+                &self.filesystem.state,
+                self.filesystem.root_authentication_key,
+                self.filesystem.placement_epoch,
+            )
+        } else {
+            export_changed_records_from_root(
+                self.store.pool_mut(),
+                &current_root,
+                &self.filesystem.state,
+                self.filesystem.root_authentication_key,
+                self.filesystem.placement_epoch,
+            )
+        }
     }
 
     /// Resolve a wire base identity against this Pool's selected filesystem
@@ -10676,15 +10715,7 @@ impl PoolDatasetOwner {
         }
         self.ensure_snapshot_authority_consistent()?;
         self.sync_all()?;
-        let to_root = self.selected_current_root_summary()?;
-        export_incremental_changed_records(
-            self.store.pool_mut(),
-            from_root,
-            &to_root,
-            &self.filesystem.state,
-            self.filesystem.root_authentication_key,
-            self.filesystem.placement_epoch,
-        )
+        self.export_selected_changed_records(Some(from_root))
     }
 
     /// Export the current filesystem state as a VFSSEND2-encoded stream.

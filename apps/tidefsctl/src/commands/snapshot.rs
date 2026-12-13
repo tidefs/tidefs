@@ -2636,78 +2636,19 @@ fn handle_send(args: SnapshotSendArgs) {
             super::live_owner::live_admin_optional_string(args.dataset_id.clone()),
         ),
     ]);
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        args.pool.as_deref(),
-        args.devices.as_deref(),
-        "send",
-        RecoveryPolicy::default(),
-        live_args.clone(),
-    );
-
-    // Export: VFSSEND2 path or VFSSEND1 path, full or incremental.
-    let encoded = if args.format == "vfssend2" {
-        let pool_id = parse_hex_128(
-            args.pool_id
-                .as_deref()
-                .unwrap_or("00000000000000000000000000000000"),
-        )
-        .unwrap_or([0u8; 16]);
-        let dataset_id = parse_hex_128(
-            args.dataset_id
-                .as_deref()
-                .unwrap_or("00000000000000000000000000000000"),
-        )
-        .unwrap_or([0u8; 16]);
-
-        if args.incremental {
-            let from_root = match parse_incremental_from_root(&args.from_root, &mut fs) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("tidefsctl snapshot send: {e}");
-                    process::exit(1);
-                }
-            };
-            match fs.export_incremental_vfssend2(pool_id, dataset_id, &from_root) {
-                Ok(encoded) => encoded,
-                Err(err) => {
-                    eprintln!("tidefsctl snapshot send: VFSSEND2 incremental export failed: {err}");
-                    process::exit(1);
-                }
-            }
-        } else {
-            match fs.export_vfssend2(pool_id, dataset_id) {
-                Ok(encoded) => encoded,
-                Err(err) => {
-                    eprintln!("tidefsctl snapshot send: VFSSEND2 export failed: {err}");
-                    process::exit(1);
-                }
-            }
-        }
-    } else if args.incremental {
-        let from_root = match parse_incremental_from_root(&args.from_root, &mut fs) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("tidefsctl snapshot send: {e}");
-                process::exit(1);
-            }
-        };
-        match fs.export_incremental_changed_records(&from_root) {
-            Ok(export) => export.encode(),
-            Err(err) => {
-                eprintln!("tidefsctl snapshot send: incremental export failed: {err}");
-                process::exit(1);
-            }
-        }
+    let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
+        encode_exported_pool_send(&args, pool, devices, live_args)
     } else {
-        match fs.export_changed_records() {
-            Ok(export) => export.encode(),
-            Err(err) => {
-                eprintln!("tidefsctl snapshot send: failed to export changed records: {err}");
-                process::exit(1);
-            }
-        }
-    };
+        let mut fs = open_filesystem_with_live_args(
+            args.backing_dir.as_ref(),
+            args.pool.as_deref(),
+            None,
+            "send",
+            RecoveryPolicy::default(),
+            live_args,
+        );
+        encode_snapshot_send(&args, &mut fs, false)
+    }.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
     // Network push: send the encoded export + auth key to a remote storage-node.
     #[cfg(feature = "remote-snapshot")]
@@ -2781,6 +2722,81 @@ fn handle_send(args: SnapshotSendArgs) {
         crate::output::bytes(encoded.len() as u64),
         args.format
     );
+}
+
+#[cfg(feature = "replication-io")]
+fn encode_exported_pool_send(
+    args: &SnapshotSendArgs,
+    pool: &str,
+    devices: &[PathBuf],
+    live_args: LivePoolAdminArgs,
+) -> Result<Vec<u8>, String> {
+    let config = scan_device_pool_config(pool, devices, "send");
+    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+        "snapshot",
+        "send",
+        pool,
+        config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active,
+        live_args.clone(),
+    );
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "send", &config.pool_uuid);
+    let options = StoreOptions::default();
+    let key = super::required_root_authentication_key("snapshot send")?;
+    let inspected = tidefs_pool_import::with_exported_read_only_pool(
+        devices,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        &metadata_dir,
+        &options,
+        |read_only| {
+            if read_only.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+            encode_snapshot_send(args, &mut fs, true)
+        },
+    );
+    match inspected {
+        Ok(result) => result,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "snapshot", "send", pool, pool_uuid, false, live_args,
+            )
+        }
+        Err(error) => Err(format!("offline Pool inspection refused: {error}")),
+    }
+}
+
+#[cfg(feature = "replication-io")]
+fn encode_snapshot_send(
+    args: &SnapshotSendArgs,
+    fs: &mut LocalFileSystem,
+    inspected: bool,
+) -> Result<Vec<u8>, String> {
+    let from_root = args.incremental.then(|| parse_incremental_from_root(&args.from_root, fs))
+        .transpose()?;
+    let export = if inspected {
+        fs.export_inspected_changed_records(from_root.as_ref())
+    } else if let Some(from_root) = &from_root {
+        fs.export_incremental_changed_records(from_root)
+    } else {
+        fs.export_changed_records()
+    }.map_err(|error| format!("changed-record export failed: {error}"))?;
+    if args.format != "vfssend2" {
+        return Ok(export.encode());
+    }
+    use tidefs_local_filesystem::vfssend2_bridge::{
+        export_incremental_vfssend2_from_changed_records, export_vfssend2_from_changed_records,
+    };
+    let pool_id = args.pool_id.as_deref().and_then(|id| parse_hex_128(id).ok()).unwrap_or_default();
+    let dataset_id = args.dataset_id.as_deref().and_then(|id| parse_hex_128(id).ok()).unwrap_or_default();
+    if args.incremental {
+        export_incremental_vfssend2_from_changed_records(&export, pool_id, dataset_id)
+    } else {
+        export_vfssend2_from_changed_records(&export, pool_id, dataset_id)
+    }.map_err(|error| format!("VFSSEND2 export failed: {error}"))
 }
 
 #[cfg(feature = "replication-io")]
