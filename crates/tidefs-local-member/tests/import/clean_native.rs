@@ -114,7 +114,7 @@ fn clean_native_writer_retains_custody_and_reopens_same_bytes() {
     };
     write(2 * B, &[0xa7; FRAME_BYTES]).unwrap();
     write(3 * B, &[0x59; FRAME_BYTES]).unwrap(); // final short canonical chunk
-    writer.flush().unwrap();
+    writer.flush(None, hash).unwrap();
     writer
         .read(2 * B, &mut out, &mut [0; FRAME_BYTES], hash)
         .unwrap();
