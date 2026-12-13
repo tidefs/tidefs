@@ -53,6 +53,25 @@ def main():
             return labeled['device_guid']
 
         expected_guid = healthy_scan()
+        invalid_paths = [root / os.fsdecode(b'encoding-' + suffix)
+                         for suffix in (b'\xfe', b'\xff')]
+        invalid_paths[0].symlink_to(blank)
+        invalid_paths[1].symlink_to(member)
+        result = run('pool', 'scan', '--json', '--devices', member, invalid_paths[0])
+        assert result.returncode == 1 and not result.stdout, result
+        assert r'encoding-\xfe' in result.stderr.lower(), result
+        assert 'cannot represent a non-UTF-8 path in JSON' in result.stderr, result
+        result = run('pool', 'scan', '--json', '--devices', *invalid_paths)
+        assert result.returncode == 1 and not result.stdout, result
+        assert (digest(blank), digest(member)) == before
+
+        utf8_alias = root / 'encoding-\ufffd'
+        utf8_alias.symlink_to(member)
+        result = run('pool', 'scan', '--json', '--devices', utf8_alias)
+        assert result.returncode == 0, result
+        row, = json.loads(result.stdout)['devices']
+        assert row['device_path'] == str(utf8_alias) and row['device_guid'] == expected_guid, row
+
         member_alias = root / 'member-alias'
         member_alias.symlink_to(member)
         aliased = run('pool', 'scan', '--json', '--devices', member_alias)

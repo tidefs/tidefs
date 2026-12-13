@@ -16,6 +16,9 @@ rejected without publishing an inventory. An alias to the labeled regular
 file still reports its identity and capacity. Passing the same member twice,
 by its original path, a symlink, or a hard link, must fail without a partial
 inventory in either output format.
+JSON discovery also refuses paths with non-UTF-8 bytes without printing
+a partial inventory. A valid UTF-8 path containing the literal replacement
+character is reported unchanged.
 A readable blank member and a valid backup with a blank primary are controls.
 The fixture also changes one checksum byte per copy. One damaged copy leaves
 the verified backup usable. With both checksums invalid, the scan reports the

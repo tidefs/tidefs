@@ -1,6 +1,31 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith.PeanoNat List.
 
+(* JSON inventory is printed once, after each path has an exact encoding. *)
+Section JsonInventory.
+  Context {path json_path : Type}.
+  Variable encode_exact : path -> option json_path.
+
+  Fixpoint inventory (paths : list path) : option (list json_path) :=
+    match paths with
+    | nil => Some nil
+    | p :: rest =>
+        match encode_exact p, inventory rest with
+        | Some exact, Some rows => Some (exact :: rows)
+        | _, _ => None
+        end
+    end.
+
+  Theorem unrepresentable_path_refuses_entire_inventory paths p :
+    In p paths -> encode_exact p = None -> inventory paths = None.
+  Proof.
+    induction paths as [|first rest IH]; simpl; [tauto |].
+    intros [<- | Present] Refused.
+    - now rewrite Refused.
+    - rewrite (IH Present Refused). now destruct (encode_exact first).
+  Qed.
+End JsonInventory.
+
 (* The existing topology/lifecycle selector chooses a copy for a path or
    excludes the path. This model checks only the projection of that choice. *)
 Section Views.

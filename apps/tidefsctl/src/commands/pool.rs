@@ -1138,9 +1138,12 @@ fn exit_pool_import_error(pool: &str, json: bool, error: &str) -> ! {
 // pool scan
 // ---------------------------------------------------------------------------
 
-fn pool_scan_entry_json(e: &tidefs_pool_scan::DeviceScanEntry) -> serde_json::Value {
-    serde_json::json!({
-        "device_path": e.device_path.to_string_lossy(),
+fn pool_scan_entry_json(e: &tidefs_pool_scan::DeviceScanEntry) -> Result<serde_json::Value, String> {
+    let path = e.device_path.to_str().ok_or_else(|| {
+        format!("{:?}: cannot represent a non-UTF-8 path in JSON", e.device_path)
+    })?;
+    Ok(serde_json::json!({
+        "device_path": path,
         "size_bytes": e.size_bytes,
         "device_backing": e.device_backing.map(|b| b.as_str()),
         "discard_capability": e.discard_capability.as_str(),
@@ -1158,7 +1161,7 @@ fn pool_scan_entry_json(e: &tidefs_pool_scan::DeviceScanEntry) -> serde_json::Va
         "device_class": e.device_class.map(|c| format!("{:?}", c)),
         "device_capacity_bytes": e.device_capacity_bytes,
         "device_health": e.device_health.map(|h| h.to_string()),
-    })
+    }))
 }
 
 fn pool_scan_capability_lines(entry: &tidefs_pool_scan::DeviceScanEntry) -> [String; 2] {
@@ -1237,8 +1240,14 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
     };
 
     if json {
-        let json_entries: Vec<serde_json::Value> =
-            entries.iter().map(pool_scan_entry_json).collect();
+        let json_entries = entries
+            .iter()
+            .map(pool_scan_entry_json)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|err| {
+                eprintln!("tidefsctl: label scan failed: {err}");
+                process::exit(1);
+            });
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "devices": json_entries })).unwrap()
@@ -2331,7 +2340,7 @@ mod tests {
             tidefs_pool_scan::DiscardCapability::Supported,
         );
 
-        let json = pool_scan_entry_json(&entry);
+        let json = pool_scan_entry_json(&entry).unwrap();
 
         assert_eq!(json["device_backing"], "block-device");
         assert_eq!(json["discard_capability"], "supported");
@@ -2354,7 +2363,7 @@ mod tests {
     fn pool_scan_output_reports_unknown_backing_and_discard() {
         let entry = scan_entry(None, tidefs_pool_scan::DiscardCapability::Unknown);
 
-        let json = pool_scan_entry_json(&entry);
+        let json = pool_scan_entry_json(&entry).unwrap();
         let lines = pool_scan_capability_lines(&entry);
 
         assert!(json["device_backing"].is_null());
@@ -2383,7 +2392,7 @@ mod tests {
                 capability,
             );
 
-            let json = pool_scan_entry_json(&entry);
+            let json = pool_scan_entry_json(&entry).unwrap();
             let lines = pool_scan_capability_lines(&entry);
 
             assert_eq!(json["discard_capability"], expected);
