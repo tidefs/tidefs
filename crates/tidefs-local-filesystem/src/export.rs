@@ -308,10 +308,21 @@ impl LocalFileSystem {
     }
 
     fn load_snapshot_export_state(
-        &mut self,
+        &self,
         snapshot_name: &str,
     ) -> Result<(SnapshotExportSummary, FileSystemState)> {
-        let snapshot = self.snapshot_summary(snapshot_name)?;
+        let name = crate::helpers::snapshot_name_bytes(snapshot_name)?;
+        let record = self.state.snapshots.get(&name).ok_or_else(|| FileSystemError::SnapshotNotFound {
+            name: snapshot_name.to_string(),
+        })?;
+        if !crate::snapshot::snapshot_record_retains_data(record) {
+            return Err(FileSystemError::Unsupported {
+                operation: "open snapshot data",
+                reason: "a bookmark does not retain data",
+            });
+        }
+        self.ensure_snapshot_record_authority(record)?;
+        let snapshot = record.summary();
         let exported_root = snapshot.source_root.clone();
         let root = root_commit_from_summary(&exported_root);
         let exported_state = load_state_from_transaction_pool_for_dataset(
