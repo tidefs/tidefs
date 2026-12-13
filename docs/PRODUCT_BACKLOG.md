@@ -3346,6 +3346,11 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent deeb, nonwriting offline strategy edits that cancel.**
+Validate the entire batch under the offline claim, then skip the writer if
+the final flag names, classes, and values are unchanged. Keep error and
+success output, and leave the live strategy path unchanged.
+
 **Offline strategy without edits never opens a writer.** A bare
 `filesystem set-strategy` previously initialized a fresh member and returned
 success. It now shares authenticated read-only inspection with `--list`.
