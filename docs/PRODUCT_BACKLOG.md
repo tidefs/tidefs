@@ -38204,6 +38204,11 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
+**Taken — use bounded scatter for short standalone ublk reads across two leaves (snajpagent).**
+Preserve the existing short contiguous fast path. For a short sparse
+read it cannot serve, verify at most two allocations and 16 spans. Hold
+the second receipt and check exact bytes, failure and reopen.
+
 **Standalone ublk can verify two allocations for up to 16 sparse spans across two leaves.**
 On Linux, a single 1 MiB read at a 512 KiB offset used two spans in the
 left leaf and one in the right. A sibling write synced during the held
