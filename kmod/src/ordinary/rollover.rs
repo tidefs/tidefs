@@ -214,6 +214,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
         base.id,
         receipt,
         selected.sequence,
+        false,
         None,
         Some(&mut rows),
     )?;

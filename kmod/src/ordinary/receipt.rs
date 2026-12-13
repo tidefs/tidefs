@@ -358,6 +358,7 @@ fn admit<'a>(
         id,
         key,
         birth.sequence,
+        !write,
         Some(&mut index),
         None,
     )?;
@@ -365,75 +366,105 @@ fn admit<'a>(
         return Err(unsupported());
     }
     let mut records = scan.rows;
-    let mut at = scan.start;
+    let mut active_stop = None;
     let mut sequence = scan.next;
     let mut found = None;
     let mut header = [0; RECORD_HEADER_LEN];
     let mut footer = [0; RECORD_FOOTER_LEN];
-    let scan_limit = scan.end.min(at.saturating_add(2 * raw_span_wire::TARGET));
+    let scan_limit = scan
+        .end
+        .min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
     if let Some(row) = scan.receipt {
         let (record, range) = read_inventory_put(member, key, row)?;
         found = Some(read_selected_receipt(member, birth, key, record, range)?);
     }
     let mut paired_append = None;
     let mut prepared_append = None;
-    loop {
-        if at
-            .checked_add(RECORD_HEADER_LEN_U64)
-            .is_none_or(|end| end > scan_limit)
-        {
-            return Err(unsupported());
-        }
-        member.read_exact(at, &mut header)?;
-        if header == [0; RECORD_HEADER_LEN] {
-            break;
-        }
-        if records == MAX_RECORDS {
-            return Err(unsupported());
-        }
-        records += 1;
-        let record = record_wire::decode_header(&header, || Some(key))
-            .map_err(|_| corrupt(at, "invalid header before raw terminator"))?;
-        if record.format_version != RECORD_FORMAT_VERSION
-            || record.raw_window_epoch != scan.epoch
-            || record.sequence != sequence
-            || record.sequence == u64::MAX
-        {
-            return Err(corrupt(
-                at,
-                "raw record does not extend the selected inventory",
-            ));
-        }
-        let range =
-            record_wire::checked_record_range(record.format_version, record.payload_len, at)
-                .filter(|range| range.end_offset <= scan_limit)
-                .ok_or_else(unsupported)?;
-        member.read_exact(range.footer_offset, &mut footer)?;
-        record_wire::decode_footer(&footer, record)
-            .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
-        if sequence.checked_add(1) == Some(birth.sequence) && record.key == root_key {
-            if record.kind == RecordKind::Put {
-                paired_append = Some((record, range));
+    for (run, sealed) in Iterator::chain(
+        scan.sealed.iter().cloned().map(|r| (r, true)),
+        [(scan.start..scan_limit, false)],
+    ) {
+        let mut at = run.start;
+        let end = run.end;
+        loop {
+            if sealed && at == end {
+                break;
             }
-        }
-        if prepared_birth.is_some_and(|candidate| candidate.sequence == sequence) {
-            prepared_append = Some((record, range));
-        }
-        if sequence == birth.sequence {
-            found = Some(read_selected_receipt(member, birth, key, record, range)?);
-        } else if record.kind != RecordKind::Put {
-            // Tombstones affect the accepted inventory only after full proof.
-            if record.key == key || record.payload_len != 0 || record.compression_algorithm != 0 {
+            if at
+                .checked_add(RECORD_HEADER_LEN_U64)
+                .is_none_or(|last| last > end)
+            {
+                return Err(if sealed {
+                    corrupt(at, "truncated record stream in selected raw span")
+                } else {
+                    unsupported()
+                });
+            }
+            member.read_exact(at, &mut header)?;
+            if header == [0; RECORD_HEADER_LEN] {
+                if sealed {
+                    return Err(corrupt(at, "early stop in selected raw span"));
+                }
+                break;
+            }
+            if records == MAX_RECORDS {
                 return Err(unsupported());
             }
-            verify_record(member, record, &header, range, &footer, &[])?;
+            records += 1;
+            let record = record_wire::decode_header(&header, || Some(key))
+                .map_err(|_| corrupt(at, "invalid header before raw terminator"))?;
+            if record.format_version != RECORD_FORMAT_VERSION
+                || record.raw_window_epoch != scan.epoch
+                || record.sequence != sequence
+                || record.sequence == u64::MAX
+            {
+                return Err(corrupt(
+                    at,
+                    "raw record does not extend the selected replay frontier",
+                ));
+            }
+            let range =
+                record_wire::checked_record_range(record.format_version, record.payload_len, at)
+                    .filter(|range| range.end_offset <= end)
+                    .ok_or_else(|| {
+                        if sealed {
+                            corrupt(at, "record crosses selected raw span")
+                        } else {
+                            unsupported()
+                        }
+                    })?;
+            member.read_exact(range.footer_offset, &mut footer)?;
+            record_wire::decode_footer(&footer, record)
+                .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
+            if sequence.checked_add(1) == Some(birth.sequence) && record.key == root_key {
+                if record.kind == RecordKind::Put {
+                    paired_append = Some((record, range));
+                }
+            }
+            if prepared_birth.is_some_and(|candidate| candidate.sequence == sequence) {
+                prepared_append = Some((record, range));
+            }
+            if sequence == birth.sequence {
+                found = Some(read_selected_receipt(member, birth, key, record, range)?);
+            } else if record.kind != RecordKind::Put {
+                // Tombstones affect the accepted inventory only after full proof.
+                if record.key == key || record.payload_len != 0 || record.compression_algorithm != 0
+                {
+                    return Err(unsupported());
+                }
+                verify_record(member, record, &header, range, &footer, &[])?;
+            }
+            if record.key != key {
+                index.push(record, at)?;
+            }
+            at = range.end_offset;
+            sequence += 1;
         }
-        if record.key != key {
-            index.push(record, at)?;
+        if !sealed {
+            active_stop = Some(at);
         }
-        at = range.end_offset;
-        sequence += 1;
     }
+    let at = active_stop.ok_or_else(dirty)?;
     index.seal();
     // Refuse a live deletion journal. A fully checked removal of the
     // handoff record clears it, as in the ordinary raw Store index.
@@ -442,7 +473,7 @@ fn admit<'a>(
         return Err(unsupported());
     }
     let (receipt, receipt_at) =
-        found.ok_or_else(|| corrupt(at, "selected receipt birth absent from framed inventory"))?;
+        found.ok_or_else(|| corrupt(at, "selected receipt birth absent from framed replay"))?;
     let (record, range) = index
         .current(member, limit, key, reservation_key)?
         .ok_or_else(|| corrupt(at, "missing placement generation high-water record"))?;

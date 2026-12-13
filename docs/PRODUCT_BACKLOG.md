@@ -9047,7 +9047,20 @@ not large serial media or an unresolved prepare. Coq checked seven new
 claims and the adjoining replay, fence and budgeting models. Guest b851
 `m3-native-serial-replay-design.kVSGWM` checker log SHA-256:
 `49b5ee6a77ca820a062ef2ea62068f7cae5717f3c77d8aa92bea49faa688e2d9`.
-No runtime code or carrier admission changed yet.
+Cold native read-only admission now replays the bounded settled serial
+span. The candidate VFS module, booted with the CLI and Linux 7.3.8 kernel
+from the signed `tidefs/tidefs@149c5fa8f` package, mounted the saved image
+read-only and verified all 128 payloads, inode identity, source/vacancy and
+both sentinels. A cold FUSE clone matched that result. A zero header in
+the sealed run and one before the selected tail receipt each refused
+without changing the image. Writable native import also still refused
+without changing the image. The block module builds with this shared
+reader, but its serial handoff has not been exercised. No integrated
+package was used for the candidate run. Guest b851
+`m3-native-serial-read-check.hKySB3` evidence:
+`60120b64ce2fddaf0fabba1688a113443e1d715251931e7845ea9f3de80ad36b`.
+Next: qualify the retaining conversion before giving a writable carrier
+append authority on serial media.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)

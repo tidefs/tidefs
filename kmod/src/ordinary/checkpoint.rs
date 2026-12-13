@@ -4,12 +4,13 @@ use super::{
     blake3, dirty,
     object::{sort, Index, MAX_RECORDS},
     raw_inventory_wire::{Inventory, Kind, Row},
-    raw_receipt_wire::{self, BlockStoreIdentity},
+    raw_receipt_wire::{self, BlockStoreIdentity, DATA_START},
     raw_span_wire::{self, Chain, Selector, Step},
     receipt::corrupt,
     record_wire::{record_overhead_for_format, RECORD_FORMAT_VERSION},
     unsupported, Member,
 };
+use core::ops::Range;
 use kernel::prelude::*;
 
 // A valid inventory with MAX_RECORDS rows and no omissions fits. Reject
@@ -17,6 +18,7 @@ use kernel::prelude::*;
 const MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
 
 pub(crate) struct Scan {
+    pub(crate) sealed: KVVec<Range<u64>>,
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub(crate) epoch: u64,
@@ -36,6 +38,7 @@ pub(crate) fn select(
     id: BlockStoreIdentity,
     receipt_key: [u8; 32],
     selected_birth: u64,
+    allow_serial_read: bool,
     mut index: Option<&mut Index>,
     mut retained: Option<&mut KVVec<Row>>,
 ) -> Result<Scan> {
@@ -52,6 +55,7 @@ pub(crate) fn select(
     let settled = copies == [Some(span); 2];
     if span == Selector::GENESIS {
         return Ok(Scan {
+            sealed: KVVec::new(),
             start: raw_receipt_wire::DATA_START,
             end: limit,
             epoch: 0,
@@ -71,16 +75,22 @@ pub(crate) fn select(
         .ok_or(dirty())?;
     let mut bytes = [0; raw_span_wire::DESCRIPTOR_LEN];
     member.read_exact(offset, &mut bytes)?;
-    let Step::Inventory {
-        start,
-        end,
-        metadata_end,
-        len,
-        digest,
-    } = chain.step(&bytes).map_err(|why| corrupt(offset, why))?
-    else {
-        pr_info!("ordinary member: selected raw span needs serial recovery\n");
-        return Err(unsupported());
+    let step = chain.step(&bytes).map_err(|why| corrupt(offset, why))?;
+    let (start, end, metadata_end, len, digest) = match step {
+        Step::Inventory {
+            start,
+            end,
+            metadata_end,
+            len,
+            digest,
+        } => (start, end, metadata_end, len, digest),
+        Step::Sealed { .. } if allow_serial_read && settled => {
+            return read_serial(chain, member, limit, span, offset, step);
+        }
+        Step::Sealed { .. } => {
+            pr_info!("ordinary member: selected raw span needs serial recovery\n");
+            return Err(unsupported());
+        }
     };
     if len > MAX_INVENTORY_BYTES {
         return Err(unsupported());
@@ -139,6 +149,7 @@ pub(crate) fn select(
         return Err(corrupt(at, "overlapping raw checkpoint record ranges"));
     }
     Ok(Scan {
+        sealed: KVVec::new(),
         start,
         end,
         epoch: span.generation,
@@ -149,5 +160,68 @@ pub(crate) fn select(
         settled,
         selection: span,
         metadata_end,
+    })
+}
+
+// Only cold read admission uses this path. Its total address horizon includes
+// descriptor gaps as well as record bytes, and never resets at a span boundary.
+#[inline(never)]
+fn read_serial(
+    mut chain: Chain,
+    member: &Member,
+    limit: u64,
+    selection: Selector,
+    mut offset: u64,
+    mut step: Step,
+) -> Result<Scan> {
+    let end = limit.min(DATA_START + 2 * raw_span_wire::TARGET);
+    let mut sealed = KVVec::new();
+    let mut start = None;
+    loop {
+        let Step::Sealed {
+            start: first,
+            end: last,
+            next,
+        } = step
+        else {
+            return Err(corrupt(offset, "serial chain contains an inventory"));
+        };
+        if next > end
+            || (sealed.len() as u64) >= end.saturating_sub(DATA_START) / raw_span_wire::TARGET
+        {
+            return Err(unsupported());
+        }
+        start.get_or_insert(next);
+        sealed.push(first..last, GFP_KERNEL)?;
+        let Some(previous) = chain
+            .descriptor_offset()
+            .map_err(|why| corrupt(offset, why))?
+        else {
+            break;
+        };
+        if previous
+            .checked_add(raw_receipt_wire::ALIGN)
+            .is_none_or(|stop| stop > end)
+        {
+            return Err(unsupported());
+        }
+        offset = previous;
+        let mut bytes = [0; raw_span_wire::DESCRIPTOR_LEN];
+        member.read_exact(offset, &mut bytes)?;
+        step = chain.step(&bytes).map_err(|why| corrupt(offset, why))?;
+    }
+    sealed.as_mut_slice().reverse();
+    Ok(Scan {
+        sealed,
+        start: start.ok_or_else(dirty)?,
+        end,
+        epoch: 0,
+        next: 1,
+        rows: 0,
+        receipt: None,
+        paired_root: None,
+        settled: true,
+        selection,
+        metadata_end: 0,
     })
 }
