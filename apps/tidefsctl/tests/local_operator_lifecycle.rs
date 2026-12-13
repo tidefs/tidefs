@@ -2445,6 +2445,55 @@ fn list_props_selects_root_and_nested_filesystem_live_and_offline() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_properties_need_no_filesystem_root() {
+    let work = tempfile::tempdir().unwrap();
+    for mirrored in [false, true] {
+        let pool = Pool::new(work.path(), if mirrored { "volume-props-mirror" } else { "volume-props" });
+        let peer = work.path().join("volume-props-peer.img");
+        let mut members = vec![pool.member.as_path()];
+        let mut create = pool.create();
+        if mirrored {
+            File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+            members.push(&peer);
+            create.arg(&peer).args(["--redundancy", "replicated=2"]);
+        }
+        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let name = format!("{}/data", pool.name);
+        let missing = format!("{}/missing", pool.name);
+        let offline = |args: &[&str]| {
+            let mut command = ctl();
+            command.args(args).arg("--devices").args(&members);
+            command
+        };
+        let created = json(&mut offline(&["volume", "create", &name, "--size", "8MiB"]));
+        let digest = || members.iter().map(|member| {
+            blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+        }).collect::<Vec<_>>();
+        let before = digest();
+        let capacity = json(&mut offline(&["volume", "get", &name, "space.capacity"]));
+        assert_eq!(capacity["value"], 8 << 20);
+        assert_eq!(capacity["source"], "offline-root");
+        let block = json(offline(&["volume", "get", &name, "layout.blocksize"]).env_remove(KEY));
+        assert_eq!(block["value"], created["block_size"]);
+        let listed = success(offline(&["--units", "raw", "volume", "list-props", &name, "--family", "layout"])
+            .env_remove(KEY).output().unwrap());
+        let text = String::from_utf8(listed).unwrap();
+        let row: Vec<_> = text.lines().find(|line| line.starts_with("layout.blocksize")).unwrap().split_whitespace().collect();
+        assert_eq!(row[1], created["block_size"].as_u64().unwrap().to_string());
+        let refused = offline(&["volume", "get", &missing, "all", "--json"]).env_remove(KEY).output().unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        if mirrored {
+            let refused = ctl().args(["volume", "get", &name, "all", "--devices"])
+                .arg(&pool.member).output().unwrap();
+            assert!(!refused.status.success(), "{refused:?}");
+        }
+        assert_eq!(digest(), before);
+        assert_eq!(json(&mut offline(&["pool", "status", &pool.name]))["state"], "EXPORTED");
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
