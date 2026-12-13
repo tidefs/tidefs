@@ -951,6 +951,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     passed on `1fcd0f3c5`. After 12,289 volume and 1,536 file syncs, a
     fresh guest verified live and saved data and rollback. This checks
     guest loss before final readback.
+  - **Mixed overwrite stopped before the cut.** On [two 64 MiB members](../validation/power-cut/README.md#volume-overwrite-refused-before-the-cut-on-64-mib-members)
+    the installed `0c2830283` returned `ENOSPC` on an allocated ublk page
+    while running the concurrent workload. No fault had been injected.
+    **Pool admission and reuse:** capture the last synced key per stream
+    and the first rejected charge on each member. Check the acknowledged
+    prefix after refusal. Distinguish retained bytes, append headroom and
+    pending reclaim before declaring the Pool full. Require both writers
+    to finish and recover on that geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.

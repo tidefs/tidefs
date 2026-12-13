@@ -205,6 +205,29 @@ The fresh guest also checks the file length and every untouched page of
 the live volume and clone. The [matched performance comparison](../../docs/design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror)
 needs a separate clean run with per-writer timing and export costs.
 
+#### Volume overwrite refused before the cut on 64 MiB members
+
+**No cut or recovery result.** On the installed default Nix CLI from
+`0c2830283efd52e0237658fe47d61e8f50f6d1a7`, the concurrent writer got
+`ENOSPC` from `pwrite` on `/dev/ublkb0`. Linux reported sector 88
+(4 KiB page 11), one of the 32 pages synced before the snapshots.
+The guest exited 1 without the joint acknowledgement. Neither member
+had been removed or damaged. The last visible completed FLUSH had audit
+sequence 875. That sequence is not an application write count.
+
+To reproduce, use the concurrent mirror write boot above, but allocate
+each new raw image with `posix_fallocate(fd, 0, 64 << 20)` instead of
+truncating to 16 MiB. Keep the 1 MiB volume, clone, snapshots and both
+sync streams unchanged. This run used Linux `7.0.0-44-generic`, QEMU
+8.2.2, KVM, two vCPUs, 1 GiB RAM and `cache=none`. The outer VM still
+had 30 GiB free. That does not establish available space inside the Pool.
+Keep this failure separate from the [clean runs on 256 MiB partitions](../sustained-mirror-zvol/README.md#three-matched-mixed-trials-on-0c2830283).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `129974bb2b16dbd9bd5aca571f0c064accffae063e15467f67f0be7030c23f28` |
+| Failed write console | `b97e7bf25a5c68f35186b0467a782d156a20c94d5e79546bfc55d21c91cf2562` |
+
 #### Installed concurrent cut on 1fcd0f3c5
 
 The command above passed on `1fcd0f3c5e20612ef445bcad86c0d8c2607d9fdd`
