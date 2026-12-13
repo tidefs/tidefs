@@ -9368,7 +9368,7 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, DeviceClass, PoolLabelV1, POOL_LABEL_SIZE,
+        features, DeviceClass, PoolLabelV1, PoolState, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -9420,11 +9420,11 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     let fingerprints = || copies.each_ref().map(|path| {
         blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
     });
-    let refuse = |reason: &str| {
+    let refuse = |reason: &str, paths: [&Path; 2]| {
         let hashes = fingerprints();
         for output in [
-            list().args(["--json", "--devices"]).args(&copies).output().unwrap(),
-            create().args(["--json", "--devices"]).args(&copies).output().unwrap(),
+            list().args(["--json", "--devices"]).args(paths).output().unwrap(),
+            create().args(["--json", "--devices"]).args(paths).output().unwrap(),
         ] {
             assert_eq!(output.status.code(), Some(1), "{reason}: {output:?}");
             assert!(output.stderr.is_empty(), "{output:?}");
@@ -9437,16 +9437,21 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
         assert_eq!(fingerprints(), hashes);
     };
     write_second_label(PoolLabelV1 { commit_group: label.commit_group.checked_add(1).unwrap(), ..label.clone() });
-    refuse("stale committed root");
+    let copied = [copies[0].as_path(), copies[1].as_path()];
+    refuse("stale committed root", copied);
     assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
     write_second_label(PoolLabelV1 {
         features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED,
         ..label.clone()
     });
-    refuse("feature_flags");
+    refuse("feature_flags", copied);
     assert_eq!(label.device_class, DeviceClass::Hdd);
-    write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label });
-    refuse("device_class");
+    write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() });
+    refuse("device_class", copied);
+    assert_eq!(label.pool_state, PoolState::Exported);
+    write_second_label(PoolLabelV1 { pool_state: PoolState::Active, ..label });
+    refuse("pool_state", copied);
+    refuse("pool_state", [copied[1], copied[0]]);
     json(create().args(["--devices"]).args(members));
     let exact = json(list().args(["--devices"]).args(members));
     assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
