@@ -949,3 +949,13 @@ Proof.
   unfold deferred_receipt_pair. rewrite andb_true_iff.
   intros [L R]. apply deferred_read_requires_exact_receipt_and_payload in L, R. tauto.
 Qed.
+
+(* The same-leaf caller supplies two ordered slices after its map check.
+   No slice, including an inserted hole, is sent on partial verification. *)
+Definition same_leaf_receipt_reply map_ok pair_ok (left hole right : list nat) :=
+  if map_ok && pair_ok then Some (left ++ hole ++ right) else None.
+
+Theorem same_leaf_receipt_reply_requires_both_checks map_ok pair_ok left hole right reply :
+  same_leaf_receipt_reply map_ok pair_ok left hole right = Some reply ->
+  map_ok = true /\ pair_ok = true /\ reply = left ++ hole ++ right.
+Proof. destruct map_ok, pair_ok; simpl; intros H; inversion H; auto. Qed.

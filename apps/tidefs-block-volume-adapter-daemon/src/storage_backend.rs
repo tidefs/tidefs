@@ -1021,6 +1021,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 }
                 let mut guard = lock_standalone_media(runtime)?;
                 let admission = guard.standalone_checkpoint_admission();
+                let mut deferred_pair_failed = false;
                 if self.clustered_authority.is_none() {
                     if let Ok(Some(map)) =
                         volume.prepare_level_zero_volume_map(&guard, start_block, block_count)
@@ -1029,16 +1030,18 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         let map = map.read_with_release(|| admission.read_stage_finished());
                         guard = lock_standalone_media(runtime)?;
                         if let Some(map) = map {
-                            if let Ok(Some(read)) = map.finish(&guard) {
+                            if let Ok(Some(read)) = map.finish(&guard, true) {
                                 match read {
                                     LocalExportBlockRead::Complete(payload) => break 'local payload,
                                     LocalExportBlockRead::Detached(plan) => {
+                                        let deferred = plan.defers_range_receipt();
                                         drop(guard);
                                         let read = plan.read_with_release(|| admission.read_stage_finished());
                                         if let Ok(Some(payload)) = read {
                                             break 'local payload;
                                         }
                                         guard = lock_standalone_media(runtime)?;
+                                        deferred_pair_failed = deferred;
                                     }
                                 }
                             }
@@ -1066,7 +1069,11 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     }
                 }
                 let plan = if self.clustered_authority.is_none() && block_count > 1 {
-                    volume.prepare_standalone_export_range(&guard, start_block, block_count)
+                    if deferred_pair_failed {
+                        volume.prepare_local_export_read(&guard, start_block, block_count)
+                    } else {
+                        volume.prepare_standalone_export_range(&guard, start_block, block_count)
+                    }
                 } else {
                     Ok(None)
                 };
@@ -1111,7 +1118,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     let map = map.read();
                     guard = owner.borrow();
                     if let Some(map) = map {
-                        if let Ok(Some(read)) = map.finish(guard.pool_runtime()) {
+                        if let Ok(Some(read)) = map.finish(guard.pool_runtime(), false) {
                             match read {
                                 LocalExportBlockRead::Complete(payload) => break 'mounted payload,
                                 LocalExportBlockRead::Detached(plan) => {

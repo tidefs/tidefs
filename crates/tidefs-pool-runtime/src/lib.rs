@@ -4413,9 +4413,10 @@ impl<'a> PreparedLevelZeroVolumeMap<'a> {
 impl<'a> ResolvedLevelZeroVolumeMap<'a> {
     /// No pin remains. Recheck the same import and exact current frame
     /// identities before using verified spans or verified absence. A clean
-    /// span in one published allocation can take a separate pin for the
-    /// receipt and whole payload, without reading either under the owner.
-    pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
+    /// range can take a separate pin for its receipts and whole payloads.
+    pub fn finish(
+        self, runtime: &PoolRuntime, defer_pair_receipt: bool,
+    ) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
         if pool.mutation_requires_reopen() || !self.map.is_current(pool) {
@@ -4428,7 +4429,7 @@ impl<'a> ResolvedLevelZeroVolumeMap<'a> {
             return Ok(None);
         }
         self.volume
-            .select_clean_export_spans(pool, &spans, self.within, self.len, true)
+            .select_clean_export_spans(pool, &spans, self.within, self.len, true, defer_pair_receipt)
             .map(Some)
     }
 }
@@ -4956,7 +4957,7 @@ impl PoolVolume {
             return Ok(LocalExportBlockRead::Complete(vec![0; BLOCK]));
         };
         let spans = volume_leaf_spans(pool, leaf)?;
-        self.select_clean_export_spans(pool, &spans, within, BLOCK, defer_receipt)
+        self.select_clean_export_spans(pool, &spans, within, BLOCK, defer_receipt, false)
     }
 
     fn select_clean_export_spans(
@@ -4966,20 +4967,21 @@ impl PoolVolume {
         within: usize,
         len: usize,
         defer_receipt: bool,
+        defer_pair_receipt: bool,
     ) -> Result<LocalExportBlockRead<'_>> {
+        let mut deferred_range_receipt = false;
         if let Some(read) = Self::prepare_read_spans(spans, within, len, true, |keys| {
-            if defer_receipt {
-                if let &[(key, digest, len)] = keys {
-                    if let Some(plan) = pool.prepare_published_member_reads_by_digest(&[(key, digest, len)])? {
-                        return Ok(Some(plan));
-                    }
+            if defer_receipt && (keys.len() == 1 || defer_pair_receipt) {
+                if let Some(plan) = pool.prepare_published_member_reads_by_digest(keys)? {
+                    deferred_range_receipt = keys.len() == 2;
+                    return Ok(Some(plan));
                 }
             }
             pool.prepare_member_reads_by_digest(keys)
         })? {
             return Ok(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
                 _volume: self,
-                deferred_range_receipt: false,
+                deferred_range_receipt,
                 edit: None,
                 read,
             }));
@@ -5236,11 +5238,9 @@ impl PoolVolume {
             let mut deferred_range_receipt = false;
             let read = Self::prepare_read_spans(&spans, within, len, true, |keys| {
                 if defer_receipt && !self.dirty_ranges.contains_key(&chunk) {
-                    if let &[(key, digest, len)] = keys {
-                        if let Some(plan) = pool.prepare_published_member_reads_by_digest(&[(key, digest, len)])? {
-                            deferred_range_receipt = true;
-                            return Ok(Some(plan));
-                        }
+                    if let Some(plan) = pool.prepare_published_member_reads_by_digest(keys)? {
+                        deferred_range_receipt = true;
+                        return Ok(Some(plan));
                     }
                 }
                 pool.prepare_member_reads_by_digest(keys)
