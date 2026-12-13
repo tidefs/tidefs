@@ -43541,10 +43541,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: drive the card from Linux virtio drivers.**
-Exercise both functions in `gateware/frame` against Linux with a modeled
-endpoint. Keep the queue, DDR and storage paths in LiteX. Check the first
-block and file operations, then address failures in the responsible layer.
+**Taken — FPGA gateware maintainer: integrate the three LiteDRAM ports.**
+Connect the card in `gateware/frame` to a shared LiteDRAM crossbar. Check
+that simultaneous block and file traffic and resets preserve command and
+data ownership in a realistic DDR3 configuration. Keep the controller and
+PHY external. Rerun guest I/O with shared arbitration.
+
+[Linux 6.8 on x86-64](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+drove both functions on the Verilated LiteX card through QEMU's PCI proxy.
+Direct block write, flush and readback passed. The mounted filesystem
+refused an oversized write without changing the file. A 4,032-byte write,
+`fsync`, `syncfs`, readback and unmount passed. Both file-backed members
+reopened with the expected bytes. The boot used modeled DDR, MACs and
+endpoint, not a board or a production storage server.
 
 The [guest ring](../proofs/virtiofs-lookup-reply/README.md) now offers an
 explicit x86-64 regular-file flag policy and handles root `SYNCFS`. The

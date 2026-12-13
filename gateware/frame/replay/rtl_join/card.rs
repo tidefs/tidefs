@@ -17,7 +17,7 @@ use tidefs_local_member::{
 
 pub(crate) fn run(
     join: Simulator<'_>,
-    card: &std::ffi::OsStr,
+    card: Option<&std::ffi::OsStr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("member");
@@ -55,13 +55,12 @@ pub(crate) fn run(
     drop(pool);
     let mut file_peer = file_peer::Peer::default();
     let mut takeovers = 0u64;
-    let mut sim = Command::new("vvp")
-        .arg(card)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let mut input = sim.stdin.take().unwrap();
+    // In the Linux test the endpoint owns the simulator and QEMU. The
+    // only traffic on our standard streams is the existing MAC protocol.
+    let linux = card.is_none();
+    let mut serve = |input: &mut dyn Write,
+                     output: &mut dyn BufRead|
+     -> Result<(), Box<dyn std::error::Error>> {
         let generation = disk.flush()?.generation.get();
         peer.bind(1, generation);
         write!(input, "attach {:x} {generation:x} ", disk.capacity() / 512)?;
@@ -71,7 +70,7 @@ pub(crate) fn run(
         writeln!(input)?;
 
         let mut local = 0;
-        for line in BufReader::new(sim.stdout.take().unwrap()).lines() {
+        for line in output.lines() {
             let line = line?;
             let fields: Vec<_> = line.split_whitespace().collect();
             // The card handles these locally. Compare the observed status
@@ -120,13 +119,16 @@ pub(crate) fn run(
                     current.generation,
                     root.generation.checked_add(delta).unwrap()
                 );
-                let export = guest::Attachment::open(join, &files, owner, fs, current)?;
+                let export = guest::Attachment::open(join, &files, owner, fs, current, linux)?;
                 takeovers += 1;
                 file_peer.bind(session.parse()?, current.generation.get(), export);
                 writeln!(input, "mounted {:x}", current.generation.get())?;
                 continue;
             }
             let [kind @ ("packet" | "file"), cut, hex] = &fields[..] else {
+                if linux {
+                    return Err("unexpected simulator message".into());
+                }
                 println!("{line}");
                 continue;
             };
@@ -150,6 +152,16 @@ pub(crate) fn run(
                 write!(text, "{b:02x}")?;
             }
             writeln!(input, "{text}")?;
+        }
+        if linux {
+            let calls = &peer.executed;
+            if !calls
+                .windows(3)
+                .any(|ops| ops == [(1, 8, 4096), (2, 0, 0), (0, 8, 4096)])
+            {
+                return Err(format!("expected direct write, flush and read; saw {calls:?}").into());
+            }
+            return Ok(());
         }
         let expected = [
             (2, 0, 0),
@@ -176,13 +188,48 @@ pub(crate) fn run(
             .into());
         }
         Ok(())
-    })();
-    let status = sim.wait()?;
-    result?;
-    if !status.success() {
-        return Err("card simulation failed".into());
+    };
+    if let Some(image) = card {
+        let mut sim = Command::new("vvp")
+            .arg(image)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let result = serve(
+            &mut sim.stdin.take().unwrap(),
+            &mut BufReader::new(sim.stdout.take().unwrap()),
+        );
+        let status = sim.wait()?;
+        result?;
+        if !status.success() {
+            return Err("card simulation failed".into());
+        }
+    } else {
+        serve(&mut std::io::stdout().lock(), &mut std::io::stdin().lock())?;
     }
     file_peer.detach();
+    if linux {
+        drop(disk);
+        let reopened = ReadOnlyVolume::open(&path, id, vol, tip.generation.get())?;
+        let mut bytes = vec![0; 8192];
+        for (i, b) in bytes[4096..].iter_mut().enumerate() {
+            *b = (i * 37 + 13) as u8;
+        }
+        assert_eq!(reopened.read(0, 8192)?, bytes);
+        assert_eq!(file_peer.writes, 2);
+        assert!(file_peer.syncs > 0 && file_peer.syncfs > 0);
+        assert!(file_peer.forgets > 0 && file_peer.destroyed);
+        let mut view = AttachedNamespace::read_only(&files, owner, fs, 0)?;
+        let node = view.lookup(b"file")?;
+        let expected: Vec<_> = (0..4032).map(|i| (i * 17 + 3) as u8).collect();
+        assert_eq!(view.read(node, 0, 4096)?, expected);
+        assert_eq!(
+            view.barrier(None)?.generation,
+            root.generation.checked_add(2).unwrap()
+        );
+        eprintln!("PASSED Linux block and file member reopen");
+        return Ok(());
+    }
     assert_eq!(file_peer.writes, 1);
     assert_eq!(file_peer.syncs, 1);
     assert_eq!(file_peer.forgets, 1);

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+// Clock the LiteX card. Only the DDR controller, MACs and endpoint are models.
+#include "Vtidefs_virtio_card.h"
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using Card = Vtidefs_virtio_card;
+using namespace std;
+
+static void require(bool valid, const char *why) {
+    if (!valid) throw runtime_error(why);
+}
+
+// The peer's text protocol puts the lowest wire lane last.
+static vector<uint8_t> receive() {
+    string kind, hex;
+    cin >> kind >> hex;
+    require(kind == "frame" && (hex.size() == 320 || hex.size() == 1344) &&
+            hex.find_first_not_of("0123456789abcdef") == string::npos, "bad peer response");
+    vector<uint8_t> frame;
+    for (size_t i = hex.size(); i; i -= 2)
+        frame.push_back(stoul(hex.substr(i-2, 2), nullptr, 16));
+    return frame;
+}
+
+struct Mac {
+    vector<uint8_t> request, reply;
+    size_t cursor = 0;
+    unsigned packets = 0;
+
+    void transmit(const char *port, bool valid, uint64_t data, unsigned keep, bool last) {
+        if (!valid) return;
+        require(keep == 255 && request.size() < 672, "bad TX lanes");
+        for (int j = 0; j < 8; ++j) request.push_back(data >> (8*j));
+        if (!last) return;
+        require(request.size() == 160 || request.size() == 672, "short frame");
+        cout << port << " valid ";
+        for (auto i = request.rbegin(); i != request.rend(); ++i) printf("%02x", *i);
+        cout << endl;
+        auto response = receive();
+        reply.insert(reply.end(), response.begin(), response.end());
+        request.clear();
+        ++packets;
+    }
+    void drive(CData &valid, QData &data, CData &last) {
+        valid = cursor < reply.size();
+        if (!valid) return;
+        memcpy(&data, reply.data() + cursor, 8);
+        cursor += 8;
+        last = cursor == reply.size();
+        if (last) {
+            cursor = 0;
+            reply.clear();
+        }
+    }
+};
+
+// Each accepted command owns the data phase on the following edge.
+// This models three native ports into a single, disjointly reserved MiB.
+struct Ddr {
+    using Word = array<uint32_t, 8>;
+    vector<Word> words;
+    unsigned base, address = 0, stores = 0, loads = 0;
+    bool write = false, read = false;
+
+    Ddr(unsigned start, unsigned count) : words(count), base(start) {}
+    void drive(CData &ready, CData &valid, VlWide<8> &data) {
+        ready = write;
+        valid = read;
+        if (read) memcpy(&data[0], words[address].data(), 32);
+    }
+    void capture(bool cmd, bool we, uint32_t at, bool valid, uint32_t lanes,
+                 const VlWide<8> &data, bool ready) {
+        require(write == valid && ready, "DDR data reservation");
+        if (write) {
+            require(lanes == UINT32_MAX, "partial DDR store");
+            memcpy(words[address].data(), &data[0], 32);
+            ++stores;
+        }
+        if (read) ++loads;
+        write = cmd && we;
+        read = cmd && !we;
+        if (cmd) {
+            address = at - base;
+            require(address < words.size(), "DDR address outside queue allocation");
+        }
+    }
+};
+
+#include "endpoint.h"
+
+struct Board {
+    Card c;
+    bool resetting_file = false;
+    Endpoint block{false}, fs{true};
+    Mac net, file;
+    Ddr volume{7*4096, 4096}, hip{0, 4224}, ordinary{8192, 4224};
+
+    Board() {
+        string name, serial;
+        cin >> name >> hex >> c.sectors >> c.net_minimum_generation >> serial;
+        require(name == "attach" && serial.size() == 40, "no block attachment");
+        for (int i = 0; i < 5; ++i)
+            c.vol_serial[i] = stoul(serial.substr(32-8*i, 8), nullptr, 16);
+        cout << "mount 1" << endl;
+        cin >> name >> c.file_minimum_generation;
+        require(name == "mounted" && c.file_minimum_generation, "no file attachment");
+        c.net_mac_local = 0x010000000002; c.net_mac_peer = 0x020000000002;
+        c.file_mac_local = 0x030000000002; c.file_mac_peer = 0x040000000002;
+        c.net_session = c.file_session = 1;
+        c.net_attachment = 0x42; c.file_attachment = 0x43;
+        memset(&c.net_key[0], 0x73, 32);
+        memset(&c.file_key[0], 0x64, 32);
+        c.net_timeout = c.file_timeout = 16384;
+        c.net_online = c.file_online = c.net_tx_ready = c.file_tx_ready = 1;
+        c.net_rx_good = c.file_rx_good = 1;
+        c.net_rx_keep = c.file_rx_keep = 255;
+        c.blk_base = c.fs_base = Endpoint::first;
+        c.blk_limit = c.fs_limit = Endpoint::limit;
+        c.blk_dma_ready = c.fs_dma_ready = c.hip_dma_ready = 1;
+        c.ddr_cmd_ready = c.hip_ddr_cmd_ready = c.fs_ddr_cmd_ready = 1;
+        c.ddr_region = 0;
+        c.cold_reset = 1;
+        c.clk = 0; c.eval(); c.clk = 1; c.eval();
+        c.cold_reset = 0;
+    }
+
+    uint32_t tick() {
+        c.clk = 0;
+#define DRIVE(model, p) model.drive(c.p##_wdata_ready, c.p##_rdata_valid, c.p##_rdata_data)
+        DRIVE(volume, ddr); DRIVE(hip, hip_ddr); DRIVE(ordinary, fs_ddr);
+#undef DRIVE
+        net.drive(c.net_rx_valid, c.net_rx_data, c.net_rx_last);
+        file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
+        c.eval();
+        uint32_t result = c.bar_result;
+#define DDR(model, p) model.capture(c.p##_cmd_valid, c.p##_cmd_we, c.p##_cmd_addr, \
+        c.p##_wdata_valid, c.p##_wdata_we, c.p##_wdata_data, c.p##_rdata_ready)
+        DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
+#undef DDR
+        net.transmit("packet", c.net_tx_valid, c.net_tx_data, c.net_tx_keep, c.net_tx_last);
+        file.transmit("file", c.file_tx_valid, c.file_tx_data, c.file_tx_keep, c.file_tx_last);
+#define DMA(endpoint, p) endpoint.transfer(c.p##_dma_valid, c.p##_dma_write, c.p##_dma_address, \
+        c.p##_dma_size, c.p##_dma_data)
+        auto b = DMA(block, blk), h = DMA(fs, hip), f = DMA(fs, fs);
+#undef DMA
+        c.clk = 1; c.eval();
+        b.retire(c.blk_ack_valid, c.blk_ack_data);
+        h.retire(c.hip_ack_valid, c.hip_ack_data);
+        f.retire(c.fs_ack_valid, c.fs_ack_data);
+        c.bar_valid = c.blk_flr = c.fs_flr = 0;
+        require(!c.net_fenced && (!c.file_fenced || resetting_file), "storage session fenced");
+        block.interrupt(c.blk_irq);
+        fs.interrupt(c.fs_irq);
+        return result;
+    }
+    uint32_t bar(bool function, bool write, unsigned at, unsigned n, uint32_t value) {
+        require((n == 1 || n == 2 || n == 4) && at < 4096 && !(at % n), "BAR alignment");
+        unsigned shift = 8*(at % 4);
+        c.bar_function = function; c.bar_write = write; c.bar_valid = 1;
+        c.bar_address = at & ~3u;
+        c.bar_enable = ((1u << n)-1) << (at % 4);
+        c.bar_data = value << shift;
+        if (function && write && at == 20 && n == 1) {
+            // The first reset after admission must retire the session.
+            // The peer checks for a successful DESTROY independently.
+            resetting_file = value == 0 && file.packets;
+        }
+        uint32_t result = (tick() >> shift) & (UINT32_MAX >> (32-8*n));
+        if (!write && at == 0x200) require(!(result & 2), "queue needs reset");
+        return result;
+    }
+    void reset(bool function) {
+        require(!function || !file.packets, "unexpected live function reset");
+        (function ? c.fs_flr : c.blk_flr) = 1;
+        for (int i = 0; i < 200000; ++i) {
+            tick();
+            if (bar(function, false, 20, 1, 0) == 0) return;
+        }
+        throw runtime_error("reset drain timeout");
+    }
+    void run(int a, int b) {
+        for (;;) {
+            pollfd fds[] = {{a, POLLIN, 0}, {b, POLLIN, 0},
+                            {block.resample, POLLIN, 0}, {fs.resample, POLLIN, 0}};
+            require(poll(fds, 4, 0) >= 0, "proxy poll");
+            if (fds[2].revents) block.rearm();
+            if (fds[3].revents) fs.rearm();
+            if (fds[0].revents && !block.handle(a, *this)) break;
+            if (fds[1].revents && !fs.handle(b, *this)) break;
+            for (int j = 0; j < 32; ++j) tick();
+        }
+        require(resetting_file && c.file_fenced, "file session not retired on shutdown");
+        require(block.interrupts && fs.interrupts && net.packets && file.packets,
+                "missing interrupt or storage traffic");
+        require(volume.loads && ordinary.loads && hip.loads && volume.loads == volume.stores &&
+                ordinary.loads == ordinary.stores && hip.loads == hip.stores, "DDR traffic");
+        cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
+             << net.packets << '/' << file.packets << ", DDR words " << volume.loads << '/'
+             << ordinary.loads << '/' << hip.loads << endl;
+        c.final();
+    }
+};
+
+int main(int argc, char **argv) try {
+    require(argc == 3, "expected two PCI proxy sockets");
+    Board board;
+    board.run(stoi(argv[1]), stoi(argv[2]));
+    return 0;
+} catch (const exception &e) {
+    cerr << "card: " << e.what() << endl;
+    return 1;
+}

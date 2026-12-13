@@ -161,6 +161,47 @@ raises a configuration interrupt and fences that function until reset. A
 queue interrupt comes from the flags read after used-index retirement.
 The other function retains its own queues and interrupt state.
 
+### Boot Linux against the LiteX card
+
+Use [the Linux boot test](linux/check.sh) to drive both functions from the
+stock `virtio_pci`, `virtio_blk` and `virtiofs` drivers. The test uses
+QEMU 8.2's `x-pci-proxy-dev` twice in one PCI slot. The [endpoint model](linux/endpoint.h)
+provides configuration space, translates BAR accesses, performs the DMA
+transfers requested by the card and routes level interrupts. It does not
+parse descriptors. Verilator runs `virtio_card` from the same LiteX build
+as the fault replay. The [bench](linux/card.cpp) models the DDR data phases
+and connects the two MAC streams to the file-backed storage owners.
+
+Use a disposable Linux x86-64 host with KVM and a single trusted guest.
+Run unprivileged with access to `/dev/kvm`. In addition to the Python
+environment above and the repository Rust toolchain, install Icarus,
+Verilator, Make, GCC and G++, static libc, static BusyBox, cpio, zstd and
+QEMU with the PCI proxy. The test ran with QEMU 8.2.2, Verilator 5.020
+and Ubuntu's `6.8.0-155-generic` kernel. The proxy uses QEMU's internal
+message layout. The test refuses other QEMU minor versions.
+
+Pass a readable kernel image with FUSE, virtio PCI and block support built
+in and its matching compressed `virtiofs` module. For example:
+
+```sh
+release=6.8.0-155-generic
+gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
+    "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
+```
+
+The guest has no host disk or network device. It mounts `tidefs` read-write,
+checks a 4 KiB direct block write, flush and readback, and checks `ENOENT`
+on the mount. A 4 KiB write to the single-frame file must fail with `EFBIG`
+without changing the original bytes. A 4,032-byte write must survive
+`fsync`, `syncfs`, readback, unmount and a fresh member open. The peer
+checks for one committed file change, a priority forget and `DESTROY`.
+Expect both `PASSED Linux` lines and a zero exit status.
+
+Both functions share one fixed guest RAM object. The test excludes the
+first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
+guests or PCIe link timing. The card clock pauses while the owners process
+frames. Don't use this boot as a throughput or board result.
+
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an
@@ -286,8 +327,10 @@ The [test peer](replay/rtl_join/file_peer.rs) passes the unmodified FUSE
 bytes through a private ring pair to `FileExport::open_with_file_port`.
 It uses a second simulator for the Join port on the storage side. The
 card itself fetches the guest descriptors and publishes the used rings.
-The replay covers a single `FORGET` and a small set of ordinary operations
-on a 4 KiB peer mapping. It is not a production server or a mounted guest.
+The peer reserves a page each for write data and reply data. It supports
+single `FORGET` requests and a subset of ordinary operations. It is a
+fixture for the [Linux boot](#boot-linux-against-the-litex-card) and the
+fault replay, not a production server.
 
 ### Connect the three DDR ports
 

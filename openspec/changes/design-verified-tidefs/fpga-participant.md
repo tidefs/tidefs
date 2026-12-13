@@ -56,6 +56,33 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Test both functions with Linux drivers
+
+At `tidefs/tidefs@15109e2d4` the card replay chooses the negotiated
+features, queue addresses, FUSE arguments and interrupt order. It cannot
+show that Linux makes the same choices. Use the QEMU 8.2 PCI proxy on
+x86-64 KVM with two functions in one slot. Model the configuration space
+and route BAR accesses and level interrupts, not virtio devices. A vhost
+backend or a synthetic driver would bypass part of the path under test.
+
+Give one trusted, disposable guest both functions and fixed, shared RAM.
+Route only card-issued transfers through the RAM regions supplied by each
+proxy. Require bus mastering and an in-range access before touching RAM.
+Return one ordered acknowledgment per transfer. Do not follow descriptors
+in the proxy. The card still owns all three rings. This exercises the
+`dma_step`, `publish_step`, `function_step` and `interrupt_step` contracts
+in `proofs/guest-queue`. It does not test address translation or isolation
+between untrusted guests. Reject migration or live memory reassignment.
+
+Run the generated card with a clocked DDR model and return Ethernet frames
+from the same two storage owners as the fault replay. Bound the guest run
+and fail on lost peer contact, a failed mount, missing interrupts, missing
+traffic or mismatched bytes. Exercise direct block I/O, mount and change
+a file, sync and check both sets of bytes after reopening the members.
+Serial simulation pauses for the owner and can limit large requests. Use
+the boot for interoperability, not throughput, PCIe timing or persistence
+under power loss. Keep the fault replay for precise failure injection.
+
 ### Parse block bytes across descriptor boundaries
 
 At `tidefs/tidefs@c3f77aeae` the card requires a separate header and

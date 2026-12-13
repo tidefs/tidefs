@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# PID 1 in the diskless x86-64 guest. Do not mount or write host devices.
+[ "$$" = 1 ] || exit 2
+set -eu
+bb=/bin/busybox
+$bb mount -t devtmpfs dev /dev
+exec </dev/null >/dev/console 2>&1
+trap '$bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+$bb insmod /virtiofs.ko
+[ -b /dev/vda ]
+[ "$( $bb cat /sys/bus/pci/devices/0000:00:04.0/device )" = 0x1042 ]
+[ "$( $bb cat /sys/bus/pci/devices/0000:00:04.1/device )" = 0x105a ]
+$bb mount -t virtiofs -o rw tidefs /mnt
+$bb grep '^tidefs /mnt virtiofs rw,' /proc/mounts
+/bin/probe
+$bb umount /mnt
+echo 'PASSED Linux virtio-blk and virtio-fs'

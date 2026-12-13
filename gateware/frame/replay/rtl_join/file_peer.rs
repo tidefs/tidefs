@@ -25,6 +25,8 @@ pub(super) struct Peer {
     export: Option<Attachment>,
     pub writes: usize,
     pub syncs: usize,
+    pub syncfs: usize,
+    pub destroyed: bool,
     pub forgets: usize,
     pub repeats: usize,
 }
@@ -127,6 +129,10 @@ impl Peer {
                 }
                 self.writes += usize::from(opcode == 16);
                 self.syncs += usize::from(opcode == 20);
+                if !priority && reply[4..8] == [0; 4] {
+                    self.syncfs += usize::from(opcode == 50);
+                    self.destroyed |= opcode == 38;
+                }
                 self.forgets += usize::from(priority);
                 lane.packet = reply;
                 lane.fetching = !priority;

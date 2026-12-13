@@ -15,8 +15,9 @@ const USED: usize = 512;
 const HEADER: usize = 1024;
 const ARG: usize = 1152;
 const INPUT: usize = 1280;
-const OUT: usize = 2048;
-const BODY: usize = 2176;
+const PAGE: usize = 4096;
+const OUT: usize = INPUT + PAGE;
+const BODY: usize = OUT + 16;
 const OWNER: (u32, u32) = (1033, 2949);
 const CANARY: u8 = 0x97;
 struct Guest {
@@ -27,8 +28,9 @@ struct Guest {
 impl Guest {
     fn new() -> Result<(Self, FileQueueMemory), Box<dyn std::error::Error>> {
         let file = tempfile::tempfile()?;
-        file.set_len(4096)?;
-        let map = || MmapRegion::from_file(FileOffset::new(file.try_clone().unwrap(), 0), 4096);
+        file.set_len((BODY + PAGE) as u64)?;
+        let map =
+            || MmapRegion::from_file(FileOffset::new(file.try_clone().unwrap(), 0), BODY + PAGE);
         let mem = FileQueueMemory::new(
             map()?,
             GPA,
@@ -89,7 +91,7 @@ impl Guest {
         data: &[u8],
         capacity: usize,
     ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        if h.len() != 40 || arg.len() > INPUT - ARG || data.len() > OUT - INPUT || capacity > 1024 {
+        if h.len() != 40 || arg.len() > INPUT - ARG || data.len() > OUT - INPUT || capacity > PAGE {
             return Err("packet exceeds file replay mapping".into());
         }
         let v = self.ram.as_volatile_slice();
@@ -98,7 +100,7 @@ impl Guest {
             (ARG, arg),
             (INPUT, data),
             (OUT, &[CANARY; 16]),
-            (BODY, &[CANARY; 1024]),
+            (BODY, &[CANARY; PAGE]),
         ] {
             v.write_slice(bytes, at)?;
         }
@@ -139,7 +141,7 @@ impl Guest {
         assert_eq!(hdr[8..], h[8..16]);
         let n = u32::from_le_bytes(hdr[..4].try_into()?) as usize;
         assert!((16..=16 + capacity).contains(&n));
-        let mut body = [0; 1024];
+        let mut body = [0; PAGE];
         v.read_slice(&mut body, BODY)?;
         assert!(body[n - 16..].iter().all(|b| *b == CANARY));
         let mut reply = hdr.to_vec();
@@ -191,6 +193,7 @@ impl Attachment {
         member: MemberIdentity,
         dataset: DatasetId,
         root: RootStamp,
+        linux: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let (guest, mem) = Guest::new()?;
         let (port, _) = PoolPort::new(sim, Failure::LostProducerRead, false)?;
@@ -200,8 +203,12 @@ impl Attachment {
             dataset,
             root,
             grants: FileGrants::WRITE,
-            guest_owner: OWNER,
-            guest_open_abi: GuestOpenAbi::Strict,
+            guest_owner: if linux { (0, 0) } else { OWNER },
+            guest_open_abi: if linux {
+                GuestOpenAbi::LinuxX86_64
+            } else {
+                GuestOpenAbi::Strict
+            },
             max_nodes: 2,
         };
         let export = FileExport::open_with_file_port(config, mem, port)?;
