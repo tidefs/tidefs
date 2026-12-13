@@ -475,6 +475,39 @@ mod tests {
     use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 
     #[test]
+    fn full_clock_turn_clears_chances_without_evicting_the_matching_sibling() {
+        const CELL: usize = 128 * 1024;
+        let cache = VolumeCache::with_resident_limit(CELL);
+        let pool = [1; 16];
+        let mut key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([2; 16]),
+            dataset: DatasetId([3; 16]),
+            version: 1,
+            ordinal: 0,
+        };
+        let bytes = [42; 64];
+        let mut state = cache.state.lock().unwrap();
+        let mut frame = |ordinal| {
+            key.ordinal = ordinal;
+            tidefs_canonical_frame::encode_into(key, &bytes, &mut [0; FRAME_BYTES]).unwrap()
+        };
+        for i in 0..CACHE_FRAMES {
+            state.insert(pool, frame(i as u64), None, || Box::new(bytes));
+        }
+        state.recent = u32::MAX;
+        let sibling = frame(0);
+        state.insert(pool, frame(32), Some(sibling), || Box::new(bytes));
+        assert_eq!(state.hand, 2);
+        assert_eq!(state.recent, 1);
+        assert!(state.payload(pool, &sibling).is_some());
+        assert!(state.payload(pool, &frame(1)).is_none());
+        assert!(state.payload(pool, &frame(32)).is_some());
+        assert_eq!(state.frames.capacity(), CACHE_FRAMES);
+        assert_eq!(state.payload_bytes, CACHE_FRAMES * bytes.len());
+    }
+
+    #[test]
     fn resident_limit_charges_table_and_long_payloads() {
         const CELL: usize = 128 * 1024;
         let cache = VolumeCache::with_resident_limit(CELL);

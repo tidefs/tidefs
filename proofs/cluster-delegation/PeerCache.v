@@ -19,3 +19,21 @@ Qed.
 Theorem zero_limit_retains_nothing {A} duplicate (entries:list A) entry :
   length entries <= 0 -> retain 0 duplicate entries entry = [].
 Proof. destruct entries; simpl; intros; auto; lia. Qed.
+
+(* One turn clears second chances on every visited, eligible entry.
+   A preserved sibling is ineligible, even when it has no second chance. *)
+Definition clear_chances seen := map (fun '(preserved, hot) =>
+  (preserved, preserved && hot)) seen.
+Definition eligible (e : bool * bool) := negb (fst e).
+Definition cold_victim (e : bool * bool) := eligible e && negb (snd e).
+
+Theorem clock_after_one_turn_finds_eligible_victim seen :
+  existsb eligible seen = true -> existsb cold_victim (clear_chances seen) = true.
+Proof.
+  induction seen as [|[preserved hot] tail IH]; simpl; [discriminate|].
+  destruct preserved; simpl; auto.
+Qed.
+
+Theorem clock_never_selects_preserved_sibling hot :
+  cold_victim (true, hot) = false.
+Proof. reflexivity. Qed.

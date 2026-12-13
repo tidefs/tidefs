@@ -43,6 +43,7 @@ set -- "$@" joint_refuses_old_or_new_minority old_quorum_can_be_disjoint_from_ne
   resumed_cannot_cross_prepared_or_joint joint_cut_preserves_hold exact_resume_after_finalization \
   retired_voter_cannot_serve candidate_requires_service_key_and_exact_closure \
   candidate_cannot_nominate_in_joint old_two_including_retired_cannot_confirm
+set -- "$@" clock_after_one_turn_finds_eligible_victim clock_never_selects_preserved_sibling
 set -- "$@" unattempted_reader_can_return_after_cache_disposal \
   attempted_reader_without_quiescence_cannot_return managed_reader_cannot_return_before_cache_disposal
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut VoterReplacement CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock ClusteredZeroout DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v
