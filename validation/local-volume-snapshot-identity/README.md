@@ -59,6 +59,23 @@ deleting anything. At that boundary also compare the complete catalog
 encoding before and after refusal. A whole-member hash across export and
 import is not a substitute for that comparison.
 
+### A fixed package refused the invalid rename
+
+Both modes passed on candidate `tidefs/tidefs@d7677340` with its packaged
+Linux `7.3.8` in separate disconnected VMs. The 256-byte rename failed
+with the catalog's invalid-name diagnostic. The same Pool reopened,
+preserved the volume and both snapshot IDs and properties, and returned
+the original page and adjacent hole through ublk. The 255-byte rename
+succeeded, then survived export and reopen; the snapshot still restored
+its original page. Catalog tests separately compared the complete
+encoded catalog before and after each refusal, including a 4097-byte
+derived descendant. These tests do not repair previously affected media.
+
+| VM console | SHA-256 |
+| --- | --- |
+| Mounted | `03e47b35dfcbd82f199f961b9940b0bd3d1180ec2b311d09253eeb83dba6cbfa` |
+| Offline | `89f4d787d64d13fb7458640710a9c2afd4697b908031c1c7bf3e1c96d986250f` |
+
 ### A successful rename blocked the next import on 1fcd0f3c5
 
 Both commands above failed on Linux `7.0.0-44-generic` with the installed

@@ -570,25 +570,17 @@ evidence that it used combined file preparation.
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
-  1. **Recovery blocker: a volume rename can prevent the next FUSE mount.**
-     [Mounted and offline renames both returned success](../validation/local-volume-snapshot-identity/README.md#a-successful-rename-blocked-the-next-import-on-1fcd0f3c5)
-     on `1fcd0f3c5` for a 256-byte snapshot component. Validate every
-     derived path in `DatasetCatalog::rename` before mutation. Run the
-     [255/256-byte snapshot case](../validation/local-volume-snapshot-identity/README.md#refuse-an-overlong-snapshot-name-on-source-rename)
-     offline and mounted. Also check `v@s` with 253- and 254-byte bases.
-     For the path boundary, build 15 parent components of 255 bytes each,
-     then move a dataset with child `x` there under a 254-byte leaf (4096
-     bytes through `/x`) or a 255-byte leaf (4097, refuse). Preserve the
-     [named identity checks](../validation/local-dataset-identity/README.md),
-     collision refusal and unrelated native opens after cold reopen. The
-     catalog guard and passing both installed boundary cases remain open.
-     **Taken — session four:** check every destination in the catalog before
-     mutation. Verify mounted and offline refusal and that the Pool still
-     opens, including the offline reversal of an already affected copy.
+  1. **Prevent invalid snapshot names during a volume rename.**
+     `tidefs/tidefs@6d0657f8` checks every derived destination before
+     deleting any catalog row. The [mounted and offline acceptance cases](../validation/local-volume-snapshot-identity/README.md#a-fixed-package-refused-the-invalid-rename)
+     passed with the candidate CLI and packaged kernel. Catalog tests
+     also cover unchanged rows after refusal at the 255/256-byte component
+     and 4096/4097-byte path boundaries.
      [Offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
-     restored access to the affected test images on `1fcd0f3c5`. Recheck
-     with the preventive fix installed. Require collision refusal if the
-     original name is occupied. No automatic rename during import.
+     restored the affected images using the old CLI. **Taken — session
+     four:** independently repeat on the exact published package,
+     including refusal when the original name is occupied. No automatic
+     rename during import.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
