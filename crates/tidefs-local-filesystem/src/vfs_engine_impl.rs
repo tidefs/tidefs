@@ -2951,6 +2951,14 @@ impl VfsLocalFileSystem {
             Ok(snapshots) => snapshots,
             Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
         };
+        // Match exported inventory for named filesystems while keeping the
+        // existing short names for the default root.
+        let dataset = fs.mounted_dataset_path();
+        if dataset != "root" {
+            for snapshot in &mut snapshots {
+                snapshot.name = format!("{dataset}@{}", snapshot.name);
+            }
+        }
         snapshots.sort_by(|a, b| {
             a.created_at_generation
                 .cmp(&b.created_at_generation)
