@@ -31533,6 +31533,19 @@ prefix to the selected root before admitting a mounted write on this path.
 Carrier evidence archive SHA-256:
 `9119daca9b11b537b0529111cd64e4df69aecb5be841de24a464191aa5e744de`.
 
+The private volume runtime now binds a single overwrite to a typed extent,
+the exact selected volume incarnation and immutable root, and the digest of
+the old block. The ordinary checkpoint publishes the successor and exact
+coverage together; the trial still waits for that checkpoint before replying.
+On a Linux loop member, an injected `EIO` at the first ordinary write after a
+successful pair barrier fenced the current owner. Fresh writable opens
+recovered the exact full 8 MiB from both copies or either surviving copy and
+reopened again without replay. An uncovered pair refused read-only open; two
+erased copies refused both read-only and writable open without changing the
+member. This fixture called the mounted volume flush function directly, not
+through a live ublk request. It does not qualify mounted performance.
+Evidence SHA-256: `651eff97de420a5f6e8f6d56c86887df436363daec0c6996a95394d87d17b8ff`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
