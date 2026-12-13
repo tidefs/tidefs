@@ -3606,6 +3606,11 @@ writable recovery. Recheck on the writer and keep the existing diagnostic.
 Use the Linux mirror to confirm no member writes on refusal and a valid
 shrink once the mapped tail is discarded. Leave live resize unchanged.
 
+**Taken — snajpagent deeb, final label export after offline volume resize.**
+After committed growth, release the stopped claim if final label export
+fails. Verify recovered capacity and retained data on a file-backed mirror.
+The read-only resize admission and live resize paths are separate.
+
 **An unchanged offline volume resize does not open a writer.** With explicit
 members, `volume resize` compares the requested capacity to the selected
 volume on the retained read-only roster. Linux monitoring detected no
