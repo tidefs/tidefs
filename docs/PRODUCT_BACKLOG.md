@@ -4476,10 +4476,12 @@ inventory and volume capacities, exact selection with `--devices`, and
 successful name-only reads and writes once only one owner remained.
 Inventory across all Pools is unchanged.
 
-**Taken — snajpagent deeb, selected Pool lifecycle agreement before dataset routing.**
-Use import's selected lifecycle check before explicit-device dataset listing
-or mutation can reach the live owner. Background import and snapshot commands
-have separate owners.
+**Explicit-device dataset commands require selected lifecycle agreement.**
+On Linux, `dataset list` previously returned live inventory when mirror labels
+carried different lifecycle sequences. List and volume creation now return a
+JSON `pool_lifecycle_v1` error in either member order. The regression verified
+unchanged live inventory, import claim, and member copies, plus success with
+agreeing members. Name-only requests are unchanged.
 
 **Explicit-device dataset commands require selected Pool state agreement.**
 On Linux, `dataset list` previously returned live inventory when supplied
