@@ -3128,11 +3128,12 @@ ranges, and `DEGRADED` when only one mirror member is supplied. Image bytes
 and discovery results stay unchanged. A live read-only owner still holds
 the import claim when its endpoint is hidden. Status does not open the Store.
 
-**Taken — snajpagent 1c37, overlapping member ranges before live Pool inspection.**
-Check ordinary explicit `pool status` and `pool integrity-check` against a live
-owner using two selected labels on overlapping loop windows. Refuse before
-returning the owner's result, preserve exact-range and name-only controls, and
-leave import reuse, writable member opens and exported custody unchanged.
+**Live Pool inspection refuses overlapping explicit member ranges.**
+On Linux, two valid labels on overlapping loop windows previously returned the
+live owner's health or a passing verifier report. `pool status` and
+`pool integrity-check` now refuse the overlap in either order. The running
+owner, its claim, and the backing images stayed unchanged. Name-only and
+exact disjoint inputs still work, as does exported inspection.
 
 **Early offline Pool refusals preserve JSON output.** `pool status --json`
 and `pool integrity-check --json` now return their existing failure reports
