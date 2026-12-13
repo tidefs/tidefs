@@ -13760,6 +13760,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, one bounded write at parked FUSE ingress.**
+Use the existing test-only parked reclaim carrier to admit an ordinary
+write to a disjoint preopened file for whole-request preparation by a
+shared host worker. The successor stays out of the Pool until settlement.
+Test exact process cuts; this does not change production dispatch.
+
 **The shared per-chunk codec handoff did not earn its cost.**
 Two mounted Pool owners reached one worker service. They recovered exact
 files after worker loss and rejected valid compressed replies for different
