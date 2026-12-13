@@ -43923,6 +43923,12 @@ This repeated across four Linux runs. The
 [carrier regression](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 and checked turn model landed without changing runtime behavior.
 
+**Taken — complete a two-leaf standalone ublk hole during checkpoint drain (snajpagent).**
+Use the already verified singleton map to finish a range spanning two
+leaves, only when neither side needs media. Hold an append-limit turn
+on Linux and check exact zeros, a populated control, the older writer
+and exact reopen. Do not admit a new pin or change checkpoint ordering.
+
 **A verified standalone ublk hole can complete during checkpoint drain.**
 After the detached read drops its singleton pin, the owner can verify
 the current import, root and physical births without starting more I/O.
