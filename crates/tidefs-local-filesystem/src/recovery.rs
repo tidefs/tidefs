@@ -1621,12 +1621,7 @@ pub(crate) fn canonical_filesystem_dataset_object_keys(
 
         let feature_roots_key = keyspace.feature_flags_roots();
         keys.insert(feature_roots_key);
-        if let Some(bytes) = runtime.pool().raw_primary_store().get(feature_roots_key)? {
-            let roots =
-                tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1::decode(&bytes)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "filesystem feature-root pointer failed retention decode",
-                    })?;
+        if let Some(roots) = crate::read_feature_flags_root_record(runtime.pool(), feature_roots_key)? {
             for root in [roots.compat_root, roots.ro_compat_root, roots.incompat_root] {
                 if let Some(root) = root.required() {
                     keys.insert(ObjectKey::from_bytes32(root.as_bytes()));

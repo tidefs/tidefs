@@ -473,6 +473,19 @@ fn decode_feature_flags_root_record(
     })
 }
 
+
+/// Read the feature pointer from the selected Pool placement. A missing raw
+/// primary copy is not the same as an absent logical pointer.
+fn read_feature_flags_root_record(
+    pool: &Pool,
+    roots_key: ObjectKey,
+) -> Result<Option<tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1>> {
+    pool.get(DeviceIoClass::Data, roots_key)?
+        .as_deref()
+        .map(decode_feature_flags_root_record)
+        .transpose()
+}
+
 fn map_feature_flags_load_error(
     error: tidefs_dataset_feature_flags::FeatureFlagsLoadError,
 ) -> FileSystemError {
@@ -5525,8 +5538,7 @@ impl PoolDatasetOwner {
     fn stage_feature_flags(
         pool: &mut Pool, dataset_id: [u8; 16], roots_key: ObjectKey, flags: &FeatureFlags,
     ) -> Result<tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1> {
-        let selected = pool.primary_store().get(roots_key)?
-            .as_deref().map(decode_feature_flags_root_record).transpose()?.unwrap_or_default();
+        let selected = read_feature_flags_root_record(pool, roots_key)?.unwrap_or_default();
         let next = flags.stage_next_for_dataset(pool, dataset_id, &selected)?;
         if !next.is_empty() {
             pool.sync_all()?;
@@ -6954,13 +6966,9 @@ impl PoolDatasetOwner {
         // Load persisted feature flags from the object store (Phase 3).
         // A missing record means no features. A present non-current or
         // unresolved record is corrupt and must not silently disable gates.
-        if let Some(bytes) = self
-            .store
-            .pool()
-            .primary_store()
-            .get(self.object_keyspace().feature_flags_roots())?
-        {
-            let roots = decode_feature_flags_root_record(&bytes)?;
+        if let Some(roots) = read_feature_flags_root_record(
+            self.store.pool(), self.object_keyspace().feature_flags_roots(),
+        )? {
             if !roots.is_empty() {
                 self.filesystem.feature_flags =
                     tidefs_dataset_feature_flags::FeatureFlags::load(self.store.pool(), &roots)
