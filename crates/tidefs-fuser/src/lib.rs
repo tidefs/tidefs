@@ -424,9 +424,9 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn defers_file_read(&self) -> bool { false }
 
-    /// A second independent completion, polled alongside the first.
+    /// Deferred foreground reads have independent terminal notifications.
     #[cfg(target_os = "linux")]
-    fn pending_read_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> { None }
+    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] { [None; 2] }
 
     /// Deferred foreground writes have independent terminal notifications.
     #[cfg(target_os = "linux")]

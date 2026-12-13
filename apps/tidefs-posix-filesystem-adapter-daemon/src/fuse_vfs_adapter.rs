@@ -3325,7 +3325,7 @@ struct HostedRead {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     directory: std::path::PathBuf,
     fence: std::fs::File,
-    pending: Option<HostedReadReply>,
+    pending: [Option<HostedReadReply>; 2],
 }
 
 #[cfg(target_os = "linux")]
@@ -4120,7 +4120,7 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn with_hosted_read(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File) -> Self {
-        self.hosted_read = Some(HostedRead { owner, directory, fence, pending: None });
+        self.hosted_read = Some(HostedRead { owner, directory, fence, pending: [None, None] });
         self
     }
 
@@ -4129,7 +4129,7 @@ impl FuseVfsAdapter {
         -> Result<Option<HostedReadStart>, Errno>
     {
         let Some(lane) = &self.hosted_read else { return Ok(None); };
-        if size != 128 * 1024 || lane.pending.is_some() || self.writeback_cache_enabled
+        if size != 128 * 1024 || lane.pending.iter().all(Option::is_some) || self.writeback_cache_enabled
             || self.timestamp_policy != TimestampPolicy::NoAtime
             || self.block_volume.lock().unwrap().is_some() {
             return Ok(None);
@@ -4171,8 +4171,17 @@ impl FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn complete_hosted_read(&mut self) {
-        let Some(lane) = &mut self.hosted_read else { return; };
-        let Some(mut pending) = lane.pending.take() else { return; };
+        for index in 0..2 {
+            let Some(lane) = &mut self.hosted_read else { return; };
+            if let Some(pending) = lane.pending[index].take() {
+                let retry = self.poll_hosted_read(pending);
+                self.hosted_read.as_mut().unwrap().pending[index] = retry;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn poll_hosted_read(&self, mut pending: HostedReadReply) -> Option<HostedReadReply> {
         if pending.reply.is_some() && std::time::Instant::now() >= pending.deadline {
             let error = if pending.abort.is_aborted() { Errno::EINTR } else { Errno::EIO };
             pending.reply.take().unwrap().reply_errno(error);
@@ -4180,17 +4189,14 @@ impl FuseVfsAdapter {
         if pending.reply.is_none() {
             // Reply timeout does not retire the generation pin. Reap the
             // same bounded slot when the peer finishes, without touching bytes.
-            if matches!(pending.read.poll_retired(), Ok(false)) {
-                lane.pending = Some(pending);
-            }
-            return;
+            return matches!(pending.read.poll_retired(), Ok(false)).then_some(pending);
         }
         let result = match pending.read.poll() {
-            Ok(None) => { lane.pending = Some(pending); return; }
+            Ok(None) => return Some(pending),
             Ok(Some(bytes)) => Ok(bytes),
             Err(error) => Err(error),
         };
-        let current = lane.owner.open_file_read_is_current(&pending.read)
+        let current = self.hosted_read.as_ref().unwrap().owner.open_file_read_is_current(&pending.read)
             && pending.buffered.is_none_or(|snapshot| self.data_cache_snapshot_still_current(pending.ino, 0, u64::MAX, snapshot));
         let reply = pending.reply.take().unwrap();
         if pending.abort.is_aborted() {
@@ -4211,6 +4217,7 @@ impl FuseVfsAdapter {
                 Err(error) => reply.reply_errno(error),
             }
         }
+        None
     }
 
     pub(crate) fn with_read_cache_budget(
@@ -10110,8 +10117,10 @@ impl Filesystem for FuseVfsAdapter {
     fn defers_file_read(&self) -> bool { self.hosted_read.is_some() }
 
     #[cfg(target_os = "linux")]
-    fn pending_read_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        Some(self.hosted_read.as_ref()?.pending.as_ref()?.read.readiness())
+    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
+        self.hosted_read.as_ref().map_or([None; 2], |lane| {
+            lane.pending.each_ref().map(|job| job.as_ref().map(|job| job.read.readiness()))
+        })
     }
 
     #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
@@ -10131,7 +10140,7 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn pending_completion_timeout(&self) -> Option<Duration> {
-        let read = self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref())
+        let read = self.hosted_read.iter().flat_map(|lane| lane.pending.iter().flatten())
             .filter(|r| r.reply.is_some())
             .map(|r| r.deadline.saturating_duration_since(std::time::Instant::now()));
         let write = self.hosted_fsync.as_ref().and_then(|lane| lane.pending.as_ref())
@@ -10139,7 +10148,7 @@ impl Filesystem for FuseVfsAdapter {
                 HostedFsyncIo::Append(append) => Some(append.remaining()),
                 HostedFsyncIo::Manifest(_) => None,
             });
-        let timeout = read.into_iter().chain(write).min();
+        let timeout = read.chain(write).min();
         #[cfg(feature = "root-bound-allocation-trial")]
         let timeout = timeout.into_iter().chain(self.hosted_ingress.iter().flat_map(|lane| {
             lane.jobs.iter().flatten().map(|job| job.transfer.remaining())
@@ -10254,10 +10263,12 @@ impl Filesystem for FuseVfsAdapter {
         }
 
         #[cfg(target_os = "linux")]
-        if let Some(pending) = self.hosted_read.take().and_then(|lane| lane.pending) {
-            if let Some(reply) = pending.reply { reply.reply_errno(Errno::EINTR); }
-            // An uncollected token keeps the raw generation charged. The
-            // delegated claim protects the exact import record across exit.
+        if let Some(lane) = self.hosted_read.take() {
+            for pending in lane.pending.into_iter().flatten() {
+                if let Some(reply) = pending.reply { reply.reply_errno(Errno::EINTR); }
+                // An uncollected token keeps the raw generation charged. The
+                // delegated claim protects the exact import record across exit.
+            }
         }
 
         #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
@@ -10703,7 +10714,9 @@ impl Filesystem for FuseVfsAdapter {
             match self.post_hosted_read(ino, fh, offset, size, lock_owner) {
                 Ok(Some(HostedReadStart::Cached(bytes))) => return reply.data(&bytes),
                 Ok(Some(HostedReadStart::Pending(handle, read, buffered))) => {
-                    self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {
+                    let slot = self.hosted_read.as_mut().unwrap().pending.iter_mut()
+                        .find(|slot| slot.is_none()).expect("admitted hosted read has a poll slot");
+                    *slot = Some(HostedReadReply {
                         read, handle, buffered, ino, fh, reply: Some(reply), abort,
                         deadline: std::time::Instant::now() + Duration::from_secs(2),
                     });
