@@ -104,6 +104,8 @@ pub mod mmap_coherency;
 pub const DAEMON_CACHE_AUTHORITY_MODEL_VERSION: &str = "v0.420";
 
 mod canonical_mount;
+#[cfg(target_os = "linux")]
+pub mod overwrite_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]
 mod canonical_cluster_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]
@@ -2523,6 +2525,8 @@ pub fn run_cluster_vfs_rpc_mount(config: ClusterVfsRpcMountConfig) -> Result<(),
 pub enum MountRequest {
     Existing(Box<MountConfig>),
     Canonical(CanonicalMount),
+    #[cfg(target_os = "linux")]
+    OverwriteArena(overwrite_mount::Mount),
 }
 impl From<MountConfig> for MountRequest {
     fn from(c: MountConfig) -> Self {
@@ -2538,6 +2542,8 @@ pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
         MountRequest::Existing(c) => run_existing_mount(*c, true, false, false),
         MountRequest::Canonical(c) => canonical_mount::run(c),
+        #[cfg(target_os = "linux")]
+        MountRequest::OverwriteArena(c) => overwrite_mount::run(c),
     }
 }
 

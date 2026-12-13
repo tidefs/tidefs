@@ -108,6 +108,16 @@ fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected:
 }
 
 impl Writer {
+    /// Recheck selected durability metadata even when no dirty grants
+    /// remain. An acknowledged overwrite was already selected and sealed.
+    pub fn verify_sync(&self) -> Result<()> {
+        self.check_transport()?;
+        let root = self.member.read_root(self.choice)
+            .map_err(|error| refusal(format!("verify arena sync root: {error:?}")))?;
+        if root != self.state.root { return Err(refusal("arena sync root differs from its owner")); }
+        fresh_retirement(self.member.member(), root.dataset, root.retirement, &self.state.retired, &self.state.ranges)
+    }
+
     fn prepare_plan(&mut self, pages: usize) -> Result<(Choice, Plan<'_>)> {
         self.check_transport()?;
         let old = self.member.publisher.as_ref().ok_or_else(|| refusal("no arena publisher"))?.head()

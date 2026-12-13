@@ -111,6 +111,7 @@ impl AdmittedMember {
     }
 
     pub fn identity(&self) -> Identity { self.identity }
+    pub fn pool_name(&self) -> &str { &self.owner.imported().config.pool_name }
     pub fn geometry(&self) -> Geometry { self.geometry }
     pub fn is_read_only(&self) -> bool { self.read_only }
 

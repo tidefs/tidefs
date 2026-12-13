@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Narrow arena backend on the native FUSE session. No Store or local data executor.
+use fuser::{FileAttr, FileType, Filesystem, KernelConfig, MountOption, ReplyAttr, ReplyData,
+    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, Session};
+use rustix::event::{poll, PollFd, PollFlags};
+use std::{collections::BTreeMap, ffi::OsStr, io, os::{fd::BorrowedFd, unix::ffi::OsStrExt},
+    path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
+use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
+use tidefs_pool_import::overwrite_arena::{admit, MappingKey, writer::{Dispatch, HostOutcome,
+    PendingPlacement, PendingRead, ReadAdmission, ReadReply, ReadView, Writer}};
+
+pub struct Mount {
+    pub member: PathBuf,
+    pub mountpoint: PathBuf,
+    pub locks: PathBuf,
+    pub sockets: PathBuf,
+    pub pool_name: String,
+    pub identity: Identity,
+    pub dataset: DatasetId,
+    pub key: [u8; 32],
+}
+
+const ROOT: u64 = 1;
+const MAX_HANDLES: usize = 64;
+const TTL: Duration = Duration::ZERO;
+
+#[derive(Clone, Copy)]
+struct Handle { key: InodeKey, flags: i32 }
+struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: ReplyData }
+struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, reply: ReplyWrite }
+
+struct Arena {
+    writer: Option<Writer>,
+    sockets: PathBuf,
+    handles: BTreeMap<u64, Handle>,
+    last_handle: u64,
+    reads: [Option<Read>; 2],
+    writes: [Option<Write>; 2],
+    broken: bool,
+}
+
+fn now_ns() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| d.as_nanos().try_into().ok()).unwrap_or(i64::MAX) }
+fn time(ns: i64) -> SystemTime {
+    let delta = Duration::from_nanos(ns.unsigned_abs());
+    if ns < 0 { UNIX_EPOCH - delta } else { UNIX_EPOCH + delta }
+}
+
+impl Arena {
+    fn owner(&self) -> &Writer { self.writer.as_ref().expect("mounted owner") }
+    fn owner_mut(&mut self) -> &mut Writer { self.writer.as_mut().expect("mounted owner") }
+
+    fn attr(&self, ino: u64) -> Option<(InodeKey, FileAttr)> {
+        let regular = self.owner().state().live.inodes.iter().find(|(key, _)| key.0 == ino);
+        let (key, kind, size, mode, uid, gid, times) = match regular {
+            Some((&key, inode)) => (key, FileType::RegularFile, inode.size, inode.mode as u16 & 0o7777, inode.uid, inode.gid, inode.times_ns),
+            None if ino == ROOT => (InodeKey(ROOT, 1), FileType::Directory, 0, 0o755, 0, 0, [0; 4]),
+            None => return None,
+        };
+        Some((key, FileAttr { ino, size, blocks: size / 512, atime: time(times[0]), mtime: time(times[1]),
+            ctime: time(times[2]), crtime: time(times[3]), kind, perm: mode, nlink: if ino == ROOT { 2 } else { 1 },
+            uid, gid, rdev: 0, blksize: GRAIN_BYTES as u32, flags: 0,
+        }))
+    }
+
+    fn handle(&self, ino: u64, fh: u64) -> Result<Handle, i32> {
+        let handle = self.handles.get(&fh).copied().ok_or(libc::EBADF)?;
+        if handle.key.0 != ino { return Err(libc::EBADF); }
+        if self.broken { return Err(libc::EIO); }
+        Ok(handle)
+    }
+
+    fn select_write(&mut self, job: Write, outcome: HostOutcome<tidefs_pool_import::overwrite_arena::writer::Completion>) {
+        let (completion, busy) = match outcome {
+            HostOutcome::Busy(done) => (done, true), HostOutcome::Terminal(done) => (done, false),
+        };
+        let placed = self.owner_mut().collect(completion);
+        let result = match placed {
+            Ok(None) if busy => Err(libc::EAGAIN),
+            Ok(Some(placed)) if !self.broken => {
+                // Narrow carrier: keep WRITE pending until its exact data
+                // and metadata are selected. No unacknowledged overlay is read.
+                match self.owner_mut().select_overwrite(job.mapping, placed, now_ns()) {
+                    Ok(()) => Ok(()),
+                    Err(error) => { eprintln!("arena select: {error}"); self.broken = true; Err(libc::EIO) }
+                }
+            }
+            Err(error) => { eprintln!("arena place: {error}"); Err(libc::EIO) }
+            _ => Err(libc::EIO),
+        };
+        match result { Ok(()) => job.reply.written(GRAIN_BYTES as u32), Err(errno) => job.reply.error(errno) }
+    }
+
+    fn completions(&mut self) -> io::Result<()> {
+        for index in 0..self.writes.len() {
+            let Some(job) = self.writes[index].as_mut() else { continue; };
+            if let Some(outcome) = PendingPlacement::poll(&mut job.pending)? {
+                let job = self.writes[index].take().expect("completed write");
+                self.select_write(job, outcome);
+            }
+        }
+        for index in 0..self.reads.len() {
+            let Some(job) = self.reads[index].as_mut() else { continue; };
+            if let Some(outcome) = PendingRead::poll(&mut job.pending)? {
+                let job = self.reads[index].take().expect("completed read");
+                let done = match outcome { HostOutcome::Terminal(done) | HostOutcome::Busy(done) => done };
+                let returned = self.owner_mut().collect_read(done);
+                match (self.handle(job.key.0, job.handle), returned) {
+                    (Ok(handle), Ok(ReadReply::Bytes(bytes))) if handle.key == job.key => job.reply.data(bytes.bytes()),
+                    (Ok(_), Ok(ReadReply::Retry | ReadReply::Cancelled)) => job.reply.error(libc::EAGAIN),
+                    (Err(errno), _) => job.reply.error(errno),
+                    _ => job.reply.error(libc::EIO),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self, kernel: BorrowedFd<'_>) -> io::Result<()> {
+        loop {
+            let kernel_ready = {
+                let mut events = Vec::with_capacity(5);
+                events.push(PollFd::new(&kernel, PollFlags::IN));
+                events.extend(self.reads.iter().flatten().filter_map(|job| job.pending.as_ref())
+                    .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
+                events.extend(self.writes.iter().flatten().filter_map(|job| job.pending.as_ref())
+                    .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
+                match poll(&mut events, None) {
+                    Ok(_) => !events[0].revents().is_empty(),
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            self.completions()?;
+            if kernel_ready { return Ok(()); }
+        }
+    }
+}
+
+impl Filesystem for Arena {
+    fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
+        config.set_max_write(GRAIN_BYTES as u32).map_err(|_| libc::EINVAL)?;
+        let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
+        Ok(())
+    }
+
+    fn destroy(&mut self) -> Result<(), i32> {
+        self.reads.fill_with(|| None);
+        self.writes.fill_with(|| None);
+        let Some(writer) = self.writer.take() else { return Ok(()); };
+        writer.export().map_err(|error| { eprintln!("arena export: {error}"); libc::EIO })
+    }
+
+    fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
+        let target = (parent == ROOT).then(|| self.owner().state().live.inodes.iter()
+            .find_map(|(key, inode)| (inode.name == name.as_bytes()).then_some(key.0))).flatten();
+        match target.and_then(|ino| self.attr(ino)) {
+            Some((key, attr)) => reply.entry(&TTL, &attr, key.1),
+            None => reply.error(libc::ENOENT),
+        }
+    }
+
+    fn getattr(&mut self, _: &Request<'_>, ino: u64, reply: ReplyAttr) {
+        match self.attr(ino) { Some((_, attr)) => reply.attr(&TTL, &attr), None => reply.error(libc::ENOENT) }
+    }
+
+    fn readdir(&mut self, _: &Request<'_>, ino: u64, _: u64, offset: i64, mut reply: ReplyDirectory) {
+        if ino != ROOT { reply.error(libc::ENOTDIR); return; }
+        let Ok(start) = usize::try_from(offset) else { reply.error(libc::EINVAL); return; };
+        let entries = [(ROOT, FileType::Directory, b".".as_slice()), (ROOT, FileType::Directory, b"..".as_slice())]
+            .into_iter().chain(self.owner().state().live.inodes.iter()
+                .map(|(key, inode)| (key.0, FileType::RegularFile, inode.name.as_slice())));
+        for (index, (ino, kind, name)) in entries.enumerate().skip(start) {
+            if reply.add(ino, (index + 1) as i64, kind, OsStr::from_bytes(name)) { break; }
+        }
+        reply.ok();
+    }
+
+    fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
+        let Some((key, attr)) = self.attr(ino) else { reply.error(libc::ENOENT); return; };
+        if attr.kind != FileType::RegularFile { reply.error(libc::EISDIR); return; }
+        if flags & (libc::O_APPEND | libc::O_TRUNC) != 0 { reply.error(libc::EOPNOTSUPP); return; }
+        if self.handles.len() >= MAX_HANDLES { reply.error(libc::EMFILE); return; }
+        let Some(fh) = self.last_handle.checked_add(1) else { reply.error(libc::EOVERFLOW); return; };
+        self.last_handle = fh;
+        self.handles.insert(fh, Handle { key, flags });
+        reply.opened(fh, fuser::open::FOPEN_DIRECT_IO);
+    }
+
+    fn release(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: i32, _: Option<u64>, _: bool, reply: ReplyEmpty) {
+        if !self.handles.get(&fh).is_some_and(|handle| handle.key.0 == ino) { reply.error(libc::EBADF); return; }
+        self.handles.remove(&fh);
+        reply.ok();
+    }
+
+    fn read(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32, _: i32, _: Option<u64>, reply: ReplyData) {
+        let handle = match self.handle(ino, fh) { Ok(handle) => handle, Err(errno) => { reply.error(errno); return; } };
+        if handle.flags & libc::O_ACCMODE == libc::O_WRONLY { reply.error(libc::EBADF); return; }
+        let Ok(offset) = u64::try_from(offset) else { reply.error(libc::EINVAL); return; };
+        let length = self.owner().state().live.inodes[&handle.key].size;
+        if offset >= length || size == 0 { reply.data(&[]); return; }
+        let grain = offset / GRAIN_BYTES;
+        let start = offset % GRAIN_BYTES;
+        let count = u64::from(size).min(length - offset).min(GRAIN_BYTES - start);
+        let Some(slot) = self.reads.iter().position(Option::is_none) else { reply.error(libc::EAGAIN); return; };
+        let admission = self.owner_mut().reserve_read(ReadView::Live, (handle.key, grain), start as usize..(start + count) as usize);
+        let work = match admission {
+            Ok(ReadAdmission::Ready(work)) => work,
+            Ok(ReadAdmission::Wait) => { reply.error(libc::EAGAIN); return; }
+            Err(_) => { reply.error(libc::EIO); return; }
+        };
+        match work.submit(&self.sockets) {
+            Dispatch::Posted(pending) => self.reads[slot] = Some(Read { handle: fh, key: handle.key, pending: Some(pending), reply }),
+            Dispatch::Unsent(work, error) => {
+                let _ = self.owner_mut().collect_read(work.cancel());
+                reply.error(error.raw_os_error().unwrap_or(libc::EIO));
+            }
+        }
+    }
+
+    fn write(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, bytes: &[u8], write_flags: u32, _: i32, _: Option<u64>, reply: ReplyWrite) {
+        let handle = match self.handle(ino, fh) { Ok(handle) => handle, Err(errno) => { reply.error(errno); return; } };
+        if handle.flags & libc::O_ACCMODE == libc::O_RDONLY { reply.error(libc::EBADF); return; }
+        let length = self.owner().state().live.inodes[&handle.key].size;
+        let Ok(offset) = u64::try_from(offset) else { reply.error(libc::EINVAL); return; };
+        if bytes.len() as u64 != GRAIN_BYTES || offset % GRAIN_BYTES != 0 || offset >= length || write_flags & 1 != 0 {
+            reply.error(libc::EOPNOTSUPP); return;
+        }
+        let Some(slot) = self.writes.iter().position(Option::is_none) else { reply.error(libc::EAGAIN); return; };
+        // Drain at most one exact retirement. The retained view and live
+        // read pins may prevent it; that does not authorize a spare grain.
+        if let Err(error) = self.owner_mut().select_retirement() {
+            eprintln!("arena retirement: {error}"); self.broken = true; reply.error(libc::EIO); return;
+        }
+        let mapping = (handle.key, offset / GRAIN_BYTES);
+        let work = match self.owner_mut().reserve(mapping, bytes.into()) {
+            Ok(Some(work)) => work,
+            Ok(None) => { reply.error(libc::EAGAIN); return; }
+            Err(_) => { reply.error(libc::EIO); return; }
+        };
+        match work.submit(&self.sockets) {
+            Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), reply }),
+            Dispatch::Unsent(work, error) => {
+                let _ = self.owner_mut().collect(work.cancel());
+                reply.error(error.raw_os_error().unwrap_or(libc::EIO));
+            }
+        }
+    }
+
+    fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        if let Err(errno) = self.handle(ino, fh) { reply.error(errno); return; }
+        if self.writes.iter().flatten().any(|write| write.mapping.0.0 == ino) { reply.error(libc::EAGAIN); return; }
+        match self.owner().verify_sync() { Ok(()) => reply.ok(), Err(_) => reply.error(libc::EIO) }
+    }
+}
+
+pub(super) fn run(config: Mount) -> Result<(), String> {
+    if !config.pool_name.starts_with("arena-qa-") || !config.mountpoint.is_absolute() || !config.mountpoint.is_dir()
+        || !std::fs::symlink_metadata(&config.member).is_ok_and(|m| m.is_file())
+    { return Err("arena mount requires a disposable regular member and existing absolute mountpoint".into()); }
+    let mut admitted = Some(admit(&config.member, &config.locks, config.identity, false).map_err(|e| e.to_string())?);
+    let claim = admitted.as_ref().expect("admitted claim");
+    let verified = claim.inspect_metadata(&config.key).map_err(|e| e.to_string());
+    if !matches!(&verified, Ok(observed) if observed.state.root.dataset == config.dataset)
+        || claim.pool_name() != config.pool_name
+    {
+        admitted.take().expect("admitted claim").export().map_err(|e| e.to_string())?;
+        return Err(verified.err().unwrap_or_else(|| "arena mount identity differs from selected Pool and dataset".into()));
+    }
+    let writer = match Writer::start(&mut admitted, &config.key) {
+        Ok(writer) => writer,
+        Err(error) => {
+            admitted.take().expect("remaining claim").export().map_err(|e| format!("{error}; arena export: {e}"))?;
+            return Err(error.to_string());
+        }
+    };
+    let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
+        reads: [None, None], writes: [None, None], broken: false };
+    let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
+        MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
+    let mut session = Session::new(arena, &config.mountpoint, &options).map_err(|e| e.to_string())?;
+    session.run_with_io(Arena::wait).map_err(|e| e.to_string())
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) { let _ = self.destroy(); }
+}
