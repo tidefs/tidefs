@@ -8940,11 +8940,11 @@ reopened with exact data, hole placement and EOF. The repaired
 [encoder hold](../validation/local-write-preparation/README.md) let the root
 sync during the held child encoder in the no-truncate control.
 
-**Open:** locate the publication decision inside size `SETATTR` before
-changing its lock scope. Allowing an empty-base dirty batch to end before EOF
-in the detached `fsync` path alone did not reach the encoder during `fsync`.
-Do not ship that candidate for this case. Any improvement must preserve size
-change admission, acknowledgement order, and rollback and reopen behavior.
+**Taken — snajpagent, sparse FUSE size `SETATTR` publication:** identify
+which commit decision materializes a pending write during `ftruncate` on a
+named local mount. The detached `fsync` candidate did not reach the encoder
+and stays off `master`. Preserve size change admission, acknowledgement
+order, and rollback and reopen behavior.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
