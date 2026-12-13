@@ -1089,7 +1089,10 @@ fn handle_pool_import(
 
     let mut owner_args = live_args;
     if let Some(path) = mountpoint.as_ref() {
-        owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(path.display().to_string()));
+        let exact = path.to_str().unwrap_or_else(|| {
+            exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
+        });
+        owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
     }
     owner_args.0.insert(
         "devices".to_string(),
