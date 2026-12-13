@@ -3213,6 +3213,11 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
+**Taken — session e384, retained snapshot identity across offline rollback recovery.**
+Carry the admitted typed snapshot reference into the writer and refuse a
+same-name replacement instead of rolling back to it. Verify the decision on
+successive selected roots. Live rollback and other snapshot mutations stay separate.
+
 **Uncertain offline snapshot mutations hand back the import claim.** After
 member activity stops, the command releases its exact local claim without
 changing the member labels. In Linux QA, rollback selector and inventory
