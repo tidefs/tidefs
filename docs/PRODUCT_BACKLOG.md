@@ -3198,6 +3198,10 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, mounted volume create publication evidence.**
+Reproduce the failed live create test and verify the named volume catalog
+entry and typed root together after reopen, including the reported geometry.
+
 **Mounted volume lifecycle tests verify both size formats and reopen.** The
 regression now expects `16 KiB` in the default human report and checks exact
 bytes and resize generation in JSON. Reopening confirms the resized geometry
