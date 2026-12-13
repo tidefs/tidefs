@@ -940,7 +940,7 @@ impl PoolLabelReader {
     }
 
     fn read_label_copies(device_path: &Path) -> Result<ScannedMemberLabels, ScanError> {
-        let (mut file, _, _) = open_scan_member(device_path).map_err(|e| ScanError::Io {
+        let (mut file, _, _) = open_member_read_only(device_path).map_err(|e| ScanError::Io {
             path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
         })?;
@@ -1329,7 +1329,7 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
     let mut seen = BTreeMap::new();
     for p in device_paths {
         let mut info = DeviceInfo::new(p.clone());
-        let (mut file, meta, backing) = open_scan_member(p).map_err(|e| ScanError::Io {
+        let (mut file, meta, backing) = open_member_read_only(p).map_err(|e| ScanError::Io {
             path: p.clone(),
             msg: format!("open: {e}"),
         })?;
@@ -1707,7 +1707,9 @@ fn classify_member_metadata(meta: &fs::Metadata) -> Result<PoolDeviceBacking, st
     ))
 }
 
-fn open_scan_member(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
+/// Open a block or development-file member and verify the opened descriptor.
+/// On Linux, opening an input replaced by a FIFO does not wait for a writer.
+pub fn open_member_read_only(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
     classify_pool_device_backing(path)?;
     // The path can change after classification. On Linux, do not wait
     // for a FIFO writer if a different object was substituted at open.
@@ -1750,7 +1752,7 @@ pub fn device_capacity_bytes(path: &Path) -> Result<u64, std::io::Error> {
         PoolDeviceBacking::BlockDevice => {}
     }
     // Block device: use BLKGETSIZE64 ioctl on Linux.
-    if let Ok((file, meta, backing)) = open_scan_member(path) {
+    if let Ok((file, meta, backing)) = open_member_read_only(path) {
         return Ok(opened_device_capacity(&file, &meta, backing));
     }
     // ioctl failed or returned zero — fall back to metadata (will be 0

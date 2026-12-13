@@ -1825,7 +1825,7 @@ impl DeviceHandle {
 
     /// Open a leaf device for read-only.
     fn open_ro(device_path: &Path, device_index: u32) -> Result<Self, ImportError> {
-        let file = File::open(device_path).map_err(|e| ImportError::DeviceOpen {
+        let (file, _, _) = tidefs_pool_scan::open_member_read_only(device_path).map_err(|e| ImportError::DeviceOpen {
             device_path: device_path.to_path_buf(),
             msg: format!("{e}"),
         })?;

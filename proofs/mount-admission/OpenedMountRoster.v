@@ -77,6 +77,16 @@ Section MemberRead.
   Proof. destruct held; simpl; intros H; [eexists; eauto|discriminate]. Qed.
 End MemberRead.
 
+(* Discovery and retained admission can resolve different objects. Only
+   the kind obtained from the opened descriptor can authorize label I/O. *)
+Inductive member_kind := RegularFile | BlockDevice | OtherFile.
+Definition admits_opened_member (_ : member_kind) (opened : member_kind) :=
+  match opened with RegularFile | BlockDevice => true | OtherFile => false end.
+
+Theorem non_member_replacement_never_authorizes_label_io discovered :
+  admits_opened_member discovered OtherFile = false.
+Proof. reflexivity. Qed.
+
 (* Offline inspection consumes the selected opened roster, but does not
    have the serving carrier's authority to read a split receipt ceiling. *)
 Section ExportedRosterRead.
