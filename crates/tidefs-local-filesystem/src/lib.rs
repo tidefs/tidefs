@@ -3751,11 +3751,28 @@ impl SharedPoolDatasetOwner {
     pub fn post_fsync_append(&self, inode: InodeId)
         -> std::result::Result<Option<PendingFsyncAppend>, tidefs_types_vfs_core::Errno>
     {
+        self.post_new_file_body(inode, false)
+    }
+
+    /// Transfer the exact dirty image for an ordinary close, using only the
+    /// detached arena. A close cannot open the ordinary member append window.
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    pub fn post_close_append(&self, inode: InodeId) -> std::result::Result<Option<PendingFsyncAppend>, Errno> {
+        self.post_new_file_body(inode, true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_new_file_body(&self, inode: InodeId, close: bool) -> std::result::Result<Option<PendingFsyncAppend>, Errno> {
         if self.attached || cfg!(feature = "policy-observation") {
             return Ok(None);
         }
+        #[cfg(not(feature = "root-bound-allocation-trial"))]
+        if close { return Ok(None); }
+        let minimum = if close { 1 } else { 16 * 1024 };
         let capture = {
             let mut owner = self.try_borrow_checked()?;
+            #[cfg(feature = "root-bound-allocation-trial")]
+            if close && !owner.store.pool().trial_detached_file_enabled() { return Ok(None); }
             if !owner.allows_detached_file_encoding()
                 || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
                 || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
@@ -3769,7 +3786,7 @@ impl SharedPoolDatasetOwner {
             ) else { return Ok(None); };
             if base.size != 0 || !matches!(record.kind(), NodeKind::File)
                 || base.data_version == record.data_version
-                || !(16 * 1024..=u64::from(content_chunk_size()).min(128 * 1024)).contains(&record.size)
+                || !(minimum..=u64::from(content_chunk_size()).min(128 * 1024)).contains(&record.size)
             {
                 return Ok(None);
             }

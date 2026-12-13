@@ -412,6 +412,10 @@ pub trait Filesystem {
     #[cfg(target_os = "linux")]
     fn defers_file_sync(&self) -> bool { false }
 
+    /// Register interrupts for a filesystem that can park ordinary file closes.
+    #[cfg(target_os = "linux")]
+    fn defers_file_close(&self) -> bool { false }
+
     /// Report a pollable completion source for an outstanding host request.
     /// Use one source for the bounded completions that belong to this session.
     /// A filesystem must not defer on carriers that do not poll this source.

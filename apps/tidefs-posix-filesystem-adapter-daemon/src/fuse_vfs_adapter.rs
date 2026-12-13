@@ -3386,7 +3386,7 @@ struct HostedFsyncRequest {
     fh: u64,
     handle: EngineFileHandle,
     ctx: RequestCtx,
-    datasync: bool,
+    operation: HostedFileBarrier,
     reply: ReplyEmpty,
     abort: AbortHandle,
     started: std::time::Instant,
@@ -3395,19 +3395,36 @@ struct HostedFsyncRequest {
 #[cfg(target_os = "linux")]
 impl HostedFsyncRequest {
     fn finish(self, result: Result<(), Errno>) {
-        FuseVfsAdapter::reply_file_sync(self.reply, self.ino, self.datasync, self.started, result);
+        match self.operation {
+            HostedFileBarrier::Sync { datasync } => FuseVfsAdapter::reply_file_sync(self.reply, self.ino, datasync, self.started, result),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedFileBarrier::Close { .. } => FuseVfsAdapter::reply_file_close(self.reply, self.ino, self.started, result),
+        }
     }
 
     fn checked_handle(&self, adapter: &FuseVfsAdapter) -> Result<EngineFileHandle, Errno> {
         if self.abort.is_aborted() {
             return Err(Errno::EINTR);
         }
-        let current = adapter.resolve_file_handle(self.ino, self.fh, 0)?;
+        let owner = match self.operation {
+            HostedFileBarrier::Sync { .. } => 0,
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedFileBarrier::Close { lock_owner } => lock_owner,
+        };
+        let current = adapter.resolve_file_handle(self.ino, self.fh, owner)?;
         if current != self.handle {
             return Err(Errno::EBADF);
         }
         Ok(current)
     }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum HostedFileBarrier {
+    Sync { datasync: bool },
+    #[cfg(feature = "root-bound-allocation-trial")]
+    Close { lock_owner: u64 },
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -7669,6 +7686,12 @@ impl FuseVfsAdapter {
         };
         let effect = flush_result?;
         release_result?;
+        self.note_flush_result(ino, effect);
+        drop(write_cache_reconciliation_guard);
+        self.finish_flush_locks(ctx, ino, lock_owner)
+    }
+
+    fn note_flush_result(&self, ino: u64, effect: tidefs_vfs_engine::FlushEffect) {
         if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
             self.invalidate_inode_metadata_after_engine_write(ino);
         }
@@ -7677,8 +7700,9 @@ impl FuseVfsAdapter {
         // worker, shared-tracker, page-cache, or reclaim dirty ownership.
         self.reconcile_writeback_inode_cache(ino);
         self.writeback_cache_stats.lock().unwrap().record_flush();
-        drop(write_cache_reconciliation_guard);
+    }
 
+    fn finish_flush_locks(&self, ctx: &RequestCtx, ino: u64, lock_owner: u64) -> Result<(), Errno> {
         // Release POSIX locks owned by this lock_owner after flush
         // completes.  Per FUSE protocol, close() releases locks; flush()
         // is the callback that fires on every close(), so we release
@@ -7711,6 +7735,16 @@ impl FuseVfsAdapter {
             .release_by_owner_and_inode(lock_owner, ino);
 
         Ok(())
+    }
+
+    fn reply_file_close(reply: ReplyEmpty, ino: u64, started: std::time::Instant, result: Result<(), Errno>) {
+        crate::observability::HIST_FLUSH.record(started.elapsed());
+        if let Err(errno) = result {
+            crate::observability::FuseErrorCode::from_errno(errno, "flush", ino).emit();
+            reply.reply_errno(errno);
+        } else {
+            reply.ok();
+        }
     }
 
     fn reply_file_sync(reply: ReplyEmpty, ino: u64, datasync: bool,
@@ -7746,6 +7780,19 @@ impl FuseVfsAdapter {
         };
         let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
         debug_assert!(hosted.pending.is_none());
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if let HostedFileBarrier::Close { lock_owner } = request.operation {
+            match hosted.owner.post_close_append(current.inode_id) {
+                Ok(Some(pending)) => hosted.pending = Some((request, HostedFsyncIo::Append(pending))),
+                Ok(None) => {
+                    let result = self.dispatch_flush(&request.ctx, request.ino, request.fh, lock_owner);
+                    request.finish(result);
+                }
+                Err(error) => request.finish(Err(error)),
+            }
+            return;
+        }
+        let HostedFileBarrier::Sync { datasync } = request.operation else { unreachable!() };
         if hosted.append_lane {
             match hosted.owner.post_fsync_append(current.inode_id) {
                 Ok(Some(pending)) => {
@@ -7764,10 +7811,23 @@ impl FuseVfsAdapter {
             Ok(None) => {
                 // Not eligible (or an earlier sync already materialized it).
                 // Use the ordinary live path without treating it as hosted I/O.
-                let result = self.dispatch_fsync_file_handle(&request.ctx, request.ino, &current, request.datasync);
+                let result = self.dispatch_fsync_file_handle(&request.ctx, request.ino, &current, datasync);
                 request.finish(result);
             }
             Err(error) => request.finish(Err(error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn queue_hosted_file_barrier(&mut self, request: HostedFsyncRequest) {
+        let hosted = self.hosted_fsync.as_mut().expect("enabled hosted file barrier");
+        if hosted.pending.is_none() {
+            debug_assert!(hosted.waiting.is_empty());
+            self.start_hosted_fsync(request);
+        } else if hosted.waiting.len() == HOSTED_FSYNC_WAIT_LIMIT {
+            request.finish(Err(Errno::EBUSY));
+        } else {
+            hosted.waiting.push_back(request);
         }
     }
 
@@ -10106,6 +10166,12 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn defers_file_close(&self) -> bool {
+        !self.writeback_cache_enabled && self.hosted_fsync.as_ref().is_some_and(|lane| lane.append_lane)
+    }
+
+    #[cfg(target_os = "linux")]
     fn pending_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         Some(match &self.hosted_fsync.as_ref()?.pending.as_ref()?.1 {
             HostedFsyncIo::Manifest(pending) => pending.readiness(),
@@ -10175,16 +10241,29 @@ impl Filesystem for FuseVfsAdapter {
                     }
                     Err(error) => Err(error),
                 };
+                let datasync = match request.operation {
+                    HostedFileBarrier::Sync { datasync } => datasync,
+                    #[cfg(feature = "root-bound-allocation-trial")]
+                    HostedFileBarrier::Close { .. } => unreachable!("close cannot post a manifest"),
+                };
                 current.and_then(|current| self.dispatch_fsync_file_handle_with_manifest(&request.ctx, request.ino,
-                    &current, request.datasync, Some(manifest?)))
+                    &current, datasync, Some(manifest?)))
             }
             HostedFsyncIo::Append(pending) => match owner.collect_fsync_append(pending, current.is_ok()) {
                 Ok(Some(pending)) => {
                     self.hosted_fsync.as_mut().unwrap().pending = Some((request, HostedFsyncIo::Append(pending)));
                     return;
                 }
-                Ok(None) => current.and_then(|current| self.dispatch_fsync_file_handle(&request.ctx, request.ino,
-                    &current, request.datasync)),
+                Ok(None) => current.and_then(|current| match request.operation {
+                    HostedFileBarrier::Sync { datasync } => self.dispatch_fsync_file_handle(&request.ctx, request.ino, &current, datasync),
+                    #[cfg(feature = "root-bound-allocation-trial")]
+                    HostedFileBarrier::Close { lock_owner } => {
+                        let guard = self.write_cache_reconciliation.lock(request.ino);
+                        self.note_flush_result(request.ino, tidefs_vfs_engine::FlushEffect::ChangedOrUnknown);
+                        drop(guard);
+                        self.finish_flush_locks(&request.ctx, request.ino, lock_owner)
+                    }
+                }),
                 Err(error) => Err(error),
             },
         };
@@ -10848,17 +10927,18 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_flush(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
-        match self.dispatch_flush(&ctx, ino, fh, lock_owner) {
-            Ok(()) => {
-                crate::observability::HIST_FLUSH.record(_start.elapsed());
-                reply.ok();
-            }
-            Err(errno) => {
-                crate::observability::HIST_FLUSH.record(_start.elapsed());
-                crate::observability::FuseErrorCode::from_errno(errno, "flush", ino).emit();
-                reply.reply_errno(errno)
-            }
+        #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+        if let (true, Some(abort)) = (self.defers_file_close(), req.abort_handle()) {
+            let handle = match self.resolve_file_handle(ino, fh, lock_owner) {
+                Ok(handle) => handle,
+                Err(error) => return Self::reply_file_close(reply, ino, _start, Err(error)),
+            };
+            let request = HostedFsyncRequest { ino, fh, handle, ctx, operation: HostedFileBarrier::Close { lock_owner }, reply, abort, started: _start };
+            self.queue_hosted_file_barrier(request);
+            return;
         }
+        let result = self.dispatch_flush(&ctx, ino, fh, lock_owner);
+        Self::reply_file_close(reply, ino, _start, result);
     }
 
     fn release(
@@ -10914,18 +10994,8 @@ impl Filesystem for FuseVfsAdapter {
                 Ok(handle) => handle,
                 Err(error) => return Self::reply_file_sync(reply, ino, datasync, started, Err(error)),
             };
-            let request = HostedFsyncRequest { ino, fh, handle, ctx, datasync, reply, abort, started };
-            let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
-            if hosted.pending.is_none() {
-                debug_assert!(hosted.waiting.is_empty());
-                self.start_hosted_fsync(request);
-            } else if hosted.waiting.len() == HOSTED_FSYNC_WAIT_LIMIT {
-                // Private carrier: this is a hard metadata bound, not an
-                // inline-I/O escape that can strand the active completion.
-                request.finish(Err(Errno::EBUSY));
-            } else {
-                hosted.waiting.push_back(request);
-            }
+            let request = HostedFsyncRequest { ino, fh, handle, ctx, operation: HostedFileBarrier::Sync { datasync }, reply, abort, started };
+            self.queue_hosted_file_barrier(request);
             return;
         }
         let result = if datasync {

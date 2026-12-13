@@ -44,3 +44,24 @@ Print Assumptions no_invalidation_only_for_unchanged.
 Print Assumptions materialized_or_unknown_invalidates.
 Print Assumptions flush_error_takes_precedence.
 Print Assumptions close_preserves_dirty_owners.
+
+(* Joining a transfer and verifying the owner seal are separate. A close
+   cannot convert either a nonterminal transfer or cancellation into success. *)
+Definition hosted_close (terminal live : bool) (materialized : flush_result)
+    (dirty_owners : nat) :=
+  close (if terminal && live then materialized else Refused 5) None dirty_owners.
+
+Theorem hosted_close_success_requires_terminal_live terminal live materialized owners invalidate :
+  hosted_close terminal live materialized owners = (None, invalidate, true, owners) ->
+  terminal = true /\ live = true /\ (materialized = Unchanged \/ materialized = ChangedOrUnknown).
+Proof.
+  destruct terminal, live, materialized; cbn [hosted_close andb close];
+    intro H; try discriminate; auto.
+Qed.
+
+Theorem hosted_close_preserves_dirty_owners terminal live materialized owners :
+  snd (hosted_close terminal live materialized owners) = owners.
+Proof. apply close_preserves_dirty_owners. Qed.
+
+Print Assumptions hosted_close_success_requires_terminal_live.
+Print Assumptions hosted_close_preserves_dirty_owners.

@@ -783,12 +783,22 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::Flush(x) => {
+                #[cfg(target_os = "linux")]
+                let reply = if se.guest.is_none() && se.filesystem.defers_file_close() {
+                    let unique = self.request.unique().into();
+                    self.attach_abort(se.register_abort(unique));
+                    Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
+                } else {
+                    self.reply()
+                };
+                #[cfg(not(target_os = "linux"))]
+                let reply = self.reply();
                 se.filesystem.flush(
                     self,
                     self.request.nodeid().into(),
                     x.file_handle().into(),
                     x.lock_owner().into(),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::Release(x) => {
