@@ -99,12 +99,35 @@ def main():
         flip_checksum(backup_offset)
         assert (digest(blank), digest(member)) == before
 
+        # A recognizable header in an unknown format must not be discarded
+        # in favor of a current-format copy or read using V1 feature offsets.
+        version_offset = 4
+        for offsets in ((0,), (backup_offset,), (0, backup_offset)):
+            with member.open('r+b') as image:
+                for offset in offsets:
+                    image.seek(offset + version_offset)
+                    assert image.read(4) == (1).to_bytes(4, 'little')
+                    image.seek(offset + version_offset)
+                    image.write((127).to_bytes(4, 'little'))
+            unknown = (digest(blank), digest(member))
+            for output in ((), ('--json',)):
+                result = run('pool', 'scan', *output, '--devices', blank, member)
+                assert result.returncode == 1 and not result.stdout, result
+                assert (f'unsupported label version 127 on {member} '
+                        f'at label offset {offsets[0]}') in result.stderr, result
+            assert (digest(blank), digest(member)) == unknown
+            with member.open('r+b') as image:
+                for offset in offsets:
+                    image.seek(offset + version_offset)
+                    image.write((1).to_bytes(4, 'little'))
+            assert (digest(blank), digest(member)) == before
+
         with member.open('r+b') as image:
             image.write(bytes(LABEL_AREA))
         before = (digest(blank), digest(member))
         assert healthy_scan() == expected_guid
         assert (digest(blank), digest(member)) == before
-        print('Pool label scan distinguished read failures, invalid labels, blank media, and a valid backup.')
+        print('Pool label scan distinguished read failures, unsupported versions, invalid checksums, blank media, and a valid backup.')
 
 
 if __name__ == '__main__':

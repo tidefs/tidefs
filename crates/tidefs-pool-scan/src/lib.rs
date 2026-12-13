@@ -50,7 +50,7 @@ use tidefs_types_pool_label_core::{
     POOL_LABEL_LIFECYCLE_V1_HEADER_SIZE, POOL_LABEL_MAGIC, POOL_LABEL_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET,
-    POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
+    POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_VERSION, POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
 };
 
 #[cfg(any(feature = "distributed-repair", test))]
@@ -1025,6 +1025,16 @@ impl PoolLabelReader {
         if magic != POOL_LABEL_MAGIC {
             return Ok(None);
         }
+        // An unknown format can carry newer authority. Do not ignore it or
+        // interpret its feature fields using the V1 layout.
+        let version = u32::from_le_bytes(prefix[4..8].try_into().unwrap());
+        if version != POOL_LABEL_V1_VERSION {
+            return Err(ScanError::UnsupportedLabelVersion {
+                path: device_path.to_path_buf(),
+                offset,
+                version,
+            });
+        }
 
         let features_compat = u64::from_le_bytes(prefix[371..379].try_into().unwrap());
         let has_device_layout = features_compat & features::DEVICE_LAYOUT_V1 != 0;
@@ -1478,6 +1488,15 @@ pub enum ScanError {
     },
     /// A label decode/validation error.
     Label(LabelError),
+    /// A recognized magic header uses an unsupported version.
+    UnsupportedLabelVersion {
+        /// Member containing the header.
+        path: PathBuf,
+        /// Byte offset of the label copy.
+        offset: u64,
+        /// Version read from the header.
+        version: u32,
+    },
     /// Completed evacuation evidence was malformed.
     LabelEvidence {
         /// Path that caused the error.
@@ -1492,6 +1511,15 @@ impl std::fmt::Display for ScanError {
         match self {
             Self::Io { path, msg } => write!(f, "I/O error on {}: {msg}", path.display()),
             Self::Label(e) => write!(f, "label error: {e}"),
+            Self::UnsupportedLabelVersion {
+                path,
+                offset,
+                version,
+            } => write!(
+                f,
+                "unsupported label version {version} on {} at label offset {offset}",
+                path.display()
+            ),
             Self::LabelEvidence { path, msg } => write!(
                 f,
                 "completed evacuation label evidence on {}: {msg}",

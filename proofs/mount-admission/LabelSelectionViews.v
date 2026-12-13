@@ -30,12 +30,13 @@ Section ReadEvidence.
 
   Inductive observation :=
   | ReadFailed
+  | UnsupportedLabelVersion (version : nat)
   | Inspected (value : option copy).
 
   Fixpoint inspected_copies (reads : list observation) : option (list copy) :=
     match reads with
     | nil => Some nil
-    | ReadFailed :: _ => None
+    | ReadFailed :: _ | UnsupportedLabelVersion _ :: _ => None
     | Inspected value :: rest =>
         option_map (fun copies => match value with
                                    | Some c => c :: copies
@@ -46,7 +47,14 @@ Section ReadEvidence.
   Theorem failed_read_never_yields_an_inventory reads :
     In ReadFailed reads -> inspected_copies reads = None.
   Proof.
-    induction reads as [|[|value] rest IH]; simpl; [tauto | auto |].
+    induction reads as [|[|version|value] rest IH]; simpl; [tauto | auto | auto |].
+    destruct 1 as [H | H]; [discriminate H | now rewrite (IH H)].
+  Qed.
+
+  Theorem unsupported_version_never_yields_an_inventory reads version :
+    In (UnsupportedLabelVersion version) reads -> inspected_copies reads = None.
+  Proof.
+    induction reads as [|[|other|value] rest IH]; simpl; [tauto | auto | auto |].
     destruct 1 as [H | H]; [discriminate H | now rewrite (IH H)].
   Qed.
 

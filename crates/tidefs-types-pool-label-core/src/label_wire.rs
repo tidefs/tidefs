@@ -13,6 +13,9 @@ extern crate alloc;
 mod pool_label_signature;
 pub use pool_label_signature::{POOL_LABEL_MAGIC, POOL_LABEL_SIZE};
 
+/// Wire version of the ordinary Pool label.
+pub const POOL_LABEL_V1_VERSION: u32 = 1;
+
 /// Maximum pool name length in bytes (UTF-8).
 pub const POOL_NAME_MAX: usize = 255;
 
@@ -1174,7 +1177,7 @@ pub fn decode_label(buf: &[u8]) -> Result<PoolLabelV1, LabelError> {
     }
 
     let version = u32::from_le_bytes(buf[4..8].try_into().unwrap());
-    if version != 1 {
+    if version != POOL_LABEL_V1_VERSION {
         return Err(LabelError::UnsupportedVersion(version));
     }
 
@@ -1576,7 +1579,7 @@ impl PoolLabelV1 {
 
         Self {
             magic: POOL_LABEL_MAGIC,
-            version: 1,
+            version: POOL_LABEL_V1_VERSION,
             pool_guid,
             device_guid,
             pool_name: name_buf,

@@ -15,4 +15,9 @@ A readable blank member and a valid backup with a blank primary are controls.
 The fixture also changes one checksum byte per copy. One damaged copy leaves
 the verified backup usable. With both checksums invalid, the scan reports the
 damage without asserting an identity or changing either image.
-The fixture does not test a physical device or a failed write.
+The fixture also changes the version in the primary copy, the backup copy,
+and then both. An unsupported version must refuse discovery in text and JSON
+without publishing a partial inventory or changing either image, even if the
+other copy has a valid current version. This is a synthetic header change;
+the fixture does not test a real future format, a physical device, or a failed
+write.

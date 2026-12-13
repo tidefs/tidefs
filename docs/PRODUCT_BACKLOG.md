@@ -2759,11 +2759,14 @@ identity. A truly blank member still reports no label, and one damaged copy
 does not hide the verified backup. Scans left both test images unchanged.
 This changes diagnostics, not topology selection, import admission, or repair.
 
-**Taken — snajpagent ba0690, unsupported Pool label version.** Refuse
-ordinary discovery when a recognizable label has an unsupported version,
-rather than treating that copy as blank or selecting the other copy.
-Check text and JSON for no partial inventory and keep blank and checksum
-fallback controls. Canonical member scanning is separate.
+**Local Pool discovery refuses unsupported label versions.** The previous
+Linux CLI reported `no label` for two recognizable headers with an
+unsupported version. The [carrier check](../validation/pool-label-read/README.md)
+now refuses when either copy has that version, reports the path, offset,
+and version, prints no partial inventory in text or JSON, and leaves both
+images unchanged. Blank media and a valid backup after a checksum error
+still work. This uses synthetic headers, not a future format or physical
+devices. Canonical member scanning is unchanged.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
