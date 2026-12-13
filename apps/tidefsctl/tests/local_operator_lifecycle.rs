@@ -1102,6 +1102,66 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn live_import_refuses_a_blank_member_substituted_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-reopen");
+    json(pool.create().arg("--no-mount"));
+    let selected = work.path().join("selected.img");
+    let size = fs::copy(&pool.member, &selected).unwrap();
+    let replacement = work.path().join("replacement.img");
+    File::create(&replacement).unwrap().set_len(size).unwrap();
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let blank = digest(&replacement);
+
+    let import = |path: &Path| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(path);
+        command
+    };
+    let owner = json(&mut import(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let exact = json(&mut import(&selected));
+    assert_eq!(exact["already_owned"], true);
+    assert_eq!(exact["pid"], owner["pid"]);
+
+    // Let discovery read both label locations on the original descriptor,
+    // then replace the name before the next open can check its geometry.
+    let trace = work.path().join("discovery.trace");
+    let mut child = Command::new("timeout").args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
+        .arg(&selected).args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "import", &pool.name, "--no-mount", "--json", "--devices"])
+        .arg(&selected).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            panic!("discovery did not read the originally selected member: {:?}; trace: {}",
+                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Err(error) = fs::rename(&replacement, &selected) {
+        let _ = child.wait();
+        panic!("replace the discovery path: {error}");
+    }
+    let output = child.wait_with_output().unwrap();
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(digest(&selected), blank);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("decode label"), "{report}");
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
