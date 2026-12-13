@@ -156,6 +156,20 @@ append or republish the already committed rename. For rename, this sync
 uses the retained directory descriptor and must fail if only one voter
 remains.
 
+<a id="check-for-a-duplicate-after-a-lost-reply"></a>
+**Check for a duplicate after a lost reply.** A new leader can commit a
+blank entry without changing the filesystem. The test compares normal
+Raft commands by term, index and payload on all three voters. It checks
+for extra commands beyond the commit boundary too. Before comparing
+member bytes across a retry, it waits for both root copies on each voter
+to record the expected edit count and index.
+
+In the [failed control](#deliver-a-success-after-the-voter-closes),
+all three journals ended in a blank entry at 7. The revised check
+accepted the two writes at 5 and 6. Changing the expected term, index,
+payload or command count failed the check, as did a simulated
+uncommitted command. This does not excuse a failed `fsync`.
+
 Use `--mounted --reply-cut syncfs` to recover the same lost reply through
 the mount-wide barrier. Run as root on a kernel that offers `FUSE_HAS_SYNCFS`
 (tested on Linux `7.4.0-070400rc6-generic`). The first read on the retained

@@ -37,6 +37,15 @@ def wait_for(test, reason, seconds=12, interval=.05):
         time.sleep(interval)
 
 
+def check_retry_commands(path, expected):
+    # An election can append a blank entry, not a second command. Compare
+    # terms, indexes and payloads, including any not-yet-committed tail.
+    require(tuple(journal_commands(path, committed_only=True)) == expected,
+            f'{path}: committed commands changed during recovery')
+    require(tuple(journal_commands(path, committed_only=False)) == expected,
+            f'{path}: unexpected uncommitted command during recovery')
+
+
 def syncfs(fd):
     if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
         err = ctypes.get_errno()
@@ -1909,7 +1918,8 @@ def main():
                     opened.close()  # No descriptor survives the failed open.
                 if pending_sync:
                     before_cut = current_leader()
-                previous = max(boundary(i)['committed']['index'] for i in SLOTS)
+                prior = max((tuple(journal_commands(journal(s), committed_only=True))
+                             for s in SLOTS), key=len)
                 cutting.set()
                 fail_with(errno.EIO, mutate, 'a dropped mutation reply reached FUSE')
                 cutting.clear()
@@ -1938,20 +1948,24 @@ def main():
                         os.rename(mount / 'source', mount / 'other')
 
                 fail_with(errno.EIO, other_mutation, 'pending holder admitted different operands')
-                wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
-                         'the dropped mutation did not commit exactly one log entry')
-                if refill:
-                    edits = committed_edits(journal(SLOTS[0]), 4)
-                    require(edits[-1][0] == previous + 1 and edits[-1][1].startswith(b'TFSWRIT1')
-                            and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
-                            'expected the same committed refill on all three voters')
-                    wait_for(lambda: all(applied(s, 4, previous + 1) for s in SLOTS),
-                             'not all voters published both root copies for the refill')
-                if args.truncate_open:
-                    edits = committed_edits(journal(SLOTS[0]), 1)
-                    require(edits[0][0] == previous + 1 and edits[0][1].startswith(b'TFSSIZE1')
-                            and all(committed_edits(journal(s), 1) == edits for s in SLOTS),
-                            'failed O_TRUNC did not leave exactly one matching resize')
+                wait_for(lambda: all(len(tuple(journal_commands(journal(s), committed_only=True)))
+                                     > len(prior) for s in SLOTS), 'missing committed mutation')
+                commands = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+                require(commands[:-1] == prior, 'expected exactly one new command after the reply cut')
+                if rename:
+                    count, tag = 1, b'TFSRENA1'
+                elif args.overwrite or refill:
+                    count, tag = (4 if refill else 2), b'TFSWRIT1'
+                else:
+                    count, tag = (1 if args.truncate_open else 5), b'TFSSIZE1'
+                edits = committed_edits(journal(SLOTS[0]), count)
+                index, payload = edits[-1]
+                require(commands[-1][1:] == (index, payload) and payload.startswith(tag),
+                        'last command was not the expected edit')
+                for s in SLOTS:
+                    check_retry_commands(journal(s), commands)
+                wait_for(lambda: all(applied(s, count, index) for s in SLOTS),
+                         'not all voters published the edit in both root copies')
                 exchanges = []
                 while True:
                     try:
@@ -1961,9 +1975,6 @@ def main():
                 require(any(n > 68 for _, n in exchanges), f'no protected reply discarded: {exchanges}')
                 require(all(fingerprint(seeded[i][1][0]) != seeded[i][1][1] for i in SLOTS),
                         'committed mutation was not published by all members')
-                if pending_sync:
-                    wait_for(lambda: all(applied(s, 2, previous + 1) for s in SLOTS),
-                             'the committed overwrite did not reach both root copies')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 check_size_warning(log)
                 if args.reply_cut == 'abandon':
@@ -1979,13 +1990,13 @@ def main():
                     require(errors == [expected_error], f'wrong unresolved mount error: {errors}')
                     check_size_warning(log, 'file size change unresolved at unmount; writer grant not returned'
                                        if args.resize else None)
-                    require(all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
-                            'unmount started a return while the write outcome was unknown')
+                    for s in SLOTS:
+                        check_retry_commands(journal(s), commands)
                     stop()
                     for i in SLOTS:
                         start('blocked-cold', i)
                     wait_for(lambda: ready(0) and all(
-                        boundary(i)['committed']['index'] >= previous + 1 for i in SLOTS),
+                        boundary(i)['committed']['index'] >= index for i in SLOTS),
                         'no fresh majority after holder loss')
                     check_blocked_writer(SLOTS, recalled=False)
                     # Busy is a decided acquisition, not a return or a mutation.
@@ -2009,11 +2020,11 @@ def main():
                 # pending holder before any other operation can resolve it.
                 require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
                         f'{via} did not restore the pending descriptor')
-                # Restarting all voters may add a new term, but not a new edit.
-                require(all((committed_edits(journal(i), 1) == edits if reopen
-                             else boundary(i)['committed']['index'] == previous + 1)
-                            and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
-                        'exact retry appended or republished the mutation')
+                for s in SLOTS:
+                    check_retry_commands(journal(s), commands)
+                    require(applied(s, count, index), f'voter {s}: retry changed the apply cursor')
+                    require(fingerprint(seeded[s][1][0]) == fingerprints[s],
+                            f'voter {s}: retry rewrote the member')
                 if args.resize:
                     os.fsync(opened.fileno())
                     fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(expected)),

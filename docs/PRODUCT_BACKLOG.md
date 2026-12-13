@@ -45296,10 +45296,11 @@ is not an equivalent OpenZFS comparison or physical power-loss evidence.
 | Trace attribution | `66cfa2752cf172c832e3d02f321ed4fb244a46050ef34c7753b4b2ff8057d040` |
 | Traced syscalls | `9caf9a06da8150d8a177e0ae2bd5453bf79acae9159bc01ae25068e6aa904140` |
 
-**Taken — session 6952, clustered FUSE lost-reply journal check.**
-Fix `validation/clustered-filesystem/voter.py` so an election cannot
-masquerade as a repeated edit after sync. Check the original commands,
-mirrored apply position and member bytes on retry. Validation only.
+**Clustered FUSE lost-reply journal check.** A blank election entry at
+index 7 made the test report a duplicate after two writes at 5 and 6.
+The [retry check](../validation/clustered-filesystem/README.md#check-for-a-duplicate-after-a-lost-reply)
+now compares the commands, both root copies' apply position and member
+bytes. A late election can still fail the first sync. No runtime change.
 
 **Clustered FUSE edit stream after a delayed reply.** The client now
 counts the reuse window from the previous send. In two [mounted runs](../validation/clustered-filesystem/README.md#deliver-a-success-after-the-voter-closes),
