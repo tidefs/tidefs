@@ -404,15 +404,16 @@ pages must fetch it again.
 
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
-repeat a miss at the same offset, length and generation. For up to four
-files per mount, the daemon remembers misses on the header and up to
-three interior ranges of the same length. It can remember a 4 KiB header
-alongside a larger body read. A fifth file can displace the oldest hint
-without evicting any payload.
+repeat a miss at the same offset, length and generation. The daemon
+keeps detailed miss histories for four files per mount. Eight smaller
+summaries remember the header and up to three interior ranges of the
+same length for other files. A 4 KiB header can accompany larger reads.
+A summary costs 32 bytes and holds no file data. Once all eight slots
+fill, another file can displace a summary without evicting any payload.
 
-For aligned power-of-two reads from 4 KiB through 128 KiB, each hint
-can track 128 positions. Each position covers one request of that size.
-The first pass records the offsets. On the second
+For aligned power-of-two reads from 4 KiB through 128 KiB, each detailed
+history can track 128 positions. Each position covers one request of
+that size. The first pass records the offsets. On the second
 pass the daemon can retain the bytes. The span moves to include new
 misses and drops offsets that no longer fit. These misses count as
 `window_history_misses` only if the owner remembers displacing the page.

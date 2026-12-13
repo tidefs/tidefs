@@ -519,6 +519,26 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Recognize a return after four other files miss
+
+At `tidefs/tidefs@b81bd0409`, reading the same window from each of five
+files in rotation erased the evidence before the reader could return.
+Keep four detailed histories. Save a summary of the departing history
+in one of eight slots. Take the incoming summary before writing the
+outgoing one. Use any vacant slot first. Only if all eight are occupied
+replace the slot indexed by the departing inode number modulo eight.
+Check the full inode and generation before restoring earlier observations.
+A collision can lose evidence but can't supply a match.
+
+Save the header kind, request size and up to three interior starts.
+Drop the wider scan bitmap and displaced offsets. A summary contains no
+bytes, admission credit or eviction rights. Keep the existing size and
+range checks. Forget both forms of evidence on invalidation, pressure
+trim and dataset replacement. Limit the cost to 256 additional bytes per
+mount, with no allocation or work on hits. Check five files that all
+map to one slot and twelve consecutive files. Compare both builds and
+OpenZFS on writable reopens. Require no fills on the first pass.
+
 ### Reuse a verified read window without claiming EOF
 
 At `tidefs/tidefs@72910b120`, `dispatch_read` sent all 256 repeated
@@ -532,8 +552,8 @@ probe lock, remember the last eligible miss for each of the four most
 recent distinct inodes. Match the inode, offset, length and generation.
 A single mount-wide hint lost both files' evidence when readers alternated.
 Four inline slots let the daemon recognize interleaved reuse without a
-heap allocation or extra work on a hit. The fifth distinct miss drops
-the oldest hint. A new length or generation replaces both
+heap allocation or extra work on a hit. A fifth distinct miss moves the
+oldest hint into a compact slot. A new length or generation replaces both
 parts of this inode's hint. At the same length and generation, remember
 whether the header missed and the last two distinct nonzero pages
 when their ranges can share a slot. A signed difference can also identify

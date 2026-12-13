@@ -126,6 +126,74 @@ def compare(pool, other, non_root):
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
 
 
+def compare_rotation(pool, other, mode):
+    # Each file has distinct data and one repeated window. Do not drop
+    # pages on either filesystem or time setup and status collection.
+    files = 5 if 'five' in mode else 12
+    keep = not mode.endswith('-before')
+    paths = []
+    for name, parent in [('fuse', pool.file.parent), ('zfs', other.parent)]:
+        reads = []
+        for i in range(files):
+            path = parent / f'rotate-{i}'
+            data = bytes([i + 1]) * (256 << 10)
+            with path.open('xb') as f:
+                assert f.write(data) == len(data)
+                f.flush()
+                os.fsync(f.fileno())
+            offset, length = (128 << 10, 64 << 10) if i % 2 else (0, PAGE)
+            reads.append((path, offset, data[offset:offset + length]))
+        paths.append((name, reads))
+    pool.export()
+    pool.mount('rotate', '--options', 'noatime')
+    payload = sum(len(data) for _, _, data in paths[0][1])
+    for run in range(-2, 4):
+        rounds = 1 if run < 0 else 240 // files
+        count = rounds * files
+        for name, reads in paths[::1 if run % 2 == 0 else -1]:
+            before = pool.activity() if name == 'fuse' else arc()
+            durations = []
+            start = time.perf_counter_ns()
+            for _ in range(rounds):
+                for path, pos, data in reads:
+                    begin = time.perf_counter_ns()
+                    with path.open('rb', buffering=0) as f:
+                        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                        assert os.pread(f.fileno(), len(data), pos) == data
+                    durations.append(time.perf_counter_ns() - begin)
+            elapsed = time.perf_counter_ns() - start
+            after = pool.activity() if name == 'fuse' else arc()
+            delta = {k: v - before[k] for k, v in after.items() if v != before[k]}
+            if name == 'fuse':
+                hits = count if keep and run >= 0 else 0
+                assert delta.get('window_hits', 0) == hits, delta
+                assert delta.get('window_hit_bytes', 0) == (rounds * payload if hits else 0), delta
+                assert delta.get('misses', 0) == count - hits, delta
+                assert delta.get('fills', 0) == (files if keep and run == -1 else 0), delta
+                held = files if keep and run >= -1 else 0
+                now = pool.payload_residency(windows=held, window_bytes=payload if held else 0)
+                assert now['one_window_entries'] == held and now['large_windows'] == held // 2, now
+            elif run >= 0:
+                assert delta.get('demand_data_misses', 0) == 0, delta
+            print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, files=files,
+                                  elapsed_ns=elapsed, reopens_per_second=round(count * 1e9 / elapsed),
+                                  reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])), flush=True)
+    changed, offset, original = paths[0][1][1]
+    with changed.open('r+b', buffering=0) as writer:
+        assert os.pwrite(writer.fileno(), b'new', offset) == 3
+        os.fsync(writer.fileno())
+    pool.payload_residency(windows=files - 1 if keep else 0,
+                           window_bytes=payload - len(original) if keep else 0)
+    paths[0][1][1] = (changed, offset, b'new' + original[3:])
+    for view in ('current', 'reimport'):
+        if view == 'reimport':
+            pool.mount('new-view', '--read-only')
+        for path, pos, data in paths[0][1]:
+            with path.open('rb', buffering=0) as reader:
+                assert os.pread(reader.fileno(), len(data), pos) == data
+        pool.export()
+
+
 def compare_batches(pool, other, mode):
     # Allow Linux to retain pages. Reopen on the writable import, with
     # random advice to keep the request sizes independent of readahead.
@@ -511,7 +579,9 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
             return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
-            if cycle.startswith('batch'):
+            if cycle.startswith('rotate'):
+                compare_rotation(pool, other, cycle)
+            elif cycle.startswith('batch'):
                 compare_batches(pool, other, cycle)
             else:
                 compare_cycle(pool, other, cycle)
@@ -536,7 +606,8 @@ if __name__ == '__main__':
                                           'wide-before', 'wide', 'full', 'batch-before', 'batch',
                                           'batch32', 'batch128', 'batch-stats', 'batch-mixed-before',
                                           'batch-mixed', 'batch-reverse', 'batch-group-before',
-                                          'batch-group', 'batch-group-reverse'),
+                                          'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
+                                          'rotate-five', 'rotate-five-before'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')

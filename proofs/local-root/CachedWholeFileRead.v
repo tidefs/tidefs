@@ -1323,3 +1323,67 @@ Proof. rewrite (dataset_gauge_partition key). lia. Qed.
 Print Assumptions dataset_gauge_partition.
 Print Assumptions dataset_gauge_detach.
 Print Assumptions dataset_gauge_subset.
+
+(* Project a summary onto its inode, generation and one window observation.
+   A shared index never substitutes for the full key. Read before replacing
+   the slot so that even a five-file rotation through one index can warm. *)
+Definition summary_slot (ino : nat) := ino mod 8.
+Definition restore_summary ino version (entry : option window_key) :=
+  match entry with
+  | Some (key, (((v,n),page),head)) =>
+      if (key =? ino) && (v =? version) then Some (v,n,page,head) else None
+  | None => None
+  end.
+Theorem summary_match_exact ino version entry h :
+  restore_summary ino version entry = Some h ->
+  entry = Some (ino,h) /\ fst (fst (fst h)) = version.
+Proof.
+  destruct entry as [[key [[[v n] page] head]]|]; simpl; [|discriminate].
+  destruct ((_ =? _) && (_ =? _)) eqn:E; [|discriminate].
+  rewrite andb_true_iff, !Nat.eqb_eq in E. intro H. inversion H. simpl. now destruct E; subst.
+Qed.
+Definition swap_summary ino version outgoing entry :=
+  (restore_summary ino version entry, Some (outgoing : window_key)).
+Theorem summary_return_before_displacement ino v n page head outgoing :
+  let h := (v,n,page,head) in
+  swap_summary ino v outgoing (Some (ino,h)) = (Some h, Some outgoing).
+Proof. simpl. unfold swap_summary. simpl. now rewrite !Nat.eqb_refl. Qed.
+Theorem summary_collision_cannot_match ino v other h :
+  ino <> other -> summary_slot ino = summary_slot other ->
+  restore_summary ino v (Some (other,h)) = None.
+Proof.
+  intros Ne _. destruct h as [[[g n] p] b]. simpl.
+  assert (other =? ino = false) as E by (apply Nat.eqb_neq; congruence).
+  now rewrite E.
+Qed.
+Theorem summary_slots_bounded ino : summary_slot ino < 8.
+Proof. apply Nat.mod_upper_bound. lia. Qed.
+Print Assumptions summary_match_exact.
+Print Assumptions summary_return_before_displacement.
+Print Assumptions summary_collision_cannot_match.
+Print Assumptions summary_slots_bounded.
+
+(* First vacancy wins. Only a full table uses the inode index. *)
+Fixpoint vacant_summary (slots : list (option window_key)) : option nat :=
+  match slots with
+  | [] => None
+  | None :: _ => Some 0
+  | Some _ :: rest => option_map S (vacant_summary rest)
+  end.
+Theorem vacancy_is_empty slots index :
+  vacant_summary slots = Some index -> nth_error slots index = Some None.
+Proof.
+  revert index. induction slots as [|[k|] rest IH]; simpl; intros index Found;
+    try discriminate.
+  - destruct (vacant_summary rest) eqn:E; simpl in Found; [|discriminate].
+    inversion Found. simpl. now apply IH.
+  - now inversion Found.
+Qed.
+Theorem fallback_only_when_full slots :
+  vacant_summary slots = None -> ~ In None slots.
+Proof.
+  induction slots as [|[k|] rest IH]; simpl; intro H; try discriminate; try tauto.
+  destruct (vacant_summary rest); simpl in H; [discriminate|]. intuition discriminate.
+Qed.
+Print Assumptions vacancy_is_empty.
+Print Assumptions fallback_only_when_full.

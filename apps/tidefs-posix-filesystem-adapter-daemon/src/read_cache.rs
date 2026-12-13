@@ -106,6 +106,36 @@ impl WindowMiss {
     }
 }
 
+// Keep exact starts when a file leaves the four detailed histories.
+// A summary carries neither scan bits nor evidence of payload displacement.
+#[derive(Clone, Copy, Debug)]
+struct WindowSummary {
+    ino: u64,
+    generation: u64,
+    size: NonZeroU32,
+    body: u32,
+    previous_body: u32,
+    older_delta: i16,
+    header: HeaderMiss,
+}
+
+impl WindowSummary {
+    fn save(miss: WindowMiss) -> Self {
+        let WindowMiss { ino, generation, size, body, previous_body, older_delta, header, .. } = miss;
+        Self { ino, generation, size, body, previous_body, older_delta, header }
+    }
+
+    fn restore(self) -> WindowMiss {
+        let Self { ino, generation, size, body, previous_body, older_delta, header } = self;
+        WindowMiss {
+            ino, generation, size, body, previous_body, older_delta, header,
+            cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
+            displaced: [0; DISPLACED_PAGES], displaced_len: 0,
+        }
+    }
+}
+
+const WINDOW_SUMMARIES: usize = 8;
 const WINDOW_HINTS: usize = 4;
 const MAX_CHANCES: u8 = 2;
 
@@ -131,6 +161,7 @@ pub struct ReadCache {
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: RefusalHistory,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
+    summaries: [Option<WindowSummary>; WINDOW_SUMMARIES],
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
     stats: ReadCacheStats,
@@ -872,6 +903,7 @@ impl ReadCache {
             pressure: None,
             denied: RefusalHistory::default(),
             window_misses: [None; WINDOW_HINTS],
+            summaries: [None; WINDOW_SUMMARIES],
             next_candidate: 0,
             budget: None,
             stats: ReadCacheStats::default(),
@@ -1192,6 +1224,20 @@ impl ReadCache {
         self.window_misses.iter().position(|row| row.is_some_and(|miss| miss.ino == ino))
     }
 
+    fn take_summary(&mut self, ino: u64) -> Option<WindowSummary> {
+        let slot = self.summaries.iter_mut().find(|row| row.is_some_and(|s| s.ino == ino))?;
+        slot.take()
+    }
+
+    fn forget_window_hint(&mut self, ino: u64) {
+        if let Some(index) = self.window_hint(ino) {
+            self.window_misses.copy_within(index + 1.., index);
+            self.window_misses[WINDOW_HINTS - 1] = None;
+        } else {
+            self.take_summary(ino);
+        }
+    }
+
     /// Check demand while the probe lock is held. A scan changes only these hints.
     pub(crate) fn repeated_window(
         &mut self,
@@ -1205,8 +1251,19 @@ impl ReadCache {
             return None;
         }
         let size = NonZeroU32::new(size)?;
-        let index = self.window_hint(ino).unwrap_or(WINDOW_HINTS - 1);
-        let prior = self.window_misses[index].filter(|m| m.ino == ino && m.generation == generation);
+        let (index, prior) = if let Some(index) = self.window_hint(ino) {
+            (index, self.window_misses[index])
+        } else {
+            // Read first: returning and departing inodes can share a slot.
+            let prior = self.take_summary(ino).map(WindowSummary::restore);
+            if let Some(old) = self.window_misses[WINDOW_HINTS - 1] {
+                let slot = self.summaries.iter().position(Option::is_none)
+                    .unwrap_or(old.ino as usize % WINDOW_SUMMARIES);
+                self.summaries[slot] = Some(WindowSummary::save(old));
+            }
+            (WINDOW_HINTS - 1, prior)
+        };
+        let prior = prior.filter(|m| m.generation == generation);
         // A one-page header has a fixed length, independent of the body.
         // A different body width still starts with no interior history.
         let first_page = page == 0 && size.get() as usize == PAGE_BYTES;
@@ -1555,10 +1612,7 @@ impl ReadCache {
         self.current_bytes -= saved;
         self.order.rotate_left(1);
         // The discarded slots no longer provide evidence for paid growth.
-        if let Some(index) = self.window_hint(head) {
-            self.window_misses.copy_within(index + 1.., index);
-            self.window_misses[WINDOW_HINTS - 1] = None;
-        }
+        self.forget_window_hint(head);
         self.stats.window_trims = self.stats.window_trims.saturating_add(1);
         self.stats.window_trim_bytes = self.stats.window_trim_bytes.saturating_add(saved as u64);
     }
@@ -1616,10 +1670,7 @@ impl ReadCache {
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
-        if let Some(index) = self.window_hint(ino) {
-            self.window_misses.copy_within(index + 1.., index);
-            self.window_misses[WINDOW_HINTS - 1] = None;
-        }
+        self.forget_window_hint(ino);
         self.denied.forget(ino);
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
@@ -1654,6 +1705,7 @@ impl ReadCache {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
         self.window_misses.fill(None);
+        self.summaries.fill(None);
         self.next_candidate = 0;
         let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
@@ -2857,6 +2909,57 @@ mod tests {
     }
 
     #[test]
+    fn rotating_files_share_no_bytes_and_recover_exact_starts() {
+        assert_eq!(size_of::<[Option<WindowSummary>; WINDOW_SUMMARIES]>(), 256);
+        for (files, stride) in [(5, 8), (12, 1)] {
+            let mut cache = ReadCache::new(12);
+            for pass in 0..2 {
+                for file in 1..=files {
+                    let ino = file * stride;
+                    for (page, size) in [(0, 4096), (2, 8192), (4, 8192), (6, 8192)] {
+                        let offset = page * WINDOW_UNIT;
+                        assert_eq!(cache.repeated_window(ino, offset, size, ino),
+                                   (pass == 1).then_some(page as u32));
+                    }
+                }
+            }
+            assert_eq!(cache.used_bytes(), 0);
+            assert_eq!(cache.table_bytes(), 0);
+            assert_eq!(cache.stats.window_history_misses, 0);
+        }
+    }
+
+    #[test]
+    fn summaries_drop_stale_or_colliding_evidence_without_false_repeats() {
+        for reset in 0..6 {
+            let mut cache = ReadCache::new(8);
+            for ino in [1, 2, 3, 4, 5] {
+                assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, 1), None);
+            }
+            match reset {
+                0 => cache.invalidate(1),
+                1 => cache.clear(),
+                2 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 2), None),
+                3 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 8192, 1), None),
+                4 => {
+                    // File 16 leaves the detailed hints with a full table.
+                    // It replaces slot zero, which held file 1.
+                    for ino in [6, 7, 8, 16, 10, 11, 12, 13] {
+                        assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, 1), None);
+                    }
+                }
+                _ => {
+                    cache.invalidate(9);
+                    assert_eq!(cache.repeated_window(1, 0, 4096, 1), None);
+                    assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 1), Some(1));
+                    continue;
+                }
+            }
+            assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 1), None);
+        }
+    }
+
+    #[test]
     fn interleaved_misses_do_not_share_or_resurrect_evidence() {
         let mut cache = ReadCache::new(8);
         for ino in 1..=4 {
@@ -2864,9 +2967,11 @@ mod tests {
         }
         assert_eq!(cache.repeated_window(1, 0, 4096, 1), Some(0));
         assert_eq!(cache.repeated_window(5, 0, 4096, 1), None);
-        // Five displaced two, not the refreshed first inode.
+        // Five moved two into a summary, not the refreshed first inode.
+        assert!(cache.window_hint(2).is_none());
+        assert!(cache.window_hint(1).is_some());
         assert_eq!(cache.repeated_window(1, 0, 4096, 1), Some(0));
-        assert_eq!(cache.repeated_window(2, 0, 4096, 1), None);
+        assert_eq!(cache.repeated_window(2, 0, 4096, 1), Some(0));
         cache.invalidate(1);
         assert_eq!(cache.repeated_window(1, 0, 4096, 1), None);
         assert_eq!(cache.repeated_window(4, 0, 4096, 1), Some(0));

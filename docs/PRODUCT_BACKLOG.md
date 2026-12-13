@@ -20477,9 +20477,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, recognize repeated reads across more than four files.**
-Keep bounded evidence for windows that leave the detailed miss history.
-Check round-robin reopens, invalidation and one-pass reads.
+**The owner remembers repeat reads across more than four files.** The
+[rotation check](../validation/mounted-ram-admission/README.md#round-robin-reopens)
+found 1,920 warm hits in 1,920 reads across twelve files, up from zero.
+No file entered the cache on its first pass.
 
 **Pool status shows payload residency by mounted dataset.** Compare
 `mount_residency` with `mount_activity` to see which datasets retain
