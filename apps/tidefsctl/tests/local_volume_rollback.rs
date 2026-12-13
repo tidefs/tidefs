@@ -653,6 +653,68 @@ fn check_faulted_offline_snapshot_hold(fault_env: &str, marker: &str, expected_h
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_rename_selector_failure_releases_the_claim_without_export() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-rename-recovery", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(ctl()
+        .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+        .args(["--redundancy", "replicated=2", "--devices"]).args(&members));
+    assert_eq!(created["state"], "EXPORTED");
+    let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+    let options = StoreOptions::default();
+    let id = DatasetId::from_bytes([13; 16]);
+    let mut runtime = PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    runtime.create_volume("data", id, 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &[0x51; 4096]).unwrap();
+    data.flush(&mut runtime).unwrap();
+    let retained = runtime.create_volume_snapshot("data@saved").unwrap();
+    drop(data);
+    drop(runtime);
+
+    let fault = compile_selector_fault(work.path());
+    let failure = ctl()
+        .args(["volume", "rename", &format!("{pool}/data"), &format!("{pool}/renamed"), "--devices"])
+        .args(&members)
+        .env("LD_PRELOAD", &fault)
+        .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1])
+        .output().unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(error.contains("injected mirrored rollback selector EIO"), "{error}");
+    assert!(error.contains("Pool not cleanly exported; reopen"), "{error}");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
+    assert!(matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "uncertain rename left an import claim after exit: {probe:?}");
+
+    let labels = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let devices = labels["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2, "{labels}");
+    assert!(devices.iter().all(|member| member["pool_state"] == "ACTIVE"), "{labels}");
+    let reopened = PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options).unwrap();
+    // At this cut the recovered root is the successor, despite the failed
+    // selector write on the second member. Do not retry the old name blindly.
+    assert!(!reopened.dataset_catalog().contains("data"));
+    assert_eq!(reopened.dataset_catalog().lookup("renamed").unwrap(), id);
+    let mut renamed = retained;
+    renamed.path = "renamed@saved".into();
+    renamed.source_path = "renamed".into();
+    assert_eq!(reopened.list_volume_snapshots().unwrap(), vec![renamed]);
+    assert_eq!(reopened.open_volume("renamed").unwrap().read_blocks(&reopened, 0, 1).unwrap(), [0x51; 4096]);
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_clone_selector_failure_releases_the_claim_without_export() {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
