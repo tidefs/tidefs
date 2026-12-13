@@ -60,6 +60,10 @@ the latter is one request. Add `--write-sibling` to check a synced sibling
 write, and `--check-range-fallback` for unreadable receipt and damaged
 payload checks.
 
+Use `--full-padded-pair` to hold the second allocation's receipt in the
+same 1 MiB range. Use `--full-padded-triple` without `--require-overlap`
+for the guarded control with three allocations.
+
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.
 
