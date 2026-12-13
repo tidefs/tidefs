@@ -2531,7 +2531,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             args.devices.as_deref(),
             args.json,
             live_args,
-            |catalog| prepare(catalog).map(|(id, props, _)| (id, props)),
+            prepare,
         )
     };
     result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
@@ -2559,7 +2559,7 @@ fn update_offline_volume_properties(
     devices: Option<&[PathBuf]>,
     json: bool,
     live_args: LivePoolAdminArgs,
-    prepare: impl Fn(&DatasetCatalog) -> Result<(DatasetId, PropertySet), String>,
+    prepare: impl Fn(&DatasetCatalog) -> Result<(DatasetId, PropertySet, bool), String>,
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2598,10 +2598,13 @@ fn update_offline_volume_properties(
         }
         let runtime = PoolRuntime::open(read_only)
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        prepare(runtime.dataset_catalog()).map(|(id, _)| id)
+        prepare(runtime.dataset_catalog()).map(|(id, _, changed)| (id, changed))
     })();
     let id = match inspected {
-        Ok(id) => id,
+        Ok((id, true)) => id,
+        Ok((_, false)) => {
+            return owner.export().map_err(|error| format!("release read-only import claim: {error}"));
+        }
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2621,9 +2624,12 @@ fn update_offline_volume_properties(
         let mut runtime = PoolRuntime::open(writable)
             .map_err(|error| format!("writable catalog open failed: {error}"))?;
         let updated = (|| {
-            let (selected, props) = prepare(runtime.dataset_catalog())?;
+            let (selected, props, changed) = prepare(runtime.dataset_catalog())?;
             if selected != id {
                 return Err("volume identity changed during writable recovery".into());
+            }
+            if !changed {
+                return Ok(());
             }
             runtime
                 .dataset_catalog_mut()
