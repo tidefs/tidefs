@@ -555,6 +555,11 @@ stopped that voter. Its peers elected a reachable leader without a reboot,
 read the two committed blocks, synced a third, and returned the grant.
 Stopping does not change membership or release any grant.
 
+**Taken — session nine, active block leader consensus expiry:** expire the
+running leader's consensus certificate while its holder service and both
+peers remain live. Require the unchanged current pair to elect, confirm
+status, and serve exact Linux ublk I/O without membership or grant edits.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
