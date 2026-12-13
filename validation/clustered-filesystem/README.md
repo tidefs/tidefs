@@ -337,6 +337,31 @@ leads at startup, the runner stops it and waits for a new majority before
 rejoining it and mounting. Check the reported pairs: choosing the replay
 voter does not determine which other voter will win the election.
 
+### Measure retained file reads
+
+Run `voter.py CLI NEW_WORK_DIR --mounted --overwrite --measure-read trace`
+to count `pread64` calls on the three voters' member files during 64
+reads of the same 442-byte file. This uses the [member tracer](../performance/hosted-singleton/trace.c)
+and needs a C compiler. It measures requests to the kernel, not physical
+disk traffic. Use `--measure-read time` in a fresh directory for 512
+reads without the tracer. Both modes check every reply, then exercise
+overwrite, minority refusal, cold readback and grant return.
+
+On one Linux VM the build at `tidefs/tidefs@867752e37` issued 1,472
+member reads for 6,553,600 bytes. [Selecting the range during verification](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-inode-from-the-verified-filesystem)
+reduced that to 1,024 reads for 4,718,592 bytes. Each application read
+saved seven 4 KiB reads. The voter still checks the entire filesystem.
+
+Three pairs of untraced runs used the same debug build settings. The
+first and third pairs ran the original build first. The second reversed
+the order. The latency ranges overlap, so the trace result doesn't
+establish a consistent speedup.
+
+| Build | Reads/s | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Original | 185.9–324.7 | 2.964–3.833 | 3.176–10.053 |
+| Range from verification | 197.0–352.4 | 2.647–3.508 | 3.506–10.521 |
+
 ### Low-capacity FUSE
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE

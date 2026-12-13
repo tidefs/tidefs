@@ -548,7 +548,14 @@ impl PoolView<'_> {
             }
             FileEdit::Resize { size } => bytes.resize(bounded(size)?, 0),
         }
-        let root = logical_root_replacing(self.reader, id, &names, &inodes, Some((inode, &bytes)))?;
+        let root = hash_files(
+            self.reader,
+            id,
+            &names,
+            &inodes,
+            Some((inode, &bytes)),
+            |_, _| {},
+        )?;
         Ok((root, bytes))
     }
 
@@ -561,13 +568,33 @@ impl PoolView<'_> {
         fs(&self.catalog, id)?.probe(self.reader, id, name)
     }
 
-    pub(super) fn voter_inode(&self, id: DatasetId, inode: NonZeroU64, offset: u64, size: u32) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+    pub(super) fn voter_inode(
+        &self,
+        id: DatasetId,
+        expected: [u8; 32],
+        inode: NonZeroU64,
+        offset: u64,
+        size: u32,
+    ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         let fs = fs(&self.catalog, id)?;
-        let Some(&placement) = fs.inodes.get(&inode) else { return Ok(None); };
-        let pin = fs.observe_pin(self.reader, id, inode, placement, None)?;
-        let (file_size, links) = pin.info();
-        let bytes = pin.read_at(self.reader, offset, size)?;
-        Ok(Some((NamedFile { inode, size: file_size, links }, bytes)))
+        let mut reply = None;
+        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, None, |n, bytes| {
+            if n == inode {
+                let file = NamedFile {
+                    inode,
+                    size: bytes.len() as u32,
+                    links: live_links(&fs.names, inode),
+                };
+                let start = offset.min(bytes.len() as u64) as usize;
+                let count = (size as usize).min(bytes.len() - start);
+                reply = Some((file, bytes[start..start + count].to_vec()));
+            }
+        })?;
+        // Neither the captured bytes nor a miss can escape a failed scan.
+        if root != expected {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        Ok(reply)
     }
 
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
@@ -582,12 +609,16 @@ fn logical_root(
     names: &Names,
     inodes: &Inodes,
 ) -> Result<[u8; 32], Error> {
-    logical_root_replacing(reader, id, names, inodes, None)
+    hash_files(reader, id, names, inodes, None, |_, _| {})
 }
 
-fn logical_root_replacing(
-    reader: &MemberReader, id: DatasetId, names: &Names, inodes: &Inodes,
+fn hash_files(
+    reader: &MemberReader,
+    id: DatasetId,
+    names: &Names,
+    inodes: &Inodes,
     replacement: Option<(NonZeroU64, &[u8])>,
+    mut observe: impl FnMut(NonZeroU64, &[u8]),
 ) -> Result<[u8; 32], Error> {
     if inodes.contains_key(&NonZeroU64::MIN) {
         return Err(Error::InvalidNamespace);
@@ -605,14 +636,16 @@ fn logical_root_replacing(
     }
     h.update(&(inodes.len() as u64).to_le_bytes());
     for (inode, placement) in inodes {
-        let storage;
-        let bytes = match replacement {
-            Some((n, bytes)) if n == *inode => bytes,
-            _ => { storage = reader.read_frame(placement)?; &storage }
-        };
         h.update(&inode.get().to_le_bytes());
-        h.update(&(bytes.len() as u64).to_le_bytes());
-        h.update(bytes);
+        let mut consume = |bytes: &[u8]| {
+            h.update(&(bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+            observe(*inode, bytes);
+        };
+        match replacement {
+            Some((n, bytes)) if n == *inode => consume(bytes),
+            _ => reader.with_frame(placement, consume)?,
+        }
     }
     Ok(*h.finalize().as_bytes())
 }

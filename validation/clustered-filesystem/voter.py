@@ -13,6 +13,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import runpy
 import socket
+import struct
 import subprocess as sp
 import time
 from threading import Event
@@ -62,6 +63,37 @@ def sync_writes(fd, first, count, *, measure=False):
     return DATA[:7] + patch + DATA[13:]
 
 
+def measure_read(fd, traces):
+    # Keep tracing out of the latency sample. Trace all voters, not just
+    # the expected leader: a request can change routes during a run.
+    count = 64 if traces else 512
+    samples = []
+    start = time.monotonic_ns()
+    for _ in range(count):
+        before = time.monotonic_ns()
+        data = os.pread(fd, len(DATA), 0)
+        samples.append(time.monotonic_ns() - before)
+        require(data == DATA, 'measured read returned wrong bytes')
+    end = time.monotonic_ns()
+    if not traces:
+        samples.sort()
+        print(f'{count} reads: {count * 1e9 / (end - start):.1f}/s; '
+              f'p50 {samples[count // 2 - 1] / 1e6:.3f} ms; '
+              f'p95 {samples[(95 * count - 1) // 100] / 1e6:.3f} ms', flush=True)
+        return
+    # PREAD records from hosted-singleton/trace.c, in CLOCK_MONOTONIC time.
+    calls = 0
+    total = 0
+    for trace in traces:
+        for a, b, _, _, _, length, result, kind, _ in struct.iter_unpack('=6QqII', trace.read_bytes()):
+            if kind == 3 and start <= a <= b <= end:
+                require(result == length, 'short or failed member read')
+                calls += 1
+                total += result
+    require(calls >= count, 'missing voter read trace')
+    print(f'{count} reads: {calls} member preads, {total} bytes', flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -99,6 +131,8 @@ def main():
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
+    p.add_argument('--measure-read', choices=('time', 'trace'),
+                   help='time retained reads or count member reads before --overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
@@ -161,6 +195,9 @@ def main():
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
     cut_leader = args.sync_election or args.sync_minority or args.write_election
+    if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
+                              or args.mount_refused or args.interrupt_waiter):
+        p.error('--measure-read requires a plain mounted overwrite')
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
@@ -281,6 +318,12 @@ def main():
             'a rejected start changed an enrolled journal')
 
     running = {}
+    traces = {}
+    if args.measure_read == 'trace':
+        trace = args.work / 'trace.so'
+        source = Path(__file__).resolve().parents[1] / 'performance/hosted-singleton/trace.c'
+        sp.run(['cc', '-O2', '-shared', '-fPIC', source, '-o', trace, '-ldl'], check=True)
+        traces = {s: args.work / f'voter-{s}.trace' for s in SLOTS}
     inject = args.journal_cut in ('absent', 'replicated')
     if inject:
         shim = args.work / 'cut-journal.so'
@@ -290,6 +333,9 @@ def main():
     def start(attempt, slot, *, cli=args.cli, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
         env = None
+        if traces and attempt == 'mounted':
+            env = dict(os.environ, LD_PRELOAD=str(trace), TIDEFS_QA_TRACE=str(traces[slot]),
+                       TIDEFS_QA_MEMBER=str(seeded[slot][1][0]))
         if inject and attempt == 'mounted':
             target = journal(slot) if args.journal_cut == 'replicated' else journal(slot) / 'image.next'
             env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_CUT_TARGET=str(target),
@@ -1277,6 +1323,8 @@ def main():
         with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.measure_read:
+                measure_read(opened.fileno(), traces.values())
             if streams is not None:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat.
+From Stdlib Require Import Bool PeanoNat List.
 
 (* The authority barrier precedes a single observation of grant, cursor,
    selected namespace and bytes. A verified miss is not a transport refusal. *)
@@ -24,6 +24,45 @@ Proof.
   unfold publish. destruct (open && exact) eqn:E; [|discriminate].
   apply andb_true_iff in E. tauto.
 Qed.
+
+(* The selected inode table is ordered and has unique keys. A failed
+   frame is None. A missing inode is a successful scan with no range.
+   Model the digest comparison separately from decoding each frame. *)
+Section InodeRange.
+Variable wanted offset count : nat.
+Definition inode_row := (nat * list nat)%type.
+Definition selected_row (row : inode_row) := fst row =? wanted.
+Definition payload_range (row : inode_row) := firstn count (skipn offset (snd row)).
+
+Fixpoint scan_range (rows : list (option inode_row)) : option (option (list nat)) :=
+  match rows with
+  | nil => Some None
+  | None :: _ => None
+  | Some row :: rest =>
+      match scan_range rest with
+      | None => None
+      | Some later => Some (if selected_row row then Some (payload_range row) else later)
+      end
+  end.
+Definition checked_range root expected rows :=
+  if root =? expected then scan_range rows else None.
+
+Theorem verified_range_matches_lookup root expected rows :
+  checked_range root expected (map (@Some inode_row) rows) =
+    if root =? expected then Some (option_map payload_range (find selected_row rows)) else None.
+Proof.
+  unfold checked_range. destruct (root =? expected); [|reflexivity].
+  induction rows as [|r rs IH]; simpl; [reflexivity|].
+  rewrite IH. now destruct (selected_row r).
+Qed.
+
+Theorem failed_frame_discards_range root expected prefix suffix :
+  checked_range root expected (prefix ++ None :: suffix) = None.
+Proof.
+  unfold checked_range. destruct (root =? expected); [|reflexivity].
+  induction prefix as [|[r|] rest IH]; simpl; auto. now rewrite IH.
+Qed.
+End InodeRange.
 
 (* Share storage only after a fresh, successful observation. *)
 Section DirectoryCapture.

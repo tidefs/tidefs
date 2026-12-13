@@ -115,6 +115,30 @@ surviving journals do not contain exactly the original edit and the one
 new overwrite, if the retained descriptor changes identity or bytes, or
 if a lone voter admits a write.
 
+### Read an inode from the verified filesystem
+
+At `tidefs/tidefs@867752e37`, 64 mounted reads of 442 bytes issued 1,472
+member reads for 6,553,600 bytes. The voter walks both retained roots,
+decodes the selected manifest, names and inode table again to compute the
+logical root, then reads those three frames and the requested payload
+again for the reply. A warm TLS connection does not remove this work.
+
+Keep the fresh quorum, grant and applied cursor checks and the entire
+retained-root walk. For an inode request, use only the table and names
+that this walk just decoded for its selected root. Require the exact
+enrollment. While hashing the file bytes in inode order, copy only the
+requested range, at most one frame. Return neither a hit nor a miss
+until every frame passes and the final digest matches the selected
+cursor. Drop the result on any error. Do not retain it across calls,
+change the digest input or make a prior check stand in for a new one.
+
+Reject this change if an unreadable sibling permits a reply, if a
+minority serves the open file, or if the same mounted workload does not
+remove the seven redundant reads. Check timing without the tracer. Fewer
+member calls do not establish lower latency: a quorum round trip and a
+scan of the whole bounded namespace still precede each reply. A larger
+namespace needs a different verification unit, not a longer-lived cache.
+
 ### Truncate to the current length
 
 At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the

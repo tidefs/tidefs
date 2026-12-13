@@ -40437,11 +40437,13 @@ only the extension to 443 bytes consumed the next operation ID and
 returned `ENOSPC`. A pending overwrite, an unresolved kernel size change
 or loss of the majority still blocked same-length truncation.
 
-**Taken — session 6952, clustered FUSE verified inode reads.**
-Measure repeated member reads within one mounted request. Check whether
-`tidefs-local-member` can return the requested bytes from the same
-logical-root verification without weakening any fresh observation. Cover
-`proofs/cluster-delegation` and `validation/clustered-filesystem`.
+**Clustered FUSE verified inode reads.** The voter uses the names and
+inode table from the current root walk and copies the requested range
+while verifying the logical root. In the [mounted read trial](../validation/clustered-filesystem/README.md#measure-retained-file-reads),
+member reads fell from 23 to 16 per 442-byte request (100 to 72 KiB).
+A damaged sibling still blocked a read or a verified miss. The timed
+runs overlapped. Each request still requires a fresh majority and a
+scan of the bounded namespace.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

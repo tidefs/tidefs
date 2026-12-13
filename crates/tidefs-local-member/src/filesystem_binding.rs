@@ -760,8 +760,17 @@ impl FilesystemVoterMember {
         offset: u64,
         size: u32,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
-        self.selected.checked_view(self.reader()?)?.voter_inode(
+        // Use the namespace decoded by this walk, never an earlier view.
+        // The inode read checks the logical root while selecting its range.
+        let (_, view, _) = self
+            .reader()?
+            .inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
+        if view.filesystem_binding != Some(self.selected) {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        view.voter_inode(
             self.selected.binding.dataset,
+            self.selected.cursor.root(),
             inode,
             offset,
             size,

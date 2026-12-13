@@ -39,6 +39,59 @@ fn verified(path: &Path) -> [u8; 32] {
 }
 
 #[test]
+fn inode_range_requires_the_entire_selected_filesystem() {
+    use std::num::NonZeroU64;
+    use tidefs_canonical_frame::FrameError;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("voter");
+    drop(created(&path));
+    let seed = verified(&path);
+    let binding = FilesystemBinding {
+        dataset: FS,
+        slot: 1,
+        seed,
+        journal: JOURNAL,
+    };
+    LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+    let voter = FilesystemVoterMember::open(&path, ID, binding, |_| {
+        Ok(FilesystemApplyCursor::from_seed(seed))
+    })
+    .unwrap();
+    let file = voter.lookup(b"source").unwrap().unwrap();
+    let sibling = voter.lookup(b"target").unwrap().unwrap();
+    assert!(file.inode < sibling.inode);
+    let missing = NonZeroU64::MAX;
+    assert_eq!(voter.read_inode(missing, 0, 1).unwrap(), None);
+    for (offset, size, expected) in [
+        (0, 0, &b""[..]),
+        (1, 3, b"ept"),
+        (5, u32::MAX, b"file"),
+        (u64::MAX, 1, b""),
+    ] {
+        assert_eq!(
+            voter.read_inode(file.inode, offset, size).unwrap(),
+            Some((file, expected.to_vec()))
+        );
+    }
+
+    // Damage only the later inode after opening and reading the first.
+    let bytes = fs::read(&path).unwrap();
+    let mut matches = bytes.windows(b"displaced file".len());
+    let at = matches.position(|w| w == b"displaced file").unwrap();
+    assert!(!matches.any(|w| w == b"displaced file"));
+    let disk = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    disk.write_all_at(b"!", at as u64).unwrap();
+    disk.sync_all().unwrap();
+    for inode in [file.inode, missing] {
+        assert!(matches!(
+            voter.read_inode(inode, 0, 1),
+            Err(Error::Frame(FrameError::DigestMismatch))
+        ));
+    }
+}
+
+#[test]
 fn exact_prefix_reopens_selected_rename_only() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("voter");
