@@ -4685,10 +4685,13 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
-**Taken — snajpagent deeb, canonical layout policy in selected-label admission.**
-Share the Store's layout policy check with import and administrative label
-validation. Refuse matching-capacity, checksum-valid but noncanonical layout
-records before the selected label can route work to a live owner.
+**Explicit label admission checks the layout against its declared policy.**
+On Linux, a label with the original capacity and a valid checksum but a
+shifted journal offset reached the live block owner. Ordinary and forced
+offline export also reported success. The shared label validator now uses
+the Store's existing policy check. Both commands refused the altered label
+without changing the supplied members. Attach still reached the owner with
+the intact label, and forced export worked after restoring it.
 
 **Explicit-device block attach validates selected label features and layouts.**
 On Linux, a label with an unsupported feature flag previously reached the
