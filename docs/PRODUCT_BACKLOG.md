@@ -43156,6 +43156,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach the committed manifest for a buffered mirror append (snajpagent).**
+After an aligned committed EOF, a second append of 4–128 KiB that fits
+in the buffered tail can read its immutable mirror manifest off-lock.
+Hold that peer read on Linux and verify unrelated sync plus both suffixes.
+Keep dirty-state admission, live EOF, dispatch and publication unchanged.
+
 **A bounded clean mirrored FUSE append can verify its manifest across the old tail off-lock.**
 On primary and attached mounts, an unrelated file synced while a 32 KiB
 append across the old tail held the peer manifest read; the matched
