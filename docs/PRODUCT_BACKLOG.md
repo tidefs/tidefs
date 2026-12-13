@@ -29694,6 +29694,17 @@ policy. Verify with a clean refusal control, the retried write and cold
 readback. This is separate from session 926a's standalone mirrored
 replay trial and session five's file-sync parking work.
 
+Stock `c8bcdde403` reproduced the refusal before dirtying in both
+profiles. After syncing 61 complete files (255,852,544 bytes), the first
+155 named overwrites and flushes succeeded; the next `pwrite` returned
+`ENOSPC`. With 257,687,552 file bytes, the first overwrite refused. A
+60-file control passed all 192 writes. Fresh imports checked the named
+volume and all file bytes and guard metadata in each single-fill arm.
+The mixed second-copy stock control also refused `pwrite` after two
+successful overlapping flushes; it did not complete the filesystem
+refill. Evidence:
+`0f4f0b72c1174f3c90e3268c87746364a6dde863ba1db6ae05e5a6496e1215e7`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
