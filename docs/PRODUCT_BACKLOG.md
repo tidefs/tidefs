@@ -2913,6 +2913,12 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
+**Taken — snajpagent deeb, cold recovery across filesystem flag classes.**
+Stage each feature tree in a slot not referenced by the selected pointer,
+sync the staged trees, and then publish the existing V1 pointer. Keep
+slot usage bounded and ordinary file commits out of the publication path.
+Verify old and new exact flag sets across interrupted writes and cold reopen.
+
 **Live filesystem upgrade keeps confirmed flags after a write failure.**
 An injected member write failure previously left the attempted upgrade
 visible. Upgrade now uses the same publication and reopen fence as
