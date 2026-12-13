@@ -243,3 +243,28 @@ the exact guard file.
 | --- | --- |
 | Timeout runner | `338b27f0691679d7b6734ed1404d5597489fd62166d09bf88691460f33773d6c` |
 | Timeout and import refusal log | `ac17f9002928e9e2521c7facb53142b8b79cdcef6550b065dbdf13befe48ba7e` |
+
+### A held slot does not own the append frontier
+
+The detached worker now reserves its physical slot instead of taking the
+raw append reservation. The filesystem engine test holds the actual shared
+WRITE worker at slot zero. No selected root or pending filesystem write
+names that body. An unrelated inode sync selects a file at slot one and
+advances the Pool generation once. After the worker returns custody, the
+next inode sync reuses slot zero. Read-only reopen verifies both files.
+
+The Linux FUSE timeout, owner loss, and shared width controls passed again.
+FUSE still parks mutations while the hosted `fsync` is pending. The engine
+test does not suspend an accepted dirty buffer: the current filesystem
+commit drains all dirty buffers before publishing. Removing dispatcher
+parking alone would let the next file sync re-materialize the held file
+through the ordinary drain. The next step is to separate the admitted
+write from the set of ready changes that the publisher may select.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Slot reservation implementation | `91c1e46cdac7650e84e75290b39c7e945d93333d` |
+| Linux filesystem-engine tests, 4 passed | `294af99a5149e7f280197450fd45f1c9d4d634e7` |
+| detached-slot-tests log | `34e26e03f33a05691364e7134644debe201e6415e49b7d521c8e1b54ac62db8c` |
+| detached-slot-mounted log | `2931ebcf97dd31efc9eeaa9b968d756e56d9b7172ce367d400cfe720120c01fa` |
+| detached-slot-opposite-lanes log | `1c49ede5ed0d81d2cd9b5125236524fa1d8a5083cce122a277975cc45ae8fb82` |
