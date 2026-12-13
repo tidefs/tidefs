@@ -544,6 +544,12 @@ pub struct FilesystemReclaimQueueUpdate<'a> {
     pub pages: &'a [(ObjectKey, Vec<u8>)],
 }
 
+struct CombinedFilesystemCheckpointPlan<'a> {
+    next: CanonicalPoolRoot,
+    entries: Vec<(ObjectKey, &'a [u8])>,
+    len: usize,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ImmutableObjectRef {
     object_key: ObjectKey,
@@ -1920,20 +1926,18 @@ impl PoolRuntime {
         Ok(())
     }
 
-    /// Try the bounded ordinary filesystem publisher. A false result is a
-    /// read-only refusal; errors from the attempted publication never retry.
-    pub fn try_publish_combined_filesystem_checkpoint(
-        &mut self,
-        update: &DatasetRootUpdate<'_>,
-        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
-        transaction: &[(ObjectKey, Vec<u8>)],
-    ) -> Result<bool> {
+    fn plan_combined_filesystem_checkpoint<'a>(
+        &self,
+        update: &DatasetRootUpdate<'a>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
+        transaction: &'a [(ObjectKey, Vec<u8>)],
+    ) -> Result<Option<CombinedFilesystemCheckpointPlan<'a>>> {
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
             || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
             std::slice::from_ref(update), reclaim,
@@ -1942,6 +1946,20 @@ impl PoolRuntime {
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
+        Ok(Some(CombinedFilesystemCheckpointPlan { next, entries, len }))
+    }
+
+    /// Try the bounded ordinary filesystem publisher. A false result is a
+    /// read-only refusal; errors from the attempted publication never retry.
+    pub fn try_publish_combined_filesystem_checkpoint(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<bool> {
+        let Some(CombinedFilesystemCheckpointPlan { mut next, entries, len }) =
+            self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
+        else { return Ok(false); };
         let protected = self.held_administrative_payload_bytes()?;
         let preview = self.protect_root_growth(protected, len)?;
         if !self
@@ -1967,6 +1985,36 @@ impl PoolRuntime {
         }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)
+    }
+
+    /// Try to hold ordinary file credit without consuming the named checkpoint's
+    /// closure on this owner turn. Keep the claim when admitting the dirty
+    /// buffer; a decline drops only the prospective claim. This check is not
+    /// a placement receipt or a reservation for the checkpoint itself. The
+    /// caller still needs exclusive custody across an asynchronous seal.
+    pub fn try_hold_combined_filesystem_successor(
+        &self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        successor_cost: u64,
+    ) -> Result<Option<PayloadClaim>> {
+        if successor_cost == 0 { return Ok(None); }
+        let Some(plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
+        else { return Ok(None); };
+        let mut successor = self.payload_claim();
+        // This narrow route cannot convert grants. The active filesystem's
+        // selected floor and every peer's existing grant remain protected.
+        successor.replace_filesystem(
+            self, update.dataset_id, update.unwritten_bytes, std::iter::empty(), successor_cost,
+        )?;
+        let protected = self.held_administrative_payload_bytes()?;
+        let preview = self.protect_root_growth(protected, plan.len)?;
+        if self.pool.can_append_combined_raw_checkpoint(&plan.entries, plan.len, preview)? {
+            Ok(Some(successor))
+        } else {
+            Ok(None)
+        }
     }
 
     /// If combined publication declined before staging, price the fallback
