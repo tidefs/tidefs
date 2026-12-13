@@ -32131,6 +32131,16 @@ checkpoint or an equal-durability performance result. The production
 layout and early acknowledgement remain out of `master`.
 Evidence SHA-256: `060ace423340031cb00fc0c5a36aea249e6b561ca05083db1df16f7fd12d2ade`.
 
+The same foreground owner also passed a cut before checkpoint in both
+profiles. After both images, the stability barrier, and both readbacks,
+the first ordinary member write returned injected `EIO`; ublk returned
+`EIO` to the client's fsync. After killing the owner, a fresh read-only
+attach exposed the exact 8 MiB without changing the member; a fresh
+writable attach checkpointed the same bytes. The FUSE guard was exact
+on both opens. This validates one fault placement on the historical
+prototype, not a physical power cut or a release-format implementation.
+Evidence SHA-256: `76bd111c9bb15ea11cad989c79bb42454369bb23f443c4457db94a8793fb27b5`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
