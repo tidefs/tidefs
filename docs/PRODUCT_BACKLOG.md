@@ -28930,6 +28930,17 @@ The format and repair remain private pending convergence on the shared
 allocation design. Evidence archive SHA-256:
 `ccf29a0eb068e42bf9e2b0a17f4029d4c04e21b1493e701c82143f7cd0de01c1`.
 
+The same optimized build passed both cuts in Writeback. A separate Strict
+run damaged the selected 128 KiB append and its ordinary placement receipt
+one at a time while the ordinary selector copies still disagreed. Both
+writable import commands refused during the read-only admission probe;
+whole-member hashes confirmed that neither refusal repaired a copy or wrote
+any other member byte. Restoring only the changed byte left the copies
+unsettled. Writable import then repaired the exact successor and a later
+synced replacement survived another cold mount. This checks the operator
+admission path, not a bypass of that probe or a power cut. Evidence archive
+SHA-256: `8a12257d6c8994ad6ab39d51664989db3acf0f36d50eeb29011c14b018871f83`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
