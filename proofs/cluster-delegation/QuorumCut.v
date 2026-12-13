@@ -81,6 +81,26 @@ Proof.
  - simpl in R. intuition discriminate.
 Qed.
 
+(* The edit admission loop starts with three rechecks. It consumes one
+   only after an insufficient round, never after rejection or a decision. *)
+Inductive edit_check (cut origin:replica) (deadline elapsed:nat) :
+  nat -> list check_outcome -> Prop :=
+ | EditConfirmed left a f i : fresh cut origin a -> f <= i -> elapsed < deadline ->
+     edit_check cut origin deadline elapsed left [Confirmed a f i]
+ | EditRechecked left tail : edit_check cut origin deadline elapsed left tail ->
+     edit_check cut origin deadline elapsed (S left) (Insufficient :: tail).
+
+Theorem edit_check_bounded_and_fresh cut origin deadline elapsed rounds :
+ edit_check cut origin deadline elapsed 3 rounds ->
+ length rounds <= 4 /\ authorized_check cut origin deadline elapsed rounds.
+Proof.
+ replace 4 with (S 3) by reflexivity. generalize 3 as left.
+ intros left H. induction H as [left a f i Q A T | left tail H [L P]].
+ - split; [simpl; lia|]. exists 0, a, f, i. auto.
+ - split; [simpl; lia|]. destruct P as (count & a & f & i & -> & P).
+   exists (S count), a, f, i. simpl. auto.
+Qed.
+
 (* One extra member receives replication but supplies no voting evidence.
    A quorum is still selected solely from the three original voter IDs. *)
 Inductive participant := VoterSlot (slot : replica) | Candidate.

@@ -163,6 +163,38 @@ for the next overwrite, the same two edits after restart and no grant
 leak. Check a lost reply separately. Reject a design that forces a
 handshake for every fast write or weakens admission or persistence.
 
+### Check a filesystem edit during a brief follower stall
+
+Before proposing an edit or returning a saved decision, the leader must
+confirm a fresh majority and apply through its read index. At
+`tidefs/tidefs@8aaf06199`, two insufficient rounds end this check even
+when most of its two seconds remain. The next route is a follower. The
+mount cannot infer whether the leader proposed the edit from a closed
+connection. Retrying the write in the holder could hide a lost reply.
+
+Use at most four rounds for edit admission. Only `QuorumNotEnough`
+permits another round. Between rounds, yield the probe lock to other
+work. Keep the edit lock and data permit. Count each 50 ms pause and
+round against the original two-second deadline. Do not retry an append
+or combine answers from different rounds. A follower, a rejected request
+or an expired check cannot authorize the edit. The healthy path still
+needs one check. Control, inode and sync checks stay unchanged.
+
+Four probes at the longest heartbeat interval plus three pauses budget
+750 ms for those steps. Scheduling, waiting for the probe lock and
+applying the log can take longer. A sustained outage holds an edit slot
+longer than before. A prototype that rechecked until the deadline
+without a round limit committed one write whose reply timed out. The
+journals alone cannot explain the delay. The round limit bounds work,
+not the time left to replicate or answer the holder.
+
+Pause both followers after the mounted inode check but before the leader
+receives the edit. Keep them stopped past two normal probe intervals.
+Reject the change if a minority proposes the edit, if a brief stall still
+costs the original write under a stable leader, or if restart reveals a
+missing or duplicate edit. Check lost replies and sustained overwrites
+separately. A process pause does not identify the cause of earlier `EIO`.
+
 ### Overwrite after a filesystem leader disappears
 
 The FUSE writer needs a fresh inode size before it can tell whether a

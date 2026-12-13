@@ -20,6 +20,12 @@ use tokio::{
 // reads launch more probes than the transport can service alongside regular
 // replication and election heartbeats. Keep admission for control questions
 // (including recalls) distinct from admission for data reads.
+#[derive(Clone, Copy)]
+enum ReadCheck {
+    Control,
+    Data,
+    FilesystemEdit,
+}
 struct ReadChecks {
     data: Semaphore,
     control: Semaphore,
@@ -304,7 +310,7 @@ impl Voter {
         self.core.metrics().borrow().clone()
     }
     pub async fn barrier(&self) -> io::Result<()> {
-        self.run_read_check(&self.read_checks.control).await
+        self.run_read_check(ReadCheck::Control).await
     }
 
     pub(crate) async fn admit_block_learner(
@@ -455,19 +461,30 @@ impl Voter {
     }
 
     async fn data_barrier(&self) -> io::Result<()> {
-        self.run_read_check(&self.read_checks.data).await
+        self.run_read_check(ReadCheck::Data).await
     }
 
-    async fn run_read_check(&self, admission: &Semaphore) -> io::Result<()> {
+    async fn run_read_check(&self, check: ReadCheck) -> io::Result<()> {
         use openraft::error::{CheckIsLeaderError, RaftError};
+        let admission = match check {
+            ReadCheck::Control => &self.read_checks.control,
+            ReadCheck::Data | ReadCheck::FilesystemEdit => &self.read_checks.data,
+        };
         let _credit = admission
             .try_acquire()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
         let deadline = Instant::now() + READ_CHECK_LIMIT;
+        let canonical = self.domain.canonical_volume();
+        let (max_rechecks, paced) = match check {
+            ReadCheck::FilesystemEdit => (Some(3), true),
+            _ if canonical => (None, true),
+            _ => (Some(1), false),
+        };
         timeout_at(deadline, async {
-            let canonical = self.domain.canonical_volume();
+            // Before an edit we can still recheck without replaying a write.
+            // Bound those checks so replication retains most of the route.
             let mut flight = self.read_checks.in_flight.lock().await;
-            let mut rechecked = false;
+            let mut rechecks = 0;
             loop {
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -479,11 +496,11 @@ impl Voter {
                 match result {
                     Ok(_) => return Ok(()),
                     Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(e))) => {
-                        if rechecked && !canonical {
+                        if max_rechecks.is_some_and(|maximum| rechecks >= maximum) {
                             return Err(io::Error::new(io::ErrorKind::WouldBlock, e));
                         }
-                        rechecked = true;
-                        if canonical {
+                        rechecks += 1;
+                        if paced {
                             // No usable quorum. Keep admission but leave
                             // space for other checks, including recall.
                             drop(flight);
@@ -572,7 +589,7 @@ impl Voter {
         let admission = Arc::clone(&self.filesystem_edit).lock_owned().await;
         // Applies to historical receipts too. A former leader must not
         // choose an outcome from its stale projection.
-        self.data_barrier().await?;
+        self.run_read_check(ReadCheck::FilesystemEdit).await?;
         let payload = match self.applied.admit_filesystem_edit(request)? {
             EditAdmission::Prior(outcome) => return Ok(outcome),
             EditAdmission::Propose(payload) => payload,

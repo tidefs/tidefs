@@ -16,6 +16,7 @@ set -- "$@" demand_ingress_requires_current_pair ready_recall_excludes_new_deman
 set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size_fence
 set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
+set -- "$@" edit_check_bounded_and_fresh
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" unmount_retries_need_exact_receipt
 set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers
