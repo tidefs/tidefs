@@ -1322,10 +1322,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            if pair_mirror and (flush_primary or edit_primary):
+            if pair_mirror:
                 peer_allocation, _ = allocation_positions(images[1], seeded)
                 peer_map, peer_leaf = map_positions(images[1], peer_allocation, edit_map_level,
-                                                    leaf_only=hold_leaf, bottom=True)
+                                                    leaf_only=hold_leaf, bottom=bool(interior_read or flush_primary))
                 peer_node = peer_leaf if hold_leaf else peer_map
                 peer_offset = row / 'serial-node-peer-offset'
                 peer_offset.write_text(str(peer_node))
@@ -1529,7 +1529,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert len(original) == 1
                 assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
                 os.fsync(backing.fileno())
-        if pair_mirror and (flush_primary and hold_map or edit_primary == 'write'):
+        if pair_mirror and (hold_leaf or hold_map):
             serial_before = [max(pool_root_generations(path)) for path in images]
         else:
             serial_before = None
@@ -1739,9 +1739,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if short_mirror_map:
             assert short_peer.is_file(), 'did not shorten the exact peer node read'
-            print('a short peer map read fell back to the guarded mirror', flush=True)
+            print('a short peer node read fell back to the guarded mirror', flush=True)
         if serial_before is not None:
-            assert [max(pool_root_generations(path)) for path in images] == [n + 1 + int(write_sibling) for n in serial_before]
+            assert [max(pool_root_generations(path)) for path in images] == [n + int(bool(edit_primary or flush_primary)) + int(write_sibling) for n in serial_before]
         if short_map_occupied:
             assert not select([serial.stdout], [], [], 0)[0], 'serial permit holder completed before release'
             os.write(followup_gate, b'g')
@@ -1778,7 +1778,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
             start(first)
             synced(first)
-        if (hold_map or hold_leaf) and not (flush_primary or edit_primary):
+        if not pair_mirror and (hold_map or hold_leaf) and not (flush_primary or edit_primary):
             check_warmed_mapping(member, devices['primary'], node, hold_leaf,
                                  pair_boundary if cross_leaf_map else None,
                                  full_hole=(offset, primary_blocks * BLOCK) if full_hole else None)
@@ -1884,7 +1884,7 @@ if __name__ == "__main__":
         decode_hold.add_argument('--hold-payload-assembly', choices=('wait', 'overlap'),
                                  help='hold range assembly after release of the exact allocation read')
         parser.add_argument('--interior-read', type=int, choices=range(1, 6),
-                            help='hold the bottom map of a clean read with the given zero-based root level')
+                            help='hold the bottom map or leaf of a clean read at the given root level')
         parser.add_argument('--cross-leaf-map', choices=('flat', 'split', 'over-budget'),
                             help='hold a clean cross-leaf read at a flat or split map boundary')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8, 128, 129, 256), default=1)
@@ -2032,6 +2032,8 @@ if __name__ == "__main__":
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
+        mirror_read = (args.pair_mirror and (args.hold_volume_map or args.hold_volume_leaf)
+                       and not (args.flush_primary or args.edit_primary))
         if args.first_follower_during_sync and not (args.encode_during_sync and args.first_flush_pair):
             parser.error('--first-follower-during-sync needs --encode-during-sync --first-flush-pair')
         if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair):
@@ -2043,8 +2045,9 @@ if __name__ == "__main__":
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.short_mirror_map and (not args.pair_mirror or not (args.hold_pair_map
                 or (args.flush_primary and (args.hold_volume_map or args.pack_during_sync))
-                or (args.edit_primary == 'write' and args.hold_volume_leaf))):
-            parser.error('--short-mirror-map needs a held mirror FLUSH map or edit leaf')
+                or (args.edit_primary == 'write' and args.hold_volume_leaf)
+                or (mirror_read and not args.cross_leaf_map))):
+            parser.error('--short-mirror-map needs a bounded held mirror node')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):
             parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
@@ -2100,10 +2103,11 @@ if __name__ == "__main__":
             parser.error('--flush-pair-boundary top requires --flush-map-level 5')
         pair_boundary = (EDIT_BOUNDARIES[args.edit_pair_boundary] if args.edit_pair_boundary
                          else FLUSH_BOUNDARIES.get(args.flush_pair_boundary))
-        if args.interior_read and (not args.hold_volume_map or args.edit_map_level or args.flush_map_level
+        if args.interior_read and (not (args.hold_volume_map or args.hold_volume_leaf)
+                                   or args.cross_leaf_map or args.edit_map_level or args.flush_map_level
                                    or args.edit_primary or args.flush_primary or args.flush_pair
                                    or args.pending_read or args.cold_receipts):
-            parser.error('--interior-read requires a clean map hold')
+            parser.error('--interior-read requires a clean map or leaf hold')
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
         if args.bottom_flush_width and (not args.flush_primary or not args.hold_volume_map
@@ -2135,8 +2139,11 @@ if __name__ == "__main__":
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
         if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary
-                or (args.edit_primary == 'write' and args.hold_volume_leaf)):
-            parser.error('--pair-mirror requires a dedicated FLUSH or held write leaf probe')
+                or (args.edit_primary == 'write' and args.hold_volume_leaf) or mirror_read):
+            parser.error('--pair-mirror requires a dedicated FLUSH or node hold')
+        if mirror_read and (not args.write_sibling or args.check_range_fallback or args.exhaust_while_pinned
+                            or args.resume_at >= 0 or args.absent_leaf or args.mapped_hole):
+            parser.error('mirror read hold needs a populated primary and --write-sibling')
         if args.pair_mirror and args.fault_flush_map:
             parser.error('--fault-flush-map damages only one copy; use a singleton')
         if args.cold_receipts in ('count-right', 'fault-right') and not args.pair_mirror:

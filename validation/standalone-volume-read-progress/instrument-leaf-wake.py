@@ -32,7 +32,7 @@ if mode == 'deadline':
 '''))
     sys.exit(0)
 if mode == 'read':
-    target = '        let leaf = match child {\n            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),'
+    target = '        for (leaf, observed) in leaves.iter_mut().zip(observed) {'
     indent = '        '
 elif mode == 'payload':
     target = '        let mut rows = rows.into_iter();'
