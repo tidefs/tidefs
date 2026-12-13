@@ -5386,7 +5386,13 @@ impl FuseVfsAdapter {
         attr: &SetAttr,
         fh: Option<u64>,
     ) -> Result<FuseAttrOut, Errno> {
-        if is_fuse_read_atime_setattr(attr, fh) {
+        // The writable Linux noatime mount already suppresses kernel atime
+        // updates on read. A SETATTR that changes only atime can be an
+        // explicit utimensat with mtime omitted; don't discard it by shape.
+        let explicit_on_noatime = cfg!(target_os = "linux")
+            && !self.read_only
+            && self.timestamp_policy == TimestampPolicy::NoAtime;
+        if !explicit_on_noatime && is_fuse_read_atime_setattr(attr, fh) {
             return self.dispatch_fuse_read_atime_setattr(ctx, unique, ino, attr);
         }
         self.dispatch_setattr(ctx, unique, ino, attr, fh)
