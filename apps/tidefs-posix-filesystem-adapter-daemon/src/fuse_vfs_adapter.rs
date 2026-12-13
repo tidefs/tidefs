@@ -2805,6 +2805,16 @@ pub(crate) struct DirtyRanges {
     ranges: Vec<(u64, u64)>,
 }
 
+// Captured and settled under the inode reconciliation guard. A caller that
+// releases the guard across the barrier also needs a live dirty ticket.
+struct FileSyncDirtyBoundary {
+    inode: InodeId,
+    worker: Arc<Mutex<crate::workers_writeback::DirtyPageTracker>>,
+    worker_boundary: crate::workers_writeback::FsyncBoundaryToken,
+    tracked_ranges: Vec<tidefs_local_filesystem::dirty_page_tracker::DirtyRange>,
+    dirty_state: DirtyRanges,
+}
+
 impl DirtyRanges {
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
@@ -7502,6 +7512,95 @@ impl FuseVfsAdapter {
         !tracker.overlaps_range(inode, offset, length)
     }
 
+    fn capture_file_sync_dirty(&self, inode: InodeId) -> FileSyncDirtyBoundary {
+        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
+        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
+            let mut tracker = tracker.lock().unwrap();
+            let selected = tracker
+                .collect_dirty_ranges()
+                .into_iter()
+                .find_map(|(candidate, ranges)| (candidate == inode).then_some(ranges))
+                .unwrap_or_default();
+            for range in &selected {
+                let _ = tracker.start_writeback_range(inode, range.offset, range.length);
+            }
+            selected
+        } else {
+            Vec::new()
+        };
+        let dirty_state_snapshot = self
+            .dirty_state
+            .lock()
+            .unwrap()
+            .get(&inode.get())
+            .cloned()
+            .unwrap_or_default();
+
+        FileSyncDirtyBoundary {
+            inode,
+            worker: worker_dirty_tracker,
+            worker_boundary: worker_dirty_boundary,
+            tracked_ranges,
+            dirty_state: dirty_state_snapshot,
+        }
+    }
+
+    fn finish_file_sync_dirty(
+        &self,
+        boundary: FileSyncDirtyBoundary,
+        datasync: bool,
+        sync_result: Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let FileSyncDirtyBoundary {
+            inode, worker, worker_boundary, tracked_ranges, dirty_state,
+        } = boundary;
+        let ino = inode.get();
+        let mut tracker_completion_failed = false;
+        if let Some(ref tracker) = self.writeback_range_tracker {
+            let mut tracker = tracker.lock().unwrap();
+            match &sync_result {
+                Ok(()) => {
+                    for range in &tracked_ranges {
+                        if !Self::complete_shared_writeback_range_after_barrier(
+                            &mut tracker,
+                            inode,
+                            range.offset,
+                            range.length,
+                        ) {
+                            tracker_completion_failed = true;
+                        }
+                    }
+                }
+                Err(errno) => {
+                    let op = if datasync { "fdatasync" } else { "fsync" };
+                    for range in &tracked_ranges {
+                        tracker.record_writeback_error(
+                            inode,
+                            range.offset,
+                            range.length,
+                            format!("adapter {op} barrier failed: {errno:?}"),
+                        );
+                    }
+                }
+            }
+        }
+        sync_result?;
+        if tracker_completion_failed {
+            return Err(Errno::EIO);
+        }
+
+        worker
+            .lock()
+            .unwrap()
+            .clear_until_boundary(ino, worker_boundary);
+        self.retire_dirty_state_snapshot(ino, &dirty_state);
+        self.retire_page_cache_mirrors(ino);
+        self.reconcile_writeback_inode_cache(ino);
+        self.writeback_cache_stats.lock().unwrap().record_flush();
+        self.invalidate_inode_metadata_after_engine_write(ino);
+        Ok(())
+    }
+
     fn dispatch_fsync_file_handle(
         &self,
         ctx: &RequestCtx,
@@ -7516,29 +7615,7 @@ impl FuseVfsAdapter {
         // Serialize the selected dirty boundary and its final cleanup with the
         // same-inode write path that publishes every adapter projection.
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
-        let (worker_dirty_tracker, worker_dirty_boundary) = self.take_worker_dirty_boundary();
-        let tracked_ranges = if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            let selected = tracker
-                .collect_dirty_ranges()
-                .into_iter()
-                .find_map(|(inode, ranges)| (inode == efh.inode_id).then_some(ranges))
-                .unwrap_or_default();
-            for range in &selected {
-                let _ = tracker.start_writeback_range(efh.inode_id, range.offset, range.length);
-            }
-            selected
-        } else {
-            Vec::new()
-        };
-        let dirty_state_snapshot = self
-            .dirty_state
-            .lock()
-            .unwrap()
-            .get(&ino)
-            .cloned()
-            .unwrap_or_default();
-
+        let dirty = self.capture_file_sync_dirty(efh.inode_id);
         let sync_result = (|| {
             // Move the selected bytes toward the engine without allowing this
             // weaker flush stage to clean any adapter mirror.
@@ -7554,7 +7631,7 @@ impl FuseVfsAdapter {
                 let mut bv_guard = self.block_volume.lock().unwrap();
                 if let Some(bv) = bv_guard.as_mut() {
                     let e = self.engine.lock().unwrap();
-                    for &(start, end) in dirty_state_snapshot.ranges() {
+                    for &(start, end) in dirty.dirty_state.ranges() {
                         let len = u32::try_from(end - start).map_err(|_| Errno::EFBIG)?;
                         let data = e.read(efh, start, len, ctx)?;
                         let entries = e.lookup_extents(efh.inode_id, start, len as u64);
@@ -7607,50 +7684,7 @@ impl FuseVfsAdapter {
             e.fsync(efh, datasync, ctx)
         })();
 
-        let mut tracker_completion_failed = false;
-        if let Some(ref tracker) = self.writeback_range_tracker {
-            let mut tracker = tracker.lock().unwrap();
-            match &sync_result {
-                Ok(()) => {
-                    for range in &tracked_ranges {
-                        if !Self::complete_shared_writeback_range_after_barrier(
-                            &mut tracker,
-                            efh.inode_id,
-                            range.offset,
-                            range.length,
-                        ) {
-                            tracker_completion_failed = true;
-                        }
-                    }
-                }
-                Err(errno) => {
-                    let op = if datasync { "fdatasync" } else { "fsync" };
-                    for range in &tracked_ranges {
-                        tracker.record_writeback_error(
-                            efh.inode_id,
-                            range.offset,
-                            range.length,
-                            format!("adapter {op} barrier failed: {errno:?}"),
-                        );
-                    }
-                }
-            }
-        }
-        sync_result?;
-        if tracker_completion_failed {
-            return Err(Errno::EIO);
-        }
-
-        worker_dirty_tracker
-            .lock()
-            .unwrap()
-            .clear_until_boundary(ino, worker_dirty_boundary);
-        self.retire_dirty_state_snapshot(ino, &dirty_state_snapshot);
-        self.retire_page_cache_mirrors(ino);
-        self.reconcile_writeback_inode_cache(ino);
-        self.writeback_cache_stats.lock().unwrap().record_flush();
-        self.invalidate_inode_metadata_after_engine_write(ino);
-        Ok(())
+        self.finish_file_sync_dirty(dirty, datasync, sync_result)
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "fsync"))]
@@ -38938,55 +38972,73 @@ mod tests {
             }
         }
 
-        let engine = AclMockEngine::new()
-            .with_root(1)
-            .with_attr(0, 0, 0o666)
-            .with_no_acl()
-            .with_open_ok()
-            .with_write_ok(4);
-        let adapter = make_adapter(engine);
+        let fixture = adapter_fixture();
+        let adapter = &fixture.adapter;
         let ctx = root_ctx();
-        let open = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDWR as u32).unwrap();
-        let write = |slot: &mut DirtyTicketSlot, scope, bytes: &[u8]| {
-            slot.note_mutation(scope);
-            assert_eq!(adapter.dispatch_write(&ctx, 1, open.adapter_fh, 0, bytes, 0), Ok(4));
-        };
-        let complete = |slot: &mut DirtyTicketSlot, id: &Arc<()>, durable, snapshot: &DirtyRanges| {
-            let _guard = adapter.write_cache_reconciliation.lock(1);
-            let may_retire = slot.collect(id, durable);
-            if may_retire {
-                adapter.retire_dirty_state_snapshot(1, snapshot);
-                adapter.retire_page_cache_mirrors(1);
-            }
-            may_retire
-        };
-        let mut slot = DirtyTicketSlot::default();
-        write(&mut slot, Some(1), b"old!");
-        let snapshot = adapter.dirty_state.lock().unwrap().get(&1).unwrap().clone();
-        let old = slot.capture(1).unwrap();
-        assert!(slot.capture(2).is_none());
-        write(&mut slot, Some(1), b"late");
-        assert!(!slot.is_current(&old));
-        assert!(!complete(&mut slot, &old, true, &snapshot));
-        assert_eq!(adapter.dirty_state.lock().unwrap().get(&1), Some(&snapshot));
-        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
+        let first = adapter
+            .dispatch_create(&ctx, 1, b"original", 0o644, libc::O_RDWR as u32)
+            .unwrap();
+        let ino = first.inode();
+        let inode = InodeId::new(ino);
+        adapter.dispatch_link(&ctx, ino, 1, b"alias").unwrap();
+        let alias = adapter.dispatch_lookup(&ctx, 1, b"alias").unwrap();
+        assert_eq!(alias.inode_id, inode);
+        let second = adapter.dispatch_open_entry(&ctx, alias.inode_id.get(), libc::O_RDWR as u32).unwrap();
+        assert_ne!(first.file_handle(), second.adapter_fh);
+        let unrelated = adapter.dispatch_create(&ctx, 1, b"unrelated", 0o644, libc::O_RDWR as u32).unwrap();
+        assert_eq!(adapter.dispatch_write(&ctx, unrelated.inode(), unrelated.file_handle(), 0, b"peer", 0), Ok(4));
 
-        let current = slot.capture(1).unwrap();
-        slot.note_mutation(Some(2));
-        assert!(slot.is_current(&current));
-        assert!(!complete(&mut slot, &old, true, &snapshot));
+        let mut slot = DirtyTicketSlot::default();
+        assert_eq!(adapter.dispatch_write(&ctx, ino, first.file_handle(), 0, b"old!", 0), Ok(4));
+        let capture = |slot: &mut DirtyTicketSlot| {
+            let _guard = adapter.write_cache_reconciliation.lock(ino);
+            let id = slot.capture(ino).unwrap();
+            (id, adapter.capture_file_sync_dirty(inode))
+        };
+        let (old, first_dirty) = capture(&mut slot);
+        assert!(slot.capture(unrelated.inode()).is_none());
+        let snapshot = first_dirty.dirty_state.clone();
+        // Both pathnames resolve to the same inode. A same-range write on
+        // the other handle invalidates the ticket, not the range snapshot.
+        slot.note_mutation(Some(alias.inode_id.get()));
+        assert_eq!(adapter.dispatch_write(&ctx, ino, second.adapter_fh, 0, b"late", 0), Ok(4));
+        assert!(!slot.is_current(&old));
+        {
+            let _guard = adapter.write_cache_reconciliation.lock(ino);
+            assert!(!slot.collect(&old, true));
+            assert_eq!(adapter.dirty_state.lock().unwrap().get(&ino), Some(&snapshot));
+            assert!(adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+            assert!(first_dirty.worker.lock().unwrap().overlaps_range(ino, 0, 4));
+        }
+
+        let (current, _) = capture(&mut slot);
+        slot.note_mutation(Some(unrelated.inode()));
+        assert!(!slot.collect(&old, true));
         assert!(slot.is_current(&current));
         slot.note_mutation(None);
-        assert!(!complete(&mut slot, &current, true, &snapshot));
-        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
+        assert!(!slot.collect(&current, true));
 
-        let failed = slot.capture(1).unwrap();
-        assert!(!complete(&mut slot, &failed, false, &snapshot));
-        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
-        let exact = slot.capture(1).unwrap();
-        assert!(complete(&mut slot, &exact, true, &snapshot));
-        assert!(!adapter.dirty_state.lock().unwrap().contains_key(&1));
-        assert!(!adapter.write_page_cache.has_dirty_pages_for_inode(1));
+        let (failed, dirty) = capture(&mut slot);
+        {
+            let _guard = adapter.write_cache_reconciliation.lock(ino);
+            assert!(slot.is_current(&failed));
+            assert_eq!(adapter.finish_file_sync_dirty(dirty, false, Err(Errno::EIO)), Err(Errno::EIO));
+            assert!(!slot.collect(&failed, false));
+            assert!(adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+            assert_eq!(adapter.dirty_state.lock().unwrap().get(&ino), Some(&snapshot));
+        }
+        let (exact, dirty) = capture(&mut slot);
+        let _guard = adapter.write_cache_reconciliation.lock(ino);
+        let efh = adapter.resolve_file_handle(ino, second.adapter_fh, 0).unwrap();
+        let barrier = adapter.engine.lock().unwrap().fsync(&efh, false, &ctx);
+        assert!(barrier.is_ok());
+        assert!(slot.collect(&exact, barrier.is_ok()));
+        adapter.finish_file_sync_dirty(dirty, false, barrier).unwrap();
+        assert!(!adapter.dirty_state.lock().unwrap().contains_key(&ino));
+        assert!(!adapter.write_page_cache.has_dirty_pages_for_inode(ino));
+        assert!(!first_dirty.worker.lock().unwrap().has_dirty_ranges(ino));
+        assert!(adapter.dirty_state.lock().unwrap().contains_key(&unrelated.inode()));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(unrelated.inode()));
     }
 
     #[test]
