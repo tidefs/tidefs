@@ -434,6 +434,27 @@ Qed.
 Print Assumptions pack_funding_refusal_never_attempts_custody.
 Print Assumptions pack_selection_follows_funding_and_exact_custody.
 
+(* For a fresh unnamed inode, a directory link is attempted only after
+   verity, file sync and exact readback. The model assumes Linux preserves
+   an open unnamed inode and linkat binds the held description. It does
+   not grant deletion authority over preexisting staging files. *)
+Definition fresh_pack_link_allowed sealed synced verified :=
+  sealed && synced && verified.
+
+Theorem no_fresh_name_after_failed_seal synced verified :
+  fresh_pack_link_allowed false synced verified = false.
+Proof. reflexivity. Qed.
+
+Theorem fresh_pack_link_has_complete_inode sealed synced verified :
+  fresh_pack_link_allowed sealed synced verified = true ->
+  sealed = true /\ synced = true /\ verified = true.
+Proof. unfold fresh_pack_link_allowed; rewrite !andb_true_iff; tauto. Qed.
+
+Redirect "named-pack-link-order" Eval vm_compute in
+  "enable(&file)|file.sync_all()|file.read_exact_at(&mut check, 0).map_err(err)?;|fs::linkat(CWD, proc_fd, &self.dir|self.dir.sync_all()"%string.
+Print Assumptions no_fresh_name_after_failed_seal.
+Print Assumptions fresh_pack_link_has_complete_inode.
+
 (* The attachment instance is an opaque name of this running backend.
    Status only observes. Mutation admission does not authorize publication;
    the owner must still check the dataset identity, funding and custody. *)

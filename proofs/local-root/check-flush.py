@@ -176,7 +176,17 @@ with tempfile.TemporaryDirectory() as work:
     sole_link = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*',
                              Path(work, 'named-pack-unbound-link.out').read_text())
     pack_store = here.parents[1] / 'crates/tidefs-local-object-store/src/pool/sealed_pack.rs'
-    unbound = pack_store.read_text().split('        if !bound {\n', 1)[1].split('            fs::unlinkat', 1)[0]
+    source = pack_store.read_text()
+    unbound = source.split('        if !bound {\n', 1)[1].split('            fs::unlinkat', 1)[0]
+    order = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*',
+                         Path(work, 'named-pack-link-order.out').read_text())
+    if not order:
+        raise SystemExit('missing named pack staging order')
+    prepare = source.split('    fn prepare(&self, pool:', 1)[1].split('    fn retire(', 1)[0]
+    for event in order[1].split('|'):
+        _, separator, prepare = prepare.partition(event)
+        if not separator:
+            raise SystemExit(f'named pack staging order differs at {event}')
     if not sole_link or not unbound.lstrip().startswith('//') or sole_link[1] not in unbound:
         raise SystemExit('unbound named pack link check differs from checked rules')
     expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'redo-publish.out').read_text())
