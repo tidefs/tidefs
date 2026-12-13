@@ -25760,6 +25760,10 @@ refuse before contacting either owner. The two inventories and live files stay
 unchanged. With only one owner left, rollback restores that Pool's saved bytes
 and destroy removes only its snapshot.
 
+**Taken — session e384, unique live owner for name-only snapshot prune.**
+Do not prune either Pool when two reachable owners share the requested name.
+Keep explicit-member and scheduled prune behavior unchanged.
+
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
 returned the exact saved bytes on stdout or in a new output file. Tests
