@@ -757,6 +757,13 @@ exact old and new ublk data and committed the writer return. This does not
 recover a lost journal, admit a new key, or extend live TLS validity.
 See [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk).
 
+**Taken — session nine, recover a missing clustered block writer ticket ID:**
+Have `volume-status` report the authenticating writer’s own pending ticket
+from the same quorum-confirmed applied view as its grants. Preserve exact
+cancellation authority, distinguish unknown from no own ticket, and leave
+foreign writer and operator views unchanged. Verify recovery after a Linux
+writer kernel cut without passing the old ticket ID to recovery.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
