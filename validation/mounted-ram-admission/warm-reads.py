@@ -129,7 +129,8 @@ def compare(pool, other, non_root):
 def compare_rotation(pool, other, mode):
     # Each file has distinct data and one repeated window. Do not drop
     # pages on either filesystem or time setup and status collection.
-    grouped = mode.startswith('rotate-group')
+    offsets = mode.startswith('rotate-offset')
+    grouped = offsets or mode.startswith('rotate-group')
     files = 32 if grouped else (5 if 'five' in mode else 12)
     keep = not mode.endswith('-before')
     paths = []
@@ -138,14 +139,20 @@ def compare_rotation(pool, other, mode):
         for i in range(files):
             path = parent / f'rotate-{i}'
             data = bytes([i + 1]) * (256 << 10)
+            if offsets:
+                # A wrong page in the right file must also fail the byte check.
+                data = b''.join(bytes([i + 1, page]) * (PAGE // 2) for page in range(64))
             with path.open('xb') as f:
                 assert f.write(data) == len(data)
                 f.flush()
                 os.fsync(f.fileno())
             offset, length = (128 << 10, 64 << 10) if i % 2 else (0, PAGE)
+            if offsets:
+                offset = (1 + (13 * i) % files) * PAGE
             if mode == 'rotate-distinct':
-                # Force a different summary per file, even on adjacent inodes.
+                # Distinct widths prevent sharing even when offsets fit.
                 offset = (i + 1) * PAGE
+                length = (i + 1) * PAGE
             reads.append((path, offset, data[offset:offset + length]))
         paths.append((name, reads))
     pool.export()
@@ -200,10 +207,16 @@ def compare_rotation(pool, other, mode):
                 assert delta.get('fills', 0) == (files if keep and run == -1 else 0), delta
                 held = files if keep and run >= -1 else 0
                 now = pool.payload_residency(windows=held, window_bytes=payload if held else 0)
-                assert now['one_window_entries'] == held and now['large_windows'] == held // 2, now
+                large = sum(len(data) > PAGE for _, _, data in reads) if held else 0
+                assert now['one_window_entries'] == held and now['large_windows'] == large, now
                 if grouped and keep:
                     assert delta.get('window_summary_repeats', 0) == (files if run == -1 else 0), delta
                     assert delta.get('window_summary_replacements', 0) == 0, delta
+                    if offsets and run < 0:
+                        history = pool.status()['mounted_read_cache']['history']
+                        assert history['detailed_files'] == 4 and history['summary_files'] == files - 4, history
+                        assert history['summary_slots'] <= history['summary_capacity'] == 8, history
+                        print('Offset history:', history, flush=True)
                     if mode == 'rotate-group-history' and run < 0:
                         check_history(4, files - 4, held > 0)
             elif run >= 0:
@@ -228,7 +241,7 @@ def compare_rotation(pool, other, mode):
 
         resident = check_summaries(0)
         # The seed file has not participated in this rotation. Its first
-        # read displaces a summary only with distinct offsets.
+        # read displaces a summary only with distinct request widths.
         with pool.file.open('rb', buffering=0) as reader:
             os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
             assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
@@ -680,7 +693,7 @@ if __name__ == '__main__':
                                           'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
                                           'rotate-five', 'rotate-five-before', 'rotate-stats',
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
-                                          'rotate-group-history'),
+                                          'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr', 'metadata-before', 'metadata'),
                       help='check who serves clean reopens on a read-only import')

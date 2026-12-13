@@ -20736,9 +20736,10 @@ Across [64 warm reopens](../validation/mounted-ram-admission/README.md#file-open
 inode probes fell from 192 to 128. Removing a named user's grant still
 denied the next open. Median throughput did not improve.
 
-**Taken — session 1550, keep distinct file offsets in bounded read history.**
-Check how many of 32 files can warm with different offsets. Preserve
-exact membership, first-pass admission and the existing summary budget.
+**Nearby files can share a summary even at different offsets.**
+On a writable mount with [32 distinct offsets](../validation/mounted-ram-admission/README.md#different-offsets-across-files),
+the owner served all 2,048 warm reads from cached windows, up from zero.
+The eight summary slots still cost 256 bytes per mount.
 
 **Pool status shows how many files share each mount's read history.**
 On the [first pass through 32 files](../validation/mounted-ram-admission/README.md#live-read-history),

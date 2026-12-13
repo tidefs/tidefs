@@ -1471,3 +1471,37 @@ Qed.
 Print Assumptions live_summary_bounds.
 Print Assumptions live_summary_join.
 Print Assumptions last_summary_member_releases_slot.
+
+(* An offset summary is an eleven-inode block. Its cells are page starts,
+   not a bitmap. Zero means absent; it cannot represent a header. *)
+Definition offset_key (ino : nat) := (ino / 11, ino mod 11).
+Definition offset_cell (page : nat) := if page <=? 255 then page else 0.
+Definition offset_update (cells : nat -> nat) ino page query :=
+  if (query / 11 =? ino / 11) && (query mod 11 =? ino mod 11)
+  then offset_cell page else cells query.
+Theorem offset_key_exact ino other : offset_key ino = offset_key other -> ino = other.
+Proof.
+  intro H. apply (f_equal (fun p => 11 * fst p + snd p)) in H.
+  change (11 * (ino / 11) + ino mod 11 = 11 * (other / 11) + other mod 11) in H.
+  rewrite <- (Nat.div_mod ino 11), <- (Nat.div_mod other 11) in H; auto.
+Qed.
+Theorem offset_set_exact cells ino page : page <= 255 ->
+  offset_update cells ino page ino = page.
+Proof.
+  intro H. unfold offset_update, offset_cell. rewrite !Nat.eqb_refl.
+  now rewrite (proj2 (Nat.leb_le page 255) H).
+Qed.
+Theorem offset_reject_large page : 255 < page -> offset_cell page = 0.
+Proof. intro H. unfold offset_cell. now rewrite (proj2 (Nat.leb_gt page 255) H). Qed.
+Theorem offset_clear_preserves_others cells ino page other : ino <> other ->
+  offset_update cells ino page other = cells other.
+Proof.
+  intro H. unfold offset_update.
+  destruct ((_ =? _) && (_ =? _)) eqn:E; [|reflexivity].
+  apply Bool.andb_true_iff in E as [D M]. apply Nat.eqb_eq in D. apply Nat.eqb_eq in M.
+  exfalso. apply H, offset_key_exact. unfold offset_key. now rewrite D, M.
+Qed.
+Print Assumptions offset_key_exact.
+Print Assumptions offset_set_exact.
+Print Assumptions offset_reject_large.
+Print Assumptions offset_clear_preserves_others.

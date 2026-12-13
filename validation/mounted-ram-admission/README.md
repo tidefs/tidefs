@@ -947,6 +947,29 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Different offsets across files
+
+With a different offset in each of 32 files, the owner served all 2,048
+warm reads from cached windows, up from zero. Median throughput rose
+from 1,035.5 to 2,742.5 reopens/s. OpenZFS reached 18,254 reopens/s
+alongside the new build.
+
+Run the [32-file rotation](#grouping-read-summaries) with `--cycle rotate-offset-before`
+at `tidefs/tidefs@80cf480cc` and `--cycle rotate-offset` on the new build.
+Alternate 4 KiB and 64 KiB reads. Start at page `1 + (13 * i) % 32` for
+file `i` and check distinct bytes for each page and file. Reverse build
+order on the second run. After pass one, the owner held four detailed
+histories and 28 more files in eight summary slots with no payload. After
+pass two the same 28 summarized files fit in six slots. Both runs checked
+the bytes after an overwrite and after read-only reimport.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reopens/s | Median p95 µs | Batch ms | Reopens/s | p95 µs |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2112.048 | 41.942, 40.370, 40.646, 39.168 | 1035.5 | 1355.9745 | 242.931, 249.433, 249.645, 229.714, 250.378, 246.923, 247.664, 233.235 | 1054, 1026, 1025, 1114, 1022, 1037, 1034, 1098 | 1366.308, 1418.850, 1466.037, 1282.707, 1374.943, 1345.641, 1338.895, 1260.068 |
+| Before | OpenZFS | 143.277 | 5.519, 1.618, 5.325, 1.600 | 17014.0 | 200.5070 | 16.155, 11.879, 15.030, 11.622, 23.552, 24.909, 15.062, 11.006 | 15846, 21551, 17032, 22028, 10870, 10278, 16996, 23260 | 213.730, 63.369, 201.533, 60.943, 249.814, 275.609, 199.481, 56.687 |
+| After | TideFS FUSE | 895.464 | 34.742, 35.612, 42.665, 42.064 | 2742.5 | 538.0500 | 86.393, 93.332, 94.509, 99.073, 87.955, 89.175, 93.364, 96.580 | 2963, 2743, 2709, 2584, 2911, 2871, 2742, 2651 | 501.125, 517.873, 562.747, 560.285, 511.089, 523.416, 552.684, 559.352 |
+| After | OpenZFS | 126.104 | 4.674, 1.591, 5.415, 1.597 | 18254.0 | 146.7695 | 16.365, 11.791, 17.071, 11.558, 16.116, 12.472, 16.018, 11.435 | 15643, 21711, 14996, 22150, 15885, 20526, 15982, 22388 | 228.633, 61.237, 251.372, 59.178, 235.757, 64.906, 242.060, 59.903 |
+
 ### Live read history
 
 Run the [32-file rotation](#grouping-read-summaries) with `--cycle rotate-group`
@@ -1003,7 +1026,7 @@ stayed the same, with no evictions or window displacements.
 
 After grouping, `rotate-stats` reports zero replacements. To exercise
 replacement, use `--cycle rotate-distinct`. Each file requests a different
-offset. The thirteenth file replaces one summary and no payload.
+length and offset. The thirteenth file replaces one summary and no payload.
 
 Both earlier builds served all 1,920 warm reads from the owner cache. Median
 throughput fell 5.6% in this run. The counters change on misses, not

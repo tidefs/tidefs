@@ -111,60 +111,104 @@ impl WindowMiss {
 #[derive(Clone, Copy, Debug)]
 struct WindowSummary {
     generation: u64,
+    // First inode of the aligned group, or the sole inode for One.
+    first: u64,
     size: NonZeroU32,
-    body: u32,
     files: SummaryFiles,
 }
 
-// A single body start leaves room for an exact set of nearby inodes.
+// The enum has eleven payload bytes within a 32-byte summary. A zero
+// cell means absent, so headers never use the per-file offset layout.
+const OFFSET_CELLS: usize = 11;
+
 #[derive(Clone, Copy, Debug)]
 enum SummaryFiles {
-    Nearby { block: u64, members: u32, header: HeaderMiss },
-    One { ino: u64, previous_body: u32, older_delta: i16, header: HeaderMiss },
+    Nearby { body: u32, members: u32, header: HeaderMiss },
+    Offsets([u8; OFFSET_CELLS]),
+    One { body: u32, previous_body: u32, older_delta: i16, header: HeaderMiss },
 }
 
 impl WindowSummary {
     fn save(miss: WindowMiss) -> Self {
         let WindowMiss { ino, generation, size, body, previous_body, older_delta, header, .. } = miss;
-        let files = if previous_body == 0 {
-            SummaryFiles::Nearby { block: ino / 32, members: 1 << (ino % 32), header }
+        let (first, files) = if previous_body == 0 {
+            let index = ino % 32;
+            (ino - index, SummaryFiles::Nearby { body, members: 1 << index, header })
         } else {
-            SummaryFiles::One { ino, previous_body, older_delta, header }
+            (ino, SummaryFiles::One { body, previous_body, older_delta, header })
         };
-        Self { generation, size, body, files }
+        Self { generation, first, size, files }
     }
 
-    fn include(&mut self, miss: &WindowMiss) -> bool {
-        let SummaryFiles::Nearby { block, members, header } = &mut self.files else { return false };
-        if *block != miss.ino / 32 || *header != miss.header || self.body != miss.body
-            || self.generation != miss.generation || self.size != miss.size
-        {
+    fn include(&mut self, miss: &WindowMiss, pack: bool) -> bool {
+        if self.generation != miss.generation || self.size != miss.size {
             return false;
         }
-        *members |= 1 << (miss.ino % 32);
+        if let SummaryFiles::Nearby { body, members, header } = &mut self.files {
+            let index = miss.ino % 32;
+            if self.first == miss.ino - index && *header == miss.header && *body == miss.body {
+                *members |= 1 << index;
+                return true;
+            }
+        }
+        if miss.header != HeaderMiss::None || !(1..=255).contains(&miss.body) {
+            return false;
+        }
+        let index = miss.ino % OFFSET_CELLS as u64;
+        let first = miss.ino - index;
+        match &mut self.files {
+            SummaryFiles::Offsets(pages) if self.first == first => {
+                pages[index as usize] = miss.body as u8;
+            }
+            // Convert only a singleton. Keep the 32-file bitmap intact
+            // when two or more files already share an offset.
+            SummaryFiles::Nearby { body, members, header: HeaderMiss::None }
+                if pack && members.is_power_of_two() && (1..=255).contains(body) =>
+            {
+                let saved = self.first + u64::from(members.trailing_zeros());
+                let Some(old) = saved.checked_sub(first) else { return false };
+                if old >= OFFSET_CELLS as u64 {
+                    return false;
+                }
+                let mut pages = [0; OFFSET_CELLS];
+                pages[old as usize] = *body as u8;
+                pages[index as usize] = miss.body as u8;
+                self.first = first;
+                self.files = SummaryFiles::Offsets(pages);
+            }
+            _ => return false,
+        }
         true
     }
 
     fn take(slot: &mut Option<Self>, ino: u64) -> Option<WindowMiss> {
         let summary = slot.as_mut()?;
-        let (header, previous_body, older_delta, empty) = match &mut summary.files {
-            SummaryFiles::Nearby { block, members, header } => {
-                let bit = 1 << (ino % 32);
-                if *block != ino / 32 || *members & bit == 0 {
+        let index = ino.checked_sub(summary.first)?;
+        let (body, header, previous_body, older_delta, empty) = match &mut summary.files {
+            SummaryFiles::Nearby { body, members, header } => {
+                if index >= 32 || *members & (1 << index) == 0 {
                     return None;
                 }
-                *members &= !bit;
-                (*header, 0, 0, *members == 0)
+                *members &= !(1 << index);
+                (*body, *header, 0, 0, *members == 0)
             }
-            SummaryFiles::One { ino: saved, previous_body, older_delta, header } => {
-                if *saved != ino {
+            SummaryFiles::Offsets(pages) => {
+                let cell = pages.get_mut(usize::try_from(index).ok()?)?;
+                let body = std::mem::take(cell);
+                if body == 0 {
                     return None;
                 }
-                (*header, *previous_body, *older_delta, true)
+                (u32::from(body), HeaderMiss::None, 0, 0, *pages == [0; OFFSET_CELLS])
+            }
+            SummaryFiles::One { body, previous_body, older_delta, header } => {
+                if index != 0 {
+                    return None;
+                }
+                (*body, *header, *previous_body, *older_delta, true)
             }
         };
         let miss = WindowMiss {
-            ino, generation: summary.generation, size: summary.size, body: summary.body,
+            ino, generation: summary.generation, size: summary.size, body,
             previous_body, older_delta, header,
             cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
             displaced: [0; DISPLACED_PAGES], displaced_len: 0,
@@ -1114,6 +1158,7 @@ impl ReadCache {
             history.summary_slots += 1;
             history.summary_files += match summary.files {
                 SummaryFiles::Nearby { members, .. } => u64::from(members.count_ones()),
+                SummaryFiles::Offsets(pages) => pages.iter().filter(|&&page| page != 0).count() as u64,
                 SummaryFiles::One { .. } => 1,
             };
         }
@@ -1311,10 +1356,13 @@ impl ReadCache {
     }
 
     fn save_summary(&mut self, old: WindowMiss) {
-        if old.previous_body == 0 && self.summaries.iter_mut().flatten().any(|s| s.include(&old)) {
+        let free = self.summaries.iter().position(Option::is_none);
+        // Give common offsets room to form the denser bitmap first.
+        let pack = free.unwrap_or(WINDOW_SUMMARIES) >= WINDOW_SUMMARIES / 2;
+        if old.previous_body == 0 && self.summaries.iter_mut().flatten().any(|s| s.include(&old, pack)) {
             return;
         }
-        let slot = self.summaries.iter().position(Option::is_none).unwrap_or_else(|| {
+        let slot = free.unwrap_or_else(|| {
             let count = &mut self.stats.window_summary_replacements;
             *count = count.saturating_add(1);
             old.ino as usize % WINDOW_SUMMARIES
@@ -3085,6 +3133,50 @@ mod tests {
             cache.clear();
             assert_eq!(cache.repeated_window(base + 2, WINDOW_UNIT, 4096, 7), None);
         }
+    }
+
+    #[test]
+    fn distinct_offsets_fit_without_header_or_cross_file_matches() {
+        let mut cache = ReadCache::new(1);
+        for ino in 2..34 {
+            let page = 1 + (ino * 13) % 32;
+            let width = if ino % 2 == 0 { 4096 } else { 65536 };
+            assert_eq!(cache.repeated_window(ino, page * WINDOW_UNIT, width, 9), None);
+        }
+        assert_eq!(cache.sample().history.summary_files, 28);
+        assert_eq!(cache.stats.window_summary_replacements, 0);
+        cache.invalidate(10);
+        assert_eq!(cache.sample().history.summary_files, 27);
+        for ino in 2..34 {
+            let page = 1 + (ino * 13) % 32;
+            let width = if ino % 2 == 0 { 4096 } else { 65536 };
+            let offset = if ino == 9 { 0 } else { page * WINDOW_UNIT };
+            let generation = if ino == 11 { 10 } else { 9 };
+            let expected = (!(9..=11).contains(&ino)).then_some(page as u32);
+            assert_eq!(cache.repeated_window(ino, offset, width, generation), expected, "ino {ino}");
+        }
+    }
+
+    #[test]
+    fn offset_cells_preserve_bounds_and_leave_no_empty_slot() {
+        let mut cache = ReadCache::new(1);
+        for (ino, page) in [(0, 255), (10, 1), (6, 256), (11, 25)] {
+            assert_eq!(cache.repeated_window(ino, page * WINDOW_UNIT, 4096, 7), None);
+        }
+        let [next, large, last, first] = cache.window_misses.map(Option::unwrap);
+        let mut slot = Some(WindowSummary::save(first));
+        let summary = slot.as_mut().unwrap();
+        assert!(!summary.include(&large, true));
+        assert!(summary.include(&last, true));
+        assert!(!summary.include(&next, true));
+        assert!(!summary.include(&large, true));
+        for ino in [11, u64::MAX, 6] {
+            assert!(WindowSummary::take(&mut slot, ino).is_none());
+        }
+        assert_eq!(WindowSummary::take(&mut slot, 10).unwrap().body, 1);
+        assert!(WindowSummary::take(&mut slot, 10).is_none());
+        assert_eq!(WindowSummary::take(&mut slot, 0).unwrap().body, 255);
+        assert!(slot.is_none());
     }
 
     #[test]

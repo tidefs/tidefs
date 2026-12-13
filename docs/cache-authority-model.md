@@ -535,6 +535,24 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Remember different offsets in neighboring files
+
+At `tidefs/tidefs@80cf480cc`, the owner needed separate summary slots
+for different offsets, even for one page per file. Keep the 32-inode
+bitmap when offsets match. When two single-file histories have the same
+width and generation but different interior pages, use one byte per
+inode in an aligned group of eleven. Each byte holds the page number
+from 1 through 255. Zero marks an empty position, never a header.
+Keep the existing representation for headers, longer histories and
+starts beyond that range.
+
+Read and clear only the requested position. Drop the slot when all
+eleven positions are empty. Count occupied positions in Pool status.
+Check the last byte, the first unrepresentable page, writes, different
+generations and the same index in another group. Require no payload on
+the first pass, the same 256 bytes of summaries and no new work on hits.
+Compare the full 32-file rotation with one distinct offset per file.
+
 ### Show live read history without charging file data
 
 At `tidefs/tidefs@cd8f95f03`, status reported summary repeats and

@@ -443,6 +443,11 @@ generation must match. Each file has its own bit. Changing a file
 clears its bit without affecting the others. Files with several interior
 ranges still need separate summaries.
 
+For files with one interior read and no header, the daemon can also
+store different offsets for up to eleven neighboring inodes in one
+slot. The read lengths and generations must match. This layout covers
+starts at 4 KiB intervals from 4 KiB through 1,020 KiB.
+
 For aligned power-of-two reads from 4 KiB through 128 KiB, each detailed
 history can track 128 positions. Each position covers one request of
 that size. The first pass records the offsets. On the second
