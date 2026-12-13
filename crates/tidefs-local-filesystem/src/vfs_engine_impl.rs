@@ -8607,9 +8607,10 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         -> std::result::Result<Option<u64>, Errno>
     {
         let live = self.validate_file_handle(handle)?;
-        let excluded = libc::O_APPEND | libc::O_DIRECT | libc::O_DSYNC | libc::O_SYNC;
+        use tidefs_posix_semantics::{O_APPEND, O_DIRECT, O_DSYNC, O_SYNC};
+        let excluded = O_APPEND | O_DIRECT | O_DSYNC | O_SYNC;
         Ok((!self.read_only && open_flags_allow_write(live.open_flags)
-            && live.open_flags & excluded as u32 == 0).then_some(live.generation))
+            && live.open_flags & excluded == 0).then_some(live.generation))
     }
 
     fn live_pool_admin_request(
