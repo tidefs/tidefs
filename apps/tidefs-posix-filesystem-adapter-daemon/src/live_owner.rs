@@ -1741,6 +1741,10 @@ fn dispatch_request(
     #[cfg(not(target_os = "linux"))]
     let cache_report = matches!(request.command, LivePoolAdminCommand::PoolStatus)
         .then(|| admin.primary_cache_report()).flatten();
+    // Standalone block owners use this field for their ublk locator.
+    let has_filesystem_mount = manifest.owner_kind == "fuse" && !manifest.mountpoint.is_empty();
+    #[cfg(target_os = "linux")]
+    let mut has_filesystem_mount = has_filesystem_mount;
     #[cfg(target_os = "linux")]
     let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
         if let Some(mounts) = &export_completion.state.secondary {
@@ -1748,6 +1752,11 @@ fn dispatch_request(
                 Ok(mounts) => {
                     if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
                         cache_report = mounts.cache_report(admin);
+                    } else if matches!(request.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true))) {
+                        // The reported mountpoint describes the root only.
+                        // Headless reuse also excludes a running child mount.
+                        has_filesystem_mount = mounts.primary_mount.is_some()
+                            || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
                     }
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
@@ -1780,7 +1789,7 @@ fn dispatch_request(
             #[cfg(feature = "block-volume")]
             block_export,
         ),
-        LivePoolAdminCommand::PoolImport => already_owned(&request, "import", manifest),
+        LivePoolAdminCommand::PoolImport => already_owned(&request, manifest, has_filesystem_mount),
         LivePoolAdminCommand::FilesystemMount => {
             mount_secondary_filesystem_request(&request, manifest, export_completion, shutdown)
         }
@@ -3942,11 +3951,11 @@ const fn pool_health_label(health: PoolHealth) -> &'static str {
 
 fn already_owned(
     request: &LivePoolAdminRequest,
-    operation: &str,
     manifest: &LiveOwnerManifest,
+    has_filesystem_mount: bool,
 ) -> LivePoolAdminResponse {
-    let read_only = match pool_import_request_read_only(&request.args) {
-        Ok(read_only) => read_only,
+    let (read_only, no_mount, mountpoint) = match pool_import_request_args(&request.args) {
+        Ok(args) => args,
         Err(err) => return live_admin_typed_error(err),
     };
     if read_only && !manifest.read_only {
@@ -3956,7 +3965,14 @@ fn already_owned(
         );
     }
 
-    if let Ok(Some(path)) = request_arg_str(&request.args, "mountpoint") {
+    if no_mount && has_filesystem_mount {
+        return LivePoolAdminResponse::error(
+            1,
+            "pool is already imported and filesystems are mounted; import --no-mount does not unmount them",
+        );
+    }
+
+    if let Some(path) = mountpoint {
         if Path::new(path).canonicalize().ok().as_deref() != Some(Path::new(&manifest.mountpoint)) {
             return LivePoolAdminResponse::error(1, "pool is already imported; import does not move its mount");
         }
@@ -3969,8 +3985,8 @@ fn already_owned(
         "owner_kind": manifest.owner_kind,
         "pid": manifest.pid,
         "backing_dir": manifest.backing_dir,
-        "mountpoint": (!manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
-        "operation": operation,
+        "mountpoint": (!no_mount && !manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
+        "operation": "import",
         "already_owned": true,
     });
     if request.output.wants_json() {
@@ -3979,7 +3995,7 @@ fn already_owned(
         LivePoolAdminResponse::ok_text(format!(
             "pool already imported: {}\n  owner:      {} (pid {})\n  mountpoint: {}",
             manifest.pool_name, manifest.owner_kind, manifest.pid,
-            if manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint }
+            if no_mount || manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint }
         ))
     }
 }
@@ -4447,15 +4463,21 @@ fn validate_request_arg_names(
     Ok(())
 }
 
-fn pool_import_request_read_only(args: &LivePoolAdminArgs) -> Result<bool, LivePoolAdminError> {
+fn pool_import_request_args(
+    args: &LivePoolAdminArgs,
+) -> Result<(bool, bool, Option<&str>), LivePoolAdminError> {
     validate_request_arg_names(
         args,
-        &["read_only", "devices", "mountpoint"],
+        &["read_only", "no_mount", "devices", "mountpoint"],
     )?;
     let read_only = request_arg_bool(args, "read_only")?.unwrap_or(false);
+    let no_mount = request_arg_bool(args, "no_mount")?.unwrap_or(false);
     request_arg_string_array(args, "devices")?;
-    request_arg_str(args, "mountpoint")?;
-    Ok(read_only)
+    let mountpoint = request_arg_str(args, "mountpoint")?;
+    if no_mount && mountpoint.is_some() {
+        return Err(LivePoolAdminError::malformed("'no_mount' and 'mountpoint' cannot be used together"));
+    }
+    Ok((read_only, no_mount, mountpoint))
 }
 
 fn validate_pool_export_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
@@ -5792,9 +5814,19 @@ mod tests {
             LivePoolAdminArg::Array(vec![LivePoolAdminArg::Bool(true)]),
         );
 
-        let message = assert_typed_malformed(already_owned(&request, "import", &manifest));
+        let message = assert_typed_malformed(already_owned(&request, &manifest, true));
 
         assert!(message.contains("argument 'devices' must be an array of strings"));
+
+        request.args.0.clear();
+        request.args.0.insert("no_mount".into(), LivePoolAdminArg::U64(1));
+        let message = assert_typed_malformed(already_owned(&request, &manifest, true));
+        assert!(message.contains("argument 'no_mount' must be a boolean"));
+
+        request.args.0.insert("no_mount".into(), LivePoolAdminArg::Bool(true));
+        request.args.0.insert("mountpoint".into(), LivePoolAdminArg::String("/mnt/tank".into()));
+        let message = assert_typed_malformed(already_owned(&request, &manifest, true));
+        assert!(message.contains("'no_mount' and 'mountpoint' cannot be used together"));
     }
 
     #[cfg(target_os = "linux")]

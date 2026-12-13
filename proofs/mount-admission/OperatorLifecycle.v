@@ -242,6 +242,21 @@ Proof. reflexivity. Qed.
 Print Assumptions successful_read_only_repeat_requires_read_only_owner.
 Print Assumptions unrestricted_repeat_accepts_existing_access.
 
+(* Headless reuse observes the owner without changing its mount inventory.
+   A missing root carrier is not enough if a child is still mounted. *)
+Definition repeat_headless_import requested root child : bool :=
+  negb requested || negb (root || child).
+
+Theorem headless_repeat_requires_no_filesystem_mount root child :
+  repeat_headless_import true root child = true -> root = false /\ child = false.
+Proof. now destruct root, child. Qed.
+
+Theorem unrestricted_repeat_accepts_existing_mounts root child :
+  repeat_headless_import false root child = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions headless_repeat_requires_no_filesystem_mount.
+
 (* Discovery selects distinct present leaves from the supplied paths.
    A reachable owner cannot make an unused explicit path admissible. *)
 Definition repeat_explicit_import supplied selected request_read_only owner_read_only :=
