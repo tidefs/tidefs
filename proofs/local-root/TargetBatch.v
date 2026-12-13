@@ -184,3 +184,182 @@ Print Assumptions single_run.
 Print Assumptions mirror_run.
 Print Assumptions independent_choices.
 End MixedSpace.
+
+Module Uniform.
+(* n objects of one width under the same nested limits. The disk test is
+   per object; free counts the funded slots available across all objects. *)
+Section Batch.
+Variable n : nat.
+Variable free : nat -> nat.
+Fixpoint supply t := match t with
+  | Disk d limit => if 1 <=? limit then Nat.min n (free d) else 0
+  | Branch cap l r => Nat.min (cap * n) (supply l + supply r)
+  end.
+Definition jobs t w := map (fun i => Request i w t) (seq 0 n).
+
+(* A saturated branch contributes its per-object cap. A scarce disk
+   contributes its entire balance and joins the bottleneck certificate. *)
+Lemma shrink t a b : incl a b ->
+  slots 1 (outside b t) <= slots 1 (outside a t).
+Proof.
+  intro I. induction t as [d lim|c l L r R]; cbn [slots outside]; [|lia].
+  destruct (existsb (Nat.eqb d) b) eqn:B; [simpl; lia|].
+  destruct (existsb (Nat.eqb d) a) eqn:A; [|lia].
+  apply existsb_exists in A as [x [X E]].
+  assert (existsb (Nat.eqb d) b = true) by (apply existsb_exists; exists x; auto).
+  congruence.
+Qed.
+Lemma cut_cost a b : total (a ++ b) free = total a free + total b free.
+Proof. induction a; simpl; lia. Qed.
+Lemma certificate t : exists cut,
+  slots 1 (outside cut t) * n + total cut free <= supply t.
+Proof.
+  induction t as [d lim|c l [a A] r [b B]].
+  - destruct lim as [|lim].
+    + exists []. cbn. lia.
+    + destruct (le_dec n (free d)).
+      * exists []. cbn. lia.
+      * exists [d]. cbn [total fold_right outside slots supply existsb].
+        rewrite Nat.eqb_refl. cbn. lia.
+  - destruct (le_dec (c*n) (supply l + supply r)) as [S|S].
+    + exists []. cbn [slots outside total fold_right supply]. nia.
+    + exists (a ++ b). rewrite cut_cost. cbn [slots outside supply].
+      pose proof (shrink l a (a ++ b) (incl_appl _ (incl_refl _))) as U.
+      pose proof (shrink r b (a ++ b) (incl_appr _ (incl_refl _))) as V. nia.
+Qed.
+Theorem necessary t w plan : fits_batch (jobs t w) free plan -> w * n <= supply t.
+Proof.
+  intro F. destruct (certificate t) as [cut C].
+  pose proof (batch_bound cut _ _ _ F) as H.
+  assert (E : forall xs, total (map (fun i => Request i w t) xs) (unavoidable cut) =
+                        (w - slots 1 (outside cut t)) * length xs).
+  { unfold total, unavoidable. induction xs; cbn [fold_right length map policy width]; nia. }
+  unfold jobs in H. rewrite E, length_seq in H. nia.
+Qed.
+
+(* Object i gets a turn each time the quotient (offset + i) / n
+   advances. Child intervals partition the parent's turns without a reset. *)
+Hypothesis positive : n <> 0.
+Definition turns a k i := (a + k + i) / n - (a + i) / n.
+Lemma grows a b i : a <= b -> (a + i) / n <= (b + i) / n.
+Proof. intro H. apply Nat.Div0.div_le_mono; lia. Qed.
+Lemma adjacent a k m i : turns a (k+m) i = turns a k i + turns (a+k) m i.
+Proof.
+  unfold turns. rewrite Nat.add_assoc.
+  pose proof (grows a (a+k) i ltac:(lia)).
+  pose proof (grows (a+k) (a+k+m) i ltac:(lia)). lia.
+Qed.
+Lemma cap_bound a k c i : k <= c*n -> turns a k i <= c.
+Proof.
+  intro H. unfold turns. pose proof (grows (a+k) (a+c*n) i ltac:(lia)) as D.
+  replace (a+c*n+i) with (a+i+c*n) in D by lia. rewrite Nat.div_add in D by assumption. lia.
+Qed.
+(* Moving the interval boundary by one slot adds exactly one turn
+   across all n offsets. Subtract the prefix at the starting boundary. *)
+Lemma prefixes a : total (seq 0 n) (fun i => (a+i)/n) = a.
+Proof.
+  induction a as [|a IH].
+  - assert (Z : forall xs, (forall i, In i xs -> i < n) -> total xs (fun i => (0+i)/n) = 0).
+    { induction xs as [|i xs J]; intro H; [reflexivity|].
+      cbn [total fold_right]. rewrite Nat.div_small by (apply H; now left).
+      apply J. intros x I. apply H. now right. }
+    apply Z. intros i I. apply in_seq in I. lia.
+  - assert (E : forall m b, total (seq b m) (fun i => (S a+i)/n) + (a+b)/n =
+                 total (seq b m) (fun i => (a+i)/n) + (a+(b+m))/n).
+    { induction m as [|m J]; intro b; cbn [seq total fold_right].
+      - now rewrite Nat.add_0_r.
+      - specialize (J (S b)). replace (S a+b) with (a+S b) by lia.
+        replace (b+S m) with (S b+m) by lia. unfold total in J. lia. }
+    specialize (E n 0). rewrite IH in E.
+    replace (a+(0+n)) with (a+1*n) in E by lia. rewrite Nat.div_add in E by assumption.
+    rewrite Nat.add_0_r in E. lia.
+Qed.
+Lemma turn_total a k : total (seq 0 n) (turns a k) = k.
+Proof.
+  assert (E : forall xs, total xs (turns a k) + total xs (fun i => (a+i)/n) =
+                        total xs (fun i => (a+k+i)/n)).
+  { induction xs as [|i xs IH]; [reflexivity|]. cbn [total fold_right].
+    unfold total in IH. unfold turns in *. pose proof (grows a (a+k) i ltac:(lia)). lia. }
+  specialize (E (seq 0 n)). rewrite !prefixes in E. lia.
+Qed.
+
+Variable prefer : tree -> nat -> nat.
+Fixpoint assign t a k i := match t with
+  | Disk d _ => repeat d (turns a k i)
+  | Branch _ l r =>
+      let x := split_count k (supply l) (supply r) (prefer t k) in
+      assign l a x i ++ assign r (a+x) (k-x) i
+  end.
+Lemma per_object t a k i : k <= supply t ->
+  legal 1 t (assign t a k i) /\ length (assign t a k i) = turns a k i.
+Proof.
+  revert a k. induction t as [d lim|c l L r R]; intros a k K; cbn [supply] in K;
+    cbn [assign].
+  - rewrite repeat_length. split; [|reflexivity].
+    destruct (1 <=? lim) eqn:E.
+    + apply Nat.leb_le in E. pose proof (cap_bound a k 1 i ltac:(lia)).
+      destruct (turns a k i) as [|[|m]]; [constructor|constructor; exact E|lia].
+    + pose proof (cap_bound a k 0 i ltac:(lia)).
+      replace (turns a k i) with 0 by lia. constructor.
+  - pose proof (split_fits k (supply l) (supply r) (prefer (Branch c l r) k) ltac:(lia)) as S.
+    cbn zeta in S. destruct S as [X [Y E]].
+    set (x := split_count k (supply l) (supply r) (prefer (Branch c l r) k)) in *.
+    destruct (L a _ X) as [LL EL]. destruct (R (a+x) _ Y) as [LR ER].
+    pose proof (cap_bound a k c i ltac:(lia)).
+    split; [apply join; [exact LL|exact LR|]|rewrite length_app];
+      rewrite EL, ER, <- adjacent, E; lia.
+Qed.
+Lemma combined_load (l r : nat -> list nat) d :
+  total (seq 0 n) (fun i => uses (l i ++ r i) d) =
+  total (seq 0 n) (fun i => uses (l i) d) + total (seq 0 n) (fun i => uses (r i) d).
+Proof.
+  unfold total, uses. induction (seq 0 n); cbn [fold_right]; [lia|rewrite count_occ_app; lia].
+Qed.
+(* Count occurrences so the final proof explicitly requires a unique
+   roster. Two leaves naming one disk cannot supply two balances. *)
+Lemma per_disk t a k d : k <= supply t ->
+  total (seq 0 n) (fun i => uses (assign t a k i) d) <= uses (members t) d * free d.
+Proof.
+  revert a k. induction t as [x lim|c l L r R]; intros a k K; cbn [supply] in K;
+    cbn [assign members].
+  - unfold uses. cbn [count_occ]. destruct (Nat.eq_dec x d) as [->|N].
+    + transitivity (total (seq 0 n) (turns a k)).
+      * apply monotone. intros i _. rewrite count_occ_repeat_eq by reflexivity. lia.
+      * rewrite turn_total. destruct (1 <=? lim); lia.
+    + induction (seq 0 n); cbn [total fold_right]; [lia|].
+      rewrite count_occ_repeat_neq by congruence. now apply IHl.
+  - pose proof (split_fits k (supply l) (supply r) (prefer (Branch c l r) k) ltac:(lia)) as S.
+    cbn zeta in S. destruct S as [X [Y E]].
+    rewrite combined_load. unfold uses at 3. rewrite count_occ_app, Nat.mul_add_distr_r.
+    apply Nat.add_le_mono; [apply L|apply R]; assumption.
+Qed.
+Definition plan t w r := assign t 0 (w*n) (serial r).
+Theorem construct t w : NoDup (members t) -> w * n <= supply t ->
+  fits_batch (jobs t w) free (plan t w).
+Proof.
+  intros U H. unfold jobs, plan. split.
+  - intros r I. apply in_map_iff in I as [i [<- _]]. cbn [serial policy width].
+    destruct (per_object t 0 _ i H) as [L E]. split; [exact L|].
+    rewrite E. unfold turns. cbn [Nat.add]. rewrite Nat.div_add_l by assumption. lia.
+  - intro d. pose proof (per_disk t 0 _ d H) as A.
+    pose proof (proj1 (NoDup_count_occ Nat.eq_dec _) U d) as B.
+    transitivity (total (seq 0 n) (fun i => uses (assign t 0 (w*n) i) d)).
+    + apply Nat.eq_le_incl. clear A. unfold total.
+      induction (seq 0 n); cbn [map fold_right serial]; congruence.
+    + unfold uses in *. nia.
+Qed.
+End Batch.
+
+(* The first two disks occupy one node when its cap is 1. Giving them
+   independent nodes lets two three-copy objects fit on the same disks. *)
+Definition sites node := Branch 3
+  (Branch 2 (Branch node (Disk 0 1) (Disk 1 1)) (Disk 2 1))
+  (Branch 2 (Disk 3 1) (Disk 4 1)).
+Definition balances d := nth d [2; 2; 0; 1; 1] 0.
+Example shared_node : supply 2 balances (sites 1) = 4 /\
+                      supply 2 balances (sites 2) = 6.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions necessary.
+Print Assumptions construct.
+End Uniform.

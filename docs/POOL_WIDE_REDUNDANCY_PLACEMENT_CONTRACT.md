@@ -1137,6 +1137,67 @@ reuse stale credit. Preserve the [status error](../README.md) and fail a
   for new work cannot revoke an accepted write's funding. A missing required
   site, an exhausted quota and a full member need distinct explanations.
 
+### Plan equal units across nodes and sites
+
+Two blocks each need three copies, at most one per node and two per site.
+Site A has two disks with two free slots each on **one** node. Site B
+has two nodes with one slot each. All six copies appear to fit by disk
+and by site. But A can take only two copies, one per block. Move one
+of A's disks to a separate node and all six fit without adding space.
+
+Use the [same tree](#exact-case-nested-limits-and-interchangeable-targets)
+for `n > 0` new units only when they have the same eligible disks, width
+`w > 0`, nested caps and interchangeable parts. Count every physical disk
+once. Use the [funded slot balances](#place-several-datasets-against-the-same-free-slots),
+not raw bytes. The dataset supplies the limits. The Pool owner computes
+one answer for file and volume requests on the same view:
+
+```text
+disk supply   = min(free slots, n) if eligible, otherwise 0
+branch supply = min(per-unit cap × n, sum of child supplies)
+batch fits    = root supply >= w × n
+```
+
+**Assign without a graph per unit.** Give the root `w × n` consecutive
+positions. At each branch split its interval among children in stable
+order. Use the [preferred split](../proofs/local-root/TargetSearch.v)
+within the bounds that fit both children. At the leaves map each position
+to a distinct funded slot. Cycle through all `n` units in a fixed order
+across the entire interval. Never restart at a worker, site or disk.
+Two disks taking one slot each for two single-copy units would otherwise
+both serve the first unit.
+
+Each unit gets `w` turns. A branch with cap `c` receives at most `c × n`
+consecutive positions, so no unit visits it more than `c` times. Keep
+the intervals and slot grants until consumed or released. Bind unit order,
+policy revisions, topology and grant generation before delegating. A worker
+spending out of order must use the original positions. Do not recalculate
+the cycle from a shorter queue after a cancellation or restart. Revalidate
+the [full plan](#turn-intent-into-a-durable-placement) before issue. The
+count alone reserves nothing and never authorizes moving a retained copy.
+
+For `D` tree entries, one bottom-up count and a top-down split take `O(D)`
+work and `O(D)` stored counts and intervals. Cache each child result for
+the pass. Stream all `w × n` targets in position order or look up one
+unit's `w` positions by binary search on the disk interval ends. Do not
+walk the tree afresh for each unit as the reference model does.
+For a headroom query, binary search the unit count up to the total funded
+slots divided by `w`. Each probe costs `O(D)` and removing a unit preserves
+feasibility. Check arithmetic for overflow. Use
+the direct walk for one unit and the cheaper [pair rule](#how-much-space-can-each-dataset-use)
+where it applies. Use the batch planner for mixed policies. A partial
+roster or an expired grant cannot certify shortage.
+
+[`Uniform.necessary` and `Uniform.construct`](../proofs/local-root/TargetBatch.v)
+prove both directions against `fits_batch`. Independent enumeration used
+five disks with 0–3 slots each, disks 0 and 1 sharing a node, disks 0–2
+at A and 3–4 at B, all other nodes distinct. With one copy per node at
+most, site caps independently 1–2 and widths and batch sizes 1–4, the
+count agreed in all 65,536 cases. Ignoring the shared node admitted 1,041
+impossible batches. All 31,547 feasible batches produced legal assignments
+when preferring the left child, the right child or an even split. These
+checks do not establish slot prices, device performance or recovery.
+
 ### Which targets keep the remaining grants payable?
 
 Four disks A–D have `3, 1, 1, 1` slots. A file needs one copy and a
