@@ -24967,10 +24967,16 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
-**Taken — Pool cache delivery:** kill a charged managed reader while its
-neighbor remains attached on the same host. Verify local cell release,
-committed charge retention, and exact reads through both datasets. Keep
-this validation on the experimental cap; do not change grant recovery.
+**Experimental — reader loss frees host RAM, not the quorum charge.**
+On `tidefs/tidefs@017916734`, killing one of two managed ublk readers on
+the same Linux host freed its RAM cell without a return checkpoint. The
+quorum still reported the exact lost grant and its 128 KiB charge. A
+fresh reader for that dataset could reserve the local cell during
+preflight, but could not retain it; both reads fetched exact bytes over
+RXE. The neighboring dataset kept its own charge and served a warm read
+without peer payload. The surviving readers and sources committed their
+returns without reclaiming the lost grant. This fixture uses separate
+Pools and does not qualify the experimental cap for release.
 
 **Experimental — separate block datasets retain separate peer RAM charges.**
 On `tidefs/tidefs@9df2fdd21`, Linux ublk readers for two separate Pools
