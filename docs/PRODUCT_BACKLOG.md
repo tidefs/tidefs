@@ -3933,6 +3933,11 @@ extra blank image. `set`, `get`, and `list-props` now refuse that input.
 The live claim and blank image stay unchanged, and the original value is
 still present after export. An exact roster and name-only access still work.
 
+**Taken — snajpagent 065d, overlapping ranges before Pool property routing.**
+Check the selected member ranges before `pool get`, `pool list-props`, or
+`pool set` can route explicit paths to a live owner. Keep exact nonoverlapping
+inputs and name-only operations working.
+
 **Offline Pool property refusals preserve JSON.** On Linux, `pool get
 --json` returned a single refusal object on stdout for missing or unlabeled
 members, a mismatched Pool name, and missing or wrong authentication keys.
