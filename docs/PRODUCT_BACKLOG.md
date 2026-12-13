@@ -4362,10 +4362,12 @@ inode and contents, and all backing bytes. Export by name or with the original
 disjoint paths still works. This checks file-backed loop ranges, not stacked
 block devices or concurrent privileged remapping.
 
-**Taken — snajpagent 065d, selected label features and layouts before live Pool export.**
-Apply the explicit-member preflight before sending an export to the live
-owner. Verify that unsupported features and invalid layouts refuse without
-stopping the mounted owner. Offline export admission is outside this slice.
+**Explicit Pool export checks selected label features and layouts before contacting the live owner.**
+On Linux, an unsupported feature on a supplied member previously let export
+stop the mounted owner. Normal and forced export now refuse unsupported
+features, bad layout checksums, and layout size mismatches, preserving the
+owner, import claim, and both images. Export with the original member still
+works. Offline admission and export by name are unchanged.
 
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
