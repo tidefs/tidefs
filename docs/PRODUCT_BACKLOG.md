@@ -10665,6 +10665,18 @@ evidence manifest SHA-256 is `ae53782ff753a0cc98add88eae639a613b09828dadb99f9e60
 the proof log SHA-256 is `767b4867e4b1b8b6f9836ff63dbdde4c4091e09d9b88d38b3956f0758429c1ae`.
 This was a VM and simulation run, not physical power-cut or board evidence.
 
+**Taken — session b851, M3 native VFS prepared rename recovery kernel fault.**
+On the QA-signed `e135a92d3` package, owner-loss and native block passed,
+but writable native VFS recovery of the intact prepared cross-directory
+rename with 20 seed entries faulted in the Linux 7.3.8 kernel. The empty
+seed arm passed. Stop this package's M4 replay until M3 passes. Isolate
+the recovery fault, check the exact predecessor and successor with the
+existing native and FUSE workload, and require the damaged-prepared
+control to refuse without changing selection. Keep the existing on-media
+format, durability rules and full recovery checks.
+Guest b851 `m3-frame-peer-zstd-large-replay.nD8UGV`; evidence manifest SHA-256:
+`97e8485e25e2e4026c99fd2c3d8b19dcdf159a1447b20ba68ebf223258b8e3b4`.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and
