@@ -17241,6 +17241,11 @@ exact bytes, and both cold imports verified the acknowledged overwrite.
 Keep the refusal control; this does not qualify span reuse or change
 production dispatch.
 
+**Taken — snajpagent, refuse the serial publisher when a read is pinned.**
+Trial the shared combined checkpoint only. Force a real decline on the
+private mount and check that no fallback writes, the pin stays valid,
+and the same descriptor can retry after drain.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
