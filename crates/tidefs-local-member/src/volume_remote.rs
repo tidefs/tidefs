@@ -11,8 +11,9 @@ struct Probe {
     remote: Arc<crate::S3Mirror>,
 }
 impl AttachedVolume {
-    /// Allow one bounded range GET per owner, only on loss of a matching local
-    /// copy. Do not retain the owner lock or any partially assembled request.
+    /// Allow one bounded remote read at a time per owner, only after both
+    /// local routes fail. A split read holds the permit across both ranges.
+    /// Do not retain the owner lock or any partially assembled request.
     pub fn read_shared(owner: &Mutex<Self>, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         let lock = || owner.lock().map_err(|_| Error::WriterFenced);
         let mut v = lock()?;
