@@ -3144,6 +3144,48 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_symlink_mode_ignores_umask() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "symlink-mode");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let rows = [("000", 0o666), ("077", 0o600)];
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    let create = |directory: &Path, mask: &str| {
+        success(
+            Command::new("sh")
+                .args(["-ec", "umask \"$1\"; ln -s target \"$2\"; : > \"$3\"", "sh", mask])
+                .arg(directory.join(format!("link-{mask}")))
+                .arg(directory.join(format!("file-{mask}")))
+                .output()
+                .unwrap(),
+        );
+    };
+    let mount = pool.mount.clone();
+    for (mask, _) in rows {
+        create(work.path(), mask);
+        create(&mount, mask);
+    }
+    let check = || {
+        for (mask, file_mode) in rows {
+            let link = format!("link-{mask}");
+            assert_eq!(mode(&work.path().join(&link)), 0o777);
+            assert_eq!(mode(&mount.join(link)), 0o777, "mounted symlink under umask {mask}");
+            assert_eq!(mode(&mount.join(format!("file-{mask}"))), file_mode);
+        }
+    };
+    check();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    check();
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_symlink_preserves_non_utf8_target_bytes() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
