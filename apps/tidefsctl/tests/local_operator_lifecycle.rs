@@ -4245,6 +4245,74 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn snapshot_export_keeps_the_claim_without_writing_the_member() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-export-custody");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let file = pool.mount.join("file");
+    let write = |bytes: &[u8]| {
+        use std::io::Write;
+        let mut file = File::create(&file).unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    };
+    write(b"retained snapshot bytes");
+    let snapshot = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    write(b"new live bytes");
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let store = work.path().join("snapshot-store");
+    let member = store.join(".tidefs-devices/data0.img");
+    fs::create_dir_all(member.parent().unwrap()).unwrap();
+    fs::hard_link(&pool.member, &member).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let labels = tidefs_pool_scan::scan_labels(members).unwrap();
+    let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+    let lock_dir = Path::new("/run/tidefs/import");
+    let digest = || blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &member, WatchFlags::MODIFY).unwrap();
+    let output_path = work.path().join("snapshot-export.log");
+    let log = File::create(&output_path).unwrap();
+    pool.child = Some(ctl().args(["snapshot", "export", &snapshot]).arg(&pool.mount)
+        .arg("--store").arg(&store).stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log)).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !Command::new("mountpoint").arg("-q").arg(&pool.mount).status().unwrap().success() {
+        assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "snapshot export not ready: {}", fs::read_to_string(&output_path).unwrap());
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(fs::read(&file).unwrap(), b"retained snapshot bytes");
+    assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
+    let competing = tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| ());
+    assert!(matches!(competing, Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid })
+        if pool_uuid == selected.pool_uuid), "snapshot export did not retain the exact claim: {competing:?}");
+    assert!(Command::new("umount").arg(&pool.mount).status().unwrap().success());
+    while pool.child.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "snapshot claim owner did not exit");
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    assert!(matches!(inotify::Reader::new(&watch, &mut buffer).next(), Err(rustix::io::Errno::WOULDBLOCK)),
+        "snapshot export wrote to the member");
+    assert_eq!(digest(), before);
+    tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| ()).unwrap();
+
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(file).unwrap(), b"new live bytes");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "clone-selector");
