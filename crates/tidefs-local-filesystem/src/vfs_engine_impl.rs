@@ -9798,17 +9798,37 @@ mod tests {
     }
 
     #[test]
-    fn live_block_admin_commands_return_typed_unsupported_errors() {
+    fn filesystem_engine_refuses_daemon_owned_block_attachment_without_writes() {
         let (engine, _td) = temp_fs();
 
-        for operation in ["attach", "send", "receive"] {
-            let value = live_admin(&engine, "block", operation, json!({}), true);
+        let before = {
+            let fs = engine.fs.borrow();
+            (fs.store.generation(), fs.store.pool().raw_member_next_records())
+        };
+        for (command, operation) in [("block", "attach"), ("volume", "attach"), ("volume", "detach")] {
+            let value = live_admin(&engine, command, operation, json!({}), true);
 
             assert_eq!(value["ok"], false);
             assert_eq!(value["exit_code"], 1);
             assert_eq!(value["json"]["kind"], "unsupported_command");
-            assert_eq!(value["json"]["command"], "block");
+            assert_eq!(value["json"]["command"], command);
             assert_eq!(value["json"]["operation"], operation);
+        }
+        let after = {
+            let fs = engine.fs.borrow();
+            (fs.store.generation(), fs.store.pool().raw_member_next_records())
+        };
+        assert_eq!(after, before);
+        drop(engine);
+    }
+
+    #[test]
+    fn live_block_admin_parser_rejects_retired_transfer_routes() {
+        for operation in ["send", "receive"] {
+            assert_eq!(
+                LivePoolAdminCommand::from_parts("block", operation),
+                Err(LivePoolAdminError::unsupported_command("block", operation)),
+            );
         }
     }
 
