@@ -3310,10 +3310,10 @@ with the exact counts. The mounted FUSE control preserved holds through
 owner loss. This does not qualify an offline power-loss cut or change
 bookmark mutations, pruning, or live routing.
 
-**Taken — session e384, retained identity across offline hold and release.**
-Carry the admitted typed filesystem snapshot reference into the writer and
-refuse a same-name replacement. Recheck the recovered hold count for that
-identity. Leave bookmarks, prune, and live hold operations unchanged.
+**Offline hold and release preserve the admitted snapshot identity.**
+On Linux, both commands refused a same-name replacement without changing
+its hold count or the selected generation. Release used the recovered
+count for the admitted snapshot. Bookmark, prune, and live behavior is unchanged.
 
 **Uncertain offline root snapshot mutations release their import claim.**
 When writable recovery, activation, mutation, or close requires a reopen,
