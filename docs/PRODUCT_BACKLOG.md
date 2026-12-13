@@ -20593,6 +20593,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, read permission metadata once for a local file open.**
+Use a single inode projection for access ACL and attributes. Keep the
+permission decision per request. Check ACL changes and mounted reopens.
+
 **Pool status shows how many files share each mount's read history.**
 On the [first pass through 32 files](../validation/mounted-ram-admission/README.md#live-read-history),
 the owner remembered four detailed histories and 28 more files in two
