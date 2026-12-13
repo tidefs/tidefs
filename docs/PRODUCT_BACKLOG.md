@@ -38940,6 +38940,11 @@ mapped blocks without filling holes, while discard removed the mapped tail.
 The map and reservation budgets, publication checks, and mounted and
 clustered admission are unchanged.
 
+**Taken — detach standalone ublk edits crossing 1 EiB (snajpagent).**
+Verify both paths of an 8 KiB overwrite at the deepest split. Hold the
+second leaf and compare sibling sync, damage refusal, same-descriptor
+retry and exact reopen. Keep mounted and clustered budgets unchanged.
+
 **Standalone ublk detaches an edit crossing the 4 PiB map boundary.**
 On Linux, a sibling write synced during the held second-leaf read of an
 8 KiB overwrite across 4 PiB in a sparse volume. The seven-slot baseline
