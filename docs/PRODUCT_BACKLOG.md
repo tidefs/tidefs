@@ -25445,6 +25445,11 @@ the retained bytes and exact length, including internal and trailing holes.
 The write failure still left no output or staging directory. Stdout and the
 no-replacement publication rule are unchanged.
 
+**Taken — snajpagent 326b, bounded offline snapshot extraction to stdout.**
+Stage the authenticated file privately, release the exported Pool claim,
+and only then copy to stdout without holding the whole payload in RAM.
+Keep file publication and live-owner extraction unchanged.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
