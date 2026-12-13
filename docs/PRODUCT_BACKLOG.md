@@ -4641,6 +4641,10 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
+**Taken — snajpagent deeb, restore block attach after the geometry helper rename.**
+Update the block-volume caller to the shared helper's current name without
+changing admission behavior.
+
 **Explicit block attach refuses shortened members.** Linux previously sent
 a request with a 32 MiB member declaring 64 MiB to the live owner’s ublk
 preflight. Both explicit-device scans now check backing capacity and disjoint
