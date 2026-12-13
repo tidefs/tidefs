@@ -2168,7 +2168,10 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         live_args,
         |fs| {
             let id = require_target(fs)?;
-            plan_filesystem_strategy(fs, &args)?;
+            let (flags, output) = plan_filesystem_strategy(fs, &args)?;
+            if flags.all_features() == fs.feature_flags().all_features() {
+                return Ok(ControlFlow::Break(output));
+            }
             Ok(ControlFlow::Continue(id))
         },
         |fs, id| {
@@ -2176,7 +2179,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
                 return Err("filesystem identity changed during writable recovery".into());
             }
             let (flags, output) = plan_filesystem_strategy(fs, &args)?;
-            if !output.is_empty() {
+            if flags.all_features() != fs.feature_flags().all_features() {
                 *fs.feature_flags_mut().map_err(|error| error.to_string())? = flags;
                 fs.persist_feature_flags()
                     .map_err(|error| format!("failed to persist feature flags: {error}"))?;

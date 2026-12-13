@@ -134,3 +134,19 @@ Qed.
 
 Print Assumptions no_missing_features_cannot_activate_a_writer.
 Print Assumptions offline_upgrade_writer_requires_claim_and_authenticated_work.
+
+(* The adapter compares the complete ordered flag entries after planning.
+   A validated batch can have edits without changing the selected state. *)
+Definition planned_strategy_admits_writer claim steps (unchanged : bool) :=
+  edit_admits_writer claim steps && negb unchanged.
+
+Theorem unchanged_strategy_plan_cannot_activate_a_writer claim steps :
+  planned_strategy_admits_writer claim steps true = false.
+Proof. unfold planned_strategy_admits_writer; now rewrite andb_false_r. Qed.
+
+Theorem changed_strategy_plan_preserves_validation claim steps :
+  planned_strategy_admits_writer claim steps false = edit_admits_writer claim steps.
+Proof. unfold planned_strategy_admits_writer; now rewrite andb_true_r. Qed.
+
+Print Assumptions unchanged_strategy_plan_cannot_activate_a_writer.
+Print Assumptions changed_strategy_plan_preserves_validation.
