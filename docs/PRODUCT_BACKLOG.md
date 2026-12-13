@@ -3715,9 +3715,12 @@ checks the opened backing and refuses without a receipt. Both mirror input
 orders and single-member Pools are covered. Full-size inputs still reuse
 their owner, and offline status keeps the same capacity check.
 
-**Taken — snajpagent bb61, shortened backing before explicit live Pool reports, properties and export.**
-Reject a selected member shorter than its label before contacting the live
-owner. Leave name-only routing and the offline paths unchanged.
+**Explicit live Pool commands reject shortened members before contacting the owner.**
+On Linux, a shortened mirror copy with an intact label previously obtained
+status and integrity reports, changed a property, and shut down the genuine
+live owner through export. Explicit reports, property commands, and both
+ordinary and forced export now refuse the shortened backing. Full-size
+inputs still work; name-only routing and offline paths are unchanged.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
