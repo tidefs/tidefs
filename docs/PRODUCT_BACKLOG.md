@@ -22291,6 +22291,11 @@ it does not qualify performance, total RSS, or a cluster-wide budget.
 | Rebased CLI (`tidefs/tidefs@5e28054f7`) | `f3a9773776d2a33ec91d92730d1398fe4753d0c6c8ba5df3c1cc28acb41c24e4` |
 | Rebased byte-limit log | `406e7a2e427045329989765ff9ad27f92d5da3a4ba314fb551dc306e7c9db22e` |
 
+**Taken — Pool cache delivery:** test splitting a Linux host RAM slot
+between a smaller local FUSE Pool cache and managed clustered block
+readers. Use the same kernel cell locks, keep each dataset's retained cap,
+and check actual simultaneous FUSE and ublk/RXE reads at the boundary.
+
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
