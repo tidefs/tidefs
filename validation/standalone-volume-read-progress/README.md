@@ -93,6 +93,12 @@ for the candidate. The read checks both staged blocks and the intervening
 zeros during the held sibling sync. A clean reopen checks the same range
 after the first FLUSH.
 
+Use `--pending-read known-holes` to stage the last block of a committed
+allocation and read it with seven adjacent holes. Add `--require-overlap`
+for the candidate. `--pending-read wide-partial` must still wait when the
+last block needs committed payload; `--pending-read mapped-hole` must wait
+when no staged edit has captured the leaf map.
+
 ## Hold the private copy after write admission
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
