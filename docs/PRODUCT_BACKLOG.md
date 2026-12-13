@@ -15555,6 +15555,10 @@ worker before releasing the Pool. No mounted dispatch or timing change.
 Run log SHA-256:
 `c4d18ffd80e3c18731fe5a3561b8918db36f5d771adb7571ee6b081817da63fb`.
 
+**Taken — snajpagent, compare damaged reclaim records on the two read paths.**
+Exercise the selected-page and receipt failures on a disposable raw member.
+Do not install detached dispatch or change mounted error handling.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
