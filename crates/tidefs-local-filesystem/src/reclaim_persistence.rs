@@ -39,12 +39,18 @@ pub(crate) fn load(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<BPlusTreeReclaimQueue> {
+    load_mounted(runtime, keyspace, false)
+}
+
+pub(crate) fn load_mounted(
+    runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, debt_trial: bool,
+) -> Result<BPlusTreeReclaimQueue> {
     let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? else {
         return crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace);
     };
     if index.starts_with(DEBT_MAGIC) {
         let queue = load_debt(runtime, keyspace, &index, |_| {})?;
-        if !runtime.pool().is_read_only() {
+        if !runtime.pool().is_read_only() && !debt_trial {
             return Err(FileSystemError::Unsupported {
                 operation: "open selected reclaim debt writable",
                 reason: "the selected reclaim debt experiment does not implement mounted mutation",
@@ -372,6 +378,93 @@ pub(super) mod tests {
             pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
         }
         eprintln!("selected debt applies frozen then active; staged-only debt leaves the flat queue selected");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "creates disposable raw members for the mounted overwrite runner"]
+    fn mounted_overwrite_debt_media() {
+        use tidefs_pool_import::pool_export;
+        use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_ROWS;
+        let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
+        let open = |member: &std::path::PathBuf, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &area, std::slice::from_ref(member), "tidefs", Default::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+        );
+        for name in ["cut", "selected", "full", "damaged"] {
+            let member = area.join(name);
+            let check = area.join(format!("{name}.meta"));
+            let census = area.join(format!("{name}.objects"));
+            if check.exists() {
+                let fs = open(&member, RecoveryPolicy::ReadOnly).unwrap();
+                let before: u64 = std::fs::read_to_string(&check).unwrap().lines().nth(2).unwrap().parse().unwrap();
+                let expected = if name == "selected" || name == "damaged" { 0x5C } else { 0x31 };
+                assert_eq!(fs.read_file("/file").unwrap(), vec![expected; 8192]);
+                let rows = fs.reclaim_queue.lock().unwrap();
+                let index = fs.store.filesystem_reclaim_index(fs.object_keyspace().dataset_id()).unwrap().unwrap();
+                let active = debt_index(&index).unwrap().active.map_or(0, |(count, _)| count);
+                let mut expected_rows = BPlusTreeReclaimQueue::new();
+                expected_rows.insert(ReclaimQueueEntry::new(ReclaimObjectKey([0xA7; 32]), -1, ReclaimQueueFamily::Extent));
+                if expected == 0x5C {
+                    assert_eq!(fs.store.generation(), before + 1);
+                    let successor = crate::persistence::mounted_overwrite_test_objects(&fs.store, RootAuthenticationKey::demo_key()).unwrap();
+                    let prior = std::fs::read(&census).unwrap();
+                    assert_eq!(prior.len() % ENTRY_BYTES, 0);
+                    for raw in prior.chunks_exact(ENTRY_BYTES) {
+                        let row = ReclaimQueueEntry::decode(raw.try_into().unwrap()).unwrap();
+                        if successor.get(&row.object_key).is_none() {
+                            expected_rows.insert(row);
+                        }
+                    }
+                    assert_eq!(active, 7);
+                } else {
+                    assert_eq!(fs.store.generation(), before);
+                    assert_eq!(active, if name == "full" { MAX_DEBT_ROWS } else { 0 });
+                    for i in 0..active {
+                        expected_rows.insert(ReclaimQueueEntry::new(ReclaimObjectKey([i as u8; 32]), -1, ReclaimQueueFamily::Extent));
+                    }
+                }
+                assert_eq!(rows.entries(), expected_rows.entries());
+                eprintln!("{name}: exact selected generation, 8192 bytes and {active} active rows including keys, families and deltas");
+                drop(rows);
+                drop(fs);
+                pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+                continue;
+            }
+            let raw = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&member).unwrap();
+            raw.set_len(64 << 20).unwrap();
+            let mut fs = open(&member, RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.create_file("/file", 0o600).unwrap();
+            fs.write_file("/file", 0, &[0x31; 8192]).unwrap();
+            fs.sync_all().unwrap();
+            let objects = crate::persistence::mounted_overwrite_test_objects(&fs.store, RootAuthenticationKey::demo_key()).unwrap();
+            std::fs::write(census, objects.entries().into_iter().flat_map(|(_, row)| row.encode()).collect::<Vec<_>>()).unwrap();
+            let keyspace = fs.object_keyspace();
+            let id = keyspace.dataset_id();
+            let mut queue = BPlusTreeReclaimQueue::new();
+            queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([0xA7; 32]), -1, ReclaimQueueFamily::Extent));
+            let flat = pending_checkpoint(&fs.store, keyspace, &queue).unwrap().unwrap();
+            flat.persist(&mut fs.store, keyspace).unwrap();
+            let (_, base) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+            assert!(fs.store.select_verified_routed_reclaim_base(fs.store.generation(), base).unwrap());
+            if name == "full" {
+                let rows = (0..MAX_DEBT_ROWS).map(|i| ReclaimQueueEntry::new(
+                    ReclaimObjectKey([i as u8; 32]), -1, ReclaimQueueFamily::Extent,
+                )).collect::<Vec<_>>();
+                let (_, digest) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                assert!(fs.store.append_verified_reclaim_debt(fs.store.generation(), digest, &rows).unwrap());
+            }
+            let envelope = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+            let (_, base) = fs.store.filesystem_reclaim_base(id, *debt_index(&envelope).unwrap().base).unwrap();
+            let key = page_key(id, base_pages(&base).unwrap()[0].digest);
+            let offset = fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset;
+            let guid: String = fs.store.pool().pool_guid().iter().map(|b| format!("{b:02x}")).collect();
+            std::fs::write(check, format!("{guid}\n{offset}\n{}\n", fs.store.generation())).unwrap();
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]

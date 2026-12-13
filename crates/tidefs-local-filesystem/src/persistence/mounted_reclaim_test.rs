@@ -171,6 +171,7 @@ fn capture(
         Some(&mut fs.filesystem.publication_chunk_evidence),
         true,
         false,
+        false,
         true,
     );
     std::mem::swap(

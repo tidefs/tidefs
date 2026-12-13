@@ -1943,8 +1943,13 @@ fn prepare_mount(
             };
             let pool = owner.open_mounted_pool(&config.backing_dir, &options, view)
                 .map_err(|e| format!("open store: {e}"))?;
-            PoolDatasetOwner::open_mounted_on_pool(
-                pool, selected_dataset_path, options, allocator_policy, root_auth_key, open_recovery_policy,
+            let debt_trial = cfg!(target_os = "linux") && mount && managed_root && !snapshot_export
+                && selected_dataset_path == "root" && !effective_mode.read_only
+                && !effective_mode.writeback_cache && !config.runtime.mount_options.sync
+                && !config.runtime.enable_dedup && config.runtime.sync_guarantee == SyncGuarantee::Local
+                && std::env::var("TIDEFS_TEST_DEBT_POOL_GUID").is_ok_and(|guid| guid == hex_uuid(&pool.pool_guid()));
+            PoolDatasetOwner::open_mounted_on_pool_with_debt_trial(
+                pool, selected_dataset_path, options, allocator_policy, root_auth_key, open_recovery_policy, debt_trial,
             ).map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
@@ -2027,7 +2032,7 @@ fn prepare_mount(
             }
         }
 
-        let tracker = if effective_mode.read_only {
+        let tracker = if effective_mode.read_only || lfs.is_mounted_debt_trial() {
             None
         } else {
             lfs.set_write_buffer_flush_threshold_bytes(MOUNT_WRITE_BUFFER_FLUSH_THRESHOLD_BYTES)
@@ -2082,7 +2087,9 @@ fn prepare_mount(
                 engine = engine.with_retained_buffered_manifest();
             }
         } else {
-            let timestamp_policy = match config.runtime.mount_options.timestamp_policy {
+            let timestamp_policy = if engine.shared_pool_owner().borrow().is_mounted_debt_trial() {
+                tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime
+            } else { match config.runtime.mount_options.timestamp_policy {
                 mount_options::TimestampPolicy::StrictAtime => {
                     tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime
                 }
@@ -2092,7 +2099,7 @@ fn prepare_mount(
                 mount_options::TimestampPolicy::NoAtime => {
                     tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime
                 }
-            };
+            } };
             engine
                 .set_timestamp_policy(timestamp_policy)
                 .map_err(|e| format!("set mounted timestamp policy: {e}"))?;
@@ -2108,7 +2115,8 @@ fn prepare_mount(
             .map_err(|error| format!("install clustered mutation deadline: {error}"))?;
     }
 
-    let idle_reclaim = !effective_mode.read_only
+    let debt_trial = shared_pool_owner.borrow().is_mounted_debt_trial();
+    let idle_reclaim = !debt_trial && !effective_mode.read_only
         && config.block_devices.is_some()
         && !config.mount_authority.is_cluster_authorized();
     if idle_reclaim {
@@ -2120,7 +2128,7 @@ fn prepare_mount(
         .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
 
-    if !effective_mode.read_only {
+    if !effective_mode.read_only && !debt_trial {
         adapter = adapter
             .with_background_scheduler(BackgroundScheduler::new(ServiceBudget::MAINTENANCE_TICK));
         if idle_reclaim {
@@ -2158,7 +2166,7 @@ fn prepare_mount(
     if config.runtime.mount_options.sync {
         adapter = adapter.with_force_sync_writes();
     }
-    let adapter_timestamp_policy = if effective_mode.read_only {
+    let adapter_timestamp_policy = if effective_mode.read_only || debt_trial {
         mount_options::TimestampPolicy::NoAtime
     } else {
         config.runtime.mount_options.timestamp_policy

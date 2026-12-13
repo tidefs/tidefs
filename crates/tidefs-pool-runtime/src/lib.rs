@@ -537,6 +537,7 @@ pub struct DatasetRootUpdate<'a> {
 
 /// A short-lived row budget for one private selecting checkpoint. It does
 /// not reserve member space or grant authority to acknowledge file writes.
+#[derive(Debug)]
 pub struct ReclaimCheckpointRows {
     owner: Arc<PendingPayload>,
     generation: u64,
@@ -717,6 +718,11 @@ impl PoolRuntime {
     /// Open the canonical composition carried by `pool`, or an unpublished
     /// empty composition for a genuinely fresh Pool.
     pub fn open(pool: Pool) -> Result<Self> {
+        Self::open_with_debt_trial(pool, false)
+    }
+
+    #[doc(hidden)]
+    pub fn open_with_debt_trial(pool: Pool, trial: bool) -> Result<Self> {
         let (root_bytes, pending_selection) = pool.read_canonical_root_for_open()?;
         let root =
             match root_bytes {
@@ -737,7 +743,19 @@ impl PoolRuntime {
             };
         // This experiment only qualifies the migrated format for reading.
         // Refuse at the Pool owner, before deferred selector or volume recovery.
-        if root.reclaim_debt_format && !pool.is_read_only() {
+        if trial && (!root.reclaim_debt_format || pool.is_read_only()
+            || !pool.has_single_raw_checkpoint_inventory() || pending_selection.is_some()
+            || root.dataset_roots.len() != 1 || root.filesystem_reclaim_indexes.len() != 1
+            || !root.dataset_roots.contains_key(&ROOT_DATASET_ID)
+            || !root.filesystem_reclaim_indexes.contains_key(&ROOT_DATASET_ID)
+            || root.catalog.list_all().len() != 1 || root.file_reservations.total != 0
+            || root.pack_directory.is_some() || root.replicated_volume.is_some()
+            || !root.volume_reclaim_cursors.is_empty()
+            || pool.pending_device_removal_path()?.is_some()
+            || pool.has_device_replacement_predecessor_resume()) {
+            return Err(PoolRuntimeError::InvalidFilesystem("unsupported selected reclaim debt trial Pool"));
+        }
+        if root.reclaim_debt_format && !pool.is_read_only() && !trial {
             return Err(PoolRuntimeError::InvalidFilesystem("selected reclaim debt format requires read-only open"));
         }
         if pool.is_offline_rebake() && (pending_selection.is_some() || root.generation == 0
@@ -794,7 +812,7 @@ impl PoolRuntime {
         if let Some(pending) = pending_selection {
             runtime.pool.finish_canonical_root_open(pending)?;
         }
-        if !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
+        if !trial && !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
             runtime.last_volume_reclaim =
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
         }
@@ -920,7 +938,12 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen || self.pool.mutation_requires_reopen() || (self.root.reclaim_debt_format && !self.pool.is_read_only())
+        self.debt_trial_requires_reopen() || (self.root.reclaim_debt_format && !self.pool.is_read_only())
+    }
+
+    #[doc(hidden)]
+    pub fn debt_trial_requires_reopen(&self) -> bool {
+        self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
     /// Finish a local carrier's final barrier after admission. A failed

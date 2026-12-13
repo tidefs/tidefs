@@ -338,7 +338,7 @@ impl VfsLocalFileSystem {
     pub fn set_timestamp_policy(&mut self, policy: TimestampPolicy) -> crate::Result<()> {
         self.fs
             .borrow()
-            .ensure_mutation_allowed("set mounted VFS timestamp policy")?;
+            .ensure_timestamp_policy_for_mount(policy)?;
         self.timestamp_policy = policy;
         Ok(())
     }
@@ -7784,7 +7784,12 @@ impl VfsEngine for VfsLocalFileSystem {
         _ctx: &RequestCtx,
     ) -> std::result::Result<EngineFileHandle, Errno> {
         if open_flags_allow_write(flags) || flags & O_TRUNC != 0 {
-            self.ensure_mounted_mutation_allowed("open writable mounted file handle")?;
+            let owner = self.fs.borrow();
+            if owner.is_mounted_debt_trial() && flags & (O_TRUNC | O_APPEND) == 0 {
+                owner.ensure_debt_trial_live().map_err(|e| map_errno(&e))?;
+            } else {
+                owner.ensure_mutation_allowed("open writable mounted file handle").map_err(|e| map_errno(&e))?;
+            }
         }
         if self.read_only && (open_flags_allow_write(flags) || flags & O_TRUNC != 0) {
             return Err(Errno::EROFS);
@@ -7876,7 +7881,7 @@ impl VfsEngine for VfsLocalFileSystem {
         data: &[u8],
         _ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
-        self.ensure_writable()?;
+        if !self.fs.borrow().is_mounted_debt_trial() { self.ensure_writable()?; }
         let live = self.validate_file_handle(fh)?;
         if live.enforce_access_mode && !open_flags_allow_write(live.open_flags) {
             return Err(Errno::EBADF);
@@ -7912,7 +7917,9 @@ impl VfsEngine for VfsLocalFileSystem {
         fh: &EngineFileHandle,
         _ctx: &RequestCtx,
     ) -> std::result::Result<FlushEffect, Errno> {
-        self.ensure_mounted_mutation_allowed("flush mounted file handle")?;
+        if !self.fs.borrow().is_mounted_debt_trial() {
+            self.ensure_mounted_mutation_allowed("flush mounted file handle")?;
+        }
         self.validate_file_handle(fh)?;
         if self.read_only {
             return Ok(FlushEffect::Unchanged);
@@ -7927,7 +7934,9 @@ impl VfsEngine for VfsLocalFileSystem {
         datasync: bool,
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
-        self.ensure_mounted_mutation_allowed("synchronize mounted file handle")?;
+        if !self.fs.borrow().is_mounted_debt_trial() {
+            self.ensure_mounted_mutation_allowed("synchronize mounted file handle")?;
+        }
         self.validate_file_handle(fh)?;
         if self.read_only {
             return Ok(());
@@ -8550,7 +8559,11 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn check_write_admission(&self, byte_count: u64) -> std::result::Result<(), Errno> {
-        self.ensure_writable()?;
+        if self.fs.borrow().is_mounted_debt_trial() {
+            self.fs.borrow().ensure_debt_trial_live().map_err(|e| map_errno(&e))?;
+        } else {
+            self.ensure_writable()?;
+        }
         self.fs
             .borrow()
             .check_write_admission(byte_count)

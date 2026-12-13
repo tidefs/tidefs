@@ -476,6 +476,69 @@ struct CombinedFilesystemCheckpoint {
     candidate: BPlusTreeReclaimQueue,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn mounted_overwrite_test_objects(
+    runtime: &PoolRuntime, auth: RootAuthenticationKey,
+) -> Result<BPlusTreeReclaimQueue> {
+    use crate::{ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily};
+    let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+    let (prior, mut bootstrap) = load_authenticated_runtime_manifest(runtime, id, auth)?;
+    bootstrap.push(runtime.dataset_root(id).unwrap().object_key);
+    let mut keys = BPlusTreeReclaimQueue::new();
+    for key in bootstrap {
+        keys.insert(ReclaimQueueEntry::new(ReclaimObjectKey(*key.as_bytes()), -1, ReclaimQueueFamily::FilesystemMetadata));
+    }
+    for entry in &prior.manifest.manifest().entries {
+        let family = match entry.role {
+            TransactionManifestObjectRole::VersionedContent | TransactionManifestObjectRole::VersionedContentChunk => ReclaimQueueFamily::Extent,
+            _ => ReclaimQueueFamily::FilesystemMetadata,
+        };
+        keys.insert(ReclaimQueueEntry::new(ReclaimObjectKey(*entry.object_key.as_bytes()), -1, family));
+    }
+    Ok(keys)
+}
+
+pub(crate) fn quote_mounted_overwrite_rows(runtime: &PoolRuntime, auth: RootAuthenticationKey)
+    -> Result<Option<tidefs_pool_runtime::ReclaimCheckpointRows>>
+{
+    let (prior, bootstrap) = load_authenticated_runtime_manifest(runtime, tidefs_pool_runtime::ROOT_DATASET_ID, auth)?;
+    // Both families name predecessor objects: metadata names superseded
+    // transaction entries and bootstrap objects plus the typed root; rewrite
+    // trim names the predecessor's replaced content layout and chunk.
+    let bound = prior.manifest.manifest().entries.len() + bootstrap.len() + 1;
+    Ok(runtime.quote_reclaim_checkpoint_rows(bound)?)
+}
+
+pub(crate) fn persist_mounted_overwrite_with_debt(
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    auth: RootAuthenticationKey,
+    queue: &Mutex<BPlusTreeReclaimQueue>,
+    quote: tidefs_pool_runtime::ReclaimCheckpointRows,
+) -> Result<FilesystemStatePublication> {
+    let FilesystemCheckpointOutcome::Staged { checkpoint, mut queue, keyspace } = stage_filesystem_checkpoint(
+        runtime, state, identity, auth, &BTreeMap::new(), Some(queue), None, false, false, true,
+        #[cfg(all(test, target_os = "linux"))] false,
+    )? else { unreachable!("debt trial cannot publish via ordinary fallback"); };
+    let selected = crate::reclaim_persistence::load_mounted(runtime, keyspace, true)?;
+    let additions: Vec<_> = checkpoint.candidate.entries().into_iter()
+        .filter_map(|(key, row)| (selected.get(&key) != Some(row)).then_some(row)).collect();
+    if selected.entries().iter().any(|(key, _)| checkpoint.candidate.get(key).is_none()) {
+        return Err(FileSystemError::CorruptState { reason: "mounted debt checkpoint removed selected rows" });
+    }
+    let update = DatasetRootUpdate {
+        dataset_id: keyspace.dataset_id(), kind: DatasetRootKind::Filesystem,
+        semantic_generation: checkpoint.publication.root.generation, bytes: &checkpoint.root_bytes,
+        unwritten_bytes: checkpoint.unwritten_bytes,
+    };
+    if !runtime.publish_reclaim_filesystem_checkpoint(quote, &update, &additions, &checkpoint.entries)? {
+        return Err(FileSystemError::CorruptState { reason: "mounted debt checkpoint exceeded or lost its row reservation" });
+    }
+    *queue = checkpoint.candidate;
+    Ok(checkpoint.publication)
+}
+
 impl CombinedFilesystemCheckpoint {
     fn select(
         self,
@@ -603,7 +666,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 ) -> Result<FilesystemStatePublication> {
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append, false,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
@@ -638,6 +701,7 @@ fn stage_filesystem_checkpoint<'q>(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
+    debt_trial: bool,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let source_dataset_id = state.dataset_id();
@@ -713,7 +777,7 @@ fn stage_filesystem_checkpoint<'q>(
         && expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
         && mounted_reclaim_queue.is_some()
-        && crate::checkpoint_retirement_enabled(runtime.pool())
+        && (debt_trial || crate::checkpoint_retirement_enabled(runtime.pool()))
         && runtime.can_protect_ordinary_root();
     #[cfg(all(test, target_os = "linux"))]
     if capture_combined && !try_combined {
@@ -721,6 +785,9 @@ fn stage_filesystem_checkpoint<'q>(
             operation: "park mounted sync",
             reason: "not a combined filesystem checkpoint",
         });
+    }
+    if debt_trial && !try_combined {
+        return Err(FileSystemError::CorruptState { reason: "mounted debt trial lost combined checkpoint authority" });
     }
     if protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
@@ -756,7 +823,7 @@ fn stage_filesystem_checkpoint<'q>(
             prior.manifest.manifest(),
             &successor_manifest,
         ));
-        if crate::canonical_reclaim_evidence_enabled(runtime.pool()) {
+        if debt_trial || crate::canonical_reclaim_evidence_enabled(runtime.pool()) {
             let prior = runtime.dataset_root(source_dataset_id).ok_or(
                 FileSystemError::CorruptState { reason: "mounted filesystem lacks its typed root" },
             )?;
@@ -793,6 +860,9 @@ fn stage_filesystem_checkpoint<'q>(
                     candidate,
                 };
                 return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
+            }
+            if debt_trial {
+                return Err(FileSystemError::Store(StoreError::NoSpace));
             }
             #[cfg(all(test, target_os = "linux"))]
             if capture_combined {

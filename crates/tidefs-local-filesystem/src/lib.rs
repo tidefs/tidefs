@@ -2216,6 +2216,9 @@ pub struct PoolDatasetOwner {
     buffered_read_manifest: RefCell<content::BufferedReadManifest>,
     dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
+    debt_trial: bool,
+    debt_trial_turn: bool,
+    debt_trial_pending: Option<(InodeId, tidefs_pool_runtime::ReclaimCheckpointRows)>,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
     worker_budget: WorkerBudget,
@@ -3139,6 +3142,11 @@ impl SharedPoolDatasetOwner {
             owner: self.lock_selected(),
             open_reads: &self.open_file_reads,
         };
+        if owner.debt_trial {
+            return self.scoped_file_change_locked(owner.owner, Some(inode), false, false, |owner| {
+                owner.admit_debt_trial_overwrite(inode, *offset, append, bytes)
+            });
+        }
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
@@ -3458,6 +3466,11 @@ impl SharedPoolDatasetOwner {
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
         let owner = self.lock_selected();
+        if owner.debt_trial {
+            return self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+                owner.sync_debt_trial_overwrite(inode)
+            });
+        }
         // The adapter's pre-flush and this final check run separately. A
         // write may have arrived in between, so inspect the live state again.
         let preserve_view = !owner.has_buffered_file_state(inode)
@@ -3481,6 +3494,12 @@ impl SharedPoolDatasetOwner {
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         let mut owner = self.lock_selected();
+        if owner.debt_trial {
+            // FUSE fsync invokes FLUSH first. Verify selected debt and
+            // materialize only inside the protected final sync turn.
+            owner.ensure_debt_trial_live()?;
+            return Ok(false);
+        }
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
@@ -4705,6 +4724,7 @@ impl PoolDatasetOwner {
             None,
             None,
             recovery_policy,
+            false,
             false,
         )?;
         let id = *dataset.as_bytes();
@@ -6579,7 +6599,7 @@ impl PoolDatasetOwner {
         };
         Self::open_filesystem_on_pool(
             store, dataset_path, options, allocator_policy, root_authentication_key,
-            key_for_struct, log_device_device_path, recovery_policy,
+            key_for_struct, log_device_device_path, recovery_policy, false,
         )
     }
 
@@ -6592,6 +6612,14 @@ impl PoolDatasetOwner {
         root_authentication_key: RootAuthenticationKey,
         recovery_policy: RecoveryPolicy,
     ) -> Result<Self> {
+        Self::open_mounted_on_pool_with_debt_trial(pool, dataset_path, options, allocator_policy, root_authentication_key, recovery_policy, false)
+    }
+
+    #[doc(hidden)]
+    pub fn open_mounted_on_pool_with_debt_trial(
+        pool: Pool, dataset_path: &str, options: StoreOptions, allocator_policy: LocalStorageAllocatorPolicy,
+        root_authentication_key: RootAuthenticationKey, recovery_policy: RecoveryPolicy, trial: bool,
+    ) -> Result<Self> {
         allocator_policy.validate()?;
         if recovery_policy.allows_device_rebuild()
             || pool.is_read_only() == recovery_policy.allows_any_mutation()
@@ -6602,7 +6630,7 @@ impl PoolDatasetOwner {
         }
         Self::open_filesystem_on_pool(
             pool, dataset_path, options, allocator_policy, root_authentication_key,
-            None, None, recovery_policy,
+            None, None, if trial { RecoveryPolicy::ReadOnly } else { recovery_policy }, trial,
         )
     }
 
@@ -6622,7 +6650,7 @@ impl PoolDatasetOwner {
         allocator_policy.validate()?;
         Self::open_filesystem_on_pool(
             pool, "root", options, allocator_policy, root_authentication_key,
-            None, None, RecoveryPolicy::ReadOnly,
+            None, None, RecoveryPolicy::ReadOnly, false,
         )
     }
 
@@ -6635,6 +6663,7 @@ impl PoolDatasetOwner {
         key_for_struct: Option<StoreEncryptionKey>,
         log_device_device_path: Option<PathBuf>,
         recovery_policy: RecoveryPolicy,
+        debt_trial: bool,
     ) -> Result<Self> {
         let root_path = store.config().root_path.clone();
         // Check locked-dataset condition: import an encrypted pool without
@@ -6647,7 +6676,7 @@ impl PoolDatasetOwner {
         }
         let background_scrub_pool_config = store.config().clone();
         let background_scrub_pool_properties = store.properties().clone();
-        let mut store = PoolRuntime::open(store)?;
+        let mut store = PoolRuntime::open_with_debt_trial(store, debt_trial)?;
         check_crash_hook(CrashInjectionPoint::RecoveryBeforeRootSelect);
         let unpublished = store.is_unpublished();
         let missing_root = dataset_path == "root" && !store.dataset_catalog().contains("root");
@@ -6734,6 +6763,7 @@ impl PoolDatasetOwner {
                 log_device_device_path.as_deref(),
                 recovery_policy,
                 !pending_replicated_repair_reconciliations.is_empty(),
+                debt_trial,
             )?;
         let mut fs = Self {
             store,
@@ -6746,6 +6776,9 @@ impl PoolDatasetOwner {
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
+            debt_trial,
+            debt_trial_turn: false,
+            debt_trial_pending: None,
         };
         fs.apply_write_worker_policy();
 
@@ -6903,6 +6936,16 @@ impl PoolDatasetOwner {
             );
         }
         fs.finish_mounted_filesystem_open()?;
+        if debt_trial {
+            if fs.dedup_enabled || fs.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+                || !fs.state.snapshots.is_empty() || !fs.orphan_index.lock().unwrap().is_empty()
+                || fs.state.inodes.values().any(|inode| inode.nlink == 0)
+                || fs.mounted_mutation_quiescence_failure().is_some()
+            {
+                return Err(FileSystemError::CorruptState { reason: "debt trial requires a quiescent plain filesystem" });
+            }
+            fs.filesystem.auto_commit = false;
+        }
         Ok(fs)
     }
 
@@ -7024,6 +7067,7 @@ impl PoolDatasetOwner {
         log_device_device_path: Option<&Path>,
         recovery_policy: RecoveryPolicy,
         pending_replicated_repair_recovery: bool,
+        debt_trial: bool,
     ) -> Result<(FilesystemDatasetEngine, u64, bool)> {
         let mounted_quota_bytes =
             mounted_space_quota_from_catalog(store.dataset_catalog(), dataset_path)?;
@@ -7112,9 +7156,8 @@ impl PoolDatasetOwner {
             provisional.as_ref().unwrap_or(&state.space_accounting),
         );
         drop(open_recovery);
-        let reclaim_queue_inner = reclaim_persistence::load(
-            &store,
-            FilesystemObjectKeyspace::new(mounted_dataset_id),
+        let reclaim_queue_inner = reclaim_persistence::load_mounted(
+            &store, FilesystemObjectKeyspace::new(mounted_dataset_id), debt_trial,
         )?;
         let selected_id = store.dataset_catalog().lookup(dataset_path).map_err(|_| {
             FileSystemError::CorruptState {
@@ -13581,7 +13624,7 @@ impl PoolDatasetOwner {
                 .or_insert_with(|| WriteBuffer::new(write_buffer_config));
             let newly_buffered = wb.ingest(bytes, offset);
             debug_assert_eq!(newly_buffered as u64, physical_admit_bytes);
-            wb.should_flush()
+            !self.debt_trial && wb.should_flush()
         };
         self.filesystem
             .buffered_write_base_records
@@ -18589,7 +18632,7 @@ impl PoolDatasetOwner {
         }
         let checkpoint = if let Some(transaction_id) = transaction_id {
             self.sync_extent_allocator_to_state()?;
-            let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
+            let queue_with_root = self.debt_trial || canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
             if !queue_with_root && !protect_snapshot_append {
                 // Keep the existing order on paths that cannot couple preflight.
@@ -18639,7 +18682,16 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
-            let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            let result = if self.debt_trial {
+                let (_, quote) = self.debt_trial_pending.take().ok_or(FileSystemError::CorruptState {
+                    reason: "debt trial commit has no admitted overwrite",
+                })?;
+                persistence::persist_mounted_overwrite_with_debt(
+                    &mut self.store, &self.filesystem.state,
+                    persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
+                    self.filesystem.root_authentication_key, &self.filesystem.reclaim_queue, quote,
+                )
+            } else { persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -18649,9 +18701,17 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
-            );
+            ) };
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
+        }
+        if self.debt_trial {
+            if self.filesystem.commit_group.phase == CommitGroupPhase::Sync {
+                let log = self.filesystem.commit_group.complete_sync();
+                self.filesystem.sync_gate.notify_committed(CommitGroupId(log.commit_group.0));
+            }
+            self.filesystem.uncommitted_mutation_count = 0;
+            return Ok(());
         }
         self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
     }
@@ -19186,6 +19246,9 @@ impl PoolDatasetOwner {
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
+        if self.debt_trial_turn {
+            return self.ensure_debt_trial_live();
+        }
         if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }
@@ -19201,6 +19264,66 @@ impl PoolDatasetOwner {
         self.store
             .ensure_external_mutation_authority(operation)
             .map_err(|_| FileSystemError::MutationRequiresReopen { operation })
+    }
+
+    #[doc(hidden)]
+    pub fn is_mounted_debt_trial(&self) -> bool { self.debt_trial }
+
+    fn ensure_timestamp_policy_for_mount(&self, policy: tidefs_inode_attributes::timestamp::TimestampPolicy) -> Result<()> {
+        if self.debt_trial && policy == tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime {
+            return self.ensure_debt_trial_live();
+        }
+        self.ensure_mutation_allowed("set mounted VFS timestamp policy")
+    }
+
+    fn ensure_debt_trial_live(&self) -> Result<()> {
+        if self.filesystem.mutation_requires_reopen || self.filesystem.intent_log.requires_reopen()
+            || self.store.debt_trial_requires_reopen() {
+            return Err(FileSystemError::MutationRequiresReopen { operation: "private debt trial" });
+        }
+        Ok(())
+    }
+
+    fn admit_debt_trial_overwrite(&mut self, inode: InodeId, offset: u64, append: bool, bytes: &[u8]) -> Result<()> {
+        self.ensure_debt_trial_live()?;
+        let record = self.inode(inode)?;
+        if append || offset != 0 || bytes.is_empty() || bytes.len() as u64 != record.size
+            || bytes.len() > content_chunk_size() as usize || record.kind() != NodeKind::File
+            || record.nlink != 1 || record.mode & 0o6000 != 0
+        {
+            return Err(FileSystemError::Unsupported { operation: "private debt overwrite", reason: "requires one whole allocated file grain" });
+        }
+        if self.debt_trial_pending.is_some() || self.mounted_mutation_quiescence_failure().is_some() {
+            return Err(FileSystemError::Store(StoreError::NoSpace));
+        }
+        let layout = self.read_committed_content_layout(inode, &record)?;
+        if !matches!(&layout, ContentLayout::Chunked(old) if old.chunks.len() == 1 && !old.chunks[0].is_hole()) {
+            return Err(FileSystemError::Unsupported { operation: "private debt overwrite", reason: "predecessor is not one allocated chunk" });
+        }
+        reclaim_persistence::protect_pages(&self.store, self.object_keyspace(), &mut BTreeSet::new())?;
+        let quote = persistence::quote_mounted_overwrite_rows(&self.store, self.filesystem.root_authentication_key)?
+            .ok_or(FileSystemError::Store(StoreError::NoSpace))?;
+        self.debt_trial_pending = Some((inode, quote));
+        self.debt_trial_turn = true;
+        let result = self.write_file_by_inode(inode, offset, bytes);
+        self.debt_trial_turn = false;
+        if result.is_err() { self.debt_trial_pending = None; }
+        result.map(|_| ())
+    }
+
+    fn sync_debt_trial_overwrite(&mut self, inode: InodeId) -> Result<()> {
+        self.ensure_debt_trial_live()?;
+        if !self.debt_trial_pending.as_ref().is_some_and(|(dirty_inode, _)| *dirty_inode == inode) {
+            return Ok(());
+        }
+        reclaim_persistence::protect_pages(&self.store, self.object_keyspace(), &mut BTreeSet::new())?;
+        self.debt_trial_turn = true;
+        let result = self.sync_inode(inode);
+        self.debt_trial_turn = false;
+        if result.is_err() && self.debt_trial_pending.is_none() {
+            self.arm_mutation_reopen_fence();
+        }
+        result
     }
 
     pub(crate) fn arm_replicated_repair_retry_only(&mut self) {
