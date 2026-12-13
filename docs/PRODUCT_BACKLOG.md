@@ -977,6 +977,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     after the last file sync in volume `pwrite`, versus 64.365 s in
     volume `fsync`. Diagnose the mounted write path too; reducing only
     the separate flush call cannot remove most of this measured tail.
+    **Taken — session four: measure foreground checkpoint time in mixed writes.**
+    Trace the existing mounted backend and its pre-write checkpoint on the
+    exact installed CLI. Compare nested time with the volume `pwrite` tail;
+    reject missing events and require an exact cold reopen. Do not remove
+    barriers, change checkpoint cadence or take over the overwrite design.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.
