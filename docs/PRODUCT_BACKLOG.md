@@ -3759,6 +3759,10 @@ either order, without changing the catalog, import claim, or blank image.
 An exact-device request still creates and lists the volume, and offline
 inventory finds it after export. Snapshot routing is separate.
 
+**Taken — snajpagent bb61, unused devices before block attach routing.**
+Reject unselected explicit paths before contacting a live owner or reserving
+a standalone attachment. Keep the existing opened-member checks.
+
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
 blank image. The read-only helper now requires every supplied path to select
