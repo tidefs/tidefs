@@ -62,7 +62,19 @@ def full_captured_bytes(partial):
     return payload('primary-overwrite')[:BLOCK] + bytes(ABSENT_LEAF - 3 * BLOCK) + right
 
 
+def shared_padding_prefix(shape):
+    if shape == 'short-shared':
+        return payload('primary')[:2 * BLOCK]
+    if shape == 'cross-shared':
+        return payload('primary')[:MAPPED_PADDING_DATA]
+    return b''
+
+
 def mapped_padding_allocations(length, shape):
+    if shape == 'short-shared':
+        yield 0, shared_padding_prefix(shape)[BLOCK:]
+        yield 4 * BLOCK, payload('padding-right')[:BLOCK]
+        return
     if shape == 'cross-shared':
         yield 0, payload('primary')[BLOCK:MAPPED_PADDING_DATA]
         yield length // 2 - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
@@ -638,6 +650,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         for at in wide_offsets:
             direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
+        shared_prefix = shared_padding_prefix(mapped_padding)
         if mapped_padding:
             primary_seed_at = offset + BLOCK
         else:
@@ -662,10 +675,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 continue
             if volume == 'primary' and mapped_padding:
                 for at, data in mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding):
-                    if mapped_padding == 'cross-shared' and at == 0:
-                        at, data = -BLOCK, payload('primary')[:MAPPED_PADDING_DATA]
-                    direct_write(devices[volume], data, offset + at, sync=mapped_padding != 'cross-shared')
-                if mapped_padding == 'cross-shared':
+                    if shared_prefix and at == 0:
+                        at, data = -BLOCK, shared_prefix
+                    direct_write(devices[volume], data, offset + at, sync=not shared_prefix)
+                if shared_prefix:
                     flusher = start_actor('primary', devices[volume], 1, mode='flush-clean')
                     start(flusher)
                     synced(flusher)
@@ -1166,8 +1179,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 seeded = payload(f'wide-{wide_offsets[-1]}')
             if mapped_padding:
                 _, seeded = list(mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding))[-1]
-                if mapped_padding == 'cross-shared':
-                    seeded = payload('primary')[:MAPPED_PADDING_DATA] + seeded
+                seeded = shared_prefix + seeded
             allocation, receipt = allocation_positions(image, seeded)
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -1572,8 +1584,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
             direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
-            if mapped_padding == 'cross-shared':
-                direct_check(devices['primary'], payload('primary')[:BLOCK], offset - BLOCK)
+            if shared_prefix:
+                direct_check(devices['primary'], shared_prefix[:BLOCK], offset - BLOCK)
             outside = mapped_padding_outside(primary_blocks * BLOCK, mapped_padding)
             if outside is not None:
                 direct_check(devices['primary'], payload('outside-hole')[:BLOCK], offset + outside)
@@ -1705,6 +1717,8 @@ if __name__ == "__main__":
                                   help='hold a 1 MiB read with a mapped hole on the chosen side')
         receipt_pair.add_argument('--full-cross-shared-allocation', action='store_const', const='cross-shared', dest='mapped_padding',
                                   help='hold one allocation with two spans and one unreturned block')
+        receipt_pair.add_argument('--short-shared-allocation', action='store_const', const='short-shared', dest='mapped_padding',
+                                  help='hold one allocation with two spans in a 24 KiB read')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1975,9 +1989,12 @@ if __name__ == "__main__":
             offset = pair_boundary - BLOCK
         if args.mapped_padding and args.mapped_padding.startswith('cross'):
             offset = ABSENT_LEAF // 2
+        elif args.mapped_padding == 'short-shared':
+            offset = BLOCK
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
-        primary_blocks = (ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
+        primary_blocks = (6 if args.mapped_padding == 'short-shared' else
+                          ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
                           MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
                           3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks)
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
