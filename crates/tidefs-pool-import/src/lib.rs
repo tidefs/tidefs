@@ -1515,6 +1515,11 @@ pub fn pool_export(
                 msg: "offline export requires the complete Pool roster".into(),
             });
         }
+        for member in &admitted {
+            verify_admin_label_features(
+                &member.label, &member.handle.device_path, member.handle.label_offset,
+            )?;
+        }
         export_admitted_labels(admitted, force)
     })
 }
@@ -1646,7 +1651,7 @@ pub fn pool_destroy(
 
 mod destroy_zeroing;
 
-fn verify_destroy_label_features(
+fn verify_admin_label_features(
     label: &tidefs_types_pool_label_core::PoolLabelV1,
     device_path: &Path,
     offset: u64,
@@ -1709,7 +1714,7 @@ fn destroy_pool_labels(
                 msg: "offline destroy does not authorize destroying a clustered Pool".into(),
             });
         }
-        verify_destroy_label_features(&label, &handle.device_path, handle.label_offset)?;
+        verify_admin_label_features(&label, &handle.device_path, handle.label_offset)?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         // Selecting this member does not authorize overwriting another
         // Pool's label or unknown features in its unselected copy. Check
@@ -1736,7 +1741,7 @@ fn destroy_pool_labels(
                     ),
                 });
             }
-            verify_destroy_label_features(&other, &handle.device_path, offset)?;
+            verify_admin_label_features(&other, &handle.device_path, offset)?;
         }
         let evidence = destroy_zeroing::evidence(&mut handle, copy_offsets);
         if zero_superblock {

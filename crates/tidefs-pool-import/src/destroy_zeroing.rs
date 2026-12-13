@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{
     DestroyLabelCopy, DeviceHandle, ImportError, PreparedDestroyDevice, RedundantLabelCopyOffsets,
-    verify_destroy_label_features,
+    verify_admin_label_features,
 };
 use std::path::PathBuf;
 use tidefs_local_object_store::LocalObjectStore;
@@ -145,7 +145,7 @@ pub(super) fn resume(paths: &[PathBuf], pool: Id, name: &str) -> Result<bool, Im
                         "zeroing witness conflicts with a valid discovery label",
                     ));
                 }
-                verify_destroy_label_features(&label, &handle.device_path, offset)?;
+                verify_admin_label_features(&label, &handle.device_path, offset)?;
             }
         }
     }

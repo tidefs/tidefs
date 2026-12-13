@@ -451,6 +451,62 @@ fn offline_export_requires_the_complete_roster() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_export_refuses_unsupported_selected_label_features() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, roster) = fixture(work.path(), false);
+    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let mut label = decode_label(&original).unwrap();
+    label.features_incompat |= 1 << 63;
+    let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+    let mut unsupported = vec![0; POOL_LABEL_SIZE];
+    encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), None, &mut unsupported)
+        .unwrap();
+
+    let export = |force| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "export", NAME]);
+        if force {
+            cmd.arg("--force");
+        }
+        cmd.arg("--devices").args(&members).output().unwrap()
+    };
+    // Both copies of this member carry the unknown flag, so no complete
+    // family can select the same member's unmodified predecessor.
+    for offset in [0, backup] {
+        file.write_all_at(&unsupported, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    let before = members.each_ref().map(|path| digest(path));
+    let results = [false, true].map(export);
+    assert!(results.iter().all(|output| output.status.code() == Some(1)), "{results:?}");
+    for output in results {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("unsupported feature flags 0x8000000000000000"), "{error}");
+        assert!(error.contains(&format!("{} at offset 0", members[1].display())), "{error}");
+    }
+    assert_eq!(members.each_ref().map(|path| digest(path)), before);
+    assert!(!claim.exists(), "{}", claim.display());
+
+    for offset in [0, backup] {
+        file.write_all_at(&original, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    for force in [false, true] {
+        let output = export(force);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_destroy_refuses_a_foreign_redundant_label() {
     for (name, zero) in [("foreign-tombstone", false), ("foreign-zero", true)] {
         let work = tempfile::tempdir().unwrap();

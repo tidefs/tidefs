@@ -28,32 +28,38 @@ Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.
 
-(* The assembled roster selects distinct in-range members. Explicit offline
-   export requires every input and every member declared by the held labels. *)
-Definition admits_offline_export (claim : owner) (supplied admitted declared : nat) :=
+(* Explicit offline export requires every input and every member declared
+   by the held labels, with supported features on every selected copy. *)
+Definition admits_offline_export (claim : owner) (supplied admitted declared : nat)
+    (supported : bool) :=
   match claim with
-  | OfflineAdmin => Nat.eqb supplied admitted && Nat.eqb declared admitted
+  | OfflineAdmin => Nat.eqb supplied admitted && Nat.eqb declared admitted && supported
   | _ => false
   end.
 
-Theorem offline_export_refuses_an_unused_input claim supplied admitted declared :
-  admitted < supplied -> admits_offline_export claim supplied admitted declared = false.
+Theorem offline_export_refuses_an_unused_input claim supplied admitted declared supported :
+  admitted < supplied -> admits_offline_export claim supplied admitted declared supported = false.
 Proof.
   intro H. assert (supplied <> admitted) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
   apply Nat.eqb_neq in Different. now destruct claim; simpl; try rewrite Different.
 Qed.
 
-Theorem offline_export_refuses_a_missing_member claim supplied admitted declared :
-  admitted < declared -> admits_offline_export claim supplied admitted declared = false.
+Theorem offline_export_refuses_a_missing_member claim supplied admitted declared supported :
+  admitted < declared -> admits_offline_export claim supplied admitted declared supported = false.
 Proof.
   intro H. assert (declared <> admitted) as Different by
     (intros ->; now apply Nat.lt_irrefl in H).
   apply Nat.eqb_neq in Different. destruct claim; simpl; try reflexivity.
-  rewrite Different. apply andb_false_r.
+  now rewrite Different, andb_false_r.
 Qed.
 
+Theorem offline_export_refuses_unsupported_features claim supplied admitted declared :
+  admits_offline_export claim supplied admitted declared false = false.
+Proof. destruct claim; simpl; try reflexivity; apply andb_false_r. Qed.
+
 Print Assumptions offline_export_refuses_a_missing_member.
+Print Assumptions offline_export_refuses_unsupported_features.
 
 (* The launcher may route explicit export only if discovery selected every
    supplied path and the member ranges are disjoint. Force does not affect
