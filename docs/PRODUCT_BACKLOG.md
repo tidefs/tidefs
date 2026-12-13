@@ -13090,7 +13090,7 @@ member. The crash-injection and ENOSPC reopen checks passed; the latter now
 compares the audited and reopened generations rather than tallying old slots.
 Raw-history consumers in repair and the installed integrity check are unchanged.
 
-**Open — crash-matrix diagnostics.** The real-directory crash matrix and the raw-slots-only reopen assertion remain
+**Taken — snajpagent ba0690, crash-matrix diagnostics.** The real-directory crash matrix and the raw-slots-only reopen assertion remain
 red on both the original and the cold-probe candidate. The matrix still
 stages raw slot boundaries that do not select a canonical Pool checkpoint.
 Move its cut points to the actual publication boundaries before using it as
