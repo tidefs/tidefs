@@ -9940,6 +9940,14 @@ quorum-checked service boundary. Start with one native block volume and
 include warm reads, uncertain completion and exact grant return. Do not
 change block election, voter transport, or existing ublk provider admission.
 
+The [native clustered block design](design/locking-audit-recommendation.md#native-block-on-clustered-backing)
+uses the existing quorum block queue and a native completion gate, with
+no raw-member access by the holder and no lower ublk device. Linux
+7.3.8 can service buffered reads and mappings above the native request
+queue. A first candidate must refuse those accesses at the originating
+kernel, not depend on a cooperative `O_DIRECT` caller. No runtime path
+or physical fence is established yet.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file

@@ -152,6 +152,99 @@ that scheme. Start with a separate bounded control/completion path and safe
 read-check cohorts for clustered ublk; do not cache majority authority past
 its checked cohort or let a warm read pass on a known minority.
 
+### Native block on clustered backing
+
+**Proposed first route, not a supported attachment.** Keep the native
+Linux `blk-mq` disk and its request validation. Send logical operations to
+the existing quorum `BlockQueue` under a single holder pin. The service
+runs in the holder process; it opens neither a raw member on the holder
+nor a second Linux block device. Reuse the same voter journal, applied
+member state, receipt lookup and grant return as clustered ublk or guest
+block. Do not layer the native driver over ublk or route it through the
+managed ublk socket. That would add another disk, cache and teardown
+boundary without owning the logical transaction.
+
+At `tidefs/tidefs@2c1b7b8e8`, the [native worker] validates request shape,
+handles preflush and completes a stable-on-write request. Its [member
+claim] excludes local Linux writers, not another host. The [clustered
+queue] owns the grant, allocates the operation identity before submission,
+checks reads against the exact committed root, and retains an uncertain
+write for reconciliation. Use that queue instead of teaching the driver
+to publish to quorum members. Reject direct member submission using a
+copied grant: member selector writes, Linux cache hits and outstanding
+provider I/O would not all pass through that grant. Moving Raft and TLS
+into the kernel would repeat the current authority implementation.
+
+Use a private endpoint whose lifetime pins exactly one disk incarnation.
+Bind the device to the authenticated Pool, volume and grant serial before
+registering it. Only the trusted holder gets the endpoint; no caller tag
+or userspace-provided path establishes authority. Start with one ordered
+4 KiB command at a time, one bounded transfer buffer, and a reserved
+stop/completion path that stays usable while I/O is parked. The kernel
+worker owns one request and completion; the holder queue owns the logical
+operation ID and its saved operand. Require exact endpoint incarnation,
+command identity, operation kind and result length on every completion.
+Never allow fast tag reuse, disconnect, or a late result to satisfy a
+request from a different incarnation. After recall closes the gate, only
+reconciliation and definite completion cleanup may proceed. Gate the
+Linux request's completion as well as dispatch: a response staged before
+recall is not permission to copy bytes or report success afterward.
+The stop event and the final data copy and completion must serialize in
+the kernel. The holder must wait for the kernel's stop confirmation; an
+RPC reply or a message sent to the kernel does not prove that the local
+gate is closed. Define a finite wait for the caller, but keep the pin if
+that wait expires.
+
+The Linux 7.3.8 generic block file operations can use `filemap_read` and
+`mmap` without presenting a fresh request to `blk-mq`. A check in
+`queue_rq`, a udev rule, or a benchmark that voluntarily uses `O_DIRECT`
+therefore cannot qualify a clustered disk. The first candidate must either
+use an originating-kernel admission path that rejects buffered I/O and
+mappings for this disk, including aliases, or check them at the actual
+cache-serving boundary. Start with enforced direct I/O for the experiment.
+Explicitly refuse stacking and mounts that introduce independent cached
+consumers until those consumers can be accounted for and drained. This is
+a first acceptance test, not permission to omit required mounted or
+buffered profiles from M5. Native VFS needs its own future hooks at cached
+name, page, handle and mapping boundaries; the block result does not
+qualify it.
+
+A successful write requires its exact committed receipt. Flush requires an
+ordered, settled queue under a still-open attachment, not an empty kernel
+work list. On daemon death or an ambiguous write, stop new dispatch and
+completion publication, retain grant custody, and reconcile only the
+saved operation. For orderly return, close admission first, settle the
+exact operation, drain completion and copy paths, and prove that the
+Linux disk, its descriptors and other enrolled consumers can no longer
+expose the old view. Only then can the holder request and confirm the
+quorum return. A deleted disk, absent PID, timeout, or forced unmount
+is not proof of those conditions. A forced transfer still requires an
+independent downstream fence; keep the existing refusal without one.
+
+Compare the exact same fixed volume and receipt histories with installed
+clustered ublk: write, flush, cold native-to-ublk readback, then ublk-to-native
+readback after grant return. Warm a direct read before losing majority and
+require the same read to fail; attempts to open buffered, map or stack must
+not bypass that check. Hold a completed reply before kernel publication,
+recall, and prove that neither it nor its bytes reach the old descriptor
+or a replacement request. Hold a Linux opener and separately drop the
+holder with a saved operation; neither may clear the committed grant.
+Exercise committed-reply loss at the voter, duplicate rejection and a
+fresh successor after a checked return. Use independent machines for M5.
+The VM tests can reject a design but do not certify downstream fencing.
+
+Count kernel/user crossings, bytes copied, time to stop under a hung
+provider and latency through the exact final return. On small hosts one
+kernel copy and the holder's bounded buffer should suffice; do not pin
+arbitrary caller pages while waiting for quorum. At scale, the sole
+writer queue and the committed applied floor serialize this first path.
+If the extra hop cannot meet the matched release target, revisit the
+transport rather than dropping the majority or cache-serving check.
+
+[native worker]: ../../crates/tidefs-block-kmod/canonical_rw.c
+[member claim]: ../../kmod/src/ordinary/member.h
+[clustered queue]: ../../crates/tidefs-pool-log/src/write_rpc/block_queue.rs
+
 ## Earliest safe work, in order
 
 | Slice | Exact pass/fail boundary | Deliberately unchanged |
