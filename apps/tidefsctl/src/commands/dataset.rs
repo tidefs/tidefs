@@ -907,6 +907,11 @@ fn scan_device_pool_config(
             json,
         );
     }
+    // Both direct routing and inventory fallback use the selected Pool UUID.
+    // Neither live request carries the original device paths.
+    if config.device_tree.leaf_count() != devices.len() {
+        exit_dataset_error(surface, "every supplied device must be a selected Pool member", json);
+    }
     config
 }
 
