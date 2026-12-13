@@ -24913,10 +24913,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, show remembered read refusals in Pool status.**
-Report whole files and windows the mounted owner still remembers after
-refusing a fill. Check text and JSON by Pool and dataset, including a
-requester with no payload charge, before and after a sibling grant.
+**Pool status shows remembered refusals before the first payload charge.**
+[Mounted checks](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
+showed eight whole files in one group on the child and two windows in
+two groups on the root. The requester moved from `uncharged_history` to
+`datasets` on its first grant. These counts describe the live history,
+not how many reads a full table has forgotten.
 
 **Attached child filesystems use the local daemon cache through EOF.**
 [Mixed-length reads on a child](../validation/mounted-ram-admission/README.md#read-the-last-partial-page-on-a-child-mount)

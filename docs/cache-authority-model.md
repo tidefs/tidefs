@@ -838,6 +838,28 @@ Check that reading 32 files once shows 28 summarized files and four
 detailed files with no payload, that a write drops only the matching
 file, and that reimport starts empty. Status must not change demand.
 
+### Show refused files and windows before a first charge
+
+At `tidefs/tidefs@a00ba7722` a dataset could have eight refused files
+at the Pool limit and no row in `pool status`. Cumulative refusals
+cannot distinguish eight retries of one file from eight distinct files.
+
+Count each live bit or nonzero length as one file and each window as
+one window, including a header at page zero. Count occupied groups and
+capacity separately. Sample the four groups with the existing miss
+history. Do not update counters on the read path. Only active mounts
+contribute. A repeat can move a group without increasing its count.
+After a grant the funded hint disappears. Other members of the same
+whole-file group can remain. No hint reserves space.
+
+Keep the governor's positive charges in `datasets`. For a mount with
+history but no matching charge, report the dataset key and its history
+under `uncharged_history` instead. Use the same sorted charge snapshot
+for both lists. A concurrent refill can change the charge between the
+history and governor samples. Never infer ownership of bytes from a
+hint. A busy cache makes history unavailable, not empty. Check both
+status formats before and after a grant and after reimport.
+
 ### Group short read histories for nearby inodes
 
 At `tidefs/tidefs@6a0e6bc89`, one file used a full summary even for a

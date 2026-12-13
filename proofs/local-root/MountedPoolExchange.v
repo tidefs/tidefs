@@ -205,6 +205,45 @@ Qed.
 Print Assumptions grant_retains_only_neighbors.
 Print Assumptions grant_reduces_pending.
 
+(* Count decoded live members, not refusal events. A page-zero window
+   remains partial. No member contributes to both categories. *)
+Definition refused_files (rs : list refusal) :=
+  length (filter (fun r => negb (partial r)) rs).
+Definition refused_windows (rs : list refusal) := length (filter partial rs).
+Theorem refusal_counts_partition rs :
+  refused_files rs + refused_windows rs = length rs.
+Proof.
+  unfold refused_files, refused_windows. induction rs as [|r rest IH]; [reflexivity|].
+  simpl. destruct (partial r); simpl; lia.
+Qed.
+Theorem refusal_counts_combine a b :
+  refused_files (a ++ b) = refused_files a + refused_files b /\
+  refused_windows (a ++ b) = refused_windows a + refused_windows b.
+Proof. unfold refused_files, refused_windows. now rewrite !filter_app, !length_app. Qed.
+Theorem grant_lowers_refusal_counts r front :
+  In r front -> let next := after_fill true r front in
+  refused_files next + refused_windows next < refused_files front + refused_windows front.
+Proof. intro Present. cbv zeta. rewrite !refusal_counts_partition. now apply grant_reduces_pending. Qed.
+
+(* Split a live history by membership in the same charge snapshot used
+   for the primary dataset rows, independent of the sampled byte count. *)
+Definition without_charge (keys : list nat) (active : list nat) :=
+  filter (fun k => negb (existsb (Nat.eqb k) keys)) active.
+Theorem uncharged_history_exact keys active k :
+  In k (without_charge keys active) <-> In k active /\ ~ In k keys.
+Proof.
+  unfold without_charge. rewrite filter_In, negb_true_iff, <- not_true_iff_false, existsb_exists.
+  split.
+  - intros [Live No]. split; [assumption|]. intro Charged. apply No.
+    exists k. split; [assumption|apply Nat.eqb_refl].
+  - intros [Live No]. split; [assumption|]. intros [j [Charged Same]].
+    apply Nat.eqb_eq in Same. subst j. contradiction.
+Qed.
+Print Assumptions refusal_counts_partition.
+Print Assumptions refusal_counts_combine.
+Print Assumptions grant_lowers_refusal_counts.
+Print Assumptions uncharged_history_exact.
+
 (* One requesting mount, after ordinary admission denied net growth.
    No repeated hint means no exchange attempt. A busy or absent registry
    and a failed search all give None. The donor accounts separately. *)

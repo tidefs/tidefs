@@ -1472,6 +1472,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
+    history = rotation == 'history' or window == 'history'
+    if rotation == 'history':
+        rotation = 'child'
+    if window == 'history':
+        window = 'alternate'
     # Keep the original root rotation separate from the attached child.
     child_before = rotation == 'child-before'
     mixed = rotation in ('mixed', 'mixed-control', 'child', 'child-before')
@@ -1514,6 +1519,36 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
         assert rows.keys() == expected.keys(), (expected, rows)
         assert all(want <= rows[key] <= want + (32 << 10) for key, want in expected.items()), (expected, rows)
         return rows
+
+    def check_history(files, windows, groups, *, charged, mounts=3):
+        cache = pool.status()['mounted_read_cache']
+        lines = [line.strip() for line in pool.status(text=True).splitlines()]
+        expected = dict(refused_files=files, refused_windows=windows, refusal_groups=groups)
+
+        def check(sample, line, capacity):
+            for key, value in dict(expected, refusal_capacity=capacity).items():
+                assert sample[key] == value and f'{key}={value}' in line.split(), (sample, line, expected)
+
+        [total] = [line for line in lines if line.startswith('read history:')]
+        check(cache['history'], total, mounts * 4)
+        pending = cache['uncharged_history']
+        uncharged = [line for line in lines if line.startswith('uncharged history ')]
+        current = [row for row in cache['datasets'] if row['dataset_id'] == waiting_id]
+        if charged:
+            assert pending == uncharged == [], (pending, uncharged)
+            [row] = current
+            [index] = [i for i, line in enumerate(lines) if line.startswith(f'{waiting_id}: ')
+                       and 'active mounts:' in line]
+            line = lines[index + 2]
+            assert line.startswith('mounted history:'), line
+        else:
+            assert not current, current
+            [row] = pending
+            [line] = uncharged
+            assert row['dataset_id'] == waiting_id and line.startswith(f'uncharged history {waiting_id}: '), row
+            assert 'retained_bytes' not in row, row
+        check(row['mount_history'], line, 4)
+        print('Refusal history:', expected, 'charged:', charged, flush=True)
 
     def check_credit(recipient, want):
         cache = pool.status()['mounted_read_cache']
@@ -1614,6 +1649,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 rotate()
                 pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
                 assert retained(charges) == before
+                if history:
+                    check_history(copies, 0, 1, charged=False)
                 # The control forgets files before they repeat. The reset
                 # policy forgets the other seven after the first grant.
                 elapsed = 0
@@ -1655,6 +1692,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     assert os.pread(second.fileno(), request, request) == other_data[request:2*request]
 
                 both()  # First partial misses never request a fill.
+                if history:
+                    check_history(0, 0, 0, charged=False)
                 both()  # Neither file can use the other's refusal.
                 pool.activity(hits=0, window_refused_fills=2, sibling_evictions=0)
                 assert retained(charges) == before
@@ -1665,9 +1704,13 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     assert retained(charges) == before
                     print('control: 36 further alternating refusals, no displacement', flush=True)
                     return
+                if history:
+                    check_history(0, 2, 2, charged=False)
                 both()  # The first success clears both hints.
                 pool.activity(hits=0, window_refused_fills=3, window_fills=1, sibling_evictions=1)
                 pool.activity(pressure_deferrals=3, pressure_retry_failures=0, sibling_grants=1)
+                if history:
+                    check_history(0, 1, 1, charged=True)
                 both()  # First file hits, second now qualifies again.
                 refused = 3
                 initial_hits = 1
@@ -1723,6 +1766,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             failed = int(window == 'funded')
             want = pressure_counts(refused - failed, failed, copies, credit)
             check_credit(waiting_id, want)
+            if history:
+                check_history(0, 0, 0, charged=True)
             print('Requester pressure:', want, flush=True)
             repeat = rotate if rotation else both if alternating else reread
             rounds = 0 if rotation else 16 if window else 1
@@ -1744,6 +1789,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
             hit_bytes += request if child_before else pass_bytes
             pool.activity(hits=hits, hit_bytes=hit_bytes, sibling_evictions=copies)
             check_credit(waiting_id, want)
+            if history:
+                check_history(0, 0, 0, charged=True, mounts=2)
             if window:
                 pool.activity(window_hits=hits, window_hit_bytes=hits * request,
                               window_fills=copies, window_fill_bytes=copies * request,
@@ -1773,6 +1820,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
         pool.mount('reopen', '--read-only')
         assert mounted(waiting)
         pool.activity(**pressure_counts())
+        if history:
+            cache = pool.status()['mounted_read_cache']
+            assert cache['uncharged_history'] == cache['datasets'] == [], cache
+            assert all(cache['history'][key] == 0 for key in ('refused_files', 'refused_windows', 'refusal_groups'))
         assert (reader / 'keep').read_bytes() == waiting_data
         for path, data in neighbors:
             assert path.read_bytes() == data
@@ -2922,11 +2973,11 @@ if __name__ == '__main__':
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
     mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate', 'mixed-control', 'mixed',
-                                                 'child-before', 'child'),
+                                                 'child-before', 'child', 'history'),
                       help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
-    mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control'),
+    mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control', 'history'),
                       help='check repeated partial reads at the mounted Pool payload limit')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')

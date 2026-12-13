@@ -424,12 +424,18 @@ pub(crate) struct ReadCacheHistory {
     summary_files: u64,
     summary_slots: u64,
     summary_capacity: u64,
+    refused_files: u64,
+    refused_windows: u64,
+    refusal_groups: u64,
+    refusal_capacity: u64,
 }
 
 impl fmt::Display for ReadCacheHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "detailed_files={} summary_files={} summary_slots={} summary_capacity={}",
-            self.detailed_files, self.summary_files, self.summary_slots, self.summary_capacity)
+            self.detailed_files, self.summary_files, self.summary_slots, self.summary_capacity)?;
+        write!(f, " refused_files={} refused_windows={} refusal_groups={} refusal_capacity={}",
+            self.refused_files, self.refused_windows, self.refusal_groups, self.refusal_capacity)
     }
 }
 
@@ -489,6 +495,22 @@ impl ReadCacheReport {
         }
         self.pool.include(mount);
     }
+
+    // The governor returns sorted, positive charges. Use that same snapshot
+    // to show history once, even when a first fill races with pool status.
+    pub(crate) fn uncharged_history<'a>(
+        &'a self,
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
+    ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheHistory)> + 'a {
+        self.by_dataset.iter().filter_map(move |(key, sample)| {
+            let h = &sample.history;
+            if h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0 {
+                return None;
+            }
+            charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
+                .is_err().then_some((BudgetPartitionKey::from_bytes(*key), h))
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -507,6 +529,10 @@ impl ReadCacheSample {
         self.history.summary_files += mount.history.summary_files;
         self.history.summary_slots += mount.history.summary_slots;
         self.history.summary_capacity += mount.history.summary_capacity;
+        self.history.refused_files += mount.history.refused_files;
+        self.history.refused_windows += mount.history.refused_windows;
+        self.history.refusal_groups += mount.history.refusal_groups;
+        self.history.refusal_capacity += mount.history.refusal_capacity;
         let now = &mut self.residency;
         now.whole_files += mount.residency.whole_files;
         now.whole_file_bytes += mount.residency.whole_file_bytes;
@@ -1382,8 +1408,19 @@ impl ReadCache {
         let mut history = ReadCacheHistory {
             detailed_files: self.window_misses.iter().flatten().count() as u64,
             summary_capacity: self.summaries.len() as u64,
+            refusal_capacity: self.denied.0.len() as u64,
             ..ReadCacheHistory::default()
         };
+        for group in self.denied.0.iter().flatten() {
+            history.refusal_groups += 1;
+            match &group.range {
+                RefusedRange::Files { bits, .. } => history.refused_files += u64::from(bits.count_ones()),
+                RefusedRange::Sizes(sizes) => {
+                    history.refused_files += sizes.iter().filter(|&&size| size != 0).count() as u64;
+                }
+                RefusedRange::Window { .. } => history.refused_windows += 1,
+            }
+        }
         for summary in self.summaries.iter().flatten() {
             history.summary_slots += 1;
             history.summary_files += match summary.files {
@@ -2430,6 +2467,32 @@ mod tests {
         assert!(history.repeat(window));
         history.after_fill(5, FillFunding::Sibling);
         assert!(history.0.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn refusal_gauges_count_live_members_without_consuming_them() {
+        let mut cache = ReadCache::new(1);
+        let empty = cache.sample().history;
+        let file = |ino, bytes| RefusedFill { ino, generation: 1, bytes, window: None };
+        let header = RefusedFill { window: Some(0), ..file(90, 4096) };
+        for key in [file(1, 512), file(2, 1024), file(32, 4096), file(63, 4096), header] {
+            assert!(!cache.denied.repeat(key));
+        }
+        let full = ReadCacheHistory {
+            refused_files: 4, refused_windows: 1, refusal_groups: 3, ..empty
+        };
+        assert_eq!(cache.sample().history, full);
+        assert!(cache.denied.repeat(header));
+        assert_eq!(cache.sample().history, full);
+        cache.invalidate(2);
+        assert_eq!(cache.sample().history, ReadCacheHistory { refused_files: 3, ..full });
+        assert!(cache.denied.repeat(file(32, 4096)));
+        cache.denied.after_fill(32, FillFunding::Sibling);
+        assert_eq!(cache.sample().history, ReadCacheHistory {
+            refused_files: 1, refusal_groups: 1, ..empty
+        });
+        cache.clear();
+        assert_eq!(cache.sample().history, empty);
     }
 
     #[test]
@@ -3590,7 +3653,7 @@ mod tests {
         let mut first = ReadCache::new(1);
         let mut second = ReadCache::new(1);
         let empty = first.sample().history;
-        assert_eq!(empty, ReadCacheHistory { summary_capacity: 8, ..Default::default() });
+        assert_eq!(empty, ReadCacheHistory { summary_capacity: 8, refusal_capacity: 4, ..Default::default() });
         for ino in 0..32 {
             assert_eq!(first.repeated_window(ino, 0, 4096, 9), None);
             for page in [1, 2] {
@@ -3598,13 +3661,14 @@ mod tests {
             }
         }
         let full = ReadCacheHistory {
-            detailed_files: 4, summary_files: 28, summary_slots: 1, summary_capacity: 8,
+            detailed_files: 4, summary_files: 28, summary_slots: 1, ..empty
         };
         assert_eq!(first.sample().history, full);
         let mut total = first.sample();
         total.include(second.sample());
         assert_eq!(total.history, ReadCacheHistory {
             detailed_files: 8, summary_files: 36, summary_slots: 9, summary_capacity: 16,
+            refusal_capacity: 8, ..Default::default()
         });
         assert_eq!((total.residency.table_bytes, total.residency.window_bytes), (0, 0));
         for ino in 0..28 {

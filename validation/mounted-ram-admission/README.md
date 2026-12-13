@@ -1743,6 +1743,23 @@ and reopening the last file added one more. A write 8 KiB beyond the
 gap up to the request boundary and the new tail at the write offset.
 The entire file matched after a read-only reimport.
 
+### See refused reads before a dataset receives space
+
+Run `--file-pressure history` on the child and `--window-pressure history`
+on the root. Both checks use three mounted datasets. Compare the Pool's
+`read history` line with `mounted_read_cache.history` in JSON. Before
+the first grant, look up the requester in `uncharged_history`. When it
+receives space, find it under `datasets` instead. Check `mount_history`
+in both cases and compare it with the same dataset in text status.
+
+The child reported eight files in one refusal group. The root showed
+history but no refusals after its first two partial reads. The next two
+reads left two refused windows in two groups. After the first grant,
+only the second file's renewed refusal remained. Both runs ended with
+zero remembered refusals. Unmounting one sibling reduced the Pool's
+group capacity from 12 to 8. After reimport, both lists were empty
+before the first read.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare

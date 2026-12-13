@@ -411,11 +411,25 @@ counts the other files the owner remembers. Compare `summary_slots`
 with `summary_capacity` to see how many of the eight slots per mount
 are in use. For example, 28 files can share two slots.
 
-Each active mount contributes its own counts. The same file on two
-mounts can count twice. A dataset with a payload charge shows its
-counts under `datasets[].mount_history`. The Pool can have read history
-before any dataset has a charge. To check for cached file data, use
-`residency`.
+To see which reads could ask a sibling for space on a retry, check
+`refused_files` and `refused_windows`. These gauges count requests the
+owner still remembers after a budget refusal. Repeating the same request
+doesn't add another entry. In contrast, `activity.refused_fills` counts
+failed attempts since import, including scan bypasses.
+
+Compare `refusal_groups` with `refusal_capacity` to see how many of the
+four groups per mount are in use. Eight neighboring files can share a
+group. Each window needs its own group, even at offset zero. A full table
+can forget earlier refusals. The owner doesn't reserve space or schedule
+retries for these requests.
+
+Each active mount contributes its own counts. A dataset with a payload
+charge shows its history under `datasets[].mount_history`. For a dataset
+with history but no payload charge, look under `uncharged_history[]`
+for `dataset_id` and `mount_history`, or find `uncharged history` in
+text status. An empty list means no such datasets. A `null` value means
+the owner couldn't sample all mounts. Charges and history can change
+between samples. To check for cached file data, use `residency`.
 
 To check whether the owner remembers enough files, compare these
 counters under `mounted_read_cache.activity` or a dataset's
