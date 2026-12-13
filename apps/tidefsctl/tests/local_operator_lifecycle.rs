@@ -816,6 +816,8 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
+    use std::os::unix::ffi::OsStrExt;
+
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "fs-mount");
     json(pool.create().arg("--no-mount"));
@@ -832,6 +834,50 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
     for target in [&parent, &child] {
         json(ctl().args(["fs", "create", target, "--no-mount"]));
     }
+    let non_utf8 = work
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"child-\xff"));
+    fs::create_dir(&non_utf8).unwrap();
+    let refuse = |path: &Path, flags: &[&str], reason: &str| {
+        let request = || {
+            let mut cmd = ctl();
+            cmd.args(["fs", "mount", &child]).arg(path).args(flags);
+            cmd
+        };
+        let out = request().arg("--json").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON mount refusal ({error}): {out:?}"));
+        assert_eq!(
+            report,
+            serde_json::json!({"ok":false,"command":"filesystem mount","operation":"mount","error":reason})
+        );
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let text = request().output().unwrap();
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&text.stderr),
+            format!("tidefsctl filesystem mount: {reason}\n")
+        );
+        assert_eq!(
+            Command::new("mountpoint")
+                .arg("-q")
+                .arg(path)
+                .status()
+                .unwrap()
+                .code(),
+            Some(32)
+        );
+    };
+    refuse(
+        &mount,
+        &["--range-writes"],
+        "--range-writes requires --owner kernel",
+    );
+    refuse(&non_utf8, &[], "mountpoint must be valid UTF-8");
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], imported["pid"]);
     assert_eq!(mount_child()["mountpoint"], mount.to_string_lossy().as_ref());
     let payload = mount.join("data");
     fs::write(&payload, b"owned child filesystem").unwrap();
