@@ -29860,6 +29860,24 @@ This does not change stock serial retirement or the native wire.
 Failure fixture and logs:
 `3fe154aee3f7c5a0a55047d42a51f55d1cf7fbd49a5a03fa5573e0d91f84866d`.
 
+**Taken — session three, preserve first fill with detached body placement.**
+On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
+bytes and 61 complete files. Each profile completed two overlapping named
+flushes, then the third direct write refused with `ENOSPC`. The second
+FUSE copy completed only 33 files: 182,845,440 bytes in Strict and
+179,306,496 in Writeback. The committed files, metadata, guard, and whole
+volume matched after owner loss. This is safe refusal, not usable refill.
+Matched fixture/source/log archive SHA-256: `7472dd0a08009420254f27cfef1ef0c6ec5562ad155d4e608ecdc015afd82dfb`.
+
+The private placement trial used detached bodies for the joined refill
+but still priced and wrote full Store frames for the separate first-fill
+body turn. Test the same selected extent identity on both turns. Keep
+placement receipts, checked selection, the recovery floor, and the next
+control quote unchanged. Use the same first-fill target and both actual
+front ends; reject the trial if the committed first fill falls short
+or any subsequent pass loses full files or named durability. No native
+format change or production writer is claimed by this experiment.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
