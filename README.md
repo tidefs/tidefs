@@ -307,12 +307,14 @@ its entries from these totals but preserves its activity counters.
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
 repeat a miss at the same offset, length and generation. For up to four
-files per mount, the daemon remembers misses on the header and the
-most recent nonzero range of the same length. A fifth file can displace
-the oldest hint without evicting any payload.
+files per mount, the daemon remembers misses on the header and up to
+two interior ranges of the same length. A fifth file can displace the
+oldest hint without evicting any payload.
 
-If both ranges repeat and don't overlap, the daemon can keep them in
-one entry. The second range needs room in the dataset and Pool budgets.
+Two disjoint ranges of equal length can share one entry. For two
+interior ranges, their start offsets must be at most 65,535 pages
+apart (4 KiB per page). This distance limit doesn't apply if one range
+starts at zero. The second range needs room in the dataset and Pool budgets.
 If it doesn't fit, the first range stays. The two ranges count as two
 windows in `pool status`. Reading across the gap still misses.
 The start must be 4 KiB aligned and below 16 TiB. A cached header

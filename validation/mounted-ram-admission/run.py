@@ -278,7 +278,8 @@ def interleaved_windows(cli, scratch, control):
 
 
 def read_window(cli, scratch, mode):
-    pair = mode.startswith('pair')
+    interior = mode.startswith('interior')
+    pair = interior or mode.startswith('pair')
     header = mode.startswith('header')
     control = mode.endswith('control')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
@@ -302,7 +303,8 @@ def read_window(cli, scratch, mode):
 
             for i in range(16):
                 probe((i + 1) * page)
-            starts = (0, offset) if pair else (offset,)
+            lower = 23 * page if interior else 0
+            starts = (lower, offset) if pair else (offset,)
             for pos in starts:
                 probe(pos)
             pool.activity(hits=0, misses=16 + len(starts), fills=0, refused_fills=0)
@@ -330,9 +332,12 @@ def read_window(cli, scratch, mode):
                 p95_us=sorted(samples)[len(samples) * 95 // 100] / 1000)), flush=True)
             if pair:
                 # Contiguous storage in the cache cannot bridge a file gap.
-                probe(0, 2 * page)
+                probe(lower, 2 * page)
                 assert pool.activity()['misses'] > stats['misses']
-                probe(page)
+                probe(lower + page)
+                if interior:
+                    probe(lower - page)
+                    probe(0)
             if header:
                 # A cached page at zero does not prove a 4 KiB EOF. Force a
                 # larger daemon request, then verify the next page separately.
@@ -349,7 +354,7 @@ def read_window(cli, scratch, mode):
                 pool.payload = pool.payload[:offset+8] + b'changed' + pool.payload[offset+15:]
                 if pair:
                     pool.payload_residency()
-                    probe(0)
+                    probe(lower)
                 for _ in range(3):
                     probe(offset)
                 w.truncate(offset + 17)
@@ -1975,7 +1980,8 @@ if __name__ == '__main__':
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
-                                                 'interleave', 'interleave-control', 'pair', 'pair-control'),
+                                                 'interleave', 'interleave-control', 'pair', 'pair-control',
+                                                 'interior', 'interior-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control', 'alternate', 'alternate-control'),
                       help='check repeated scans at the recent/frequent inode boundary')

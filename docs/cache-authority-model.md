@@ -223,7 +223,8 @@ Four inline slots let the daemon recognize interleaved reuse without a
 heap allocation or extra work on a hit. The fifth distinct miss drops
 the oldest hint. A new length or generation replaces both
 parts of this inode's hint. At the same length and generation, remember
-whether the header missed and the last nonzero page that missed.
+whether the header missed and the last two distinct nonzero pages
+when their ranges can share a slot.
 Only a repeat can fill a window. Require a full reply, check the generation
 again, and use the same charged table, queue and copy as a whole file.
 Each inode can hold one entry. A first refusal leaves siblings untouched.
@@ -237,7 +238,7 @@ slot and caused two early refusals in the three-dataset refill check.
 Instead, store a 32-bit index in 4 KiB units. Offsets that do
 not round trip bypass retention. On 64-bit hosts the index fits beside
 the reference flag without enlarging the slot. Competing misses can
-replace the hint before a repeat. Alternating nonzero pages may still miss on every request. Compare with the parent after dropping clean Linux pages
+replace the hint before a repeat. Three alternating nonzero pages can still miss on each request. Compare with the parent after dropping clean Linux pages
 before each probe. Check exact
 bytes across a boundary, a write, truncation, sparse extension and reopen.
 
@@ -249,6 +250,15 @@ page index. Split the allocation in half before checking coverage. Never
 read across the split or infer EOF from either half. A write invalidates
 both. The queue and the donor walk treat the pair as one entry; status
 counts two windows and charges both copies.
+
+At `tidefs/tidefs@703118a2e`, two interior ranges could not share a
+slot. Keep the higher page and a 16-bit distance to the lower page.
+Zero distance denotes a header, so an existing header pair can still
+span the whole representable file. For two nonzero offsets, require a
+distance of 1 to 65,535 pages. Keep the earlier range first in memory
+regardless of arrival order. Reject overlap and unrepresentable distances
+before joining or remembering the second interior page. A request before
+the lower page must miss just like a request across either edge.
 
 Adding the second range needs fresh credit for its full length. Leave
 the original range in place on refusal. Pairing alone cannot displace
@@ -274,8 +284,8 @@ owner still tries at most four mounts and eight entries per mount.
 A scan, a busy donor or a failed exchange leaves resident copies intact.
 No capacity is reserved between misses.
 
-A header starts on page zero, just like a complete file. Keep a separate
-completeness bit beside the index. The existing offset-zero size check
+A header starts on page zero, just like a complete file. Keep the copy type
+separate from the index. The existing offset-zero size check
 distinguishes the cases. A reply covering the entire file keeps its
 usual first-read admission and can prove EOF. A smaller reply must cover
 the entire request and match a repeated miss. If the size check fails,

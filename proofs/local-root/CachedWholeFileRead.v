@@ -326,16 +326,17 @@ Qed.
 
 (* Select a half by the original offset, not by indexing into the joined
    buffer. Both halves must have the same size and generation. *)
-Definition pair_reply live span body current offset size :=
-  let base := if offset <? body then 0 else body in
+Definition pair_reply live span low body current offset size :=
+  let base := if offset <? body then low else body in
   window_reply (File (generation live) (range (bytes live) base span))
     current base offset size.
 
-Theorem paired_hit_is_exact live span body current offset size result :
-  pair_reply live span body current offset size = Some result ->
+Theorem paired_hit_is_exact live span low body current offset size result :
+  pair_reply live span low body current offset size = Some result ->
   current <= generation live /\ length result = size /\
   result = range (bytes live) offset size /\
-  (offset + size <= span \/ (body <= offset /\ offset + size <= body + span)).
+  ((low <= offset /\ offset + size <= low + span) \/
+   (body <= offset /\ offset + size <= body + span)).
 Proof.
   unfold pair_reply. intro Hit.
   pose proof (current_window_is_exact _ _ _ _ _ _ _ Hit) as Exact.
@@ -359,3 +360,39 @@ Qed.
 Print Assumptions alternate_header_and_body.
 Print Assumptions paired_hit_is_exact.
 Print Assumptions equal_halves_recover_each_window.
+
+(* The high page index is exact. Zero in the distance field denotes
+   the header, not two copies starting at the same offset. *)
+Definition pair_distance limit low high :=
+  if low =? 0 then Some 0
+  else if high - low <=? limit then Some (high - low) else None.
+Definition lower_page high distance := if distance =? 0 then 0 else high - distance.
+
+Theorem pair_distance_round_trip limit low high distance :
+  low < high -> pair_distance limit low high = Some distance ->
+  distance <= limit /\ lower_page high distance = low.
+Proof.
+  unfold pair_distance, lower_page. intro Ascending.
+  destruct (low =? 0) eqn:Header.
+  - apply Nat.eqb_eq in Header. intro Same. inversion Same. simpl. lia.
+  - destruct (high - low <=? limit) eqn:Fits; [|discriminate].
+    apply Nat.leb_le in Fits. intro Same. inversion Same; subst.
+    destruct (high - low =? 0) eqn:Gap; [apply Nat.eqb_eq in Gap|]; lia.
+Qed.
+
+(* The interior part of a hint remembers the most recent nonzero
+   page and a distinct compatible predecessor, never a scan-only hit. *)
+Definition remember_interior (newest previous page : nat) (compatible : bool) :=
+  if newest =? page then (newest, previous)
+  else (page, if compatible then newest else 0).
+Theorem alternate_interior_pages a b previous :
+  a <> b -> remember_interior a previous b true = (b, a) /\
+            remember_interior b a a true = (a, b).
+Proof.
+  intro Distinct. unfold remember_interior.
+  assert (Reverse : b <> a) by congruence.
+  apply Nat.eqb_neq in Distinct. apply Nat.eqb_neq in Reverse.
+  now rewrite Distinct, Reverse.
+Qed.
+Print Assumptions pair_distance_round_trip.
+Print Assumptions alternate_interior_pages.
