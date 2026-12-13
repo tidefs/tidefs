@@ -94,6 +94,7 @@ pub enum Error {
     InvalidPackTarget,
     InvalidPack,
     StalePackCopy,
+    PackMapTooLarge { rows: usize, limit: usize },
     AnonymousPackCapacity(io::Error),
     AnonymousPackIo(io::Error),
     ReadOnlyPackCreate(io::Error),
@@ -283,6 +284,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
+            Self::PackMapTooLarge { rows, limit } => {
+                write!(f, "auxiliary pack map needs {rows} rows; limit is {limit}")
+            }
             Self::AnonymousPackIo(e) => write!(f, "write or sync unnamed auxiliary pack: {e}"),
             Self::ReadOnlyPackCreate(e) => write!(f, "create anonymous auxiliary pack: {e}"),
             Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),

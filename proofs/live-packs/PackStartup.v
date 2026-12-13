@@ -142,3 +142,22 @@ Qed.
 Print Assumptions no_inode_options_preserve_block_only.
 Print Assumptions configured_inode_ceiling_requires_both_observed_limits.
 Print Assumptions missing_inode_limit_prevents_link.
+
+(* Count the exact selected frame rows before copying them. The carrier keeps
+   the member on a refusal. Plans and installed maps are separate captures;
+   transient buffers, the selected catalog and allocator overhead are excluded. *)
+Definition pack_map_fits count limit := count <=? limit.
+
+Theorem admitted_map_respects_row_limit count limit :
+  pack_map_fits count limit = true -> count <= limit.
+Proof. apply Nat.leb_le. Qed.
+
+Theorem oversized_map_cannot_stage count limit g :
+  limit < count -> (pack_map_fits count limit && can_stage g) = false.
+Proof. intros H. unfold pack_map_fits. now rewrite (proj2 (Nat.leb_gt _ _) H). Qed.
+
+From Stdlib Require Import Strings.String.
+Local Open Scope string_scope.
+Redirect "pack_map_rows" Eval vm_compute in "count <= limit".
+Print Assumptions admitted_map_respects_row_limit.
+Print Assumptions oversized_map_cannot_stage.

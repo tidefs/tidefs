@@ -74,6 +74,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity")]
     require_pack_quota_owner: bool,
+    /// Maximum authenticated rows per auxiliary map. An oversized view uses only the member.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_copy_dir")]
+    pack_map_max_rows: Option<usize>,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -550,7 +554,11 @@ fn attach_canonical(
             #[cfg(not(target_os = "linux"))]
             let directory = tidefs_local_member::PackDirectory::open(path);
             match directory {
-                Ok(dir) => Ok(Some((Arc::new(dir), target))),
+                Ok(dir) => {
+                    #[cfg(target_os = "linux")]
+                    let dir = dir.with_map_row_limit(canonical.pack_map_max_rows.unwrap_or(usize::MAX));
+                    Ok(Some((Arc::new(dir), target)))
+                }
                 Err(tidefs_local_member::Error::MemberBusy)
                     if canonical.pack_follow && mirror.is_none() && !strict_pack_directory =>
                 {

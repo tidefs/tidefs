@@ -72,6 +72,7 @@ pub struct PackDirectory {
     pending: Arc<Pending>,
     reaper: Mutex<()>,
     pid: u32,
+    map_rows: usize,
     #[cfg(target_os = "linux")]
     quota: Option<PackQuotaIdentity>,
     #[cfg(target_os = "linux")]
@@ -330,12 +331,24 @@ impl PackDirectory {
         Ok(Self::from_locked(dir))
     }
 
+    /// Bound the rows in each auxiliary candidate and installed map for
+    /// this attachment. This does not change the payload filesystem's quota.
+    pub fn with_map_row_limit(mut self, rows: usize) -> Self {
+        self.map_rows = rows;
+        self
+    }
+
+    pub(super) fn map_row_limit(&self) -> usize {
+        self.map_rows
+    }
+
     fn from_locked(dir: File) -> Self {
         Self {
             dir,
             pending: Arc::default(),
             reaper: Mutex::new(()),
             pid: std::process::id(),
+            map_rows: usize::MAX,
             #[cfg(target_os = "linux")]
             quota: None,
             #[cfg(target_os = "linux")]

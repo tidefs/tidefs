@@ -13,7 +13,7 @@ use tidefs_background_scheduler::{
 };
 const INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-use crate::{pool::InstalledPrefix, PackDirectory, PackTarget, RootStamp, VolumePackPlan};
+use crate::{pool::InstalledPrefix, PackDirectory, PackedVolume, PackTarget, RootStamp, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
@@ -218,6 +218,7 @@ struct CopyService {
     repairs: Repairs,
     follow: bool,
     plan: Option<VolumePackPlan>,
+    skipped_map_root: Option<RootStamp>,
     stage_retry: Option<StageRetry>,
     retirement_retry: Option<RetirementRetry>,
     target: PackTarget,
@@ -235,6 +236,26 @@ fn transfer_budget(mirror: bool) -> (u64, u64) {
     }
 }
 impl CopyService {
+    fn capture(
+        &mut self, owner: &mut AttachedVolume, current: RootStamp,
+    ) -> Result<Option<PackedVolume>, Error> {
+        match owner.plan_pack_copy(self.store.clone()) {
+            Ok(plan) => {
+                self.skipped_map_root = None;
+                self.plan = Some(plan);
+                Ok(None)
+            }
+            Err(error @ Error::PackMapTooLarge { .. }) => {
+                self.skipped_map_root = Some(current);
+                eprintln!("auxiliary pack copy bypassed: {error}");
+                // No refresh plan fits this root. Return the optional old
+                // placements through the existing asynchronous retirement.
+                Ok(owner.take_pack_copy(&self.store))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn step(&mut self, limit: usize) -> Result<TickReport, Error> {
         let shared = self.owner.upgrade().ok_or(Error::WriterFenced)?;
         let mut r = TickReport::default();
@@ -298,7 +319,7 @@ impl CopyService {
                 return Ok(r);
             }
             if self.plan.is_none() {
-                let o = shared.lock().map_err(|_| Error::WriterFenced)?;
+                let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
                 if self.stop.load(Ordering::Acquire) {
                     return Err(Error::WriterFenced);
                 }
@@ -314,10 +335,19 @@ impl CopyService {
                 }
                 self.repairs.clear();
                 self.progress.lock().map_err(|_| Error::WriterFenced)?.remote_retry_pending = 0;
-                self.plan = Some(o.plan_pack_copy(self.store.clone())?);
+                if self.skipped_map_root != Some(current) {
+                    let retired = self.capture(&mut o, current)?;
+                    drop(o);
+                    drop(retired);
+                }
             }
         }
-        let plan = self.plan.as_mut().ok_or(Error::StalePackCopy)?;
+        let Some(plan) = self.plan.as_mut() else {
+            if !self.follow {
+                self.stop.store(true, Ordering::Release);
+            }
+            return Ok(r);
+        };
         let (reuse, batch) = {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
@@ -642,16 +672,13 @@ impl PackWorker {
         mirror: Option<Arc<crate::S3Mirror>>,
     ) -> Result<Self, Error> {
         let (per, overhead) = transfer_budget(mirror.is_some());
-        let plan = owner
-            .lock()
-            .map_err(|_| Error::WriterFenced)?
-            .plan_pack_copy(store.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(PackProgress::default()));
         let follow_custody = follow.then(|| (Arc::downgrade(owner), store.clone()));
-        let svc = CopyService {
+        let mut svc = CopyService {
             owner: Arc::downgrade(owner),
-            plan: Some(plan),
+            plan: None,
+            skipped_map_root: None,
             stage_retry: None,
             retirement_retry: None,
             store,
@@ -662,6 +689,12 @@ impl PackWorker {
             stop: stop.clone(),
             progress: progress.clone(),
         };
+        let retired = {
+            let mut attached = owner.lock().map_err(|_| Error::WriterFenced)?;
+            let current = attached.pack_current_root()?;
+            svc.capture(&mut attached, current)?
+        };
+        drop(retired);
         let end = stop.clone();
         let started = Arc::new(AtomicBool::new(false));
         let ready = started.clone();

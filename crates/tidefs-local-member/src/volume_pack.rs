@@ -292,6 +292,13 @@ impl AttachedVolume {
         // a cut. A copy does not sync, walk or publish the member on a tick.
         let root = self.pack_current_root()?;
         let v = mount_selection::volume(&self.owner.catalog, self.id)?;
+        // The authoritative map is already selected under the volume owner.
+        // Refuse the auxiliary projection before making the first row copy.
+        let count = v.chunks.len();
+        let limit = destination.map_row_limit();
+        if !include!("pack_map_rows.in") {
+            return Err(Error::PackMapTooLarge { rows: count, limit });
+        }
         let rows = v.chunks.iter().map(|(q, p)| (*q, *p)).collect();
         let cut = Arc::new(Cut {
             owner: self.owner.member.incarnation(),
