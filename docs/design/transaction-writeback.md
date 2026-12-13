@@ -194,6 +194,13 @@ write's charge. After the first barrier, the normal buffer took the same
 permit and claim. The later file still needed its own `fsync`. This test
 called the engine directly; it did not send a kernel request.
 
+A [Linux FUSE fixture](../../validation/mounted-successor-ingress/README.md#receive-a-write-before-the-earlier-sync-replies)
+then charged a real kernel `WRITE` during the held member barrier.
+It kept the original reply until the closing sync settled and the buffer
+accepted the same claims. An injected prepare error returned `EIO` to
+both calls. The fixture uses a private receiver and one preselected
+file slot. It does not qualify daemon routing or host-wide worker sharing.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

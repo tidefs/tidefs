@@ -277,6 +277,33 @@ files. The test did not mount FUSE or acknowledge a kernel write.
 The Linux `7.0.0-44-generic` library run had 1,842 passes, 25 failures, and
 14 ignored tests. All 25 failing tests failed at the preceding experiment
 revision too. This control does not establish mounted progress or matched
-performance. The next check is to originate the later write in the real
-FUSE receive path, with its handle and request bound to the permit, and
-exercise reply ordering and cancellation.
+performance.
+
+## Receive a write before the earlier sync replies
+
+A private native FUSE session received an `fsync` on one file and a
+4 KiB `pwrite` on another. The receiver checked the writable handle,
+offset and length. It took the precharged Pool slot and a permit from the
+original filesystem admission issuer while the publisher waited just
+before member sync submission. The test received that admission before
+opening the gate. Neither caller had received a reply at that point.
+
+| Prepare outcome | Kernel replies | Read-only reopen after unmount |
+| --- | --- | --- |
+| Release to member sync, three runs | The earlier `fsync` returned first. The later write returned 4 KiB after buffer installation, then its own `fsync` succeeded. | Exact, distinct new contents in both files |
+| Inject `EIO` before sync submission, three runs | Both syscalls returned `EIO`. The later buffer did not install. | Exact predecessor contents in both files |
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `53a2f4ff71f7292bfa7a70518cc6b46540072b23` |
+| Linux test executable | `aa279d409afe184a05b30eaff1ccee7438402c5f5e516e7be70e1939b8fe3a25` |
+| Three paired runs | `56a7776649cddf5fefde99567209b9afc5e328e2076aca1eeef9f645e57edc30` |
+
+The fixture used Linux `7.0.0-44-generic`, a private mount namespace, and
+fresh 64 MiB regular-file members on the disposable ext4 device. It uses
+real FUSE requests and the filesystem checkpoint and buffer paths. The
+private receiver admits one known disjoint overwrite at a time and does
+not implement the daemon's close or interrupt handling. The test checks
+write admission during publication, not write acknowledgement during it.
+It does not measure throughput or prove production routing, cancellation,
+crash recovery, or shared worker capacity across Pool processes.
