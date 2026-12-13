@@ -1074,3 +1074,20 @@ Theorem same_leaf_pair_in_cross_leaf_reply
   (second_start - first_end) + (second_end - second_start) +
   (stop - (origin + second_end)) = stop - start.
 Proof. lia. Qed.
+
+(* Either a verified absent leaf or a present leaf with no overlapping
+   spans permits padding. A failed walk and a nonempty overlap do not. *)
+Definition padding_from_verified_hole {Block : Type} (zero : Block) coverage before after slice :=
+  if verified_hole coverage then padded_volume_read zero before after slice else None.
+
+Theorem padding_from_verified_hole_requires_empty_coverage {Block : Type}
+    (zero : Block) coverage before after slice result :
+  padding_from_verified_hole zero coverage before after slice = Some result ->
+  coverage = Some [] /\ exists bytes, slice = Some bytes /\
+    result = repeat zero before ++ bytes ++ repeat zero after.
+Proof.
+  destruct coverage as [[|block spans]|]; cbn [padding_from_verified_hole verified_hole]; try discriminate.
+  intros H. split; [reflexivity|].
+  apply padded_volume_read_requires_verified_slice in H.
+  destruct H as [bytes [Hslice [Hresult _]]]. now exists bytes.
+Qed.

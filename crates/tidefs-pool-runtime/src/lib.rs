@@ -4521,28 +4521,28 @@ impl<'a> ResolvedVolumeMapRead<'a> {
             let right_len = self.len - first_len;
             if large {
                 if !defer_pair_receipt { return Ok(None); }
-                let left = left.as_ref().map(|(_, spans)| {
+                let left = left.as_ref().map_or(&[][..], |(_, spans)| {
                     overlapping_volume_spans(spans, self.within, VOLUME_CHUNK_SIZE)
                 });
-                let right = right.as_ref().map(|(_, spans)| {
+                let right = right.as_ref().map_or(&[][..], |(_, spans)| {
                     overlapping_volume_spans(spans, 0, right_len)
                 });
-                if left.is_none_or(|spans| spans.is_empty()) && right.is_none_or(|spans| spans.is_empty()) {
+                if left.is_empty() && right.is_empty() {
                     return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
                 }
                 let range = self.within..self.within + self.len;
                 let read = match (left, right) {
-                    (Some([left]), Some([right])) => self.volume.prepare_padded_pair(
+                    ([left], [right]) => self.volume.prepare_padded_pair(
                         pool, range, [left, right], [0, VOLUME_CHUNK_SIZE],
                     )?,
-                    (Some([left, right]), None | Some([])) => self.volume.prepare_padded_pair(
+                    ([left, right], []) => self.volume.prepare_padded_pair(
                         pool, range, [left, right], [0; 2],
                     )?,
-                    (None | Some([]), Some([left, right])) => self.volume.prepare_padded_pair(
+                    ([], [left, right]) => self.volume.prepare_padded_pair(
                         pool, range, [left, right], [VOLUME_CHUNK_SIZE; 2],
                     )?,
-                    (Some([span]), None) => self.volume.prepare_padded_span(pool, range, span, 0)?,
-                    (None, Some([span])) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
+                    ([span], []) => self.volume.prepare_padded_span(pool, range, span, 0)?,
+                    ([], [span]) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
                     _ => return Ok(None),
                 };
                 return Ok(read.map(LocalExportBlockRead::Detached));
@@ -11895,11 +11895,14 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, start, count, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("populated block must not be returned as a hole");
+        };
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
     }
 
     #[test]
-    fn prepared_volume_read_full_padding_requires_a_verified_absent_neighbor() {
+    fn prepared_volume_read_full_padding_accepts_a_verified_empty_neighbor() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -11909,19 +11912,26 @@ mod tests {
         volume.write_blocks(&pool, count - 2, &[7; BLOCK]).unwrap();
         volume.write_blocks(&pool, 2 * count + 1, &[8; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
-        for start in [count / 2, count + count / 2] {
-            let map = volume.prepare_volume_map_read(&pool, start, count, true)
-                .unwrap().unwrap().read().unwrap();
-            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
-                panic!("expected one pinned allocation beside a verified absent leaf");
-            };
-            assert!(read.defers_range_receipt());
-            assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+        for present in [false, true] {
+            if present {
+                // Map a block between the two requests, outside both ranges.
+                volume.write_blocks(&pool, count + count / 2, &[9; BLOCK]).unwrap();
+                volume.flush(&mut pool).unwrap();
+            }
+            for (start, blocks) in [(count / 2, count - 2), (count + count / 2 + 1, count - 2)] {
+                let map = volume.prepare_volume_map_read(&pool, start, blocks, true)
+                    .unwrap().unwrap().read().unwrap();
+                let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                    panic!("expected one pinned allocation beside a verified empty range");
+                };
+                assert!(read.defers_range_receipt());
+                assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, blocks).unwrap());
+            }
         }
-        // A present leaf without any overlapping span isn't admitted here.
-        volume.write_blocks(&pool, 2 * count - 2, &[9; BLOCK]).unwrap();
+        volume.write_blocks(&pool, count + 1, &[10; BLOCK]).unwrap();
+        volume.write_blocks(&pool, count + 3, &[11; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
-        let map = volume.prepare_volume_map_read(&pool, count / 2, count, true)
+        let map = volume.prepare_volume_map_read(&pool, count / 2, count - 2, true)
             .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
     }
