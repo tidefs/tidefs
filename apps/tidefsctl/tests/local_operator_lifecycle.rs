@@ -1293,6 +1293,26 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
             .arg("--devices").arg(work.path().join("missing-member")),
         &invalid_base_output,
     );
+    let occupied = work.path().join("occupied.vfs");
+    let dangling = work.path().join("dangling.vfs");
+    let missing_target = work.path().join("absent-target");
+    fs::write(&occupied, b"existing stream").unwrap();
+    std::os::unix::fs::symlink(&missing_target, &dangling).unwrap();
+    for path in [&occupied, &dangling] {
+        let output = ctl()
+            .args(["snapshot", "send", &pool.name, "--output"])
+            .arg(path)
+            .arg("--devices")
+            .arg(work.path().join("missing-member"))
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("requires a new output file"), "{output:?}");
+        assert!(!error.contains("missing-member"), "{output:?}");
+    }
+    assert_eq!(fs::read(&occupied).unwrap(), b"existing stream");
+    assert_eq!(fs::read_link(&dangling).unwrap(), missing_target);
+    assert!(!missing_target.exists());
     #[cfg(feature = "remote-snapshot")]
     {
         // A remote-only destination passes admission; the missing source
