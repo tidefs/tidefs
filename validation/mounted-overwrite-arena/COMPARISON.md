@@ -126,3 +126,41 @@ FUSE connections, loop mappings, or zpools remained.
 | 2 | zfs-sync | 3 | 65.19 | 6.36 | 111320 | 223 |
 | 2 | arena | 3 | `EAGAIN` | — | — | — |
 | 2 | stock | 3 | 11.03 | 57.42 | 146912 | 1330 |
+
+## Credit wait retest: completes, still below target
+
+The FUSE owner now bounds waiting and posted writes with the same two-slot
+budget. A disjoint write that arrives while the last grain is being selected
+can wait for a verified retirement instead of getting `EAGAIN`. The mounted
+regression holds the publisher at the witness with no free grains, observes
+the blocked write, then verifies reuse of the exact retired grain and both
+files' durable bytes after remount. The retained grains stay intact.
+
+All 24 arms completed the unchanged workload with no client retries. The
+Arena still misses both OpenZFS targets, with one and two clients. Some
+individual runs had large timing swings; no small improvement qualifies.
+
+| Clients | Arm | Median MiB/s | Median p95 (ms) | MiB/s by round | p95 (ms) by round |
+| ---: | --- | ---: | ---: | --- | --- |
+| 1 | arena | 22.55 | 6.12 | 24.21, 22.55, 12.94 | 5.61, 6.12, 14.00 |
+| 1 | stock | 4.63 | 54.39 | 4.23, 5.46, 4.63 | 64.41, 54.39, 54.09 |
+| 1 | zfs | 43.50 | 3.36 | 42.08, 44.07, 43.50 | 3.60, 3.08, 3.36 |
+| 1 | zfs-sync | 41.56 | 4.27 | 44.10, 41.56, 5.55 | 3.12, 4.27, 84.95 |
+| 2 | arena | 23.74 | 12.92 | 23.74, 20.91, 25.05 | 12.92, 16.67, 10.84 |
+| 2 | stock | 7.38 | 84.33 | 6.78, 7.38, 9.24 | 116.46, 84.33, 70.76 |
+| 2 | zfs | 45.01 | 7.80 | 45.01, 61.41, 37.95 | 7.80, 4.49, 12.32 |
+| 2 | zfs-sync | 54.06 | 6.02 | 54.06, 42.33, 58.43 | 6.02, 11.56, 5.34 |
+
+The Arena still incurred 740 and 1,540 guest-device flushes in the one-
+and two-client windows. OpenZFS `sync=standard` incurred 200 and 202–274.
+Next, trace the time and flushes by overwrite and retirement publication.
+Any combined transaction must keep a predecessor's physical grain out of
+admission until its retirement is durably selected. Do not waive exact
+verification or acknowledge writes sooner to improve this score.
+
+| Item | Pin |
+| --- | --- |
+| Credit-wait runtime | `38405b3b0` |
+| Mounted regression | `db9190198bf67b2ddd96da5b1b539a17fc651298` |
+| Mounted regression transcript SHA-256 | `036a494cd6fca5e4deb37701d4d401b8eb6cefa62d8254676ca61d74fc2aba92` |
+| Retest transcript SHA-256 | `f387c226b51f809a1b9f7b710990786e9ea6d7fb162154e29d9701b1232ea4d8` |
