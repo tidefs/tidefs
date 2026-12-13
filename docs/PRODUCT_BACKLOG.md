@@ -24667,6 +24667,12 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
+**Taken — Pool cache delivery:** run two independently enrolled block
+datasets through one Linux reader host. Hold one cluster RAM allowance for
+each dataset, verify an overlapping cold scan does not evict the other
+reader's retained payload, and check both committed charges and returns.
+Keep the cluster cap experimental.
+
 **Experimental — the ordered peer RAM charge survives promoted-voter replay.**
 On `tidefs/tidefs@43a86d1dc`, a wrong slot count could not reopen the
 promoted voter and changed neither its journal nor its member bytes. In
