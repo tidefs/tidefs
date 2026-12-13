@@ -298,3 +298,27 @@ loss.
 | Cross-Pool reproducer | `a5c7d045a4265112a94932d434e1669c518a7e68` |
 | Linux held-write log | `f674960234ae1fb89d49639f944be078e171a65a4bb7a468aa81801abe90ed7c` |
 | Linux WRITE width log | `d02f8b70140973bf22fc7dccaa01ace1ee7841beffda75ad5878577ea56b0690` |
+
+
+## A detached slot does not lock the append frontier
+
+The Pool no longer takes the raw append reservation for a detached
+transfer. The filesystem engine held the shared WRITE worker at slot
+zero and synced an unrelated inode into slot one. Only the unrelated
+inode entered the selected root. After terminal collection, the next
+inode sync reused slot zero. Read-only reopen verified both files.
+
+Linux FUSE regression runs checked the two shared-lane widths, owner loss,
+`fsync` timeout, and refusal to import while the worker still held custody.
+FUSE still parks mutations during the hosted sync. The engine test proves
+storage isolation; it does not prove that a mounted sync can leave an
+accepted dirty buffer out of the selected root. The current commit drains
+all dirty buffers and clears shared tracking. The next slice must separate
+those effects, not just unpark requests.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment and reproducer | `6a93aa25b3082f76bb05b0499a701c4e57becd8f` |
+| Filesystem engine log | `34e26e03f33a05691364e7134644debe201e6415e49b7d521c8e1b54ac62db8c` |
+| Mounted timeout and takeover log | `2931ebcf97dd31efc9eeaa9b968d756e56d9b7172ce367d400cfe720120c01fa` |
+| Mounted READ/WRITE width log | `1c49ede5ed0d81d2cd9b5125236524fa1d8a5083cce122a277975cc45ae8fb82` |

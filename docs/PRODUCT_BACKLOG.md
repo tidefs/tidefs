@@ -12778,8 +12778,11 @@ scrub detected body damage. The [shared READ trial](../validation/performance/ho
 kept a slot pinned across a timed-out reply and verified shared capacity across
 two Pool owners. The [shared WRITE trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-writes-do-not-select-the-root)
 verified the same width control for writes. The Pool still selected the file
-and allocation together. Next, remove the whole-Pool mutation exclusion for
-this path and qualify timeout and integrity under the combined carrier.
+and allocation together. The [slot reservation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#a-detached-slot-does-not-lock-the-append-frontier)
+then let the filesystem engine select an unrelated inode while a worker held
+its slot. The FUSE timeout and takeover tests still passed. Next, isolate
+admitted writes from the ready commit set so an ordinary mounted file sync
+can progress without re-materializing the held file.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 
