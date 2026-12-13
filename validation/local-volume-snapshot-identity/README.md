@@ -61,8 +61,9 @@ import is not a substitute for that comparison.
 
 ### A fixed package refused the invalid rename
 
-Both modes passed on candidate `tidefs/tidefs@d7677340` with its packaged
-Linux `7.3.8` in separate disconnected VMs. The 256-byte rename failed
+Both modes passed with the [offline-installed package from
+`tidefs/tidefs@04260319`](../offline-transfer/README.md#offline-verified-04260319)
+on packaged Linux `7.3.8` in separate disconnected VMs. The 256-byte rename failed
 with the catalog's invalid-name diagnostic. The same Pool reopened,
 preserved the volume and both snapshot IDs and properties, and returned
 the original page and adjacent hole through ublk. The 255-byte rename
@@ -119,9 +120,24 @@ zeroes in the next page. Both results survived another export and import.
 This is a test of a single file-backed member with a known, vacant
 original name. It does not qualify repair of other catalog defects or
 authorize changes to the only copy. Rollback here tests retained data
-on disposable copies; it is **not** part of restoring access. Repeat the
-inverse rename on a copy of an affected image with the preventive fix
-installed. Do not silently shorten names or ignore invalid rows on open.
+on disposable copies; it is **not** part of restoring access. Do not
+silently shorten names or ignore invalid rows on open.
+
+The fixed [offline-installed `tidefs/tidefs@04260319` package](../offline-transfer/README.md#offline-verified-04260319)
+also reversed both cases. `tidefs/tidefs@9aee41c3` seeded the mounted and
+offline failures. The new package refused to mount each affected Pool.
+An explicit offline inverse rename succeeded on copies with a vacant
+original name. It refused `dataset already exists` on a separate copy
+where the original name had been taken; the listing was unchanged. Each
+successful reversal preserved the live volume ID and both snapshot IDs and
+properties. Both snapshot payloads and the adjacent hole survived rollback,
+export and reopen on their respective copies. The original copies stayed
+byte-identical.
+
+| Fixed-package reversal console | SHA-256 |
+| --- | --- |
+| Mounted origin | `924e17cbb931b0c8481a882d44c731240c808fa1a7428821d0a541d420384979` |
+| Offline origin | `eab58c039b62c5fb8969009d011e3501be973ffb26cb16c067fce52331c4cc4a` |
 
 Reversal log SHA-256, mounted-origin then offline-origin:
 `8b51040a25a5694d7d6402ddbd8166cd054eb8c2d6b2980a0f0a619df5d05438`,

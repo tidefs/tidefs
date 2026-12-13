@@ -256,3 +256,20 @@ recovery, clustered recovery, or performance.
 | Transferred archive (71,488,291 bytes) | `daa1a74a84cd22303b4c8b236587c68171f29eca008178bed93fe19b4480bd5f` |
 | Identical producer and receiver closure manifests | `3282ec4fe9441a962c9b363ccd48dce991a60543ec8506a9c28e88fb4be3a9b6` |
 | Receiver runtime hash list | `762c23b4d8f5dcedf5f53b0d293807b5ef1e45b7a2abf2af0cb16750226ff88b` |
+
+<a id="offline-verified-04260319"></a>
+
+The disconnected install of `tidefs/tidefs@0426031904c80fb45dc4734343e81d9734a21424`
+verified all 28 closure paths on packaged Linux `7.3.8` on December 13,
+2026. All eight invalid bundles were refused. The local FUSE/ublk crash
+and corruption tests and both native handoff recovery tests passed.
+The [rename acceptance run](../local-volume-snapshot-identity/README.md#a-fixed-package-refused-the-invalid-rename)
+used this receiver's CLI and kernel. This used a disposable signer and
+does not qualify clustered recovery or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `12dc9b97062ee8d11694774512567216f6efec18af80bca6906f71b2d364af4e` |
+| Transferred archive (71,880,183 bytes) | `abab6ab1d0033479418dbe936ec182bd6337078b2fd671bb53083745c48eb597` |
+| Identical producer and receiver closure manifests | `a00601081e4524c0b8befdd134ca9704eeac84124d6f7ed063668ca31e38176a` |
+| Receiver runtime hash list | `afb98d2c23e83ada433cbe5927903a705c0d8a9b9a9f9b9e3e8d472960893299` |

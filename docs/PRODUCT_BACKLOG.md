@@ -585,17 +585,13 @@ evidence that it used combined file preparation.
     another publisher. Keep this separate from format design, runtime
     edits, and parity acceptance.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
-  1. **Prevent invalid snapshot names during a volume rename.**
-     `tidefs/tidefs@6d0657f8` checks every derived destination before
-     deleting any catalog row. The [mounted and offline acceptance cases](../validation/local-volume-snapshot-identity/README.md#a-fixed-package-refused-the-invalid-rename)
-     passed with the candidate CLI and packaged kernel. Catalog tests
-     also cover unchanged rows after refusal at the 255/256-byte component
-     and 4096/4097-byte path boundaries.
-     [Offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
-     restored the affected images using the old CLI. **Taken — session
-     four:** independently repeat on the exact published package,
-     including refusal when the original name is occupied. No automatic
-     rename during import.
+  1. **Volume rename refuses invalid derived names before publication.**
+     `tidefs/tidefs@6d0657f8` checks every destination before deleting any
+     catalog row. Both [operator paths passed on the exact offline package](../validation/local-volume-snapshot-identity/README.md#a-fixed-package-refused-the-invalid-rename).
+     Catalog tests cover the 255/256-byte component and 4096/4097-byte
+     path boundaries. [Explicit offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
+     with the fixed package restored access and refused an occupied name.
+     Import does not rename anything automatically.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
