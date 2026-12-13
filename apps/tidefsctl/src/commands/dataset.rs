@@ -690,17 +690,22 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
             }
 
             if range_writes {
-                eprintln!("tidefsctl filesystem mount: --range-writes requires --owner kernel");
-                process::exit(1);
+                exit_dataset_error(
+                    "filesystem mount",
+                    "--range-writes requires --owner kernel",
+                    json,
+                );
             }
 
             let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {
-                eprintln!("tidefsctl filesystem mount: resolve {}: {error}", mountpoint.display());
-                process::exit(1);
+                exit_dataset_error(
+                    "filesystem mount",
+                    format!("resolve {}: {error}", mountpoint.display()),
+                    json,
+                );
             });
             let Some(path) = path.to_str() else {
-                eprintln!("tidefsctl filesystem mount: mountpoint must be valid UTF-8");
-                process::exit(1);
+                exit_dataset_error("filesystem mount", "mountpoint must be valid UTF-8", json);
             };
             route_filesystem_mount("mount", &target, json, [
                 ("mountpoint", LivePoolAdminArg::String(path.into())),

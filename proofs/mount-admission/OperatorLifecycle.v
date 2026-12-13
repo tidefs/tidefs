@@ -277,3 +277,17 @@ Theorem integrity_check_admits_only_without_limits records bytes :
 Proof. destruct records, bytes; cbn; intuition discriminate. Qed.
 
 Print Assumptions integrity_check_admits_only_without_limits.
+
+(* A userspace mount request reaches the owner only with an expressible
+   path and no kernel-only option. Failure preserves the requested format. *)
+Inductive mount_preflight_result := RouteUserspaceMount | RefuseMountJson | RefuseMountText.
+Definition userspace_mount_preflight range_writes path_expressible (json : bool) :=
+  if import_mode_allowed false range_writes && path_expressible then RouteUserspaceMount
+  else if json then RefuseMountJson else RefuseMountText.
+
+Theorem userspace_mount_json_refuses_invalid_request range_writes path_expressible :
+  range_writes = true \/ path_expressible = false ->
+  userspace_mount_preflight range_writes path_expressible true = RefuseMountJson.
+Proof. destruct range_writes, path_expressible; cbn; intuition discriminate. Qed.
+
+Print Assumptions userspace_mount_json_refuses_invalid_request.
