@@ -588,9 +588,34 @@ sustained overwrite failure or test the clustered block path.
 | Trial log with per-arm hashes | `8540cd5e5334fa5ed8b7770b44a425884722a4091f29668760f7572cdf807f06` |
 
 
+### Retry a failed file sync
+
+Use `--mounted --overwrite --sync-minority` to stop the leader and one
+follower after the mount acknowledges the second overwrite. The first
+`fsync` must return `EIO`. Restart only the follower. Once the pair commits
+a newer term, check both applied cursors against the last acknowledged
+edit. Call `fsync` again on the same descriptor, without another write.
+The second call must succeed. Both journals must still contain the same
+two edits, including their log positions, with no extra edit beyond the
+commit boundary. Neither member's root sectors may change during the call.
+
+With the [staggered voter timings](#repeat-elections-after-a-split) on one
+Linux VM, the first sync failed in 9 ms after losing voter 3 and a follower.
+The pair recorded a newer commit by 1.360 seconds. With `--lose-slot-one`,
+the first sync failed in 12 ms and the pair committed by 2.184 seconds
+after a split vote. Both second syncs passed, as did cold readback and
+grant return. These are process stops, not physical power cuts.
+
+In `--sync-election`, an `EIO` still fails the test. The test now checks
+recovery before reporting the original error. With the CLI from
+`tidefs/tidefs@602468fde`, the first sync failed in 12 ms after losing
+voter 2. The second sync and handback succeeded, but the test exited
+with the original `EIO`.
+
 ### Overwrite during a leader election
 
-Replace `--sync-election` with `--write-election` in the command above.
+In the [sync election command](#sync-during-a-leader-election), replace
+`--sync-election` with `--write-election`.
 Stop the leader *before* the second overwrite and issue one `pwrite`
 without waiting for the election. Require a newer committed term when
 it returns. The stopped voter must have the first

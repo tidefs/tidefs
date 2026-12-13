@@ -82,6 +82,8 @@ def main():
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
+    election.add_argument('--sync-minority', action='store_true',
+                          help='require sync EIO with one voter, then confirm on the original descriptor')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite an open file immediately after leader loss')
     p.add_argument('--lose-slot-one', action='store_true',
@@ -158,9 +160,9 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    cut_leader = args.sync_election or args.write_election
+    cut_leader = args.sync_election or args.sync_minority or args.write_election
     if args.lose_slot_one and not cut_leader:
-        p.error('--lose-slot-one requires --write-election or --sync-election')
+        p.error('--lose-slot-one requires a leader loss scenario')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
                        or args.mount_refused or args.interrupt_waiter):
         p.error('leader loss requires its own mounted overwrite')
@@ -357,22 +359,52 @@ def main():
             trace = pool.submit(sample)
             try:
                 kill(leader)
+                if args.sync_minority:
+                    kill(pair[1])
                 started = time.monotonic()
                 yield pair, started
             finally:
                 stop_trace.set()
                 trace.result()
 
-    def after_write_eio(fd, leader, pair, term, started):
+    def applied(slot, count, index):
+        # A takeover can advance the generation without applying a
+        # write. Require the exact cursor in matching root copies.
+        path = seeded[slot][1][0]
+        roots = root_slots(path)
+        return (roots[:2] == roots[2:]
+                and applied_position(path, max(roots, key=root_generation)) == (count, index))
+
+    def wait_after_eio(pair, term, started):
         for slot in pair:
             record = boundary(slot)
             vote = record['vote']['leader_id']
             print(f"at EIO: voter {slot} voted for {vote['voted_for']} in term {vote['term']}; "
                   f"committed term {record['committed']['leader_id']}", flush=True)
+        if args.sync_minority:
+            start('restore', pair[1])
         wait_for(lambda: all(boundary(s)['committed']['leader_id'] > term for s in pair),
-                 'survivors did not commit a new term after write EIO', interval=.005)
+                 'survivors did not commit a new term after EIO', interval=.005)
         print(f'both survivors recorded a newer commit by {time.monotonic() - started:.3f}s',
               flush=True)
+
+    def after_sync_eio(fd, leader, pair):
+        # The leader already acknowledged the overwrite. A fresh barrier
+        # must neither submit an edit nor publish the same root again.
+        prefix = committed_edits(journal(leader), 2)
+        wait_for(lambda: all(applied(s, 2, prefix[-1][0]) for s in pair),
+                 'pair did not apply the acknowledged overwrite')
+        roots = {s: root_slots(seeded[s][1][0]) for s in pair}
+        require(all(committed_edits(journal(s), 2) == prefix for s in pair),
+                'pair lost the acknowledged edit before the second sync')
+        os.fsync(fd)
+        for s in pair:
+            require(journal_edits(journal(s), 2, committed_only=False) == prefix
+                    and root_slots(seeded[s][1][0]) == roots[s],
+                    f'voter {s} changed the edits or root sectors during sync')
+        print('second sync confirmed both edits on the same descriptor without republication', flush=True)
+
+    def after_write_eio(fd, leader):
         # Do not sync away evidence of a pending edit. Both a clear queue
         # and the original journal prefix are needed before a different write.
         prefix = committed_edits(journal(leader), 1)
@@ -896,14 +928,6 @@ def main():
             return
 
         if args.exhaust_overwrite:
-            def applied(slot, count, index):
-                # A takeover can advance the generation without applying a
-                # write. Require the exact cursor in matching root copies.
-                path = seeded[slot][1][0]
-                roots = root_slots(path)
-                return (roots[:2] == roots[2:]
-                        and applied_position(path, max(roots, key=root_generation)) == (count, index))
-
             def resolve_write(fd, leader, pair, term):
                 replicated = args.journal_cut == 'replicated'
                 count = 36 if replicated else 39
@@ -1198,7 +1222,7 @@ def main():
                 require(current[0]['committed']['index'] == before[i][0]['committed']['index']
                         and current[1] == before[i][1], 'no-op/refused rename changed selected member')
             print('cluster FUSE rename preflight preserved aliases and refused replacement and absent source', flush=True)
-        failed_write = None
+        first_error = None
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
         writable = args.overwrite or args.resize
         dest = 'source' if writable else 'destination'
@@ -1346,9 +1370,9 @@ def main():
                 leader, term = current_leader()
                 if args.lose_slot_one:
                     require(leader == 1, f'wanted voter 1 as leader, got {leader}')
-                if args.sync_election:
+                if not args.write_election:
                     mutate()
-                # Do not wait for an election or retry the original operation.
+                # Time only the first call. Check recovery separately on EIO.
                 step = 'write' if args.write_election else 'sync'
                 with trace_election(leader, term) as (pair, started):
                     try:
@@ -1357,16 +1381,21 @@ def main():
                         else:
                             os.fsync(opened.fileno())
                     except OSError as exc:
-                        if not args.write_election or exc.errno != errno.EIO:
+                        if exc.errno != errno.EIO:
                             raise
-                        failed_write = exc
-                        print('first write failed with EIO; checking recovery separately', flush=True)
+                        first_error = exc
+                        print(f'first {step} failed with EIO; checking recovery separately', flush=True)
                     finally:
                         print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
                               flush=True)
-                    if failed_write is not None:
-                        expected = after_write_eio(opened.fileno(), leader, pair, term, started)
+                    if first_error is not None:
+                        wait_after_eio(pair, term, started)
+                        if args.write_election:
+                            expected = after_write_eio(opened.fileno(), leader)
+                        else:
+                            after_sync_eio(opened.fileno(), leader, pair)
                     else:
+                        require(not args.sync_minority, 'one voter confirmed an acknowledged overwrite')
                         require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
                                 f'{step} succeeded before a new term committed')
                     if args.write_election:
@@ -1476,13 +1505,12 @@ def main():
                     'handback changed preflight guard inodes')
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
-        if args.observe_window or failed_write is not None:
+        if args.observe_window or (args.write_election and first_error is not None):
             require('first write EIO during inode check; edit not submitted' in log.read_text(),
                     'holder did not confirm preflight failure')
-        if failed_write is not None:
-            print('distinct write, cold readback and committed handback recovered; first write still failed',
-                  flush=True)
-            raise failed_write
+        if first_error is not None and not args.sync_minority:
+            print(f'cold readback and committed handback recovered; first {step} still failed', flush=True)
+            raise first_error
         print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
         while extra_directories:
