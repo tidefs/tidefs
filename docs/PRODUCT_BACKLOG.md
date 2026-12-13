@@ -22461,10 +22461,18 @@ it does not qualify performance, total RSS, or a cluster-wide budget.
 | Rebased CLI (`tidefs/tidefs@5e28054f7`) | `f3a9773776d2a33ec91d92730d1398fe4753d0c6c8ba5df3c1cc28acb41c24e4` |
 | Rebased byte-limit log | `406e7a2e427045329989765ff9ad27f92d5da3a4ba314fb551dc306e7c9db22e` |
 
-**Taken — Pool cache delivery:** test splitting a Linux host RAM slot
-between a smaller local FUSE Pool cache and managed clustered block
-readers. Use the same kernel cell locks, keep each dataset's retained cap,
-and check actual simultaneous FUSE and ublk/RXE reads at the boundary.
+**Experimental — local FUSE and a managed block reader share one RAM slot.**
+At `tidefs/tidefs@6ebfca52f`, an opted-in FUSE owner reserved 20 MiB in
+one aligned half of the 40 MiB slot. Linux admitted the block reader into
+the last free 128 KiB cell of the other half. Both carriers retained
+verified payloads in either arrival order. In each half-slot run, 16
+repeated exact ublk reads sent no peer payload, versus 512 forward and 32
+reverse datagrams with the whole-slot control. Voter responses were still
+required. After quorum loss the warm ublk read returned `EIO` without
+publishing bytes; local FUSE still read exactly. The clean runs checked
+grant returns and a fresh FUSE reopen. The small fixture does not qualify
+mixed working-set performance or a cluster-wide limit. The runtime remains
+on `experiment/shared-fuse-peer-ram-slot`.
 
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
