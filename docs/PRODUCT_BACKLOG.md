@@ -3547,6 +3547,12 @@ and online now refuse before sending either owner a request, joining the
 existing removal check. Unique-owner requests and no-owner refusals still
 work. The regression checks both import claims and all member images.
 
+**Taken — snajpagent 1c37, truthful refusal for unavailable live cluster status.**
+Check ordinary `cluster status` with a reachable CLI owner and no typed
+cluster-status carrier. Preserve the no-owner result and report why live
+cluster status cannot be supplied without presenting local or cached data
+as cluster evidence. Do not design a new distributed status protocol here.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
