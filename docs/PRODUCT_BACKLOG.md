@@ -40753,6 +40753,12 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
+**Taken — session 6952, clustered FUSE size recovery diagnostic.**
+Check what `filesystem-mount` reports after a size-changing reply is
+lost. Distinguish a stale kernel size from a proven refusal without
+logging in the kernel service loop. Scope: `canonical_cluster_mount.rs`,
+the CLI caller, `proofs/cluster-delegation`, and mounted validation.
+
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode
 check or edit step. The [journal cuts](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
