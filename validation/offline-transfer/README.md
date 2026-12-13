@@ -864,3 +864,19 @@ These checks do not qualify RXE, expiry, or sustained performance.
 | Offline install and local gates | `c16c4059e13cc9630d0883a0fe81ca722cc68ea7eacf339f31671a693d44281c` |
 | Clustered run | `c602778d6e67dbbb79d47443ac54c055e2102f906963878af8dacfe1720ee6e9` |
 | Clustered Rocq check | `f77af63cdb663d659a1c410d5da580281a4ee7bc8802fc29b003f7997500aa04` |
+
+### Same-build local gates and live block credential expiry
+
+The default install from `tidefs/tidefs@9ea4042b3b78a26ec1f618e04b3577c7200bf7ff`
+used a disposable trusted signer and an empty offline receiver. It verified
+28 closure paths, refused all eight invalid bundle controls, and passed the
+local M2 cut, native FUSE, and native block gates on packaged Linux `7.3.8`.
+The same installed CLI passed the [three live credential expiry runs](../clustered-ublk-cut/README.md#signed-receiver-with-live-credential-expiry)
+with built-in ublk. This does not qualify the release signing key, the RXE
+rejoin path, or application performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `7db5149840dbc65017d576101e155343f56ae71c4baca0e8cde78daa9ce3e7e0` |
+| Receiver runtime manifest | `79dab57007db459284891c18071521bdba3bcabdba888474dd9bed5964989a05` |
+| Offline install and local gates | `261fa71dee8776d18aadcb4adbf95239800d527891f8aa7fbdebf6f912f8edc5` |

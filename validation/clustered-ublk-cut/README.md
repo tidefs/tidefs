@@ -140,6 +140,33 @@ running leader's holder-service certificate while its consensus certificate
 is still current. The voter must stop, and the two peers must elect a leader
 that confirms status and serves exact Linux ublk I/O without a reboot.
 
+### Signed receiver with live credential expiry
+
+The CLI installed from `tidefs/tidefs@9ea4042b3b78a26ec1f618e04b3577c7200bf7ff`
+passed all three live expiry runs on packaged Linux `7.3.8` with built-in
+ublk. In the reused-connection case, an expired consensus credential did
+not count toward a quorum. The holder could not confirm status or attach a
+block device until the two current voters could communicate. In the other
+two runs, slot 1 led the original write, then crossed only its holder-service
+or consensus expiry. The two unchanged peers elected without a voter reboot.
+In every run a successor verified both acknowledged blocks, synced and read
+back a third, and returned its grant. All 13 observed guest clocks were
+strictly inside their respective certificate windows.
+
+The [same signed receiver](../offline-transfer/README.md#same-build-local-gates-and-live-block-credential-expiry)
+also passed the three local gates. Rocq checked expiry, listener shutdown,
+and no automatic restart on a subsequent clock change in `VoterReply.v`.
+The runtime checks cover three disposable voters over the ordinary TCP path,
+not RXE, certificate renewal, or physical host loss.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Live expiry run | `8e1751ef962043e8c816eeebe91ed072380eea627a9c4a9bf7dc2d8cc2af6778` |
+| Reused consensus connection | `f9d262e4af7577bcb469bb23d0121be0d42a62dae5733380e016ddd644e1faf8` |
+| Leader holder-service expiry | `db4803c3f8da1d2691699a0df698216b4fe47c49e382db12601b128066438aef` |
+| Leader consensus expiry | `eaca7456ff689bfc1804e227a1fe021d0098557cb851286aca3a52f40fd14654` |
+| Rocq recheck | `ef5a4bf76a39a0c0ade2dfe7644f8cf22c76114d22048e8ad56620aa898712a5` |
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The
