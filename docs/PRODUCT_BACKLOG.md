@@ -25056,6 +25056,11 @@ its 20 KiB project charge intact. The sibling kept serving from its own
 pack, and both volumes reopened with exact data. These checks observe
 marker changes; they do not fence concurrent edits.
 
+**Taken — Pool cache delivery:** before retiring an auxiliary pack,
+recheck that the held inode is still charged to the admitted project and
+group. Test a moved charge on Linux ublk with an active sibling. Do not
+change retirement of an already unlinked inode or the member root.
+
 **Shipped — recheck the admitted auxiliary quota owner before unlink.**
 After the directory marker changed, the old Linux ublk attachment unlinked
 its pack on detach. The fixed attachment kept the same inode, bytes, and
