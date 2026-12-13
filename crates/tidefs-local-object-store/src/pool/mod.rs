@@ -28053,6 +28053,31 @@ mod tests {
     }
 
     #[test]
+    fn detached_mirror_payload_requires_current_agreeing_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        }, &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"one mirrored allocation");
+        let original = [0x42; 4096];
+        let current = [0x53; 4096];
+        let (_, prior_receipt) = pool.put_with_receipt(IoClass::Data, key, &original).unwrap();
+        pool.put_with_receipt(IoClass::Data, key, &current).unwrap();
+        let digest = digest32(&current);
+        assert!(pool.prepare_mirror_payload_read(key, digest, 4095).unwrap().is_none());
+        assert!(pool.prepare_mirror_payload_read(key, digest32(&original), 4096).unwrap().is_none());
+        let plan = pool.prepare_mirror_payload_read(key, digest, 4096).unwrap().unwrap();
+        assert_eq!(pool.devices.iter().filter(|member| member.store().raw_read_pins_active()).count(), 1);
+        assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), current);
+        assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
+
+        pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &prior_receipt.encode().unwrap()).unwrap();
+        assert!(pool.prepare_mirror_payload_read(key, digest, 4096).is_err());
+        assert_eq!(pool.get(IoClass::Data, key).unwrap().unwrap(), current);
+    }
+
+    #[test]
     fn detached_mirror_map_rechecks_both_descendant_births() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
