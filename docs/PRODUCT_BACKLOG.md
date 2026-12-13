@@ -1870,6 +1870,11 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
+**Taken — Pool cache delivery: reuse the sealed pack descriptor within a read.**
+For local named ublk, measure repeated opens for a read across distinct
+allocations in one pack. Retain at most one exact descriptor for the read,
+check each allocation’s digest, and leave coalescing and retirement unchanged.
+
 **Shipped bounded coalescing of surviving ranges from local named packs.**
 The named singleton ublk owner compacts a chunk without replacing the
 attachment. The Pool checks its selected root and retained readers again
