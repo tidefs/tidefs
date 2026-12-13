@@ -2168,6 +2168,8 @@ fn verify_live_pool_member_inputs(
     tidefs_pool_import::verify_selected_device_layouts(selected)?;
     tidefs_pool_import::verify_selected_commit_groups(selected)?;
     tidefs_pool_import::verify_selected_device_classes(selected)?;
+    tidefs_pool_import::verify_selected_pool_states(selected)?;
+    tidefs_pool_import::verify_selected_pool_lifecycle(selected)?;
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)?;
     #[cfg(not(target_os = "linux"))]
