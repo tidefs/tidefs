@@ -3549,6 +3549,17 @@ impl PreparedFileChunks {
         policy: &ContentCompressionPolicy,
         overwrite: bool,
     ) -> Result<Option<Self>> {
+        Self::encode_with(record, extents, tail, overwrite,
+            |index, bytes| prepare_encoded_chunk(record, index, bytes, policy))
+    }
+
+    fn encode_with<'a>(
+        record: &InodeRecord,
+        extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
+        tail: Option<CapturedChunkPredecessor>,
+        overwrite: bool,
+        mut encode: impl FnMut(u64, &[u8]) -> Result<PreparedChunk>,
+    ) -> Result<Option<Self>> {
         let grain = content_chunk_size();
         let chunk_size = u64::from(grain);
         let mut batch = Vec::new();
@@ -3600,7 +3611,7 @@ impl PreparedFileChunks {
             let sparse = !is_tail || predecessor.as_ref().is_some_and(|tail| matches!(&tail.source, ChunkPredecessorSource::Hole));
             let zero = sparse && chunk.iter().all(|&byte| byte == 0);
             if !zero || overwrite {
-                let prepared = match prepare_encoded_chunk(record, index, chunk, policy) {
+                let prepared = match encode(index, chunk) {
                     // The guarded writer can skip an unallocated zero without
                     // invoking the codec. Leave that decision to it on error.
                     Err(_) if zero => return Ok(None),
@@ -3616,6 +3627,20 @@ impl PreparedFileChunks {
             index += 1;
         }
         Ok(Some(Self { batch, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-codec-trial"))]
+    pub(crate) fn encode_host_trial<'a>(
+        socket: &std::path::Path,
+        record: &InodeRecord,
+        extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
+        policy: &ContentCompressionPolicy,
+    ) -> Result<Option<Self>> {
+        Self::encode_with(record, extents, None, false, |index, bytes| {
+            let encoded = crate::encoding::host_codec_trial::encode(socket, record, index, bytes, policy)?;
+            let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
+            Ok(PreparedChunk { key, encoded, index, len: bytes.len() as u32 })
+        })
     }
 
     pub(crate) fn encode_pair<'a>(

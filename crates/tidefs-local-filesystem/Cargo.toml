@@ -94,6 +94,7 @@ policy-observation = [
     "dep:tidefs-types-claim-ledger-core",
     "tidefs-reserve-ledger/policy-observation",
 ]
+host-codec-trial = ["data-policy"]
 data-policy = [
     "dep:lz4_flex",
     "dep:tidefs-cleanup-engine",
@@ -169,3 +170,8 @@ required-features = ["data-policy"]
 name = "dedup_retention_gc"
 path = "tests/dedup_retention_gc.rs"
 required-features = ["data-policy"]
+
+[[bin]]
+name = "tidefs-host-codec-trial"
+path = "src/bin/host_codec_trial.rs"
+required-features = ["host-codec-trial"]

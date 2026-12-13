@@ -1435,6 +1435,11 @@ pub(super) fn chunk_wire_len(payload: u64) -> u64 {
     payload + CONTENT_CHUNK_HEADER_LEN as u64
 }
 
+#[cfg(all(target_os = "linux", feature = "host-codec-trial"))]
+#[path = "host_codec_trial.rs"]
+#[doc(hidden)]
+pub mod host_codec_trial;
+
 pub(crate) fn encode_content_chunk(
     inode: &InodeRecord,
     chunk_index: u64,
@@ -1578,10 +1583,19 @@ fn decode_content_chunk_with_length(
 ) -> Result<ContentChunkObject> {
     let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } =
         decode_content_chunk_frame(bytes)?;
+    let bytes = decode_chunk_payload(algorithm, payload, expected)?;
+    Ok(ContentChunkObject { inode_id, data_version, chunk_index, bytes })
+}
+
+fn decode_chunk_payload(
+    algorithm: ContentCompressionAlgorithm,
+    payload: &[u8],
+    expected: Option<u32>,
+) -> Result<Vec<u8>> {
     let mismatch = || FileSystemError::CorruptState {
         reason: "decoded content chunk length does not match manifest",
     };
-    let result_bytes = match algorithm {
+    Ok(match algorithm {
         ContentCompressionAlgorithm::None => {
             if expected.is_some_and(|len| payload.len() != len as usize) {
                 return Err(mismatch());
@@ -1646,13 +1660,6 @@ fn decode_content_chunk_with_length(
                 }
             }
         }
-    };
-
-    Ok(ContentChunkObject {
-        inode_id,
-        data_version,
-        chunk_index,
-        bytes: result_bytes,
     })
 }
 

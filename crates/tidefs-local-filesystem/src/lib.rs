@@ -2789,8 +2789,19 @@ impl DetachedFileImage {
                 prepared
             }));
         }
-        Ok(PreparedFileChunks::encode(&self.record, self.extents.segments(), None, &self.policy, self.base_size != 0)?
-            .map(|mut prepared| {
+        let local = || PreparedFileChunks::encode(&self.record, self.extents.segments(), None, &self.policy, self.base_size != 0);
+        #[cfg(all(target_os = "linux", feature = "host-codec-trial"))]
+        let prepared = if self.base_size == 0 && self.policy.algorithm != ContentCompressionAlgorithm::None {
+            match std::env::var_os("TIDEFS_HOST_CODEC_TRIAL") {
+                Some(path) => PreparedFileChunks::encode_host_trial(std::path::Path::new(&path), &self.record, self.extents.segments(), &self.policy),
+                None => local(),
+            }
+        } else {
+            local()
+        };
+        #[cfg(not(all(target_os = "linux", feature = "host-codec-trial")))]
+        let prepared = local();
+        Ok(prepared?.map(|mut prepared| {
                 prepared.retained_manifest = self.replacement_manifest.take();
                 prepared
             }))
