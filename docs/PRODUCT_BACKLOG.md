@@ -2241,8 +2241,9 @@ That build did not qualify RXE source rejoin, near-full refill, whole-Pool
 scrub, or the performance gate.
 The [disconnected `4468e262` install](../validation/offline-transfer/README.md#clustered-fuse-handback-4468e262)
 confirmed clustered FUSE handback after lost recall and release replies,
-with minority and pending-write refusal controls. It did not exercise a
-lost holder process, RXE, or the performance gate.
+with minority and pending-write refusal controls. A separate [cold holder-loss check](../validation/offline-transfer/README.md#cold-handback-after-the-holder-dies)
+on that install kept the successor fenced after recall alone and admitted
+it after committed release. Neither check exercised RXE or performance.
 The [combined `d6a59cd1` install](#installed-replayable-flush-and-four-carrier-recovery)
 passed selected recovery checks in all four modes, including cold replay
 after local ublk flush. The same [carrier checks and the pre-fold refusal](#installed-pre-fold-flush-and-four-carrier-repeat)

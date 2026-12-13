@@ -628,9 +628,9 @@ TCP in private network namespaces.
 | Only a minority remained | 1 | Unmount stopped the kernel carrier; the holder reported the exact recall was unconfirmed. The returning process did not claim a release. |
 | A write reply was unresolved | 1 | The kernel carrier stopped without recalling the held grant. After restart the next writer was still fenced. |
 
-The reply-cut harness checks committed histories on the two survivors and
-preserves the original holder process until its unmount result. These are
-process-loss and reply-loss checks, not a holder-process-loss test, a
+In these seven arms, the reply-cut harness checks committed histories on
+the two survivors and preserves the original holder process until its
+unmount result. These are process-loss and reply-loss checks, not a
 machine power cut, an RXE check, or a performance result. The Rocq check
 covered exact receipt retry, pending-edit exclusion, release acknowledgement,
 and worker receipt finality. The mounted checks above exercise those
@@ -644,3 +644,30 @@ Evidence SHA-256:
 - Offline install and native recovery transcript: `b40d6be68253b07fdd214e7bbaa315bb467721466d5299a2ce37c9838fff0fb0`
 - Seven mounted handback arms: `7cea57e48bc411c9cf6b7c6ce443bc6e24a8620ccb92522ac987801c1393997c`
 - Closed proof assumptions: `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996`
+
+#### Cold handback after the holder dies
+
+The same installed CLI passed all four
+[holder-loss arms](../clustered-filesystem/README.md#stop-the-holder-before-the-return-reply)
+with fixture `tidefs/tidefs@3d0e5f49e568e9956b76c6ab4554d9ef340e3d4d`.
+The relay withheld the reply, the fixture killed the original FUSE holder,
+and all three voters stopped. Only the two followers restarted.
+
+- **Recall only, twice:** Both voters retained recall at index 6 without a
+  release. The replacement mount reported the original holder and grant
+  with `recall-requested=true`. Only the refused attempt advanced the
+  settled commit index. The test did not reclaim the grant.
+- **Release committed, twice:** Both voters retained recall at index 6 and
+  one release at index 7. The replacement mounted, read the exact synced
+  bytes and returned its own grant without the original holder or leader.
+
+The fixture verified the original synced edit records and member contents.
+Rocq checked `closing_does_not_ack` and `unmount_retries_need_exact_receipt`
+on the fixture revision without additional assumptions. Restarting the
+voters and using FUSE were runtime checks. This was process loss on one QA
+host, not physical power loss or permanent removal of a voter.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Four holder-loss arms | `13d838fd746c25594daa6c0c79856a45b1734d476a469e28b4cf14e3f9ba8d57` |
+| Rocq recheck | `fc55dd986eff87958868474defc06efc80743051407169f9701b7520b6e33b75` |
