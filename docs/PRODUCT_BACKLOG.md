@@ -38582,6 +38582,11 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
+**Taken — retain a verified FLUSH leader's pack after a clean pair refusal (snajpagent).**
+Reuse only the current leader's private predecessor and packed edit on the
+serial fallback. Keep the follower's own result and uncertain selection
+fence; verify a damaged follower, retry and exact reopen on Linux.
+
 **A fully packed first singleton FLUSH pair keeps the Pool lock through selection.**
 On Linux, both requests packed during a held member sync. The baseline
 dropped and reacquired the lock after admission; the candidate kept it.
