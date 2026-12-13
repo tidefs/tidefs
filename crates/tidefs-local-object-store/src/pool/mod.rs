@@ -26486,11 +26486,12 @@ mod tests {
     fn legacy_writers_refuse_guarded_format_fixture_without_writes() {
         use std::os::unix::fs::FileTypeExt;
 
-        // Fixture format only. Leave the legacy selectors and root intact.
+        // Use the exact guarded header, guard and label feature over a legacy
+        // root. This is a refusal fixture, not a guarded provisioner.
         const FORMAT_AT: u64 = 270_336;
         const GUARD_BYTES: usize = 4096;
         const CAPACITY: u64 = 64 << 20;
-        const UNKNOWN_FEATURE: u64 = 1 << 63;
+        const GUARD_FEATURE: u64 = pool_label::features::REBAKE_GUARD_INCOMPAT;
         let backup_at = CAPACITY - pool_label::POOL_LABEL_SIZE as u64;
         let dir = tempfile::tempdir().unwrap();
         let mut config = regular_file_pool_config(dir.path(), "guard-format-fixture", CAPACITY);
@@ -26516,8 +26517,9 @@ mod tests {
         let legacy = &copies[0];
         let mut label = legacy.label.clone();
         assert_eq!((&file).seek(SeekFrom::End(0)).unwrap(), CAPACITY);
-        assert_eq!(label.features_incompat & UNKNOWN_FEATURE, 0);
-        label.features_incompat |= UNKNOWN_FEATURE;
+        assert_eq!(GUARD_FEATURE, 0x800);
+        assert_eq!(label.features_incompat & GUARD_FEATURE, 0);
+        label.features_incompat |= GUARD_FEATURE;
         let layout = pool_label::decode_device_layout_v1_bytes(&legacy.bytes).unwrap().unwrap();
         let layout = decode_device_layout_v1(&layout).unwrap();
         let marked = encode_pool_label_with_lifecycle(
@@ -26528,11 +26530,21 @@ mod tests {
         file.read_exact_at(&mut header, FORMAT_AT).unwrap();
         assert_eq!(&header[..8], b"TFSBLK2\0");
         let mut guarded = header;
-        guarded[..8].copy_from_slice(b"TFSRBQA\0");
-        let mut digest = blake3::Hasher::new_derive_key("TideFS QA guarded format fixture");
-        digest.update(&guarded[..48]);
-        guarded[48..].copy_from_slice(digest.finalize().as_bytes());
-        file.write_all_at(&[0x5a; GUARD_BYTES], backup_at - GUARD_BYTES as u64).unwrap();
+        guarded[..8].copy_from_slice(b"TFSBLK3\0");
+        guarded[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let checksum = blake3::derive_key("TideFS guarded raw member header v3", &guarded[..48]);
+        guarded[48..].copy_from_slice(&checksum);
+        let guard_at = backup_at - GUARD_BYTES as u64;
+        let mut guard = [0; GUARD_BYTES];
+        guard[..8].copy_from_slice(b"TFSRBG1\0");
+        guard[8..12].copy_from_slice(&1u32.to_le_bytes());
+        guard[16..24].copy_from_slice(&1u64.to_le_bytes());
+        let mut digest = blake3::Hasher::new_derive_key("TideFS rebake guard sector v1");
+        digest.update(&guarded);
+        digest.update(&guard_at.to_le_bytes());
+        digest.update(&guard[..GUARD_BYTES - 32]);
+        guard[GUARD_BYTES - 32..].copy_from_slice(digest.finalize().as_bytes());
+        file.write_all_at(&guard, guard_at).unwrap();
 
         let set = |raw: &[u8], primary: &[u8], secondary: &[u8]| {
             file.write_all_at(raw, FORMAT_AT).unwrap();
@@ -26559,7 +26571,7 @@ mod tests {
         drop(pool);
         open_raw().unwrap();
 
-        let raw_error = "block-device store format header has invalid or retired magic";
+        let raw_error = "guarded raw member has a clear guard";
         let feature_error = "unknown incompat pool feature bits";
         for (case, raw, primary, secondary, expected) in [
             ("label-only", &header, &marked, &marked, feature_error),

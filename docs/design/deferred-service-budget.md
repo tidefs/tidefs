@@ -523,7 +523,9 @@ physical write unit with a discovery label, receipt selector, span selector,
 or destruction witness. Extend the shared raw member geometry rather than
 borrowing apparently unused bytes between the existing selectors.
 
-Make the guard mandatory under a permanent incompatible format feature.
+Make the guard mandatory under `REBAKE_GUARD_INCOMPAT` (bit 11 in
+`features_incompat`). The reservation does not add the bit to any supported
+mask or enable creation.
 Start on newly provisioned, opt-in singleton members; do not activate it in
 place on an existing member. Initialize the guard and bind its location
 before publishing any usable discovery label. Every discoverable label

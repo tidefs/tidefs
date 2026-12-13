@@ -452,6 +452,21 @@ supplied `None` at those sites. No production code or retirement tests were
 changed in the delivered commit. QA log SHA-256:
 `b68338d254877689a0377213b37e858d1700e9b1d25a44781617a377a30c5010`.
 
+The exact wire identities were then tested: label incompatibility bit 11,
+the `TFSBLK3` raw header and its bound clear sector. On a regular file and
+a 64 MiB Linux loop device, the current build and a pre-guard source build
+refused writable Pool and raw Store opens without changing member bytes.
+The label and raw-header gates were exercised independently, including mixed
+copies, a lone legacy label, and a label-free Store. The legacy root control
+still recovered. The older build used `tidefs/tidefs@d49d12a6f` with only
+the test added; it was not a shipped binary. The current build used
+`tidefs/tidefs@f4cc97b58` with this change applied and also passed the guarded
+read-only checkpoint control. Rocq checked the independent refusal rule.
+Neither run covers native admission or guarded writes.
+
+Log SHA-256, current: `093e7a6c449a055324e1aa6854e9becbafbf218d878449b35efaa3b5bbe80634`.
+Pre-guard: `97b8e48bc754b02e7fb7fec0c66bd03c006cd92f764e9546e6eae6bf5f6f2a44`.
+
 ## Recognize the guarded raw header without replay
 
 On a regular file and a 64 MiB Linux loop device, the valid `TFSBLK3`

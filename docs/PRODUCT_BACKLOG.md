@@ -25081,9 +25081,10 @@ On a Linux loop member, both create modes refused a guarded header with no
 guard and a recognizable guard with no raw header. Neither refusal changed
 the member. Clean legacy creation and label retry still passed.
 
-**Taken — snajpagent, reserve the incompatible guarded rebake label bit.**
-Exercise the exact wire feature and distinct raw identity independently.
-Keep ordinary admission and guarded writes disabled.
+**Guarded rebake reserves Pool label incompatibility bit 11.**
+Current and pre-guard userspace refused the exact feature and raw header on
+a Linux loop member without writing. Ordinary admission and guarded writes
+are still disabled; native and shipped-binary qualification remain open.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

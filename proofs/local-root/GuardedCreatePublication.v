@@ -104,3 +104,14 @@ Theorem orphan_guard_is_not_blank genesis roots backup leading :
 Proof. destruct genesis, roots, backup, leading; reflexivity. Qed.
 
 Print Assumptions orphan_guard_is_not_blank.
+
+(* Old writers do not know the guarded label feature or the raw format.
+   A selected legacy label cannot grant authority across a guarded header,
+   and a guarded label is sufficient to stop an otherwise legacy open. *)
+Definition legacy_can_open label_allows raw_allows := label_allows && raw_allows.
+
+Theorem either_guarded_format_identity_fences_legacy label_allows raw_allows :
+  legacy_can_open false raw_allows = false /\ legacy_can_open label_allows false = false.
+Proof. destruct label_allows; split; reflexivity. Qed.
+
+Print Assumptions either_guarded_format_identity_fences_legacy.

@@ -311,6 +311,9 @@ pub mod features {
     /// the selected topology instead of silently allocating to the member.
     /// Incompat bit 10.
     pub const DEVICE_ADMIN_OFFLINE_INCOMPAT: u64 = 1 << 10;
+    /// Member uses the guarded raw layout and the required rebake control
+    /// sector. Reserved at incompat bit 11; this does not enable admission.
+    pub const REBAKE_GUARD_INCOMPAT: u64 = 1 << 11;
 
     /// Cluster-aware topology metadata is present in the label.
     /// Stored in `features_compat` — standalone importers can safely open
