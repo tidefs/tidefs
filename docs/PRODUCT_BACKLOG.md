@@ -16258,6 +16258,10 @@ test supplies mutation notifications explicitly. It does not park the
 production FUSE callback. Integrated Linux run log SHA-256:
 `2e79198c799e107dde1e6fb0255161b5437b15da640c9084abd6fea842845e3a`.
 
+**Taken — snajpagent, isolate adapter preparation before the file-sync barrier.**
+Exercise the normal flush and mirror bookkeeping as separate from
+selection. Preserve the existing synchronous callback and guard.
+
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
 256 KiB through an already open read-only direct handle while the owner
