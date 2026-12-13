@@ -1567,3 +1567,36 @@ not a completed paired performance result. Neither gate passes.
 | Matched run, stopped on first TideFS cold boot | `22007ea68d843a300e05b9119fd0735e8bdade90bb703f6ecd61adb811ac4216` |
 | TideFS writer and export console | `3c1940b86023020b746621a80ecb6264b2504e67ff33663819e6f9c6f0e01183` |
 | TideFS cold guest console | `9e486876510a7a244c805e3d62b9e2ad89722d9dcd755cc0e26dc5039dd882c7` |
+
+## Bounded receipt reads on the same cold mirror
+
+The signed candidate `tidefs/tidefs@2be2eb732` recovered all six cold
+boots. The signed `tidefs/tidefs@91ba456da` control recovered five. One
+1 GiB control reached the original 500-poll limit before FUSE mounted.
+Each boot started with hash-verified copies of the same two `EXPORTED`
+images, with two vCPUs and stock Linux `7.0.0-44-generic`. Only the CLI
+and guest RAM varied. The test read the exact mounted file and block
+volume, clone and saved file, then verified rollback.
+
+| Guest RAM | Control exact boots | Control median to first verified read | Candidate exact boots | Candidate median to first verified read |
+| --- | ---: | ---: | ---: | ---: |
+| 1 GiB | 2/3 | 19.743 s | 3/3 | 18.863 s |
+| 2 GiB | 3/3 | 9.638 s | 3/3 | 8.548 s |
+
+Medians exclude the failed control boot. At 1 GiB, the exact control
+reads took 11.715 and 27.770 s, so the median there is not a reliable
+speedup estimate. At 2 GiB all three candidate first reads preceded the
+fastest control first read. This is a repeatable result on one exported
+pair, not a sustained-write result or a general cold-readiness pass.
+
+Rocq checked exact result order and first-refusal selection under stable
+indexed locations and equal frame outcomes. The real raw Store tests
+compared the wave, inline, and general readers on both sides of a wave
+boundary, including a busy worker lane and conflicting frame and semantic
+errors. The model does not prove the Rust I/O or VM recovery.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Matched cold boot log | `a2b95b2df35d82f9b4a2ca2a4ea6c80d3b314c94562e998d63766da608e36dbf` |
+| Candidate signed transfer and local gates | `2f1df7d4848ae8b5c64804f9b6fce94f8e1d7210478f68b267f456cfc09ab6ed` |
+| Model checks | `25ef4e90c7b73add8ecd1951a7b8b2b8010d2b06e8e1037f4a3a6d142dd75380` |

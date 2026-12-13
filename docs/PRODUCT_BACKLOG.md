@@ -1722,6 +1722,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     existing Store read workers. Keep every exact frame, reported error
     rank and import phase. Compare original-deadline cold opens at 1 and
     2 GiB on the same exported mixed mirror, including verified rollback.
+    The [signed trial](../validation/sustained-mirror-zvol/README.md#bounded-receipt-reads-on-the-same-cold-mirror)
+    verified six candidate boots and five control boots on the same images.
+    At 2 GiB median readiness improved from 9.638 s to 8.548 s. The
+    candidate still needs the mounted cut and combined source checks.
     The [same-media trial](../validation/sustained-mirror-zvol/README.md#compact-receipt-ceiling-on-the-same-cold-mirror)
     reduced peak owner RAM by about 95 MiB in both VM sizes. Twelve
     alternating repeats recovered cleanly; the initial 1 GiB candidate
