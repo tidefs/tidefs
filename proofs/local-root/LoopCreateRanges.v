@@ -216,21 +216,26 @@ Print Assumptions admitted_import_members_are_disjoint.
 Print Assumptions overlapping_import_members_cannot_claim_or_activate.
 
 (* Returning an existing owner's receipt does not take a new claim, but
-   explicit member paths still have to pass the caller's range check. *)
-Definition live_import_receipt present (reachable : bool) :=
-  if separate_members present then reachable else false.
+   the opened inputs must be disjoint and cover their declared capacity. *)
+Definition live_import_receipt present (reachable capacity_fits : bool) :=
+  if separate_members present then if capacity_fits then reachable else false else false.
 
-Theorem overlapping_import_members_cannot_reuse_owner a b present reachable :
+Theorem overlapping_import_members_cannot_reuse_owner a b present reachable capacity_fits :
   pair_in_open_set a b present -> backing a = backing b ->
   ~ stop a <= start b -> ~ stop b <= start a ->
-  live_import_receipt present reachable = false.
+  live_import_receipt present reachable capacity_fits = false.
 Proof.
   intros P H L R. unfold live_import_receipt.
   destruct (separate_members present) eqn:E; [| reflexivity].
   destruct (admitted_import_members_are_disjoint _ _ _ P H E) as [F|F]; contradiction.
 Qed.
 
+Theorem short_import_member_cannot_reuse_owner present reachable :
+  live_import_receipt present reachable false = false.
+Proof. unfold live_import_receipt. destruct (separate_members present); reflexivity. Qed.
+
 Print Assumptions overlapping_import_members_cannot_reuse_owner.
+Print Assumptions short_import_member_cannot_reuse_owner.
 
 (* Label administration holds the existing exact Pool exclusion, then
    checks the same opened members it will use for writes. An idempotent

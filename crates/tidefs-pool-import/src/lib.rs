@@ -1158,20 +1158,7 @@ pub fn with_exported_pool_inspection<T>(
         let (config, mut members) = open_exported_members(device_paths, expected_pool)?;
         // The labels and assembled roster agree, but a surviving label may
         // still describe bytes past the end of the held backing.
-        for (member, leaf) in members.iter_mut().zip(collect_leaves(&config.device_tree)) {
-            let actual = member.file.seek(SeekFrom::End(0)).map_err(|error| ImportError::Io {
-                device_path: Some(member.device_path.clone()),
-                msg: format!("measure opened member: {error}"),
-            })?;
-            if actual < leaf.capacity_bytes {
-                return Err(ImportError::Assembly {
-                    msg: format!(
-                        "{}: member has {actual} bytes, label declares {}",
-                        member.device_path.display(), leaf.capacity_bytes,
-                    ),
-                });
-            }
-        }
+        verify_opened_member_capacities(&config.device_tree, &mut members)?;
         Ok(inspect(&config))
     })
 }
@@ -1919,6 +1906,31 @@ fn open_admitted_members(
         devices
     };
     Ok(devices)
+}
+
+fn verify_opened_member_capacities(tree: &DeviceType, devices: &mut [DeviceHandle]) -> Result<(), ImportError> {
+    for (member, leaf) in devices.iter_mut().zip(collect_leaves(tree)) {
+        let actual = member.file.seek(SeekFrom::End(0)).map_err(|error| ImportError::Io {
+            device_path: Some(member.device_path.clone()),
+            msg: format!("measure opened member: {error}"),
+        })?;
+        if actual < leaf.capacity_bytes {
+            return Err(ImportError::Assembly {
+                msg: format!(
+                    "{}: member has {actual} bytes, label declares {}",
+                    member.device_path.display(), leaf.capacity_bytes,
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Check the backing of an explicit roster before reusing a live import.
+/// The owner answers from its own handles, not these read-only handles.
+pub fn verify_live_import_members(tree: &DeviceType) -> Result<(), ImportError> {
+    let mut members = open_admitted_members(tree, &BTreeMap::new(), true)?;
+    verify_opened_member_capacities(tree, &mut members)
 }
 
 /// Verify selected member ranges before returning a live owner receipt for an

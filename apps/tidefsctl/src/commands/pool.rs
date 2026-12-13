@@ -1188,10 +1188,9 @@ fn handle_pool_import(
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
-        // The live owner does not open the requester's paths. Check the
-        // same physical-range rule here before it can return a receipt.
-        #[cfg(target_os = "linux")]
-        tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+        // The live owner does not open the requester's paths. Check their
+        // geometry before it can return a receipt.
+        tidefs_pool_import::verify_live_import_members(&config.device_tree)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         let mut owner_args = live_args;
         if let Some(path) = &mountpoint {
