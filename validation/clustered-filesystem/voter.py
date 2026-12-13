@@ -165,9 +165,10 @@ def main():
     if reopen and not args.truncate_open:
         p.error('--reply-cut reopen requires --truncate-open')
     if args.truncate_open:
-        if not args.mounted or not args.reply_cut or args.mount_refused or args.interrupt_waiter:
-            p.error('--truncate-open needs --mounted and --reply-cut')
-        args.resize = True
+        if (not args.mounted or args.mount_refused or args.interrupt_waiter
+                or not (args.reply_cut or args.exhaust_reply_cut)):
+            p.error('--truncate-open needs --mounted and either --reply-cut or --exhaust-reply-cut')
+        args.resize = not args.exhaust_reply_cut
     if args.observe_window:
         if not args.overwrite or args.reply_cut or args.interrupt_waiter or args.mount_refused:
             p.error('--observe-window needs its own mounted overwrite')
@@ -1231,7 +1232,9 @@ def main():
                 if offline:
                     kill(2)
                     stopped = boundary(2)
-            with (mount / 'source').open('r+b', buffering=0) as opened:
+            path = mount / 'source'
+            with ExitStack() as files:
+                opened = files.enter_context(path.open('r+b', buffering=0))
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong low-space seed')
                 expected = DATA
@@ -1283,38 +1286,59 @@ def main():
                         prior = prefix[-1][1]
                         if not offline:
                             leader, term = current_leader()
+                        # Either operation could change EOF. A failed open
+                        # leaves no new descriptor to sync.
+                        if args.truncate_open:
+                            opened.close()
                         cutting.set()
-                        # The lost reply could have advanced EOF. Once fsync
-                        # proves refusal, the next edit needs a fresh decision.
-                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, len(expected)),
-                                  'a cut growth refusal reached Linux')
+                        if args.truncate_open:
+                            fail_with(errno.EIO, lambda: os.close(os.open(path, os.O_WRONLY | os.O_TRUNC)),
+                                      'a cut truncate refusal reached Linux')
+                        else:
+                            fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, len(expected)),
+                                      'a cut growth refusal reached Linux')
                         cutting.clear()
                         wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
                                  'cut refusal did not commit exactly once')
                         require(any(s == leader and n > 68 for s, n in dropped.queue),
                                 'no protected refusal reply discarded from leader')
-                        lost = refusal(prior, writes + 1, b'NFSWRIT1', len(expected), patch)
+                        if args.truncate_open:
+                            lost = refusal(prior, writes + 1, b'NFSSIZE1', 0)
+                            sync_fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                            files.callback(os.close, sync_fd)
+                        else:
+                            lost = refusal(prior, writes + 1, b'NFSWRIT1', len(expected), patch)
+                            sync_fd = opened.fileno()
+
+                        def probe():
+                            if args.truncate_open:
+                                path.stat()
+                            else:
+                                os.pread(sync_fd, len(expected), 0)
+
                         decisions = prefix + ((previous + 1, lost),)
                         require(all(filesystem_decisions(journal(s), committed_only=True) == decisions for s in live),
-                                'cut did not commit the exact growth refusal')
-                        fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
-                                  'unknown refusal did not keep the holder pinned')
+                                'cut did not commit the exact size refusal')
+                        fail_with(errno.EIO, probe, 'unknown refusal did not keep the holder pinned')
                         if not offline:
                             # Keep the old leader down through the next two decisions.
                             live = tuple(s for s in SLOTS if s != leader)
                             kill(leader)
                             kill(live[1])
-                            fail_with(errno.EIO, lambda: os.fsync(opened.fileno()),
-                                      'one voter resolved a lost refusal')
+                            fail_with(errno.EIO, lambda: os.fsync(sync_fd), 'one voter resolved a lost refusal')
                             start('refusal-pair', live[1])
                             wait_for(lambda: ready(term, live), 'pair did not replace the refusing leader')
-                            fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
-                                      'election alone released the pending request')
+                            fail_with(errno.EIO, probe, 'election alone released the pending request')
                             print(f'voters {live} replaced voter {leader} with the refusal still pending', flush=True)
                         previous = max(boundary(s)['committed']['index'] for s in live)
-                        os.fsync(opened.fileno())
+                        os.fsync(sync_fd)
+                        if args.truncate_open:
+                            fail_with(errno.EIO, lambda: os.listdir(sync_fd), 'sync handle exposed names')
+                            opened = files.enter_context(path.open('r+b', buffering=0))
+                            require(opened.read() == expected, 'refused truncating open lost bytes')
+                            print('fresh directory fsync recovered the refused O_TRUNC without losing bytes', flush=True)
                         require(os.fstat(opened.fileno()).st_size == len(expected),
-                                'a refused extension changed the file size')
+                                'a refused resize changed the file size')
                         require(all(boundary(s)['committed']['index'] == previous
                                     and filesystem_decisions(journal(s), committed_only=False) == decisions
                                     for s in live), 'resolving the lost refusal proposed another record')
@@ -1409,6 +1433,8 @@ def main():
                 require(len(reports) == 1 and re.fullmatch(re.escape(prefix) + r'\([A-Za-z]+\)', reports[0]),
                         'missing or incorrect first write failure summary')
                 print(reports[0], flush=True)
+            elif args.truncate_open:
+                require(not reports, 'a refused open was reported as a failed write')
             elif not args.exhaust_reply_cut:
                 require(not reports, 'confirmed ENOSPC reported as an uncertain write')
             stop()
