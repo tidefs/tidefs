@@ -21793,6 +21793,12 @@ This qualifies the reference workload, not a TideFS comparison or
 separate-host durability. The first attempt timed out mapping RBD; the
 passing run bypassed the udev wait and verified the device in sysfs.
 
+**Taken — Pool cache delivery:** release the managed ublk reader's node
+RAM cell after authenticated recall closes read admission, even while a
+Linux opener still delays device teardown. Verify the cell can be reused
+without allowing grant return or early writer attachment. Keep provider,
+device, and grant drain rules unchanged.
+
 Managed canonical block readers now hold a separate grant pin for retained
 RAM. After the device and provider drain, the reader drops its frames and
 host reservation before releasing that pin and requesting committed return.
