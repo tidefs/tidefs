@@ -105,6 +105,7 @@ pub struct Client {
     domain: Domain,
     peers: [Peer; 3],
     recall_peers: Option<[Peer; 3]>,
+    saved_successor: Option<crate::SavedBlockRoute>,
     replacement_service: std::sync::OnceLock<Peer>,
     tls: TlsConnector,
     read_tls: TlsConnector,
@@ -160,6 +161,7 @@ impl Client {
             domain,
             peers,
             recall_peers: None,
+            saved_successor: None,
             replacement_service: std::sync::OnceLock::new(),
             leaf: chain.first().ok_or_else(denied)?.clone(),
             close_tls: tls::client(CLOSE_ALPN, roots.clone(), chain.clone(), key.clone_key())?,
@@ -238,21 +240,43 @@ impl Client {
         self.peer(id)
     }
 
-    /// Read the immutable successor route from a pinned, original endpoint.
-    /// A route enables a TLS dial only; every grant still needs fresh authority.
+    /// Add a dial target from the deployment's local custody. Do not install
+    /// it as an RPC route until it reports the same locally applied final intent.
+    pub fn with_saved_block_route(mut self, route: Option<crate::SavedBlockRoute>) -> Self {
+        self.saved_successor = route;
+        self
+    }
+
+    /// Learn the immutable successor route from a pinned original or verify
+    /// a target from saved deployment data. This never grants authority.
     pub async fn discover_block_service(&self, scope: tidefs_delegation_rpc::Scope, seal: [u8; 32]) {
         if !self.domain.canonical_volume() || self.replacement_service.get().is_some() {
             return;
         }
+        if let Some(saved) = &self.saved_successor {
+            let peer = saved.plan.service();
+            let id = crate::block_learner::LEARNER;
+            if saved.matches_seal(seal) && self.distinct_service(&peer)
+                && self.published_block_route(id, &peer, scope, seal).await
+                    .is_ok_and(|plan| plan.as_ref() == Some(&saved.plan))
+            {
+                let _ = self.replacement_service.set(peer);
+                return;
+            }
+        }
         for id in 1..=3 {
-            if let Ok(Some(plan)) = self.published_block_route(id, scope, seal).await {
+            if let Ok(Some(plan)) = self.published_block_route(id, &self.peers[id as usize - 1], scope, seal).await {
                 let peer = plan.service();
-                if peer.leaf != self.leaf && self.peers.iter().all(|p| p.leaf != peer.leaf && p.addr != peer.addr) {
+                if self.distinct_service(&peer) {
                     let _ = self.replacement_service.set(peer);
                     return;
                 }
             }
         }
+    }
+
+    fn distinct_service(&self, peer: &Peer) -> bool {
+        peer.leaf != self.leaf && self.peers.iter().all(|p| p.leaf != peer.leaf && p.addr != peer.addr)
     }
 
     pub fn route_slots(&self, first: u64) -> io::Result<impl Iterator<Item = u64> + Clone + use<>> {

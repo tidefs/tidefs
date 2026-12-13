@@ -214,3 +214,26 @@ Proof. destruct old, exact, finalized, authenticated; simpl; intuition discrimin
 Theorem replacement_without_intent_requires_probe exact finalized :
   retry false exact finalized true = Probe.
 Proof. reflexivity. Qed.
+
+(* Local custody provides the saved pin, not a vote. The promoted service
+   authenticates that pin and publishes only its exactly applied final intent.
+   Maintenance/grant decisions still run through the live successor quorum. *)
+Definition saved_route_usable (p : phase) (trusted sealed tls exact : bool) :=
+  match p with
+  | Replaced => trusted && sealed && tls && exact
+  | _ => false
+  end.
+
+Theorem saved_route_requires_exact_final_identity p trusted sealed tls exact :
+  saved_route_usable p trusted sealed tls exact = true ->
+  p = Replaced /\ trusted = true /\ sealed = true /\ tls = true /\ exact = true.
+Proof. destruct p, trusted, sealed, tls, exact; simpl; intuition discriminate. Qed.
+
+Theorem saved_route_does_not_authorize_a_minority s answers trusted sealed tls exact :
+  saved_route_usable (replacement_phase s) trusted sealed tls exact = true ->
+  ~ majority next answers -> ~ can_serve s Four answers.
+Proof.
+  intros Route Minority [Live _].
+  apply saved_route_requires_exact_final_identity in Route as [Final _].
+  rewrite Final in Live. contradiction.
+Qed.

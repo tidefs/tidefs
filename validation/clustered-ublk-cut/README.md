@@ -495,14 +495,34 @@ request exits `2` or the reply is lost, check `volume-maintenance status`:
 Once the journal records the intent, only that replacement can advance it.
 The hold stays closed through both configurations.
 
-After confirmation, stop the retired daemon. Use `volume-maintenance
-status` to verify the hold through the successor quorum, then `resume
---hold "$hold"`. New holders use the original deployment: the surviving
-services advertise the committed candidate route and leaf, and every grant
-still needs fresh quorum authority. Do not transplant the retired journal,
-member or keys to a replacement. This operation supports one replacement of
-an original slot, not arbitrary roster edits, quorum-loss recovery, or
-physical fencing. It does not change FUSE.
+After confirmation, while an original holder-service endpoint is reachable,
+save the route on the Linux operator host. Use an absolute deployment path
+in an owner-only directory:
+
+```sh
+tidefsctl cluster volume-learner --deployment "$deployment" save-route \
+  --private-key "$operator_key"
+```
+
+The command reads the final route from a pinned original voter and writes
+`"$deployment.successor"` without overwriting an existing file. It refuses
+if no original voter reports a final route. Copy this public file through
+the same trusted channel as the original deployment and certificates. Place
+it beside each client's deployment file with the same `.successor` suffix.
+The file must belong to the account running `tidefsctl` and must not be
+writable by group or others. It is not signed for offline verification;
+do not accept it from an untrusted source or build it from proposed operands.
+Do not edit the sealed deployment to add slot 4.
+
+Stop the retired daemon. Use `volume-maintenance status` to verify the
+hold through the successor quorum, then `resume --hold "$hold"`. Without
+the saved file, clients can still discover the route from an original
+service. With it, they can authenticate slot 4 directly and confirm that it
+reports the same committed replacement. Fresh status, hold changes and grants
+still need live quorum; a saved route does not forward requests from a
+follower to the leader. Do not transplant the retired journal, member or
+keys. This supports one replacement of an original slot, not arbitrary roster
+edits, lost-quorum recovery, or physical fencing. It does not change FUSE.
 
 `--block-replace --blocks 2` parks the final membership append, cuts all
 participant kernels, and restarts the joint configuration. After committing
@@ -510,6 +530,12 @@ and restarting again, it first requires the stale original pair to refuse
 fresh status and resume. It then restores connectivity in both directions
 between the promoted voter and one surviving original voter. That pair must
 resume the exact hold and serve verified writes through ublk.
+
+Add `--saved-successor-route` to save and distribute the public route,
+then block the original holder-service ports to the operator and fresh
+writer. The promoted leader must confirm the held status and exact resume
+using the saved route and serve exact Linux ublk reads, writes and grant
+return. After cutting Raft connectivity, fresh status must be unconfirmed.
 
 Add `--check-promoted-service --member-mib 192` to restart the promoted
 voter first without its holder-service arguments, then with a different

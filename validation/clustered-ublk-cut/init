@@ -557,6 +557,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
     socket=/state/private/block.sock
+    if [ "$saved_successor_route" = 1 ] && [ "$mode" = write-after-recovery ]; then
+        echo CUT-NEED-SUCCESSOR-ROUTE
+        IFS= read -r saved </dev/ttyS0 || fail 'missing saved successor route'
+        printf '%s' "$saved" | busybox base64 -d >/deployment.toml.successor || fail 'invalid saved successor route'
+        chmod 0600 /deployment.toml.successor
+    fi
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
         --holder "$writer_holder" --private-key /cert/writer.key \
         --state-dir "${writer_state:-/state/private}" --socket "$socket" "$@"; }
@@ -1697,7 +1703,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     fi
     if [ "$mode" = write-learner ]; then
         operator() { tidefsctl cluster volume-learner --deployment /deployment.toml "$@" --private-key /cert/operator.key; }
-        maintain() { tidefsctl cluster volume-maintenance --deployment /deployment.toml --private-key /cert/operator.key "$@"; }
+        operator_deployment=/deployment.toml
+        maintain() { tidefsctl cluster volume-maintenance --deployment "$operator_deployment" --private-key /cert/operator.key "$@"; }
         admit() { operator admit --address 192.0.2.6:19201 --name learner --certificate "/cert/$1.der"; }
         action() { IFS= read -r cmd </dev/ttyS0 && [ "$cmd" = "$1" ] || fail "missing $1 command"; }
         retry_unconfirmed() (
@@ -1784,6 +1791,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 cat /service-status; fail 'unreachable holder service published a replacement intent';
             }
             cat /service-status
+            if [ "$saved_successor_route" = 1 ]; then
+                mkdir -m 0700 /state/private/deployment
+                cp /deployment.toml /*.der /state/private/deployment/ || fail 'copy sealed deployment'
+                saved_deployment=/state/private/deployment/deployment.toml
+                tidefsctl cluster volume-learner --deployment "$saved_deployment" save-route --private-key /cert/operator.key >/save-route.log 2>&1 &&
+                    fail 'saved a route before final replacement'
+                cat /save-route.log
+                grep -Fq 'no original voter confirmed a published successor route' /save-route.log &&
+                    [ ! -e "$saved_deployment.successor" ] || fail 'missing pre-final refusal'
+            fi
             echo 'CUT-REPLACEMENT-SERVICE-REFUSED'
             action LEARNER-REPLACE
             replacement_frontier
@@ -1830,6 +1847,15 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             cat /conflict
             [ "$rc" = 3 ] || fail 'conflicting replacement was not rejected'
             echo 'CUT-REPLACEMENT-COMMITTED'
+            if [ "$saved_successor_route" = 1 ]; then
+                action REPLACEMENT-SAVE-ROUTE
+                save_route() { tidefsctl cluster volume-learner --deployment "$saved_deployment" save-route --private-key /cert/operator.key; }
+                retry_unconfirmed save_route || fail 'could not save published successor route'
+                cp "$saved_deployment.successor" /saved-copy || fail 'copy saved route for comparison'
+                if save_route; then fail 'save route overwrote an existing route'; fi
+                cmp "$saved_deployment.successor" /saved-copy || fail 'save route changed existing route'
+                printf 'CUT-SAVED-SUCCESSOR %s\n' "$(busybox base64 "$saved_deployment.successor" | tr -d '\n')"
+            fi
             action REPLACEMENT-OLD-MAJORITY
             rc=0
             maintain status >/maintenance.log 2>&1 || rc=$?
@@ -1853,6 +1879,37 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 cat /expired-conflict
                 [ "$rc" = 3 ] || fail 'conflicting replacement received a receipt after expiry'
                 echo CUT-REPLACEMENT-EXPIRED-RECEIPT
+            fi
+            if [ "$saved_successor_route" = 1 ]; then
+                action REPLACEMENT-ONLY-SAVED-ROUTE
+                rc=0
+                maintain status >/original-only.log 2>&1 || rc=$?
+                cat /original-only.log
+                [ "$rc" = 2 ] || fail 'status confirmed without any reachable original service or saved route'
+                operator_deployment=$saved_deployment
+                rc=0
+                chmod 0666 "$saved_deployment.successor"
+                maintain status >/writable-route.log 2>&1 || rc=$?
+                cat /writable-route.log
+                [ "$rc" = 1 ] && grep -Fq 'operator-owned regular file' /writable-route.log || fail 'writable route not refused'
+                chmod 0600 "$saved_deployment.successor"
+                retry_unconfirmed maintain status >/saved-status.log 2>&1 || { cat /saved-status.log; fail 'no fresh successor status via saved route'; }
+                cat /saved-status.log
+                grep -Fq 'voter=4 ' /saved-status.log && grep -Fq "hold=$hold " /saved-status.log &&
+                    grep -Fq "replacement=committed intent=$receipt retired=3 incoming=4" /saved-status.log || fail 'saved route lost exact hold or replacement'
+                retry_unconfirmed maintain resume --hold "$hold" >/saved-resume.log 2>&1 || { cat /saved-resume.log; fail 'no confirmed resume via saved route'; }
+                cat /saved-resume.log
+                grep -Eq '^maintenance resumed: revision=[0-9]+ voter=4$' /saved-resume.log || fail 'resume did not use slot 4'
+                echo CUT-REPLACEMENT-RESUMED
+                action REPLACEMENT-SAVED-MINORITY
+                rc=0
+                maintain status >/minority.log 2>&1 || rc=$?
+                cat /minority.log
+                [ "$rc" = 2 ] || fail 'saved route confirmed fresh status without quorum'
+                echo CUT-SAVED-SUCCESSOR-MINORITY-REFUSED
+                echo "CUT-HOLDER-DONE $mode"
+                poweroff -f
+                exit 0
             fi
             action REPLACEMENT-RESUME
             i=0

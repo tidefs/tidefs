@@ -590,12 +590,14 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
-**Taken — session nine, save the committed block successor route:** let an
-operator export the published slot 4 service route while an original endpoint
-is reachable, then reuse it from a protected local deployment sidecar. Verify
-fresh maintenance and exact ublk I/O when only the promoted holder-service
-port is reachable to clients. Keep the genesis seal, live authentication and
-quorum decisions unchanged.
+**Save the committed block successor route before losing original routes.**
+`volume-learner save-route` saves the final route reported by an authenticated
+original voter. In the installed `--block-replace --saved-successor-route`
+test, only slot 4's holder service was reachable to the operator and fresh
+writer. The saved route recovered the exact hold, resume, Linux ublk reads,
+a synced write and grant return. Loss of the live majority still refused
+fresh status. This does not discover an unsaved route without any original
+service, proxy a follower to the leader or renew credentials.
 
 ### Shared storage implementation
 

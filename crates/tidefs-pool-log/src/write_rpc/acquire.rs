@@ -5,8 +5,8 @@ use super::{
     wire::{HEADER, bad, body, header, n, nz, send, server_id},
     *,
 };
-use crate::block_learner::{LEARNER, MAX_LEAF};
-use crate::block_replacement::Replacement;
+use crate::block_learner::{MAX_DESCRIPTOR, MAX_LEAF};
+use crate::block_replacement::{MAX_REPLACEMENT, Replacement, SavedBlockRoute};
 use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder, Scope,
     authority::{Decision, EnrolledHolder, MaintenanceState, QueuePlan},
@@ -28,9 +28,7 @@ const LEARNER_ADMIT: u8 = 13;
 const LEARNER_CONFIRM: u8 = 14;
 const REPLACEMENT: u8 = 15;
 const PUBLISHED_ROUTE: u8 = 16;
-const MAX_REPLACEMENT: usize = 4 + 1 + LearnerFrontier::LEN + 2 * (2 + MAX_DESCRIPTOR) + MAX_LEAF;
 const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
-const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
 const MAX_ADMISSION: usize = 2 + MAX_DESCRIPTOR + MAX_LEAF;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -577,9 +575,19 @@ impl Client {
         self.discover_block_service(operator_scope(&self.domain), seal).await;
     }
 
-    pub(crate) async fn published_block_route(&self, id: u64, scope: Scope, seal: [u8; 32]) -> io::Result<Option<Replacement>> {
-        if id == LEARNER { return Err(bad()); }
-        let reply = self.acquisition(id, scope, PUBLISHED_ROUTE, 0, Some(seal), &[]).await?;
+    /// Export only through an original pinned endpoint, not a loaded hint.
+    pub async fn export_block_route(&self, seal: [u8; 32]) -> io::Result<SavedBlockRoute> {
+        for id in 1..=3 {
+            let peer = self.peer(id)?;
+            if let Ok(Some(plan)) = self.published_block_route(id, peer, operator_scope(&self.domain), seal).await {
+                return Ok(SavedBlockRoute::published(seal, plan));
+            }
+        }
+        Err(io::Error::other("no original voter confirmed a published successor route"))
+    }
+
+    pub(crate) async fn published_block_route(&self, id: u64, peer: &Peer, scope: Scope, seal: [u8; 32]) -> io::Result<Option<Replacement>> {
+        let reply = self.acquisition_at(id, peer, scope, PUBLISHED_ROUTE, 0, Some(seal), &[]).await?;
         if reply.len() == 32 { return Ok(None); }
         Ok(Some(Replacement::decode(&reply[32..])?))
     }
@@ -631,7 +639,12 @@ impl Client {
     async fn acquisition(
         &self, id: u64, scope: Scope, opcode: u8, operand: u64, roster: Option<[u8; 32]>, extra: &[u8],
     ) -> io::Result<Vec<u8>> {
-        let p = self.peer(id)?;
+        self.acquisition_at(id, self.peer(id)?, scope, opcode, operand, roster, extra).await
+    }
+
+    async fn acquisition_at(
+        &self, id: u64, p: &Peer, scope: Scope, opcode: u8, operand: u64, roster: Option<[u8; 32]>, extra: &[u8],
+    ) -> io::Result<Vec<u8>> {
         let (_credit, round) = self.admission()?;
         timeout(LIMIT, async {
             let mut s = self.connect(p, &self.acquire_tls, ACQUIRE_ALPN).await?;

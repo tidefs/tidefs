@@ -285,6 +285,7 @@ def stage(opts, report, tmp):
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'rxe_driver={opts.rxe_driver}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
+                                      f'saved_successor_route={int(opts.saved_successor_route)}\n'
                                       f'replacement_expiry={int(opts.replacement_expiry)}\n'
                                       f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
@@ -421,6 +422,9 @@ class Lab:
         self.learner_dials = Counter()
         self.cut_candidate_service = False
         self.dropped_candidate_service = 0
+        self.cut_original_service = False
+        self.dropped_original_service = Counter()
+        self.block_original_campaigns = False
         self.isolated_voters = set()
         self.split_raft_source = None
         self.source_raft_drops = 0
@@ -464,7 +468,7 @@ class Lab:
                 'write-zeroout')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
-            serial_input |= self.opts.client_service_expiry and mode == 'write-after-recovery'
+            serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -712,6 +716,14 @@ class Lab:
                             self.source_raft_drops += 1
                             if trace:
                                 self.trace_forward(slot, dest, segment, frame, 'source-raft-split')
+                            continue
+                        if (self.cut_original_service and tcp and
+                                ((slot in (4, 5) and dest <= 3 and tcp[1] == 19202) or
+                                 (dest in (4, 5) and slot <= 3 and tcp[0] == 19202))):
+                            self.dropped_original_service[slot, dest] += 1
+                            continue
+                        # Let slot 4 lead and dial slot 1, but not the reverse.
+                        if self.block_original_campaigns and (slot, dest) == (1, 6) and segment and segment[1] == 19201:
                             continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
@@ -1122,6 +1134,10 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.isolated_voters.clear()
         command('REPLACEMENT-CHECK-JOINT', 'CUT-REPLACEMENT-JOINT-HELD')
         command('REPLACEMENT-RETRY', 'CUT-REPLACEMENT-COMMITTED')
+        if lab.opts.saved_successor_route:
+            command('REPLACEMENT-SAVE-ROUTE', 'CUT-SAVED-SUCCESSOR ')
+            saved, = [line.split()[1] for line in lab.lines[4] if line.startswith('CUT-SAVED-SUCCESSOR ')]
+            require(re.fullmatch(r'[A-Za-z0-9+/=]{1,8192}', saved), 'invalid public route transfer')
         # Never let the original three form a successor majority without
         # both survivors. Slot 3 is the retired original voter.
         for slot in (*votes, 6):
@@ -1170,6 +1186,38 @@ def block_learner(lab, votes, elected, expiry_window):
             lab.spawn(6, 'learner-final', log_label='learner-final-exact-identities')
             lab.wait('promoted voter restarts with its recorded identities',
                      lambda: lab.has(6, 'holder service on'), 90, holders=(4,))
+        if lab.opts.saved_successor_route:
+            # First let the two survivors form a live majority. An original
+            # that has not applied the final entry yet will refuse a slot 4
+            # nomination; do not make that pre-existing safety rule the test.
+            lab.wait('the surviving pair first confirms a quorum',
+                     lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (1, 6)),
+                     60, holders=(4,))
+            if not lab.has(6, 'confirmed a fresh majority'):
+                # Drop the old leader's existing connections and let it
+                # answer slot 4's Raft traffic, but not start its own campaign.
+                lab.take_down(1, cut=True)
+                lab.block_original_campaigns = True
+                lab.spawn(1, 'reopen-minority', log_label='reopen-saved-follower')
+            lab.cut_original_service = True
+            lab.wait('promoted voter leads the surviving pair',
+                     lambda: lab.has(6, 'confirmed a fresh majority'), 60, holders=(4,))
+            command('REPLACEMENT-ONLY-SAVED-ROUTE', 'CUT-REPLACEMENT-RESUMED')
+            lab.spawn(5, 'write-after-recovery')
+            lab.wait('fresh writer awaits saved public route', lambda: lab.has(5, 'CUT-NEED-SUCCESSOR-ROUTE'), 40, holders=(4, 5))
+            lab.vm[5].stdin.write((saved + '\n').encode())
+            lab.vm[5].stdin.flush()
+            lab.wait('exact I/O through the saved route', lambda: 5 not in lab.vm, 150, holders=(4, 5))
+            check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+            require({dst for dst, _ in lab.successor_write_calls} == {6}, 'writer escaped the only reachable service')
+            require(lab.dropped_original_service[4, 1] > 0 and lab.dropped_original_service[5, 1] > 0,
+                    'the reachable original voter service was not actually withheld')
+            lab.isolated_voters.add(1)
+            command('REPLACEMENT-SAVED-MINORITY', 'CUT-SAVED-SUCCESSOR-MINORITY-REFUSED')
+            lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
+            require(len(lab.boot_ids) in (19, 20), 'missing independent replacement kernel restart')
+            print('PASS: saved slot 4 route enabled fresh quorum status, exact resume, ublk writes and return; no quorum still refused', flush=True)
+            return
         # Heal the surviving pair in both directions. Whichever leads
         # must replicate to the other, including the promoted voter.
         lab.wait('the only successor majority elects a leader',
@@ -2821,6 +2869,8 @@ def main():
                         help='require the promoted voter to reopen with exactly its committed holder service')
     parser.add_argument('--check-promoted-consensus', action='store_true',
                         help='require the promoted voter to reopen with exactly its committed consensus route')
+    parser.add_argument('--saved-successor-route', action='store_true',
+                        help='with --block-replace, reconnect using a saved route when original holder services are unreachable')
     parser.add_argument('--replacement-reader', action='store_true',
                         help='with --block-replace, check an RXE reader after promotion')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
@@ -2908,6 +2958,10 @@ def main():
             '--replacement-expiry requires --block-replace without another replacement scenario')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
+    if opts.saved_successor_route:
+        require(opts.block_replace and not (opts.replacement_expiry or opts.rebuild_promoted_member or opts.replacement_reader
+                or opts.check_promoted_service or opts.check_promoted_consensus),
+                '--saved-successor-route requires --block-replace without another replacement scenario')
     if opts.check_promoted_service or opts.check_promoted_consensus:
         require(opts.block_replace and not (opts.replacement_expiry or opts.rebuild_promoted_member or opts.replacement_reader
                 or (opts.check_promoted_service and opts.check_promoted_consensus)),
@@ -3070,7 +3124,7 @@ def main():
     if offline_check:
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
-                   'check_promoted_service', 'check_promoted_consensus'} if selected == 'block_replace' else {selected}
+                   'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and

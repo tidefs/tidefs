@@ -102,6 +102,14 @@ the configuration is joint. Resume only after fresh successor quorum
 status confirms the expected intent and hold. This procedure does not
 recover a lost quorum or authorize reclaiming a holder's device.
 
+Before losing access to the original holder-service endpoints, use
+`volume-learner save-route` and distribute the resulting `.successor` file
+with the protected deployment files. It lets clients reach and authenticate
+the promoted slot directly; it does not replace a live majority or make a
+follower answer as leader. If no original service is reachable and no
+trusted route was saved, restore access to an original service. Do not
+substitute the proposed address or certificate into the sealed roster.
+
 When restarting an admitted candidate, use its recorded consensus address,
 name, certificate, and key. After the replacement intent commits, keep the
 recorded holder-service address, name, certificate, and key too. The

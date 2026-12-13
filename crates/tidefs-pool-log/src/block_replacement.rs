@@ -8,9 +8,51 @@ use tokio_rustls::rustls::{pki_types::{CertificateDer, ServerName}, RootCertStor
 
 pub(crate) const SERVICE_PROBE: &[u8] = b"tidefs-candidate-service/1";
 pub(crate) const MAGIC: &[u8; 4] = b"TBRP";
+pub(crate) const MAX_REPLACEMENT: usize = 4 + 1 + LearnerFrontier::LEN
+    + 2 * (2 + crate::block_learner::MAX_DESCRIPTOR) + MAX_LEAF;
 type Members = Membership<u64, LogNode>;
 
 fn bad() -> io::Error { io::ErrorKind::InvalidData.into() }
+
+/// A locally trusted copy of a published route, not a quorum receipt or a
+/// signed statement. Import it only from the same custody as the deployment.
+#[derive(Clone)]
+pub struct SavedBlockRoute {
+    seal: [u8; 32],
+    pub(crate) plan: Replacement,
+}
+
+impl SavedBlockRoute {
+    pub const MAX_BYTES: usize = 32 + MAX_REPLACEMENT;
+
+    pub(crate) fn published(seal: [u8; 32], plan: Replacement) -> Self {
+        Self { seal, plan }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = self.seal.to_vec();
+        bytes.extend(self.plan.encode());
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8], seal: [u8; 32]) -> io::Result<Self> {
+        let plan = bytes.strip_prefix(&seal).filter(|_| bytes.len() <= Self::MAX_BYTES)
+            .ok_or_else(bad)?;
+        Ok(Self { seal, plan: Replacement::decode(plan)? })
+    }
+
+    pub(crate) fn matches_seal(&self, seal: [u8; 32]) -> bool { self.seal == seal }
+
+    pub fn validate(&self, roster: &BlockRoster) -> io::Result<()> {
+        let peer = self.plan.service();
+        if self.seal != roster.seal() || roster.contains_pin(self.plan.route.pin)
+            || roster.voters().iter().chain(roster.services()).any(|p| p.addr == peer.addr)
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}
 
 /// The exact service endpoint is written once in the old quorum's intent.
 /// Its public leaf is needed by existing clients to pin the new holder service.

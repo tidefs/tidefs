@@ -11,11 +11,7 @@ use std::{
     time::Duration,
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
-use tidefs_pool_log::{
-    Domain,
-    transport::Peer,
-    write_rpc::{Client, QueueResult, TryGrant},
-};
+use tidefs_pool_log::write_rpc::{Client, QueueResult, TryGrant};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 pub(super) struct Owner {
@@ -34,10 +30,9 @@ pub(super) fn bad(why: &'static str) -> io::Error {
 
 impl Owner {
     pub fn prepare(
-        domain: Domain,
         seal: [u8; 32],
         scope: Scope,
-        peers: [Peer; 3],
+        client: Client,
         roots: RootCertStore,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
@@ -53,7 +48,6 @@ impl Owner {
                 "holder state_dir must be an absolute owner-only directory",
             ));
         }
-        let client = Client::new(domain, peers, roots.clone(), chain.clone(), key.clone_key())?;
         Ok(Self {
             scope,
             roots,

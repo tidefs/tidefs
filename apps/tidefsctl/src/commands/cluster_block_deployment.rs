@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{authority::EnrolledHolder, Access, Scope, VOLUME_BLO
 use tidefs_pool_log::{
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
-    public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, Voter,
+    public_key_pin, BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
 };
 use tokio::net::TcpListener;
 
@@ -194,6 +194,13 @@ enum LearnerCommand {
         applied: NonZeroU64,
         #[arg(long)]
         root: blake3::Hash,
+        /// Owner-only PKCS#8 key for the enrolled operator
+        #[arg(long)]
+        private_key: PathBuf,
+    },
+    /// Save a published successor route beside this deployment (Linux)
+    #[cfg(target_os = "linux")]
+    SaveRoute {
         /// Owner-only PKCS#8 key for the enrolled operator
         #[arg(long)]
         private_key: PathBuf,
@@ -425,6 +432,7 @@ struct Validated {
     operator: Option<CertificateDer<'static>>,
     servers: Arc<dyn ServerCertVerifier>,
     clients: Arc<dyn ClientCertVerifier>,
+    saved_route: Option<SavedBlockRoute>,
 }
 
 #[derive(Clone, Copy)]
@@ -582,12 +590,61 @@ impl Deployment {
             operator,
             servers,
             clients,
+            saved_route: None,
         })
     }
 }
 
 fn validate(path: &Path) -> io::Result<Validated> {
-    validate_for(path, Validation::ExistingDeployment)
+    let mut deployment = validate_for(path, Validation::ExistingDeployment)?;
+    if let Some(bytes) = read_saved_route(&successor_path(path))? {
+        let roster = deployment.block_roster()?;
+        let route = SavedBlockRoute::from_bytes(&bytes, roster.seal())
+            .and_then(|route| { route.validate(&roster)?; Ok(route) })
+            .map_err(|e| configuration_error("saved successor route does not match the deployment", e))?;
+        deployment.saved_route = Some(route);
+    }
+    Ok(deployment)
+}
+
+fn successor_path(deployment: &Path) -> PathBuf {
+    let mut name = deployment.as_os_str().to_os_string();
+    name.push(".successor");
+    PathBuf::from(name)
+}
+
+fn read_saved_route(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let md = file.metadata()?;
+    if !md.is_file() || md.uid() != rustix::process::geteuid().as_raw() || md.mode() & 0o022 != 0 {
+        return Err(bad("successor route must be an operator-owned regular file not writable by group or others"));
+    }
+    let mut bytes = Vec::new();
+    file.take(SavedBlockRoute::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > SavedBlockRoute::MAX_BYTES {
+        return Err(bad("saved successor route is too large"));
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(target_os = "linux")]
+fn save_route(path: &Path, route: &SavedBlockRoute) -> io::Result<()> {
+    use super::volume_bundle::{pinned_path, private_dir};
+    use std::io::Write;
+    let (parent, name) = path.parent().zip(path.file_name()).filter(|_| path.is_absolute())
+        .ok_or_else(|| bad("saving a successor route requires an absolute deployment path"))?;
+    let parent = private_dir(parent)?;
+    let dir = pinned_path(&parent);
+    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    file.write_all(&route.to_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(dir.join(name)).map_err(|e| e.error)?;
+    parent.sync_all().map_err(|e| configuration_error(
+        "successor route was named but parent sync failed; inspect it before retrying", e))
 }
 
 fn validate_for(path: &Path, validation: Validation) -> io::Result<Validated> {
@@ -779,16 +836,20 @@ impl Validated {
         Ok((local, remote))
     }
 
+    fn client(&self, chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> io::Result<Client> {
+        Client::new(self.domain.clone(), self.services.clone(), self.roots.clone(), chain, key)
+            .map(|client| client.with_saved_block_route(self.saved_route.clone()))
+    }
+
     fn owner(
         &self,
         id: HolderIdentity,
         state_dir: PathBuf,
     ) -> io::Result<crate::commands::quorum_holder::Owner> {
         crate::commands::quorum_holder::Owner::prepare(
-            self.domain.clone(),
             self.block_roster()?.seal(),
             id.scope,
-            self.services.clone(),
+            self.client(id.chain.clone(), id.key.clone_key())?,
             self.roots.clone(),
             id.chain,
             id.key,
@@ -839,7 +900,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         let HolderIdentity { scope, chain, key } =
             deploy.holder(holder, &args.private_key, Access::Write)?;
         (
-            Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?,
+            deploy.client(chain, key)?,
             Some(scope),
         )
     };
@@ -939,7 +1000,7 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
     let enrollment = deploy.enrolled(&args.identity.holder)?;
     let HolderIdentity { scope, chain, key } = deploy.holder_identity(enrollment, &args.identity.private_key)?;
     let roster = deploy.block_roster()?.seal();
-    let client = Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?;
+    let client = deploy.client(chain, key)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -972,7 +1033,7 @@ pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io:
     let enrollment = deploy.enrolled(&args.identity.holder)?;
     let HolderIdentity { scope, chain, key } = deploy.holder_identity(enrollment, &args.identity.private_key)?;
     let roster = deploy.block_roster()?.seal();
-    let client = Client::new(deploy.domain, deploy.services, deploy.roots, chain, key)?;
+    let client = deploy.client(chain, key)?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -1059,11 +1120,11 @@ impl Validated {
         Ok((candidate, cert))
     }
 
-    fn operator_client(self, private_key: &Path) -> io::Result<Client> {
-        let operator = self.operator.ok_or_else(|| bad("no operator enrolled in this deployment"))?;
-        self.clients.verify_client_cert(&operator, &[], UnixTime::now())
+    fn operator_client(&self, private_key: &Path) -> io::Result<Client> {
+        let operator = self.operator.as_ref().ok_or_else(|| bad("no operator enrolled in this deployment"))?;
+        self.clients.verify_client_cert(operator, &[], UnixTime::now())
             .map_err(|e| configuration_error("selected operator certificate", e))?;
-        Client::new(self.domain, self.services, self.roots, vec![operator], key(private_key)?)
+        self.client(vec![operator.clone()], key(private_key)?)
             .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))
     }
 }
@@ -1073,10 +1134,21 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
     use tidefs_pool_log::write_rpc::LearnerAdmission;
 
     let _local = require_local_only("cluster volume-learner");
-    let deploy = validate(&args.deployment)?;
+    let deploy = validate_for(&args.deployment, Validation::ExistingDeployment)?;
     let roster = deploy.block_roster()?;
     let seal = roster.seal();
     match args.operation {
+        #[cfg(target_os = "linux")]
+        LearnerCommand::SaveRoute { private_key } => {
+            let client = deploy.operator_client(&private_key)?;
+            let route = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(client.export_block_route(seal))?;
+            route.validate(&roster)?;
+            let path = successor_path(&args.deployment);
+            save_route(&path, &route)?;
+            println!("saved successor route {}; live quorum still required", path.display());
+            Ok(0)
+        }
         LearnerCommand::Admit { candidate, private_key } => {
             let (candidate, cert) = deploy.learner(&candidate, &roster)?;
             let client = deploy.operator_client(&private_key)?;

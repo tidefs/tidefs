@@ -8,7 +8,7 @@ mod canonical;
 mod block_learner;
 pub use block_learner::{public_key_pin, BlockLearner, LearnerFrontier, LogNode};
 mod block_replacement;
-pub use block_replacement::Replacement;
+pub use block_replacement::{Replacement, SavedBlockRoute};
 mod block_roster;
 pub use block_roster::BlockRoster;
 mod filesystem_apply;

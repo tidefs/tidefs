@@ -12,6 +12,7 @@ use crate::BlockRoster;
 
 pub(crate) const LEARNER: u64 = 4;
 pub(crate) const MAX_LEAF: usize = 4096;
+pub(crate) const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
 
 pub(crate) fn member_seal(genesis: [u8; 32], pin: [u8; 32]) -> [u8; 32] {
     let mut h = blake3::Hasher::new_derive_key("TideFS local block learner journal");
