@@ -126,6 +126,11 @@ tidefs-reclaim = { workspace = true }
 tidefs-erasure-coding = { workspace = true }
 tidefs-replication-model = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+fuser = { version = "0.14", default-features = false, features = ["abi-7-31", "test-receive-gate"] }
+libc = "0.2"
+nix = { version = "0.27.1", features = ["poll"] }
+
 [[bench]]
 name = "filesystem"
 harness = false

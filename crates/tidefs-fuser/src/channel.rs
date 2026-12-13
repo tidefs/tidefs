@@ -16,9 +16,9 @@ impl Channel {
         Self(device)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
-        self.0.as_raw_fd()
+    #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+    pub(crate) fn test_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        std::os::fd::AsFd::as_fd(&*self.0)
     }
 
     /// Receives data up to the capacity of the given buffer (can block).

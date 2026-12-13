@@ -135,6 +135,7 @@ version = "0.3.14"
 optional = true
 
 [features]
+test-receive-gate = []
 fuse-tracing = ["tracing"]
 abi-7-10 = ["abi-7-9"]
 abi-7-11 = ["abi-7-10"]

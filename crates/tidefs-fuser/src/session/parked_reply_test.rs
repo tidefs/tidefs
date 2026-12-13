@@ -45,12 +45,12 @@ impl MountedReplyFixture {
         }
     }
 
-    fn wait_for_request(&mut self, channel: &Channel) -> io::Result<()> {
+    fn wait_for_request(&mut self, channel: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
         // The real session receives and dispatches each kernel request.
         // Only this fixture waits for one extra fd before that receive.
         let mut fds = [
             libc::pollfd {
-                fd: channel.raw_fd(),
+                fd: channel.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             },

@@ -1869,6 +1869,9 @@ pub(crate) fn next_mounted_commit_transaction_id(
         })
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod mounted_reclaim_test;
+
 #[cfg(test)]
 mod prior_manifest_tests {
     use super::*;

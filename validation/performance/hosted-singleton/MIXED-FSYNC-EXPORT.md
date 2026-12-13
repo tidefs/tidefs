@@ -111,6 +111,41 @@ clean export. This is a progress control with injected delay, not a
 latency measurement or a crash-recovery result. Run log SHA-256:
 `61ead2a32373b9a35f3adcebf471f06e410a5fb8d9e38f21aa78b11a345f095d`.
 
+## Private mounted reclaim check
+
+The Linux fixture combines the native FUSE receive loop, the detached
+reclaim worker, and the existing direct open-file read view on a
+disposable 64 MiB singleton. A preload shim holds one real `pread` at the
+selected reclaim-page offset on that member. Under the hold, a read on
+the same mount returned exactly 256 KiB from the independent open view.
+The selector and member write count were unchanged and the `fsync` reply
+was still pending. On release the owner collected the result, used the
+ordinary combined selector, and synced before replying. Both cold reopen
+modes verified the signed root, the reclaim queue, and the file bytes.
+
+This test bypasses the production adapter's dirty-file sync callback. Its
+mount admits no writes and stages a checkpoint from already committed
+file data. It does not qualify dirty-state cleanup, interrupt or export
+while the worker is held, or untraced performance. The private receive
+gate is not enabled by the production build.
+
+Run only in a disposable private Linux mount namespace with `/dev/fuse`:
+
+```sh
+scratch=$(mktemp -d)
+cc -O2 -Wall -Wextra -Werror -fPIC -shared \
+  validation/performance/hosted-singleton/hold-reclaim-page.c \
+  -o "$scratch/hold-reclaim-page.so" -ldl
+export TIDEFS_TEST_RECLAIM_HOLD="$(mktemp -d "$scratch/pool.XXXXXX")"
+LD_PRELOAD="$scratch/hold-reclaim-page.so" \
+  cargo test --release --locked -p tidefs-local-filesystem --lib \
+  mounted_checked_reclaim_page_allows_an_exact_open_view \
+  -- --ignored --nocapture --test-threads=1
+```
+
+First successful run log SHA-256:
+`45e09152c4b47eb3037cb9dd5e39c20307c10f1f9734a28f6f9130996616b2dd`.
+
 ## Next design check
 
 Current queue replacement refuses missing or damaged predecessor pages,

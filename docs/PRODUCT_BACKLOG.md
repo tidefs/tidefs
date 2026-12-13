@@ -15934,9 +15934,14 @@ queue and file bytes. The live adapter is not yet wired to this check.
 Run log SHA-256:
 `faf26959eed32d33d336fa8a6f7438324146e8bc82ad7cd80453b31933fc3510`.
 
-**Taken — snajpagent, join the reclaim check and FUSE wake on one private mount.**
-Hold a real selected-page read, serve the exact independent open view,
-and verify owner-only checkpoint selection. Keep the product path unchanged.
+**A direct read passed a held reclaim-page read on a private FUSE mount.**
+The fixture served 256 KiB from the existing detached open view before
+the worker's selected-page `pread` was released. The Pool selector and
+member write count did not change during the hold. After release the
+owner collected the result, selected, and synced before replying. Both
+cold reopen modes verified the checkpoint and file. This is a
+[carrier test](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#private-mounted-reclaim-check),
+not the production dirty-file `fsync` path.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

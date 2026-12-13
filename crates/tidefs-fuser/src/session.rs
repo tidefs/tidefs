@@ -27,8 +27,8 @@ use crate::{channel::ChannelSender, notify::Notifier};
 #[cfg(all(test, target_os = "linux"))]
 mod parked_reply_test;
 
-#[cfg(all(test, target_os = "linux"))]
-type TestReceiveGate<FS> = fn(&mut FS, &Channel) -> io::Result<()>;
+#[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+type TestReceiveGate<FS> = fn(&mut FS, std::os::fd::BorrowedFd<'_>) -> io::Result<()>;
 
 /// The max size of write requests from the kernel. The absolute minimum is 4k,
 /// FUSE recommends at least 128k, max 16M. The FUSE default is 16M on macOS
@@ -268,7 +268,7 @@ impl<FS: Filesystem> Session<FS> {
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
         let run = self.run_loop(
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             None,
         );
         self.dispatch.destroy_once();
@@ -291,9 +291,17 @@ impl<FS: Filesystem> Session<FS> {
         }
     }
 
+    /// Run the native loop with a pre-receive callback for private carrier tests.
+    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+    #[doc(hidden)]
+    pub fn run_with_test_receive_gate(&mut self, gate: TestReceiveGate<FS>) -> io::Result<()> {
+        self.run_loop(Some(gate))
+    }
+
     fn run_loop(
         &mut self,
-        #[cfg(all(test, target_os = "linux"))] receive_gate: Option<TestReceiveGate<FS>>,
+        #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+        receive_gate: Option<TestReceiveGate<FS>>,
     ) -> io::Result<()> {
         let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
@@ -304,9 +312,9 @@ impl<FS: Filesystem> Session<FS> {
             std::mem::align_of::<abi::fuse_in_header>(),
         );
         loop {
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
-                gate(&mut self.dispatch.filesystem, &self.ch)?;
+                gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;
             }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
