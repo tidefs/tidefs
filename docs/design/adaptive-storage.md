@@ -1317,3 +1317,93 @@ do not drop failed trials. Apply the performance gate to each stream in
 the clean run. Keep an improvement only if the other stream still meets
 the gate and the work has not moved to drain or reopen. This comparison
 does not replace the source-tree, standalone volume or timed xfstests runs.
+
+#### How much can two serial writers share?
+
+**Price the volume path alone first.** In the [signed mixed comparison](../../validation/sustained-mirror-zvol/README.md#fresh-mixed-recovery-on-signed-2001ca6ca),
+the volume writer spent at least 64.108 s inside `fsync` **after the last
+file reply** in every TideFS run. The OpenZFS median of 360.199 volume
+writes/s gives 34.117 s for all 12,289 volume writes and syncs. Even at
+95% of that rate the whole run gets only 35.913 s. The [gate](../TEST_SIGNAL_POLICY.md#performance-acceptance)
+does not grant that margin automatically. A plan that leaves those calls
+unchanged and on the serial path fails even if all other work is free.
+If the boundary moves, count work on both sides. A shorter tail can just
+mean a slower file writer.
+
+Each client waits for its own reply. If each write needs a decision, at
+most 1,536 decisions can cover both writers. At least 10,753 volume
+writes cannot share with a file write. Even free pairs leave only 3.173 ms
+on average for each of those unpaired writes at the reference rate. This
+is a budget, not a measured cost per device flush.
+
+**Check a proposed schedule before building a queue.** Consider one
+publisher with no idle time. Both writers start together and resubmit
+immediately. A file-only, volume-only or joint decision takes a fixed
+`a`, `b` or `c` respectively, through reply. No two decisions overlap.
+The volume finishes last or ties. Allow at most one file-only decision
+to pass a waiting volume request. A pair after that decision covers the
+**next** file write. Waiting counts towards the request's latency.
+
+Use the [consumer's nearest-rank p95](../../validation/power-cut/mixed-consumer.c).
+At most 76 file and 614 volume samples can exceed their respective
+limits `Lf` and `Lv`. Suppose `a,c <= Lf`, `b <= Lv`, `b <= c` and
+`a+b > Lv`. For `p` pairs, `s = 1536-p` file-only decisions and `n = 12289`
+volume replies, some order meets both rates and both p95 limits exactly
+when all these tests pass:
+
+```text
+0 <= p <= min(1536, n)
+s*a + p*c           <= file deadline
+s*a + p*c + (n-p)*b <= min(volume deadline, export deadline - drain)
+s <= 614
+if c > Lv: p <= 614
+```
+
+The last two limits follow because every bypass delays a distinct volume
+reply, and a slow pair also misses even without a bypass. Do not add
+the counts: one reply can suffer both. A passing split has `p >= s`.
+Run `s` file-only decisions each followed immediately by a pair, then
+`p-s` pairs, then `n-p` volume-only decisions. No file write waits behind
+a solo volume write. [SerialPair.exact](../../proofs/local-root/MixedMirrorTail.v)
+proves necessity and constructs this order when the file count is at
+least twice the volume miss allowance. With fixed prices each test is
+linear in `p`: intersect the integer bounds in constant space and time.
+Check zero slopes, rounding, overflow and whether drain alone exceeds
+the export budget before subtracting.
+
+**Example, not TideFS timings.** Use the published OpenZFS medians above
+as separate targets, without noise. Round down the file, volume and export
+budgets to 4,442,092, 34,117,251 and 34,239,026 µs. Allow 114,000 µs drain
+and use `Lf=3338`, `Lv=3175` µs. Set `a=2200`, `b=2630`, `c=3100` µs.
+Timing alone permits 915–1,180 pairs. Volume p95 raises the minimum to
+922. Pairing every file write takes 4.762 s for the file alone. Raising
+`b` to 2672 µs leaves no feasible count. Raising only `c` to 3176 µs
+still permits 957–1,089 pairs by throughput, but none by p95.
+
+Even the right count can hide interference. With the original prices,
+execute 512 file-only decisions, 1,024 pairs and 11,265 solo volume
+decisions. Both orders below finish the volume in 33.928 s with 3.100 ms
+volume p95. Finish each order with the remaining solo volume decisions.
+
+| First 512 repetitions | Then | File finish | File p95 |
+| --- | --- | ---: | ---: |
+| File, pair | 512 pairs | 4.301 s | 3.100 ms |
+| File, volume | 1,024 pairs | 5.647 s | 4.830 ms |
+
+**Implementation test.** On the [shared sync path](transaction-writeback.md#find-the-work-required-by-one-sync),
+record which replies each durable decision covered and how long each
+writer was already waiting. Count a pair only with evidence for both
+requests. Compare solo dispatch with joining compatible ready work under
+the same age and bypass limits. Never wait for a future request to force
+the example order. Keep the oldest request's funded path. If its partner
+is late, incompatible or over budget, use that path before any joint
+effects. Fence uncertain selection as usual.
+
+Measure the actual cost distribution, including page 48, folds, handoffs
+and drain. Do not substitute means into the fixed-price proof to predict
+p95. The real consumer has dispatch gaps, and preparation may overlap.
+Use per-writer samples and the untraced [matched comparison](../../validation/sustained-mirror-zvol/README.md#file-and-volume-on-one-mirror)
+for acceptance. If solo service still exhausts the budget, change the
+[durability path](transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+before tuning the pairing policy. Do not extend this two-writer schedule
+into a global queue across independent datasets or sites.

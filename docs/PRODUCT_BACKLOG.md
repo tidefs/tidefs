@@ -1754,10 +1754,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Test the [serial overwrite design](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
     against both streams, drain and cold access. Sharing only simultaneous
     syncs cannot qualify a design that leaves that interval unchanged.
-    **Taken — session six:** bound the time available to a shared publisher
-    with two serial writers. Use the existing mixed comparison to check
-    which combinations of paired and solo decisions could meet both
-    throughput and p95. Design and checked model only, not the carrier.
+    [Price solo volume service before pairing requests](design/adaptive-storage.md#how-much-can-two-serial-writers-share).
+    On signed `2001ca6ca`, post-file volume syncs alone took at least
+    64.108 s against 34.117 s for the entire reference volume stream.
+    At least 10,753 volume writes cannot pair with file writes. Attribute
+    both writers' waits to the decisions covering their replies. Compare
+    solo and ready-pair dispatch at equal durability. Keep both p95 limits,
+    not just total throughput. Reject a shorter tail bought by delaying
+    the last file reply.
   - **Restore timely cold access after mixed writes.** The first
     [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
     Separate label import, shared owner recovery, FUSE readiness and both

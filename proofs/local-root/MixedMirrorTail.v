@@ -63,3 +63,115 @@ Print Assumptions one_sample_partitions.
 Print Assumptions serial_tail_fits_wall_time.
 Print Assumptions replies_exactly_on_boundary_are_not_remaining.
 Print Assumptions crossing_write_and_sync_use_only_time_after_boundary.
+
+Module SerialPair.
+(* Design screen, not an assumption about the measured guest. Both writers
+   resubmit immediately, and the volume finishes last (ties allowed).
+   Allow at most one file-only decision to pass each waiting volume write. *)
+Inductive turn := Volume | FileVolume | Pair | FilePair.
+Fixpoint solos xs :=
+  match xs with
+  | [] => 0
+  | (FileVolume | FilePair) :: rest => S (solos rest)
+  | _ :: rest => solos rest
+  end.
+Fixpoint pairs xs :=
+  match xs with
+  | [] => 0
+  | (Pair | FilePair) :: rest => S (pairs rest)
+  | _ :: rest => pairs rest
+  end.
+Definition elapsed := fold_right Nat.add 0.
+Definition over limit times := length (filter (Nat.ltb limit) times).
+
+Section Costs.
+Variables a b c : nat. (* file, volume and pair service times *)
+Definition volume t :=
+  match t with Volume => b | FileVolume => a+b | Pair => c | FilePair => a+c end.
+
+(* Age of the outstanding file write at the start of this turn. A volume
+   decision with no further file reply adds no sample to the file stream. *)
+Fixpoint files age xs :=
+  match xs with
+  | [] => []
+  | Volume :: rest => files (age+b) rest
+  | FileVolume :: rest => (age+a) :: files b rest
+  | Pair :: rest => (age+c) :: files 0 rest
+  | FilePair :: rest => (age+a) :: c :: files 0 rest
+  end.
+
+Lemma file_bound xs age :
+  length (files age xs) = solos xs + pairs xs /\
+  solos xs * a + pairs xs * c <= elapsed (files age xs).
+Proof.
+  revert age. unfold elapsed. induction xs as [|t xs IH];
+    intro age; [simpl; lia|].
+  pose proof (IH b). pose proof (IH 0). specialize (IH (age+b)).
+  destruct t; simpl; lia.
+Qed.
+
+Lemma volume_time xs : pairs xs <= length xs /\
+  elapsed (map volume xs) = solos xs * a + pairs xs * c + (length xs - pairs xs) * b.
+Proof.
+  assert (T : pairs xs <= length xs /\ elapsed (map volume xs) + pairs xs * b =
+              solos xs * a + pairs xs * c + length xs * b).
+  { unfold elapsed. induction xs as [|[] xs IH]; simpl; lia. }
+  destruct T as [H E]. split; [exact H|].
+  rewrite Nat.mul_sub_distr_r. pose proof (Nat.mul_le_mono_r _ _ b H). lia.
+Qed.
+
+Variables lf lv : nat.
+Hypotheses (file_ok : a <= lf) (pair_file_ok : c <= lf) (volume_ok : b <= lv)
+           (pair_cost : b <= c) (skip_slow : lv < a+b).
+
+Lemma slow_bound xs :
+  solos xs <= over lv (map volume xs) /\
+  (lv < c -> pairs xs <= over lv (map volume xs)).
+Proof.
+  unfold over. induction xs as [|t xs IH]; [simpl; lia|].
+  destruct t; simpl; repeat match goal with
+  | |- context [lv <? ?x] => destruct (Nat.ltb_spec lv x); simpl
+  end; lia.
+Qed.
+
+(* Give each file-only decision a distinct pair. This avoids making any
+   file request wait behind volume-only work and overlaps volume misses. *)
+Definition plan s p v := repeat FilePair s ++ repeat Pair p ++ repeat Volume v.
+Lemma realize s p v :
+  let xs := plan s p v in
+  length xs = s+p+v /\ solos xs = s /\ pairs xs = s+p /\
+  elapsed (files 0 xs) = s*a + (s+p)*c /\ over lf (files 0 xs) = 0 /\
+  over lv (map volume xs) = s + (if lv <? c then p else 0).
+Proof.
+  assert (tail : forall n age, files age (repeat Volume n) = []).
+  { induction n; intro age; simpl; auto. }
+  cbv zeta. unfold plan, elapsed, over.
+  induction s as [|s IH]; [induction p as [|p IH]; [induction v as [|v IH]|]|];
+    simpl in *; rewrite ?tail; repeat match goal with
+    | |- context [?l <? ?x] => destruct (Nat.ltb_spec l x); simpl in *
+    end; lia.
+Qed.
+
+(* Allow at most mf and mv samples strictly over their respective limits.
+   The shorter stream has at least twice as many writes as the volume's
+   miss allowance, so any feasible split has enough pairs for the plan. *)
+Theorem exact s p n mf mv df dv : 2*mv <= s+p ->
+  (exists xs, length xs = n /\ solos xs = s /\ pairs xs = p /\
+    elapsed (files 0 xs) <= df /\ elapsed (map volume xs) <= dv /\
+    over lf (files 0 xs) <= mf /\ over lv (map volume xs) <= mv) <->
+  p <= n /\ s*a+p*c <= df /\ s*a+p*c+(n-p)*b <= dv /\
+  s <= mv /\ (lv < c -> p <= mv).
+Proof.
+  intro H. split.
+  - intros [xs [<- [<- [<- checks]]]]. pose proof (file_bound xs 0).
+    pose proof (volume_time xs). pose proof (slow_bound xs). lia.
+  - intros checks. exists (plan s (p-s) (n-p)).
+    pose proof (realize s (p-s) (n-p)) as R. cbv zeta in R.
+    replace (s+(p-s)) with p in R by lia.
+    pose proof (volume_time (plan s (p-s) (n-p))) as T.
+    destruct R as [L [S [P R]]]. replace (p+(n-p)) with n in L by lia.
+    rewrite L, S, P in T. destruct (Nat.ltb_spec lv c); lia.
+Qed.
+End Costs.
+Print Assumptions exact.
+End SerialPair.
