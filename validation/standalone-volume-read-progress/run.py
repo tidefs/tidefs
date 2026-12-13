@@ -28,6 +28,7 @@ ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
 PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
 EDIT_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 52)
+FLUSH_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 60)
 
 
 def payload(label):
@@ -644,8 +645,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
             if bottom_flush_width and volume == "primary" and level <= 2:
                 size = bottom_flush_width * PAIR_BOUNDARIES["outer" if level == 2 else "branch"]
-            if cross_leaf_map and volume == "primary":
-                size = max(size, pair_boundary + ALLOCATION + BLOCK)
+            if pair_boundary and volume == "primary":
+                size = max(size, pair_boundary + 2 * ALLOCATION + BLOCK)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
         # With the normal edit in branch zero, four 64 GiB branches need ten
@@ -1797,8 +1798,8 @@ if __name__ == "__main__":
                             help='hold the bottom predecessor map at the given root level (zero-based)')
         parser.add_argument('--edit-pair-boundary', choices=EDIT_BOUNDARIES,
                             help='hold the second leaf of a six-level edit across 256 MiB, 64 GiB or 4 PiB')
-        parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
-                            help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
+        parser.add_argument('--flush-pair-boundary', choices=FLUSH_BOUNDARIES,
+                            help='hold the second bottom map at the 256 MiB, 64 GiB or 1 EiB split')
         parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes', 'full-empty', 'full-empty-overlay', 'full-mapped-hole',
                                              'full-captured', 'full-captured-partial'),
                             help='read staged primary blocks while holding a sibling member sync')
@@ -1883,8 +1884,10 @@ if __name__ == "__main__":
         if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level not in (3, 4, 5)
                                          or args.primary_blocks != 1):
             parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3, 4 or 5 and the default block count')
+        if args.flush_pair_boundary == 'top' and args.flush_map_level != 5:
+            parser.error('--flush-pair-boundary top requires --flush-map-level 5')
         pair_boundary = (EDIT_BOUNDARIES[args.edit_pair_boundary] if args.edit_pair_boundary
-                         else PAIR_BOUNDARIES.get(args.flush_pair_boundary))
+                         else FLUSH_BOUNDARIES.get(args.flush_pair_boundary))
         if args.interior_read and (not args.hold_volume_map or args.edit_map_level or args.flush_map_level
                                    or args.edit_primary or args.flush_primary or args.flush_pair
                                    or args.pending_read or args.cold_receipts):
