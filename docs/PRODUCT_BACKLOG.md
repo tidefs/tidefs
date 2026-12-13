@@ -9391,7 +9391,28 @@ unchanged. This is a staging-space control, not a supported resize path
 or a claim that 12 MiB is the minimum Pool size. Guest b851 Linux 7.3.8
 candidate run `m3-native-serial-nofit.zXmbeN`:
 `35f50f58e9f32117cc128b6f2660c50c96ed7eae77bc8f107046f34017310588`.
-Next: qualify the integrated package.
+The signed QA package for `tidefs/tidefs@40a4ab77f` installed into an
+empty offline store. The installer rejected eight unsigned, wrong-key,
+wrong-revision, or inconsistent inputs and passed its packaged native
+block recovery checks. A second offline import supplied the exact CLI,
+Linux 7.3.8 kernel, and both modules for 30 serial handoff boots: 21 for
+abrupt stops and recovery, and nine for capacity and read-only controls.
+The two activation failures, retry, split refusal, native-to-ublk block
+write, VFS-to-FUSE rename, and byte-exact no-space cases all reproduced
+without substituting a module. This QA signing identity does not confer
+production release provenance. These runs did not measure the performance
+gate or replace physical power-cut acceptance.
+
+Guest b851 package `m3-offline-serial-handoff.iHtMHw` transfer SHA-256:
+`47bd5439c7604f7968b2275b1d93ef141b5ced0cfaf1cb5e23333a2424cb3c5a`;
+manifest SHA-256:
+`45012b06a59f04bb076844e938e9c981d93fe15b16e4d3d96ce4c5bc66bfc528`.
+Evidence checksum manifests: install
+`74bc62211ecdca1f2e4855132072ce1ca0523d4d9860a60fd9210c20978e1db5`,
+`m3-signed-serial-abrupt.4ClFGy`
+`36f0ff050eedc55824be4c4cdaa88dcb663881346a55ecdd3ef3f69f2bbbb4a8`, and
+`m3-signed-serial-nofit.FJC5wW`
+`afe535f723bc9dde15272be42b9a65bac7c110437412ed52d331e155b1ad8f39`.
 Audit the separate buffered native publication paths against the same
 lost-write control before granting them a durability claim.
 
