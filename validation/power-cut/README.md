@@ -228,6 +228,50 @@ Keep this failure separate from the [clean runs on 256 MiB partitions](../sustai
 | Installed CLI | `129974bb2b16dbd9bd5aca571f0c064accffae063e15467f67f0be7030c23f28` |
 | Failed write console | `b97e7bf25a5c68f35186b0467a782d156a20c94d5e79546bfc55d21c91cf2562` |
 
+#### Cold reopen after a refused file or volume overwrite
+
+**Both runs recovered the last synced bytes. Neither finished the
+workload.** Two fresh 64 MiB pairs used the [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).
+A private diagnostic changed the consumer, not TideFS. In one run the
+file writer got `ENOSPC`. In the other the block writer got it, and
+volume rollback also ran out of space after a successful export.
+
+| Refused `pwrite` | File syncs | Volume syncs | Refused key | Recovered key at that offset | Receipt generation on both members |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FUSE page 0 | 1,067 | 889 | 132139 | 132138 | 2,969 |
+| ublk page 10 | 1,064 | 906 | 66442 | 66410 | 2,979 |
+
+Count only overwrites whose `fsync` returned success. On `pwrite`
+returning `ENOSPC`, signal both writers to stop, finish any operation
+already underway and join the file thread. Record both counts and the
+refused page and pattern key. Keep the descriptors open until the host
+kills QEMU on that marker. Neither run reached the extra allocation at
+page 48. A short write or failed sync would invalidate this check.
+
+On fresh copies, replay the counts into the expected patterns, not the
+Pool. Volume overwrite `i` writes key `65536 + i` to page `i % 32`;
+file overwrite `i` writes key `131072 + i` to page zero, starting at
+`i = 0`. Both cold boots verified the live 4 KiB file, its saved bytes,
+and all 256 pages of each 1 MiB volume and clone before export.
+
+After the file refusal, rollback restored all 256 saved volume pages
+and the second export succeeded. After the block refusal, offline
+`snapshot rollback` reported `no space left on device`. A new guest
+using copies taken **after that failed rollback** verified the same
+live data, saved file and clone again. Export succeeded and rollback
+failed again. The clone check does not establish that the saved volume
+can be restored. The different receipt generations do not identify
+which allocation failed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic consumer source | `bceaaef5e346f8c1f72b5bde5d2b0ac579e07ea7f6738725169026b01c1ce4ff` |
+| File refusal: write console | `a9d3a95c19a5e193ab6178cceb1dbf222a842dee242677b301369963815a2105` |
+| File refusal: cold console | `1135678caecc91bd4a0c7891d8dba30d29f148e82fb87d9442c0b3bd4c968478` |
+| Block refusal: write console | `0beac5820ca37be25b2fccaaf91b1cdabaacbcc7425c8ca1932d112be0677e89` |
+| Block refusal: cold console | `c7f26d2f02f63f5e9fd4c7019e699b35ed92520cb4db34c1d6b7cb98c0ce35fb` |
+| Reopen after failed rollback | `47c06916a55693e46a2a7329e2ea4eb0ec512fc83bb52d65007346cae7a89f32` |
+
 #### Installed concurrent cut on 1fcd0f3c5
 
 The command above passed on `1fcd0f3c5e20612ef445bcad86c0d8c2607d9fdd`

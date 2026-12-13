@@ -956,15 +956,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
   - **Mixed overwrite stopped before the cut.** On [two 64 MiB members](../validation/power-cut/README.md#volume-overwrite-refused-before-the-cut-on-64-mib-members)
     the installed `0c2830283` returned `ENOSPC` on an allocated ublk page
     while running the concurrent workload. No fault had been injected.
-    **Pool admission and reuse:** capture the last synced key per stream
-    and the first rejected charge on each member. Check the acknowledged
-    prefix after refusal. Distinguish retained bytes, append headroom and
-    pending reclaim before declaring the Pool full. Require both writers
-    to finish and recover on that geometry, not only a larger mirror.
-    **Taken — session six:** check the acknowledged file and volume
-    prefixes through cold reopen after the 64 MiB mixed mirror refusal.
-    Scope: private consumer diagnostics on the installed `0c2830283`
-    and `validation/power-cut` evidence. No allocator or timing changes.
+    [Two fresh pairs](../validation/power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite)
+    preserved both synced prefixes after `ENOSPC` on FUSE and ublk
+    respectively. On the second pair volume rollback failed for lack of
+    space, even after another cold check and clean export.
+    **Pool admission and reuse:** trace the first rejected charge on each
+    member for both overwrite and rollback. Distinguish retained bytes,
+    append headroom and pending reclaim. Preserve both synced prefixes
+    on refusal. Require both writers, cold checks, rollback and export
+    to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
