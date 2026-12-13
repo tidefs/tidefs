@@ -336,3 +336,27 @@ Proof.
 Qed.
 
 Print Assumptions resident_fill_stays_within_cell.
+
+(* The attachment can spend less than a node cell, but cannot select a
+   larger allowance. A smaller ceiling does not change witness authority. *)
+Definition reader_byte_ceiling cell (requested : option nat) :=
+  match requested with
+  | None => Some cell
+  | Some bytes => if bytes <=? cell then Some bytes else None
+  end.
+
+Theorem smaller_ceiling_bounds_the_same_cell cell requested limit table kept bytes :
+  reader_byte_ceiling cell requested = Some limit ->
+  resident_room limit table kept bytes = true -> table + kept + bytes <= limit /\ limit <= cell.
+Proof.
+  intros Chosen Admitted. split; [now apply resident_fill_stays_within_cell|].
+  unfold reader_byte_ceiling in Chosen.
+  destruct requested as [n|].
+  - destruct (n <=? cell) eqn:Bound; [|discriminate].
+    injection Chosen as <-. now apply Nat.leb_le in Bound.
+  - injection Chosen as <-. apply Nat.le_refl.
+Qed.
+
+Theorem oversized_ceiling_has_no_attachment cell bytes :
+  cell < bytes -> reader_byte_ceiling cell (Some bytes) = None.
+Proof. intro H. unfold reader_byte_ceiling. now rewrite (proj2 (Nat.leb_gt _ _) H). Qed.

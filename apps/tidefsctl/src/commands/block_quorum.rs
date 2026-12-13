@@ -103,6 +103,9 @@ pub struct ReaderArgs {
     /// Private RDMA endpoint and GIDs for an enrolled frame source
     #[arg(long)]
     rdma_route: PathBuf,
+    /// Cap retained peer payload and its entry table in bytes (0 disables retention)
+    #[arg(long)]
+    cache_resident_bytes: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -121,8 +124,16 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerReaderStop, PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
+    let cell = PeerReadReservation::RESIDENT_BYTES;
+    let ceiling = args.cache_resident_bytes.unwrap_or(cell);
+    if ceiling > cell {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--cache-resident-bytes must be in 0..={cell}"),
+        ));
+    }
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
-    let cache = VolumeCache::with_resident_limit(PeerReadReservation::RESIDENT_BYTES);
+    let cache = VolumeCache::with_resident_limit(ceiling);
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
             io::Error::new(
@@ -185,7 +196,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            reservation = (config.cache_frames != Some(0))
+            reservation = (ceiling != 0 && config.cache_frames != Some(0))
                 .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
             if let Some(admission) = &reservation {
                 if !admission.permits_retention() {

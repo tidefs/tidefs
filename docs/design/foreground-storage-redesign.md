@@ -4756,6 +4756,24 @@ restored protection. Count time to full repair and foreground p95, and check
 that encode, device and network I/O, and commit capacity are all sustained
 through the drain. If only survival is funded, report that distinction.
 
+### Test a lower managed peer byte ceiling
+
+For an explicitly limited block attachment, keep one existing node cell and
+its exclusive `(Pool, dataset)` lock. Spend less inside that cell rather than
+splitting it or repacking grants. The lower ceiling counts the existing frame
+table and payload; it is not a request for a smaller host reservation. Zero
+uses verified private bytes and reserves no cell. An oversized request must
+fail before local holder startup, and no new budget is replayed from the
+voters. Each new attachment needs its own configured limit.
+
+This costs a full host cell for any nonzero ceiling. That is conservative on
+small hosts and avoids another shared allocator for each peer hit, but it does
+not let siblings spend unused bytes. Compare the same ublk/RXE warm and refill
+schedule with the default cell, and verify exact data and minority refusal in
+both cases. A cold read failure, any cache spend over the limit, or weaker
+authority rejects the trial. Packet counts prove cache behavior, not a latency
+advantage; promotion still needs the representative performance comparison.
+
 ### Measure payback before changing the serving path
 
 Keep the authoritative read path as the default. Measure the work an option
