@@ -7511,6 +7511,75 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
     assert!(listed["items"].is_array(), "{listed}");
 }
 
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "block-attach-roster");
+    json(pool.create().arg("--no-mount"));
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&blank).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    // A missing volume cannot publish a disk even on a ublk-capable host.
+    let target = format!("{}/missing", pool.name);
+    let attach = |paths: &[&Path]| {
+        let mut command = ctl();
+        command.args(["block", "attach", &target]);
+        if !paths.is_empty() {
+            command.arg("--devices").args(paths);
+        }
+        command.output().unwrap()
+    };
+    let refuses_unused = || {
+        for paths in [[pool.member.as_path(), blank.as_path()], [&blank, &pool.member]] {
+            let refused = attach(&paths);
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&refused.stderr),
+                "tidefsctl block attach: every supplied device must be a selected Pool member\n",
+                "{refused:?}"
+            );
+        }
+    };
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let uuid = imported["pool_uuid"].as_str().expect("import report Pool UUID");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let disk = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let held = fs::read(&claim).unwrap();
+    let named = attach(&[]);
+    assert_eq!(named.status.code(), Some(1), "{named:?}");
+    let reason = String::from_utf8_lossy(&named.stderr);
+    assert!(reason.contains("live owner for imported pool"), "{named:?}");
+    assert!(
+        reason.contains("ublk host preflight") || reason.contains("open Pool volume 'missing'"),
+        "{named:?}"
+    );
+    let exact = attach(&[&pool.member]);
+    assert_eq!(exact.status, named.status, "{exact:?}");
+    assert_eq!(exact.stderr, named.stderr, "{exact:?}");
+    refuses_unused();
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    assert_eq!(status["pid"], imported["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert!(!disk.exists());
+    pool.export();
+
+    refuses_unused();
+    assert!(!claim.exists());
+    assert!(!disk.exists());
+    assert_eq!(digest(), before);
+}
+
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn live_dataset_commands_refuse_unused_supplied_devices() {
