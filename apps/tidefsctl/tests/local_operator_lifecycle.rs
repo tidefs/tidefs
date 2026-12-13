@@ -3245,6 +3245,52 @@ fn offline_volume_properties_need_no_filesystem_root() {
 }
 
 #[test]
+fn offline_volume_clone_resolves_both_operands_before_activation() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "clone-create-admission");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let volume = format!("{}/source", pool.name);
+    let snapshot = format!("{volume}@base");
+    let missing = format!("{volume}@missing");
+    let clone = format!("{}/copy", pool.name);
+    let offline = |args: &[&str]| {
+        ctl().args(args).arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    success(offline(&["volume", "create", &volume, "--size", "1MiB"]));
+    success(offline(&["snapshot", "create", &snapshot]));
+    let create = |target, source| offline(&["snapshot", "clone", "create", target, source]);
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    for (out, reason) in [
+        (create(&clone, &missing), "not found"),
+        (create(&volume, &snapshot), "target already exists"),
+    ] {
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(reason), "{out:?}");
+    }
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let out = create(&clone, &snapshot);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+        },
+    ).unwrap();
+    assert_eq!(digest(), before);
+    assert!(String::from_utf8_lossy(&success(create(&clone, &snapshot))).contains("volume clone 'copy'"));
+    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    assert!(catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == clone), "{catalog}");
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
