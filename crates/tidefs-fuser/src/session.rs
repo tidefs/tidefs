@@ -16,6 +16,8 @@ use std::time::Duration;
 use std::{io, ops::DerefMut};
 
 use crate::abort::{AbortHandle, AbortRegistry};
+#[cfg(target_os = "linux")]
+use crate::channel::SessionEvent;
 use crate::ll::fuse_abi as abi;
 use crate::request::Request;
 use crate::Filesystem;
@@ -318,7 +320,24 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let mut prefer_kernel = false;
         loop {
+            #[cfg(target_os = "linux")]
+            if self.dispatch.destroy_result.is_none() {
+                let sources = self.dispatch.filesystem.completion_sources();
+                if sources.read.is_some() || sources.write.is_some() {
+                    match self.ch.wait_for_event(sources, prefer_kernel)? {
+                        SessionEvent::Kernel => prefer_kernel = false,
+                        SessionEvent::Completion(ready) => {
+                            prefer_kernel = true;
+                            let _demand = demand.as_deref().map(DispatchDemand::enter);
+                            self.dispatch.filesystem.complete_ready(ready)?;
+                            continue;
+                        }
+                    }
+                }
+            }
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;

@@ -3,6 +3,14 @@ use std::{fs::File, io, os::unix::prelude::AsRawFd, sync::Arc};
 use libc::{c_int, c_void, size_t};
 
 use crate::reply::ReplySender;
+#[cfg(target_os = "linux")]
+use crate::{CompletionReady, CompletionSources};
+
+#[cfg(target_os = "linux")]
+pub(crate) enum SessionEvent {
+    Kernel,
+    Completion(CompletionReady),
+}
 
 /// A raw communication channel to the FUSE kernel driver
 #[derive(Debug)]
@@ -37,6 +45,45 @@ impl Channel {
             Err(io::Error::last_os_error())
         } else {
             Ok(rc as usize)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_for_event(
+        &self,
+        sources: CompletionSources<'_>,
+        prefer_kernel: bool,
+    ) -> io::Result<SessionEvent> {
+        let fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut fds = [
+            fd(self.0.as_raw_fd()),
+            fd(sources.read.map_or(-1, |read| read.as_raw_fd())),
+            fd(sources.write.map_or(-1, |write| write.as_raw_fd())),
+        ];
+        loop {
+            // SAFETY: all non-negative descriptors are borrowed through the
+            // call, and poll only writes within this stack array.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            // Let the existing receive path handle kernel disconnects.
+            if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Ok(SessionEvent::Kernel);
+            }
+            let ready = CompletionReady {
+                read: fds[1].revents != 0,
+                write: fds[2].revents != 0,
+            };
+            if (ready.read || ready.write) && !(prefer_kernel && fds[0].revents != 0) {
+                return Ok(SessionEvent::Completion(ready));
+            }
+            if fds[0].revents != 0 {
+                return Ok(SessionEvent::Kernel);
+            }
         }
     }
 
