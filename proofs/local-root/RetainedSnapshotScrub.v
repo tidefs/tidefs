@@ -150,16 +150,15 @@ Theorem erasure_scrub_success_requires_all_evidence targets receipt digest :
   targets = true /\ receipt = true /\ digest = true.
 Proof. destruct targets, receipt, digest; cbn; intuition discriminate. Qed.
 
-(* The authenticated transaction supplies its envelope and metadata keys.
-   A reconstructible object counts only if its strict shard check succeeds. *)
-Definition retained_erasure_metadata_verified (strict : nat -> bool)
+(* The authenticated transaction supplies its envelope and metadata keys. *)
+Definition retained_metadata_verified (strict : nat -> bool)
     (envelope metadata : list nat) := forallb strict (envelope ++ metadata).
 
-Theorem retained_erasure_scrub_verifies_every_metadata_object strict envelope metadata key :
-  retained_erasure_metadata_verified strict envelope metadata = true ->
+Theorem retained_scrub_verifies_every_metadata_object strict envelope metadata key :
+  retained_metadata_verified strict envelope metadata = true ->
   In key envelope \/ In key metadata -> strict key = true.
 Proof.
-  unfold retained_erasure_metadata_verified. rewrite forallb_forall.
+  unfold retained_metadata_verified. rewrite forallb_forall.
   intros verified present. apply verified, in_or_app, present.
 Qed.
 
@@ -189,6 +188,19 @@ Theorem replicated_volume_scrub_requires_each_receipt_target receipt digest veri
 Proof.
   unfold replicated_volume_object_verified. rewrite andb_true_iff, forallb_forall.
   intros [_ all_targets] present. now apply all_targets.
+Qed.
+
+Theorem retained_replicated_metadata_scrub_requires_each_target
+    receipt digest verified targets envelope metadata key target :
+  retained_metadata_verified
+    (fun key => replicated_volume_object_verified (receipt key) (digest key)
+      (verified key) (targets key)) envelope metadata = true ->
+  In key envelope \/ In key metadata -> In target (targets key) ->
+  verified key target = true.
+Proof.
+  intros scrub includes required_target.
+  pose proof (retained_scrub_verifies_every_metadata_object _ _ _ _ scrub includes) as object.
+  exact (replicated_volume_scrub_requires_each_receipt_target _ _ _ _ _ object required_target).
 Qed.
 
 (* The selected filesystem snapshot table is the authority for retention.

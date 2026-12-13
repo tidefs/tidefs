@@ -13379,6 +13379,24 @@ impl Pool {
         key: ObjectKey,
         expected_digest: [u8; 32],
     ) -> Result<Vec<u8>> {
+        let (payload, receipt) = self.read_current_multi_replica_copies(IoClass::Data, key)?
+            .ok_or(StoreError::InvalidOptions {
+                reason: "multi-replica scrub found no current placement receipt",
+            })?;
+        if receipt.payload_digest != expected_digest {
+            return Err(StoreError::InvalidOptions {
+                reason: "multi-replica scrub receipt does not match the captured object's digest",
+            });
+        }
+        Ok(payload)
+    }
+
+    /// Read all exact copies of an immutable object placed on three or more replicas.
+    pub fn read_current_multi_replica_copies(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
         let policy = self.redundancy_policy();
         if self.allocation_fenced_device_guid.is_some()
             || key == Self::canonical_root_key()
@@ -13388,19 +13406,16 @@ impl Pool {
                 reason: "multi-replica scrub requires a settled immutable multi-copy placement",
             });
         }
-        let class = IoClass::Data;
         let indices = self.class_map.get(class);
         // The indices path does not admit a device-lifecycle predecessor.
         // Its raw append predecessor is limited to the canonical root and
         // singleton receipts, neither of which can satisfy this check.
-        let (payload, receipt) = self
-            .get_with_current_receipt_from_indices(class, key, indices)?
-            .ok_or(StoreError::InvalidOptions {
-                reason: "multi-replica scrub found no current placement receipt",
-            })?;
-        if receipt.policy != policy || receipt.payload_digest != expected_digest {
+        let Some((payload, receipt)) = self.get_with_current_receipt_from_indices(class, key, indices)? else {
+            return Ok(None);
+        };
+        if receipt.policy != policy {
             return Err(StoreError::InvalidOptions {
-                reason: "multi-replica scrub receipt does not match the captured object's digest and layout",
+                reason: "multi-replica scrub receipt does not match the Pool layout",
             });
         }
         if receipt.targets.iter().any(|target| {
@@ -13410,7 +13425,7 @@ impl Pool {
                 reason: "multi-replica scrub requires every replicated placement target",
             });
         }
-        Ok(payload)
+        Ok(Some((payload, receipt)))
     }
 
     /// Return the current payload and, if already available, the checksum

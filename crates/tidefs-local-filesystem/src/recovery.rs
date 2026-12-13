@@ -2810,18 +2810,21 @@ pub(crate) fn scrub_pool_transaction_for_dataset(
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<()> {
     let metadata = match pool.redundancy_policy() {
-        PoolRedundancyPolicy::Erasure { .. } => TransactionMetadataRead::ScrubErasure,
-        PoolRedundancyPolicy::Replicated { copies: 2 } => TransactionMetadataRead::ScrubMirror,
+        PoolRedundancyPolicy::Erasure { .. } => TransactionMetadataRead::Scrub(Pool::read_current_erasure_stripe),
+        PoolRedundancyPolicy::Replicated { copies: 2 } => TransactionMetadataRead::Scrub(Pool::read_current_mirror_copies),
+        PoolRedundancyPolicy::Replicated { copies: 3.. } => TransactionMetadataRead::Scrub(Pool::read_current_multi_replica_copies),
         _ => TransactionMetadataRead::Recovery,
     };
     load_pool_transaction_for_dataset(pool, dataset_id, root, root_authentication_key, metadata).map(drop)
 }
 
+type ScrubMetadataRead = fn(&Pool, DeviceIoClass, ObjectKey)
+    -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt)>>;
+
 #[derive(Clone, Copy)]
 enum TransactionMetadataRead {
     Recovery,
-    ScrubErasure,
-    ScrubMirror,
+    Scrub(ScrubMetadataRead),
 }
 
 fn load_pool_transaction_for_dataset(
@@ -4432,21 +4435,16 @@ fn read_pool_transaction_candidate_objects_with_metadata(
     keyspace: FilesystemObjectKeyspace,
     metadata: TransactionMetadataRead,
 ) -> Result<TransactionCandidateObjects> {
-    let strict_read = |key| -> Result<_> {
-        let class = DeviceIoClass::Metadata;
-        let read = match metadata {
-            TransactionMetadataRead::ScrubErasure => pool.read_current_erasure_stripe(class, key),
-            TransactionMetadataRead::ScrubMirror => pool.read_current_mirror_copies(class, key),
-            TransactionMetadataRead::Recovery => unreachable!("strict read is only used for scrub"),
-        }?;
+    let strict_read = |read: ScrubMetadataRead, key| -> Result<_> {
+        let read = read(pool, DeviceIoClass::Metadata, key)?;
         Ok(read.map(|(bytes, _)| bytes))
     };
     let (superblock_bytes, manifest, manifest_page_keys) = match metadata {
         TransactionMetadataRead::Recovery => {
             read_pool_authenticated_transaction_manifest(pool, root, root_authentication_key, keyspace)?
         }
-        TransactionMetadataRead::ScrubErasure | TransactionMetadataRead::ScrubMirror => read_authenticated_transaction_envelope(
-            root, root_authentication_key, keyspace, |_, key| strict_read(key),
+        TransactionMetadataRead::Scrub(read) => read_authenticated_transaction_envelope(
+            root, root_authentication_key, keyspace, |_, key| strict_read(read, key),
         )?,
     };
     let superblock_key = keyspace.transaction_superblock(root.transaction_id);
@@ -4454,8 +4452,8 @@ fn read_pool_transaction_candidate_objects_with_metadata(
     objects.insert(superblock_key, superblock_bytes.clone());
     let read = |entry: &TransactionManifestEntry| match metadata {
         TransactionMetadataRead::Recovery => validate_pool_transaction_metadata_entry(pool, entry, root, keyspace),
-        TransactionMetadataRead::ScrubErasure | TransactionMetadataRead::ScrubMirror => validate_pool_transaction_metadata_entry_with(
-            entry, root, keyspace, |key, reason| strict_read(key)?.ok_or(FileSystemError::CorruptState { reason }),
+        TransactionMetadataRead::Scrub(read) => validate_pool_transaction_metadata_entry_with(
+            entry, root, keyspace, |key, reason| strict_read(read, key)?.ok_or(FileSystemError::CorruptState { reason }),
         ),
     };
     let mut accept = |key, bytes| {
@@ -4465,7 +4463,7 @@ fn read_pool_transaction_candidate_objects_with_metadata(
     let parallel = match metadata {
         TransactionMetadataRead::Recovery => transaction_metadata_read_workers(pool, manifest.entries.len())
             .and_then(|workers| Some((workers, pool.singleton_metadata_read_probe()?))),
-        TransactionMetadataRead::ScrubErasure | TransactionMetadataRead::ScrubMirror => None,
+        TransactionMetadataRead::Scrub(_) => None,
     };
     if let Some(((workers, _permit), probe)) = parallel {
         let checked = |entry: &TransactionManifestEntry| {
