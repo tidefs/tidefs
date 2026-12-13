@@ -3,7 +3,7 @@
 //! Addresses route packets; only the pinned leaf and locally enrolled voter
 //! incarnation identify the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
-use crate::{block_learner::LEARNER, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
+use crate::{block_learner::LEARNER, tls::{self, ServerRole::Consensus}, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
 use openraft::{
     error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
@@ -29,6 +29,7 @@ use tokio::{
 use tokio_rustls::{
     client::TlsStream,
     rustls::{
+        client::{danger::ServerCertVerifier, WebPkiServerVerifier},
         pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
         RootCertStore,
     },
@@ -136,6 +137,7 @@ struct Inner {
     accept: TlsAcceptor,
     connect: TlsConnector,
     local_not_after: Option<u64>,
+    original_verifier: Option<Arc<WebPkiServerVerifier>>,
     service_probe: Option<TlsConnector>,
     round: AtomicU64,
     learner_admitted: OnceLock<LearnerGate>,
@@ -223,12 +225,21 @@ impl VoterNet {
         roster: Option<[u8; 32]>,
         learner_identity: Option<BlockLearner>,
     ) -> io::Result<Self> {
+        let original_verifier = roster.map(|_| tls::server_verifier(Arc::new(roots.clone()))).transpose()?;
         let incarnation = if learner_identity.is_some() && me == LEARNER && roster.is_some() {
             1
         } else {
             let local = &peers[peer_index(me)?];
             if chain.first() != Some(&local.leaf) {
-                return Err(denied());
+                let [leaf] = chain.as_slice() else { return Err(denied()) };
+                let verifier = original_verifier.as_ref().ok_or_else(denied)?;
+                if !tls::matches_server_reissue(&local.leaf, leaf, Consensus) {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                        "expected the original consensus key and subject with client and server authentication"));
+                }
+                let now = UnixTime::now();
+                verifier.verify_server_cert(leaf, &[], &local.name, &[], now).map_err(io::Error::other)?;
+                tls::client_verifier(roots.clone())?.verify_client_cert(leaf, &[], now).map_err(io::Error::other)?;
             }
             local.incarnation.get()
         };
@@ -268,6 +279,7 @@ impl VoterNet {
             accept,
             connect,
             local_not_after,
+            original_verifier,
             service_probe,
             round: AtomicU64::new(1),
             learner_admitted: OnceLock::new(),
@@ -278,6 +290,31 @@ impl VoterNet {
             idle: std::array::from_fn(|_| IdleConnections::new()),
         })))
     }
+    /// Call only after TLS verifies client auth and key possession. A
+    /// reissue must also serve the original server name. This lookup never
+    /// interprets a learner or promoted certificate as a mutable pin.
+    fn original_slot(&self, chain: &[CertificateDer<'_>]) -> Option<usize> {
+        let leaf = chain.first()?;
+        let peers = &self.0.peers;
+        if let Some(slot) = peers.iter().position(|p| &p.leaf == leaf) {
+            return Some(slot);
+        }
+        let verifier = self.0.original_verifier.as_ref()?;
+        if chain.len() != 1 { return None; }
+        let now = UnixTime::now();
+        let mut matches = peers.iter().enumerate().filter(|(_, p)| {
+            tls::matches_server_reissue(&p.leaf, leaf, Consensus)
+                && verifier.verify_server_cert(leaf, &[], &p.name, &[], now).is_ok()
+        });
+        let (slot, _) = matches.next()?;
+        if matches.next().is_some() { return None; }
+        Some(slot)
+    }
+
+    pub(super) fn authenticates_original(&self, chain: &[CertificateDer<'_>]) -> bool {
+        self.original_slot(chain).is_some()
+    }
+
     /// Aborting this future also aborts its connection workers. An already
     /// submitted append may still finish; disconnect does not roll it back.
     pub async fn serve(&self, l: TcpListener, v: Voter) -> io::Result<()> {
@@ -308,11 +345,9 @@ impl VoterNet {
         if conn.alpn_protocol() != Some(ALPN) {
             return Err(denied());
         }
-        let leaf = conn
-            .peer_certificates()
-            .and_then(|c| c.first())
-            .ok_or_else(denied)?;
-        let from = if let Some(i) = self.0.peers.iter().position(|p| &p.leaf == leaf) {
+        let chain = conn.peer_certificates().ok_or_else(denied)?;
+        let leaf = chain.first().ok_or_else(denied)?;
+        let from = if let Some(i) = self.original_slot(chain) {
             Sender { id: i as u64 + 1, incarnation: self.0.peers[i].incarnation.get() }
         } else if v.candidate_pin().is_some_and(|pin| blake3::hash(leaf.as_ref()).as_bytes() == &pin) {
             Sender { id: LEARNER, incarnation: 1 }
@@ -538,11 +573,14 @@ impl Link {
                 tcp.set_nodelay(true)?;
                 let tls = n.connect.connect(name, tcp).await?;
                 let conn = tls.get_ref().1;
-                let actual = conn.peer_certificates().and_then(|c| c.first()).ok_or_else(denied)?;
+                let chain = conn.peer_certificates().ok_or_else(denied)?;
+                let actual = chain.first().ok_or_else(denied)?;
                 if conn.alpn_protocol() != Some(ALPN)
                     || match pin {
                         Some(expected) => blake3::hash(actual.as_ref()).as_bytes() != &expected,
-                        None => Some(actual) != leaf,
+                        None => !leaf.is_some_and(|enrolled| enrolled == actual
+                            || (n.roster.is_some() && chain.len() == 1
+                                && tls::matches_server_reissue(enrolled, actual, Consensus))),
                     }
                 {
                     return Err(denied());

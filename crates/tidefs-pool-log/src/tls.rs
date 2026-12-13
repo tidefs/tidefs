@@ -5,9 +5,9 @@ use std::{io, sync::Arc};
 use tokio_rustls::{
     rustls::{
         self,
-        client::Resumption,
+        client::{Resumption, WebPkiServerVerifier},
         pki_types::{CertificateDer, PrivateKeyDer},
-        server::WebPkiClientVerifier,
+        server::{danger::ClientCertVerifier, WebPkiClientVerifier},
         ClientConfig, RootCertStore, ServerConfig,
     },
     TlsAcceptor, TlsConnector,
@@ -25,10 +25,17 @@ pub(super) fn not_after(leaf: &CertificateDer<'_>) -> io::Result<u64> {
     cert.validity().not_after.timestamp().try_into().map_err(|_| denied())
 }
 
-/// Compare with the sealed original service leaf, not a mutable route.
-/// A caller must separately authenticate a current direct server chain and
-/// the configured DNS name. This is not a general TLS verifier.
-pub(super) fn matches_service_reissue(enrolled: &CertificateDer<'_>, presented: &CertificateDer<'_>) -> bool {
+/// Compare with the sealed original leaf, not a mutable route. This is not
+/// authentication: callers verify the direct chain, time and server name.
+#[derive(Clone, Copy)]
+pub(super) enum ServerRole {
+    HolderService,
+    Consensus,
+}
+
+pub(super) fn matches_server_reissue(
+    enrolled: &CertificateDer<'_>, presented: &CertificateDer<'_>, role: ServerRole,
+) -> bool {
     use x509_parser::prelude::{FromDer, X509Certificate};
 
     if presented.len() > 16 * 1024 {
@@ -46,11 +53,21 @@ pub(super) fn matches_service_reissue(enrolled: &CertificateDer<'_>, presented: 
         && presented.extended_key_usage().is_ok_and(|usage| {
             usage.is_some_and(|usage| {
                 let usage = usage.value;
-                usage.server_auth && !usage.any && !usage.client_auth && !usage.code_signing
-                    && !usage.email_protection && !usage.time_stamping && !usage.ocsp_signing
-                    && usage.other.is_empty()
+                usage.server_auth && usage.client_auth == matches!(role, ServerRole::Consensus)
+                    && !usage.any && !usage.code_signing && !usage.email_protection
+                    && !usage.time_stamping && !usage.ocsp_signing && usage.other.is_empty()
             })
         })
+}
+
+pub(super) fn server_verifier(roots: Arc<RootCertStore>) -> io::Result<Arc<WebPkiServerVerifier>> {
+    WebPkiServerVerifier::builder_with_provider(roots, Arc::new(rustls::crypto::ring::default_provider()))
+        .build().map_err(io::Error::other)
+}
+
+pub(super) fn client_verifier(roots: RootCertStore) -> io::Result<Arc<dyn ClientCertVerifier>> {
+    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(rustls::crypto::ring::default_provider()))
+        .build().map_err(io::Error::other)
 }
 
 pub(super) fn server(
@@ -60,9 +77,7 @@ pub(super) fn server(
     key: PrivateKeyDer<'static>,
 ) -> io::Result<TlsAcceptor> {
     let prov = Arc::new(rustls::crypto::ring::default_provider());
-    let verify = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), prov.clone())
-        .build()
-        .map_err(io::Error::other)?;
+    let verify = client_verifier(roots)?;
     let mut cfg = ServerConfig::builder_with_provider(prov)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(io::Error::other)?

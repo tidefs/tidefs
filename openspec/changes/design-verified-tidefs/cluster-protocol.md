@@ -914,8 +914,8 @@ it directly under the original CA, and the presented leaf must match the
 key, issuer and subject of the sealed row and permit client, not server,
 authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
-operands. Consensus, promoted service endpoints and ordinary holder
-requests still use exact leaves.
+operands. Promoted service endpoints and ordinary holder requests still use
+exact leaves.
 
 An original holder service can restart with a current direct server-only
 leaf from the deployment's original CA for the same key and subject. TLS
@@ -939,6 +939,30 @@ added. Check on Linux with the third voter cut: the old leaf and wrong key,
 subject, role or CA must not restore the holder endpoint; a holder reaching
 only the renewed service must verify old ublk data, sync new data and return
 its grant. A lone renewed voter must still refuse authority.
+
+Original block consensus credentials may also be reissued on a stopped
+original voter. The original roster still seals the exact leaves. The same
+original CA, public key, issuer, subject and configured server name must
+validate a current direct leaf allowing both TLS client and server use.
+An original peer can authenticate as either side of the same consensus
+slot, including as the caller to the promoted endpoint's replacement probe.
+The candidate itself, its service, and filesystem peers remain exact pins.
+Every Raft exchange on a retained stream still checks the earlier expiry of
+its two *presented* leaves. The authenticated slot and incarnation, quorum
+and replacement rules, and stored journal are unchanged.
+
+Use the sealed key rather than updating the roster or adding a replicated
+certificate registry. Reissue proves the same identity, not replacement of a
+lost or compromised key. Current exact leaves take the existing lookup; a
+non-exact leaf costs bounded identity comparison against at most three
+original peers and, on inbound calls, one server-name verification per
+matching key. No per-message parse, extra message, or durable write is
+needed. The acceptance check must restart two original voters after expiry,
+refuse authority with only one up, then verify exact ublk reads, a synced
+write and return with the third kept offline. A separate replacement run
+must receive the promoted service proof through an active reissue and still
+require the actual successor quorum. An expiry-stream control must still
+refuse a stale authenticated session.
 
 An original voter's optional colocated source does not own voter restart.
 An otherwise valid route whose source or sink leaf verifies historically

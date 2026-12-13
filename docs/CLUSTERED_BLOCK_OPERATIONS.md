@@ -167,9 +167,44 @@ leader that holders can reach. This neither removes the stopped voter from
 membership nor returns any grant. If a local frame source cannot confirm
 its return through the surviving quorum, treat that grant as unresolved.
 If only one voter is available, restore a majority; do not reinitialize or
-replace a pin in the manifest. For an original holder-service leaf, use
-[the renewal procedure below](#renew-an-original-block-holder-service-certificate).
-It does not renew the consensus certificate.
+replace a pin in the manifest. An original block voter can separately renew
+its [consensus credential](#renew-an-original-block-consensus-certificate)
+and its [holder-service credential](#renew-an-original-block-holder-service-certificate).
+
+### Renew an original block consensus certificate
+
+Update all original voters and any block learner or promoted voter to a
+build that supports consensus reissue before switching a leaf. Older peers
+reject a changed leaf even when it uses the original key. Keep the original
+public DER in the deployment and keep the original private key on its voter.
+
+1. On the offline issuer, issue from the original CA using the original
+   consensus CSR and exact name in the voter's consensus row:
+
+   ```sh
+   tidefsctl cluster volume-credentials issue /offline/slot1-consensus-next \
+     --ca /offline/volume-ca --request /offline/slot1-consensus.request.der \
+     --role consensus --name voter1-raft.example.internal --days 30
+   ```
+
+2. Copy only the issued `leaf.der` to the voter. Add
+   `--consensus-certificate /etc/tidefs/slot1-consensus-next.der` to its
+   usual `cluster volume-voter` command. Run `volume-voter --check` first
+   with the original deployment, slot, both local keys and new leaf. Omit
+   the journal and devices for this check. It shows the original and supplied
+   consensus expiry dates, but does not check quorum.
+3. While the other two voters can confirm quorum, stop this voter normally
+   and restart it with that option and the same journal and devices. Check
+   confirmed `volume-status` and normal I/O before stopping another voter.
+   After an expiry outage, reopen at least two original voters (or restore a
+   majority of the current membership if already replaced). One renewed
+   voter cannot confirm a grant or reopen a writer by itself.
+
+This does not reload live credentials, replace keys or rotate a CA. It does
+not change learner or promoted credential pins, and the option cannot be
+used with `--create` or `--rebuild-member`. An expired holder-service leaf
+still needs separate renewal. If a key has been lost or compromised, do
+not reissue it; follow membership replacement with a surviving quorum.
 
 ### Renew an original block holder-service certificate
 
@@ -203,8 +238,8 @@ name. Do not copy the new leaf over the original roster leaf.
 
 This is a restart, not a live reload. It preserves the same private key;
 use membership replacement, not reissue, for a compromised key. It is not
-supported for new enrollment, a promoted successor service, consensus
-credentials or CA replacement.
+supported for new enrollment, a promoted successor service or CA
+replacement. Renew consensus separately.
 
 ### Reopen a voter with an expired optional frame route
 

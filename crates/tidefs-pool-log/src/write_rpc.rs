@@ -329,7 +329,7 @@ impl Client {
         let pinned = match conn.peer_certificates() {
             Some([leaf, ..]) if leaf == &p.leaf => true,
             Some([leaf]) if self.domain.canonical_volume() => index(id).is_ok_and(|slot| {
-                p.leaf == self.peers[slot].leaf && tls::matches_service_reissue(&p.leaf, leaf)
+                p.leaf == self.peers[slot].leaf && tls::matches_server_reissue(&p.leaf, leaf, tls::ServerRole::HolderService)
             }),
             _ => false,
         };
@@ -441,7 +441,7 @@ pub struct Server {
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
     replacement_identity: Option<BlockLearner>,
-    replacement_probe_peers: Option<[Peer; 3]>,
+    replacement_probe_net: Option<VoterNet>,
     block_membership: Option<BlockMembership>,
     roster: Option<[u8; 32]>,
 }
@@ -509,16 +509,15 @@ impl Server {
         let trust = Arc::new(roots.clone());
         if chain.first() != Some(&service.leaf) {
             use tokio_rustls::rustls::{
-                client::{danger::ServerCertVerifier, WebPkiServerVerifier}, crypto::ring,
+                client::danger::ServerCertVerifier,
                 pki_types::UnixTime,
             };
             let [leaf] = chain.as_slice() else { return Err(denied()) };
-            if !tls::matches_service_reissue(&service.leaf, leaf) {
+            if !tls::matches_server_reissue(&service.leaf, leaf, tls::ServerRole::HolderService) {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                     "expected the original service key and subject with server-only authentication"));
             }
-            WebPkiServerVerifier::builder_with_provider(trust.clone(), Arc::new(ring::default_provider()))
-                .build().map_err(io::Error::other)?
+            tls::server_verifier(trust.clone())?
                 .verify_server_cert(leaf, &[], &service.name, &[], UnixTime::now())
                 .map_err(io::Error::other)?;
         }
@@ -538,12 +537,13 @@ impl Server {
         let identity = BlockLearner::verified_service(addr, name, chain.first().ok_or_else(denied)?, &roster, Arc::new(roots.clone()))?;
         let slot = crate::block_learner::LEARNER;
         let local = net.roster_for(roster.domain(), slot)?;
+        if net.genesis_seal() != Some(roster.seal()) { return Err(denied()); }
         let mut server = Self::configure(roster.domain().clone(), slot, Nz::MIN, roots, chain, key)?;
         server.enrollment = roster.holders().to_vec();
         server.operator = roster.operator().cloned();
         server.roster = Some(local);
         server.replacement_identity = Some(identity);
-        server.replacement_probe_peers = Some(roster.voters().clone());
+        server.replacement_probe_net = Some(net);
         Ok(server)
     }
 
@@ -586,7 +586,7 @@ impl Server {
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
             replacement_identity: None,
-            replacement_probe_peers: None,
+            replacement_probe_net: None,
             tls: tls::server(protocols, roots, chain, key)?,
         })
     }
@@ -607,7 +607,7 @@ impl Server {
                         && tidefs_delegation_rpc::matches_client_reissue(enrolled, &leaf))
             });
         if protocol == crate::block_replacement::SERVICE_PROBE {
-            if !self.replacement_probe_peers.as_ref().is_some_and(|peers| peers.iter().any(|p| p.leaf == leaf)) {
+            if !self.replacement_probe_net.as_ref().is_some_and(|net| net.authenticates_original(peer)) {
                 return Err(denied());
             }
             use tokio::io::AsyncReadExt;
