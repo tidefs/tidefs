@@ -6137,11 +6137,15 @@ alias and retry. The default package from `tidefs/tidefs@73df26c92` passed
 The check does not see mounts in other namespaces or exclude concurrent
 external mount changes.
 
-**Taken — snajpagent, refuse export before detaching around an unmanaged submount.**
-Check the Linux mount graph visible to the FUSE owner before export. An
-unmanaged child mount must leave sibling TideFS mounts serving; removing it
-must let the same owner export and reopen its synced data. Keep ordinary
-unmount and drain checks for conditions the preflight cannot see.
+**Pool export leaves FUSE mounts serving when it finds an unmanaged submount.**
+The Linux owner checks mount IDs before detaching any of its carriers. The
+operator test mounted tmpfs beneath one dataset. The old build detached two
+other TideFS mounts before returning a busy error. With the fix, export named
+the obstruction, both TideFS files remained readable, and the tmpfs was
+untouched. Removing it let the same owner export; read-only import recovered
+the exact contents. Root and child bind aliases still refuse before detach.
+This check is limited to the owner's mount namespace at preflight. Open
+references or concurrent external mount changes can still block later unmounts.
 
 ### Installed named filesystem lifecycle
 
