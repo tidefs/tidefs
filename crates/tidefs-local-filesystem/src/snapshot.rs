@@ -1623,6 +1623,11 @@ impl LocalFileSystem {
     ) -> Result<SnapshotRetentionReport> {
         self.ensure_mutation_allowed("prune mounted filesystem snapshots")?;
         let (names, report) = self.plan_snapshot_prune(policy);
+        // Deletions check authority before publishing. Without a deletion,
+        // check it here before reporting retained snapshots as valid.
+        if names.is_empty() {
+            self.ensure_snapshot_authority_consistent()?;
+        }
         self.apply_snapshot_prune(names, report)
     }
 

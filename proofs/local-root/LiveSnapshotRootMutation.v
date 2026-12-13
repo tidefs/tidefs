@@ -66,3 +66,13 @@ Theorem interrupted_prune_reports_only_completed_deletions {Name : Type}
   completed_prune_prefix
     (map (fun name => (name, true)) completed ++ (failed, false) :: later) = completed.
 Proof. induction completed; simpl; congruence. Qed.
+
+(* With no targets, the carrier may report inventory only after checking
+   agreement of its retained entries with the Pool catalog and typed roots. *)
+Definition live_noop_prune_report {Entry : Type}
+    (authority_agrees : bool) (retained : list Entry) : option (list Entry) :=
+  if authority_agrees then Some retained else None.
+
+Theorem inconsistent_noop_prune_does_not_report {Entry : Type} (retained : list Entry) :
+  live_noop_prune_report false retained = None.
+Proof. reflexivity. Qed.
