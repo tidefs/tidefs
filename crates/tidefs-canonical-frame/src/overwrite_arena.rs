@@ -87,6 +87,7 @@ impl VerifiedChoice {
     pub fn immediately_follows(self, old: Self) -> bool {
         old.choice.generation.checked_add(1) == Some(self.choice.generation)
             && self.choice.predecessor == old.tag
+            && self.choice.root.slot != old.choice.root.slot
             && match self.choice.root.epoch {
                 epoch if epoch == old.choice.root.epoch => {
                     self.choice.root.sequence > old.choice.root.sequence

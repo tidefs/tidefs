@@ -126,6 +126,7 @@ impl Publisher<'_> {
         verify_prepared(next)?;
         self.selector.require_copy(0, old)?;
         self.selector.require_copy(1, old)?;
+        self.selector.require_copy(WITNESS, candidate)?;
         let first = (next.generation & 1) as usize;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first])?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first ^ 1])?;
