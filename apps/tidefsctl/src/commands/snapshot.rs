@@ -20,7 +20,7 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
-    PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
+    DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
     VolumeScrubReport, VolumeSnapshotSummary,
 };
 #[cfg(feature = "remote-snapshot")]
@@ -1630,8 +1630,45 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
 }
 
 enum OfflineRollbackTarget {
-    Volume,
-    Filesystem(RootAuthenticationKey),
+    Volume(DatasetRootRef),
+    Filesystem {
+        key: RootAuthenticationKey,
+        snapshot: DatasetRootRef,
+    },
+}
+
+fn rollback_snapshot_reference(runtime: &PoolRuntime, target: &str) -> Result<DatasetRootRef, String> {
+    let id = runtime
+        .dataset_catalog()
+        .snapshot_lookup(target)
+        .map_err(|error| error.to_string())?;
+    runtime
+        .dataset_root(id)
+        .copied()
+        .ok_or_else(|| format!("snapshot '{target}' has no retained root"))
+}
+
+fn require_admitted_rollback_snapshot(
+    runtime: &PoolRuntime,
+    target: &str,
+    admitted: DatasetRootRef,
+) -> Result<(), String> {
+    match rollback_snapshot_reference(runtime, target) {
+        Ok(recovered) if recovered == admitted => Ok(()),
+        Ok(_) => Err(format!("snapshot '{target}' changed identity during writable recovery")),
+        Err(error) => Err(format!("snapshot '{target}' could not be revalidated after writable recovery: {error}")),
+    }
+}
+
+fn restore_admitted_volume_snapshot(
+    writable: Pool,
+    target: &str,
+    admitted: DatasetRootRef,
+) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult, OfflineSnapshotError> {
+    mutate_volume_snapshot(writable, |runtime| {
+        require_admitted_rollback_snapshot(runtime, target, admitted)?;
+        runtime.restore_offline_volume_snapshot(target).map_err(|error| error.to_string())
+    })
 }
 
 fn inspect_offline_rollback(
@@ -1647,10 +1684,10 @@ fn inspect_offline_rollback(
     match snapshot_source_type(&runtime, source)? {
         DatasetType::Volume => {
             runtime.check_volume_snapshot_rollback(target).map_err(|error| error.to_string())?;
-            Ok(OfflineRollbackTarget::Volume)
+            rollback_snapshot_reference(&runtime, target).map(OfflineRollbackTarget::Volume)
         }
         DatasetType::Filesystem => {
-            runtime.dataset_catalog().snapshot_lookup(target).map_err(|error| {
+            let reference = rollback_snapshot_reference(&runtime, target).map_err(|error| {
                 format!("no filesystem snapshot '{target}' in the canonical Pool catalog: {error}")
             })?;
             let key = super::required_root_authentication_key("snapshot rollback")?;
@@ -1663,7 +1700,7 @@ fn inspect_offline_rollback(
             }
             let snapshot = target.rsplit_once('@').expect("parsed snapshot target").1;
             fs.check_snapshot_rollback(snapshot).map_err(|error| error.to_string())?;
-            Ok(OfflineRollbackTarget::Filesystem(key))
+            Ok(OfflineRollbackTarget::Filesystem { key, snapshot: reference })
         }
         DatasetType::Snapshot => Err(format!(
             "snapshot source '{source}' is itself a snapshot, not a filesystem or volume"
@@ -1714,11 +1751,11 @@ fn rollback_exported_snapshot(
         pool, devices, "rollback", live_args,
         |pool, options| inspect_offline_rollback(pool, options, source, target),
         |pool, options, admitted| match admitted {
-            OfflineRollbackTarget::Filesystem(key) => {
-                rollback_offline_filesystem(pool, source, target, options, key)
+            OfflineRollbackTarget::Filesystem { key, snapshot } => {
+                rollback_offline_filesystem(pool, source, target, options, key, snapshot)
             }
-            OfflineRollbackTarget::Volume => {
-                let result = mutate_volume_snapshot(pool, |runtime| runtime.restore_offline_volume_snapshot(target))?;
+            OfflineRollbackTarget::Volume(snapshot) => {
+                let result = restore_admitted_volume_snapshot(pool, target, snapshot)?;
                 Ok(format!(
                     "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
                     result.snapshot.path, result.snapshot.source_path,
@@ -1817,6 +1854,7 @@ fn rollback_offline_filesystem(
     target: &str,
     options: StoreOptions,
     key: RootAuthenticationKey,
+    admitted: DatasetRootRef,
 ) -> Result<String, OfflineSnapshotError> {
     let snapshot = target.rsplit_once('@').expect("parsed snapshot target").1;
     let mut fs = LocalFileSystem::open_mounted_on_pool(
@@ -1825,10 +1863,11 @@ fn rollback_offline_filesystem(
     ).map_err(|error| OfflineSnapshotError::NeedsReopen(
         format!("failed to reopen filesystem '{source}': {error}"),
     ))?;
-    let result = fs.rollback_to_snapshot(snapshot);
+    let result = require_admitted_rollback_snapshot(fs.pool_runtime(), target, admitted)
+        .and_then(|()| fs.rollback_to_snapshot(snapshot).map_err(|error| error.to_string()));
     if let Err(error) = fs.ensure_mutation_allowed("close after snapshot rollback") {
-        let detail = result.err().unwrap_or(error);
-        return Err(OfflineSnapshotError::NeedsReopen(detail.to_string()));
+        let detail = result.err().unwrap_or_else(|| error.to_string());
+        return Err(OfflineSnapshotError::NeedsReopen(detail));
     }
     let closed = fs.close_mounted();
     match (result, closed) {
@@ -1837,7 +1876,7 @@ fn rollback_offline_filesystem(
             report.snapshot.name, report.generation_before, report.published_generation,
             report.restored_source_generation, report.snapshot_catalog_entries,
         )),
-        (Err(error), Ok(())) => Err(error.to_string().into()),
+        (Err(error), Ok(())) => Err(error.into()),
         (result, Err(error)) => {
             let detail = match result {
                 Ok(_) => format!("rollback published, but filesystem close failed: {error}"),

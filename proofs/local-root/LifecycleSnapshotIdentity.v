@@ -109,3 +109,17 @@ Proof.
   split; [lia|]. split; [exact Free|]. rewrite At. apply Nat.Div0.mod_add.
 Qed.
 Print Assumptions initial_preparation_skips_occupied_floor.
+
+(* The pathname is not an immutable snapshot. The writer compares the
+   admitted typed reference with the reference at that path after recovery. *)
+Definition rollback_admits (admitted recovered : nat * nat) :=
+  (fst admitted =? fst recovered) && (snd admitted =? snd recovered).
+
+Theorem rollback_admits_only_the_recovered_exact_reference admitted recovered :
+  rollback_admits admitted recovered = true -> admitted = recovered.
+Proof.
+  destruct admitted as [identity digest], recovered as [next_identity next_digest].
+  unfold rollback_admits. cbn. intros H.
+  apply andb_true_iff in H as [I D].
+  apply Nat.eqb_eq in I. apply Nat.eqb_eq in D. now subst.
+Qed.
