@@ -373,6 +373,38 @@ fn close_retains_dirty_page_until_fsync_on_reopened_file() {
     assert_eq!(read_all(&mnt.path("/flush-pc.bin")), payload);
 }
 
+/// A file sync through a hard link must not retire another inode's
+/// adapter dirty page, even if the Pool publishes both files together.
+#[test]
+fn fsync_through_alias_leaves_peer_adapter_page_dirty() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (mut mount, cache) = new_cached(&["file", "peer"]);
+    let path = mount.path("/file");
+    let alias = mount.path("/alias");
+    fs::hard_link(&path, &alias).unwrap();
+    let mut file = open_read_write(&path);
+    let alias = open_read_write(&alias);
+    let mut peer = open_read_write(&mount.path("/peer"));
+    let ino = file.metadata().unwrap().ino();
+    let peer_ino = peer.metadata().unwrap().ino();
+    assert_eq!(alias.metadata().unwrap().ino(), ino);
+    assert_ne!(peer_ino, ino);
+    file.write_all(&[0x41; 4096]).unwrap();
+    peer.write_all(&[0x42; 4096]).unwrap();
+    assert!(cache.has_dirty_pages_for_inode(ino));
+    assert!(cache.has_dirty_pages_for_inode(peer_ino));
+    alias.sync_all().unwrap();
+    assert!(!cache.has_dirty_pages_for_inode(ino));
+    assert!(cache.has_dirty_pages_for_inode(peer_ino));
+    peer.sync_data().unwrap();
+    assert!(!cache.has_dirty_pages_for_inode(peer_ino));
+    drop((file, alias, peer));
+    mount.remount();
+    assert_eq!(read_all(&mount.path("/alias")), [0x41; 4096]);
+    assert_eq!(read_all(&mount.path("/peer")), [0x42; 4096]);
+}
+
 /// A refused Pool publication must not retire the mounted adapter's dirty
 /// page. This is the synchronous reference behavior for a parked fsync.
 #[test]
