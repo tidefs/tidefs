@@ -15813,6 +15813,10 @@ not return until release. Both calls then succeeded, and both cold reopen
 modes recovered exact bytes. This is the [native control](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#native-fuse-control-at-a-held-reclaim-page)
 for the parked-reply trial, not an implementation of it.
 
+**Taken — snajpagent, wake the native FUSE owner for a parked reply.**
+Exercise a lone mounted sync and an independent read in a private host
+fixture. Do not change production dispatch or report reclaimed data.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
