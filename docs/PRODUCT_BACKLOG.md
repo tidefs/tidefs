@@ -21044,6 +21044,11 @@ The regression now checks both exact atime values with mtime omitted, reads
 without changing atime, and verifies the timestamps and mutation refusal on
 read-only reopen. Other timestamp policies are unchanged.
 
+**Taken — snajpagent, explicit atime on Linux FUSE with read atime enabled.**
+Check an atime-only `utimensat` or `futimens` under `relatime` and
+`strictatime` without discarding the requested value or changing mtime.
+Preserve the adapter's read-time policy and verify exact timestamps on reopen.
+
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
 for explicit timestamp updates. A lookup `EIO` also reaches the caller;
