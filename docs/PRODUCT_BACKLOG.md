@@ -41542,6 +41542,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify clean mounted mirror reads through deep maps (snajpagent).**
+Use the pinned two-copy walk to one committed leaf through up to five levels
+below the root. On Linux, FUSE must sync during the held ublk leaf read.
+Keep payload reads guarded and leave singleton and cross-leaf paths unchanged.
+
 **Clean mounted mirror reads verify flat metadata outside the Pool lock.**
 On Linux, an unrelated FUSE file synced while a cold ublk read held the
 map or leaf read; the matched leaf baseline waited. A short peer read
