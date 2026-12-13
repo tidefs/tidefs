@@ -755,11 +755,11 @@ pub struct SnapshotExtractArgs {
     )]
     pub file_path: String,
 
-    /// Output file path; writes to stdout when omitted
+    /// New output file path; writes to stdout when omitted
     #[arg(
         long = "output",
         short = 'o',
-        help = "Write extracted content to this file instead of stdout"
+        help = "Write extracted content to a new file instead of stdout"
     )]
     pub output: Option<PathBuf>,
 }
@@ -2846,7 +2846,7 @@ fn handle_send(args: SnapshotSendArgs) {
 
         // Also write to local file if --output was given.
         if let Some(output) = &args.output {
-            if let Err(err) = tidefs_local_filesystem::write_new_snapshot_send_output(output, &encoded) {
+            if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(output, &encoded) {
                 eprintln!(
                     "tidefsctl snapshot send: could not also write stream to {}: {err}",
                     output.display()
@@ -2868,7 +2868,7 @@ fn handle_send(args: SnapshotSendArgs) {
         }
     };
 
-    if let Err(err) = tidefs_local_filesystem::write_new_snapshot_send_output(&output, &encoded) {
+    if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(&output, &encoded) {
         eprintln!(
             "tidefsctl snapshot send: failed to write stream to {}: {err}",
             output.display()

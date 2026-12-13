@@ -39,24 +39,6 @@ use crate::{
 use tidefs_space_accounting::SpaceAccounting;
 use tidefs_types_space_accounting_core::SpaceDomainId;
 
-/// Write a stream to a fresh destination without truncating or following an
-/// existing path. Such a path could name the source member itself.
-pub fn write_new_snapshot_send_output(path: &Path, encoded: &[u8]) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind, Write};
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| match error.kind() {
-            ErrorKind::AlreadyExists => Error::new(
-                ErrorKind::AlreadyExists,
-                "snapshot send requires a new output file; this path already exists",
-            ),
-            _ => error,
-        })?;
-    output.write_all(encoded)
-}
-
 fn fs_io_error(operation: &'static str, path: &Path, source: std::io::Error) -> FileSystemError {
     FileSystemError::Store(StoreError::Io {
         operation,

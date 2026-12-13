@@ -15,6 +15,24 @@ use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
 
+/// Write snapshot bytes to a new file without truncating an existing file or
+/// following a final symlink. An existing path could name the source member.
+pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    let mut output = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Error::new(
+                ErrorKind::AlreadyExists,
+                "requires a new output file; this path already exists",
+            ),
+            _ => error,
+        })?;
+    output.write_all(bytes)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotExportSummary {
     pub snapshot: SnapshotSummary,

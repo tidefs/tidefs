@@ -3197,7 +3197,7 @@ impl VfsLocalFileSystem {
         };
 
         if let Some(output) = output {
-            if let Err(err) = std::fs::write(&output, &bytes) {
+            if let Err(err) = crate::write_new_snapshot_output(&output, &bytes) {
                 return live_admin_error(
                     1,
                     format!(
@@ -3280,7 +3280,7 @@ impl VfsLocalFileSystem {
             }
         };
 
-        if let Err(err) = crate::write_new_snapshot_send_output(output, &stream.encoded) {
+        if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
             return live_admin_error(
                 1,
                 format!(
