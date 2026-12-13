@@ -338,3 +338,22 @@ clustered recovery, or performance.
 | Transferred archive (72,050,283 bytes) | `11624e8d3c0db886b135cd0fe6503a106e72653b7e4d9988287f1c2e8eb9226d` |
 | Identical producer and receiver closure manifests | `32cea7ae86a36584766694590c4c01db51424d5175e77a55160aa280c77cd154` |
 | Receiver runtime hash list | `4a628608737e887f4003383f6331ee747b48ec82a58eddea0eefd552ac73c882` |
+
+<a id="offline-verified-dad3def9"></a>
+
+The disconnected install of `tidefs/tidefs@dad3def963bb7b32ae1cab51b9e76bdfdeef61a1` verified all 28
+closure paths and rejected all eight invalid bundles on December 13,
+2026. A second run with identical receiver runtime hashes passed the
+three local crash, corruption, and native handoff gates. The first run
+returned the expected `EIO` on a corrupted volume but timed out after
+read-only ublk drained and before the next writable attachment refused
+the damaged member. The second run completed both checks. One pass does
+not explain the first timeout or qualify shutdown reliability.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| First corruption console | `711c0af3b0d9f9e0864eb78308b3a9f356f6d71c9f0171f659183e1e4b11d3c0` |
+| Second gate log | `7c6d70ee187fbadd13b1a7a9a539bd9ba4bb92327642488cceab6f52d68003be` |
+| Transferred archive (71,712,612 bytes) | `82ed839335dbf5ffe840fd7f3d5be7e569d4e017268bfa8466b7a149358b520c` |
+| Identical producer and receiver closure manifests | `8affca60264d419605e690fc9d9073d8264997b19420486519533a62a8179a62` |
+| Receiver runtime hash list, both runs | `577d31fae10ff43b1fb3c9fcaf14390090160ca4ec50657df1b53d773442112c` |
