@@ -709,3 +709,40 @@ These cases do not qualify RXE, clustered block or performance.
 | Disconnected install and native gates | `716666fae4ec3a5b4844cb634b1491602791d4fa9e89e26d69b706d4775af498` |
 | Three mounted clustered FUSE cases | `f1d8c4ba3ee70a5c6f63069bb0cddd957eb1aaa6966cc946c60c18a732f909e4` |
 | Rocq recheck | `1f14e1957ade8a82dcf3040e5a6282c65547812f4006a92c4b70e3457cf4ca0f` |
+
+### Offline mirror build: clustered handback and minority refusal
+
+The exact signed `tidefs/tidefs@6c4eb1c3` CLI from the
+[local mirror install](../sustained-mirror-zvol/README.md#nominate-file-reclaim-before-the-mounted-volume-drain)
+passed four clustered FUSE cases on Linux `6.8.0-147-generic`. Three TCP
+voters ran in private namespaces on one QA host. The fixture reopened all
+three journals and refused wrong, missing, or repeated bootstrap inputs
+without changing the members.
+
+- **Lost ticket and withdrawal replies:** The interrupted waiter did not
+  mount; a different holder verified the synced bytes.
+- **Election before ticket withdrawal:** The new term committed the
+  withdrawal. The interrupted caller did not mount and its successor read
+  the expected bytes.
+- **Election after an unused grant was issued:** The new term committed the
+  return of that grant. The interrupted caller did not mount; a different
+  holder mounted and read the exact bytes.
+- **Minority after issuance:** Neither a return nor a mount was confirmed.
+  The restarted pair still reported the original unused grant.
+
+With the same CLI and its packaged Linux `7.3.8` kernel, the clustered
+ublk test read all 1,024 exact blocks after a clean holder handback and
+restart of all three voter guests. A separate direct write and read returned
+`EIO` under minority. The writer retired and a new majority declined a
+replacement writer while it still held the original grant.
+
+Rocq rechecked the ticket, committed-prefix, replay and aligned-block
+properties. The guest and namespace checks exercise the actual carriers;
+they do not test physical loss across hosts, RXE source rejoin or clustered
+performance. The same build missed the local matched performance gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Combined run log | `8c3e3b3df7cefc49cebcb3b40a7dfbdb77f0076b7cba0ca8dadffaed28c66c18` |
+| Six carrier log manifest | `784e299cc04aa8a5d9f401992f43e15fd727e8735682452a196ecc50d3df036f` |
+| Rocq recheck | `f77af63cdb663d659a1c410d5da580281a4ee7bc8802fc29b003f7997500aa04` |

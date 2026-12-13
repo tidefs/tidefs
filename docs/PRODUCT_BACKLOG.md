@@ -2371,6 +2371,11 @@ The tested code and fixture are unchanged in the landing series ending at
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
+The signed `6c4eb1c3` install passed local recovery and six selected
+[clustered FUSE and ublk cases](../validation/offline-transfer/README.md#offline-mirror-build-clustered-handback-and-minority-refusal).
+It recovered exact mixed local data in all three pairs, but reached only
+11.8% of OpenZFS throughput. The clustered checks do not qualify RXE or
+cross-host failure domains.
 The disconnected `ce796359` install passed selected recovery checks in
 [local FUSE and ublk](../validation/offline-transfer/README.md#offline-verified-ce796359),
 [clustered FUSE](../validation/offline-transfer/README.md#clustered-fuse-recovery-ce796359)
