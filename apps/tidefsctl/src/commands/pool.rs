@@ -1986,16 +1986,15 @@ fn pool_export_live_args(force: bool) -> LivePoolAdminArgs {
 // Pool property handlers
 // ---------------------------------------------------------------------------
 
-fn open_pool_property_filesystem_with_live_args(
+fn route_pool_property_devices<'a>(
     pool: &str,
-    devices: Option<&[PathBuf]>,
+    devices: Option<&'a [PathBuf]>,
     operation: &str,
-    recovery_policy: RecoveryPolicy,
     json: bool,
-    live_args: LivePoolAdminArgs,
-) -> LocalFileSystem {
+    live_args: &LivePoolAdminArgs,
+) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig) {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
-        super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args);
+        super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args.clone());
     };
 
     let config = assemble_device_pool_config(devs, operation);
@@ -2007,9 +2006,19 @@ fn open_pool_property_filesystem_with_live_args(
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
-        live_args,
+        live_args.clone(),
     );
 
+    (devs, config)
+}
+
+fn open_writable_pool_property_filesystem(
+    pool: &str,
+    devices: Option<&[PathBuf]>,
+    live_args: LivePoolAdminArgs,
+) -> LocalFileSystem {
+    let operation = "set";
+    let (devs, config) = route_pool_property_devices(pool, devices, operation, false, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
 
     let root_auth_key = super::root_authentication_key_or_exit(&format!("pool {operation}"));
@@ -2020,7 +2029,7 @@ fn open_pool_property_filesystem_with_live_args(
         PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
         StoreOptions::default(),
         root_auth_key,
-        recovery_policy,
+        RecoveryPolicy::default(),
     ) {
         Ok(fs) => fs,
         Err(err) => {
@@ -2033,13 +2042,53 @@ fn open_pool_property_filesystem_with_live_args(
     }
 }
 
+fn read_offline_pool_properties(
+    pool: &str,
+    devices: Option<&[PathBuf]>,
+    operation: &str,
+    selector: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+) -> tidefs_local_filesystem::operator_properties::PropertyRows {
+    let (devs, config) = route_pool_property_devices(pool, devices, operation, json, &live_args);
+    let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
+    let root_auth_key = super::root_authentication_key_or_exit(&format!("pool {operation}"));
+    let options = StoreOptions::default();
+    let report = tidefs_pool_import::with_exported_read_only_pool(
+        devs,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        &metadata_dir,
+        &options,
+        |read_only| {
+            if read_only.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
+                .map(|fs| fs.operator_pool_properties(selector, false))
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))
+        },
+    );
+    let error = match report {
+        Ok(Ok(rows)) => return rows,
+        Ok(Err(error)) => error,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "pool", operation, pool, pool_uuid, json, live_args,
+            )
+        }
+        Err(error) => format!("offline Pool inspection refused: {error}"),
+    };
+    eprintln!("tidefsctl pool {operation}: {error}");
+    process::exit(1);
+}
+
 fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str, json: bool) {
     let (pool, property) = crate::output::property_operands(pool, property, tidefs_local_filesystem::operator_properties::known_pool_property);
-    let fs = open_pool_property_filesystem_with_live_args(
-        pool, devices, "get", RecoveryPolicy::ReadOnly, json,
+    let rows = read_offline_pool_properties(
+        pool, devices, "get", property, json,
         super::live_owner::live_admin_args([("property", LivePoolAdminArg::String(property.into()))]),
     );
-    let rows = fs.operator_pool_properties(property, false);
     crate::output::print_property_report(rows.render(
         pool, pool, "pool", property, json, crate::output::units(),
     ), json);
@@ -2089,12 +2138,9 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
         process::exit(1);
     }
 
-    let mut fs = open_pool_property_filesystem_with_live_args(
+    let mut fs = open_writable_pool_property_filesystem(
         pool,
         devices,
-        "set",
-        RecoveryPolicy::default(),
-        false,
         super::live_owner::live_admin_args([(
             "assignment",
             LivePoolAdminArg::String(assignment.to_string()),
@@ -2130,11 +2176,11 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
 }
 
 fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Option<&str>) {
-    let fs = open_pool_property_filesystem_with_live_args(
+    let rows = read_offline_pool_properties(
         pool,
         devices,
         "list-props",
-        RecoveryPolicy::ReadOnly,
+        "all",
         false,
         super::live_owner::live_admin_args([(
             "family",
@@ -2142,7 +2188,7 @@ fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Optio
         )]),
     );
 
-    crate::output::print_property_report(fs.operator_pool_properties("all", false).list(
+    crate::output::print_property_report(rows.list(
         "pool list-props", family, crate::output::units(),
     ), false);
 }
