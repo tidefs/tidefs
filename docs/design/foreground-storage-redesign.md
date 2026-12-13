@@ -603,6 +603,25 @@ trial may retain some already-durable dirty bytes rather than tracking a
 version per region and page. Measure the extra work before making that
 coarser guard permanent.
 
+Keep that incarnation in the pending sync slot, not a map that grows
+with the number of inodes. The first adapter fixture admits one ticket.
+A same-inode mutation invalidates it even if the dirty ranges do not
+change. A mutation with no exact inode invalidates the slot; a proven
+disjoint mutation does not. A terminal result releases only its own
+slot. Retain the identity until collection so a late completion cannot
+clear mirrors or consume a newly admitted slot for the same inode.
+
+The fixture reports mutations explicitly; it is not a completeness
+check for the daemon. The regular write handler uses the inode guard,
+but `dispatch_setattr`, hole/zero in `dispatch_fallocate_file`, and
+`O_TRUNC` in `dispatch_open_entry` can change the file or its mirrors
+without that guard. Live snapshot rollback can clear mirrors for the
+whole mount. Before mounting the trial, route those changes through
+admission that invalidates the ticket before they can race collection,
+or refuse to park when such a route can run. Check copy, background
+writeback, handle release, and shutdown at that same boundary. A
+worker's version check alone does not close these races.
+
 [MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
 the distinct stale, failed and cancelled outcomes and protects later dirty
 versions under these assumptions. It does not model dispatch or durable media.

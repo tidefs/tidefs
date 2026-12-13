@@ -38697,6 +38697,99 @@ mod tests {
     }
 
     #[test]
+    fn parked_fsync_only_retires_mirrors_for_its_live_dirty_ticket() {
+        // A single-dispatcher fixture. Runtime mutators do not yet all
+        // participate in this seam; do not install it as mounted dispatch.
+        #[derive(Default)]
+        struct DirtyTicketSlot(Option<DirtyTicket>);
+
+        struct DirtyTicket {
+            id: Arc<()>,
+            inode: u64,
+            invalidated: bool,
+        }
+
+        impl DirtyTicketSlot {
+            fn capture(&mut self, inode: u64) -> Option<Arc<()>> {
+                if self.0.is_some() {
+                    return None;
+                }
+                let id = Arc::new(());
+                self.0 = Some(DirtyTicket { id: Arc::clone(&id), inode, invalidated: false });
+                Some(id)
+            }
+
+            fn note_mutation(&mut self, inode: Option<u64>) {
+                if let Some(ticket) = &mut self.0 {
+                    ticket.invalidated |= inode.is_none_or(|ino| ino == ticket.inode);
+                }
+            }
+
+            fn is_current(&self, id: &Arc<()>) -> bool {
+                self.0.as_ref().is_some_and(|ticket| Arc::ptr_eq(id, &ticket.id) && !ticket.invalidated)
+            }
+
+            fn collect(&mut self, id: &Arc<()>, durable: bool) -> bool {
+                if !self.0.as_ref().is_some_and(|ticket| Arc::ptr_eq(id, &ticket.id)) {
+                    return false;
+                }
+                let ticket = self.0.take().expect("matching pending ticket");
+                durable && !ticket.invalidated
+            }
+        }
+
+        let engine = AclMockEngine::new()
+            .with_root(1)
+            .with_attr(0, 0, 0o666)
+            .with_no_acl()
+            .with_open_ok()
+            .with_write_ok(4);
+        let adapter = make_adapter(engine);
+        let ctx = root_ctx();
+        let open = adapter.dispatch_open_entry(&ctx, 1, libc::O_RDWR as u32).unwrap();
+        let write = |slot: &mut DirtyTicketSlot, scope, bytes: &[u8]| {
+            slot.note_mutation(scope);
+            assert_eq!(adapter.dispatch_write(&ctx, 1, open.adapter_fh, 0, bytes, 0), Ok(4));
+        };
+        let complete = |slot: &mut DirtyTicketSlot, id: &Arc<()>, durable, snapshot: &DirtyRanges| {
+            let _guard = adapter.write_cache_reconciliation.lock(1);
+            let may_retire = slot.collect(id, durable);
+            if may_retire {
+                adapter.retire_dirty_state_snapshot(1, snapshot);
+                adapter.retire_page_cache_mirrors(1);
+            }
+            may_retire
+        };
+        let mut slot = DirtyTicketSlot::default();
+        write(&mut slot, Some(1), b"old!");
+        let snapshot = adapter.dirty_state.lock().unwrap().get(&1).unwrap().clone();
+        let old = slot.capture(1).unwrap();
+        assert!(slot.capture(2).is_none());
+        write(&mut slot, Some(1), b"late");
+        assert!(!slot.is_current(&old));
+        assert!(!complete(&mut slot, &old, true, &snapshot));
+        assert_eq!(adapter.dirty_state.lock().unwrap().get(&1), Some(&snapshot));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
+
+        let current = slot.capture(1).unwrap();
+        slot.note_mutation(Some(2));
+        assert!(slot.is_current(&current));
+        assert!(!complete(&mut slot, &old, true, &snapshot));
+        assert!(slot.is_current(&current));
+        slot.note_mutation(None);
+        assert!(!complete(&mut slot, &current, true, &snapshot));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
+
+        let failed = slot.capture(1).unwrap();
+        assert!(!complete(&mut slot, &failed, false, &snapshot));
+        assert!(adapter.write_page_cache.has_dirty_pages_for_inode(1));
+        let exact = slot.capture(1).unwrap();
+        assert!(complete(&mut slot, &exact, true, &snapshot));
+        assert!(!adapter.dirty_state.lock().unwrap().contains_key(&1));
+        assert!(!adapter.write_page_cache.has_dirty_pages_for_inode(1));
+    }
+
+    #[test]
     fn successful_flush_preserves_dirty_ownership_for_final_barrier() {
         let shared_tracker = Arc::new(Mutex::new(
             tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker::new(),

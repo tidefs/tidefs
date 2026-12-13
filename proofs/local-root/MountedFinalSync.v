@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Arith Bool.
 
 (* One live owner. The root can be valid before the final sync completes.
    Reopening is outside this model; existing recovery validates the disk. *)
@@ -101,3 +101,41 @@ Print Assumptions cancelled_reclaim_does_not_authorize_publication.
 Print Assumptions stale_damage_does_not_report_against_the_current_root.
 Print Assumptions current_reclaim_damage_is_not_a_stale_refusal.
 Print Assumptions reclaim_clears_only_the_exact_barriered_dirty_range.
+
+(* One live attempt, with a non-reused identity. Unscoped changes are
+   represented by None; only a terminal result consumes its own slot. *)
+Record mirror_attempt := mirror_ticket {
+  attempt_id : nat;
+  inode_id : nat;
+  invalidated : bool
+}.
+
+Definition note_mirror_change (target : option nat) (a : mirror_attempt) :=
+  mirror_ticket (attempt_id a) (inode_id a)
+    (invalidated a || match target with None => true | Some i => Nat.eqb i (inode_id a) end).
+
+Definition finish_mirror_attempt (id : nat) (durable : bool) (a : mirror_attempt) :=
+  if Nat.eqb id (attempt_id a) then (None, durable && negb (invalidated a))
+  else (Some a, false).
+
+Theorem same_inode_change_preserves_dirty_mirrors id durable a :
+  snd (finish_mirror_attempt id durable (note_mirror_change (Some (inode_id a)) a)) = false.
+Proof.
+  unfold finish_mirror_attempt, note_mirror_change. simpl. rewrite Nat.eqb_refl.
+  now destruct (invalidated a), (Nat.eqb id (attempt_id a)), durable.
+Qed.
+
+Theorem unscoped_change_preserves_dirty_mirrors id durable a :
+  snd (finish_mirror_attempt id durable (note_mirror_change None a)) = false.
+Proof.
+  unfold finish_mirror_attempt, note_mirror_change. simpl. rewrite orb_true_r.
+  now destruct (Nat.eqb id (attempt_id a)), durable.
+Qed.
+
+Theorem old_completion_cannot_consume_replacement id durable a :
+  id <> attempt_id a -> finish_mirror_attempt id durable a = (Some a, false).
+Proof. intro H. apply Nat.eqb_neq in H. unfold finish_mirror_attempt. now rewrite H. Qed.
+
+Print Assumptions same_inode_change_preserves_dirty_mirrors.
+Print Assumptions unscoped_change_preserves_dirty_mirrors.
+Print Assumptions old_completion_cannot_consume_replacement.
