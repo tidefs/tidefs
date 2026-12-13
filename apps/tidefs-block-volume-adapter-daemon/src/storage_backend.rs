@@ -1445,6 +1445,7 @@ fn flush_ready_volume(
     drop(ready);
     let leader = ReadyFlushLeader(&runtime.ready);
     let leader_dataset = volume.dataset_id();
+    let leader_empty = volume.has_empty_flush_map();
     let early = if runtime.can_pack_ready_volume(volume) {
         volume.prepare_local_flush()
     } else {
@@ -1483,8 +1484,9 @@ fn flush_ready_volume(
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
             let singleton = guard.can_protect_ordinary_root();
-            let (left, right) = if !singleton && early.is_some() && other.is_packed() {
-                // Both packs are complete; map authentication already needs this owner.
+            let needs_detached_map = singleton && !(leader_empty && other.volume().has_empty_flush_map());
+            let (left, right) = if !needs_detached_map && early.is_some() && other.is_packed() {
+                // Both packs are ready. Empty maps need no read; mirrors read under the owner.
                 (early, other.prepare(None))
             } else {
                 let admission = guard.standalone_checkpoint_admission();

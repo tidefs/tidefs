@@ -793,6 +793,16 @@ Theorem one_owner_for_packed_pair_preserves_live_check packed live :
   pair_select_admitted packed live = live.
 Proof. now destruct packed. Qed.
 
+(* Only an already packed pair may skip the detached preparation stage.
+   For a singleton, both predecessors must be empty. *)
+Definition pair_keeps_owner singleton left_empty right_empty left_packed right_packed :=
+  left_packed && right_packed && (negb singleton || (left_empty && right_empty)).
+
+Theorem singleton_pair_keeps_owner_only_with_both_empty_packs le re lp rp :
+  pair_keeps_owner true le re lp rp = true <->
+    le = true /\ re = true /\ lp = true /\ rp = true.
+Proof. now destruct le, re, lp, rp. Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=
