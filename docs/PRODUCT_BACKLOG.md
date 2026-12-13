@@ -850,6 +850,10 @@ evidence that it used combined file preparation.
      debit. Drop an update, change all receipt costs, evict a subtree and
      race a grant. No stale allocation or false `ENOSPC`. Count candidate
      construction and both receipt lookups, not just picker time.
+   - **Taken — session six:** specify and check joint placement of equal
+     slots across datasets with different site limits. Cover a stranded
+     mirror and a checkable shortage in the placement contract and
+     `proofs/local-root`. No runtime or mounted refill work.
    - Compare the flat and indexed counts and emitted targets with enumeration
      on four disks in two groups. Vary disk limits from 0 to 3, group caps
      from 0 to 2, root cap and requested width from 0 to 4, part size from
