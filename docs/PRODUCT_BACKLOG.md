@@ -2781,6 +2781,11 @@ authenticated offline reads, then held the claim with no live endpoint. The old
 worked again after release and member bytes were unchanged. Volume properties
 and setters are unchanged.
 
+**Taken — snajpagent 065d, offline filesystem setter ownership.** Hold
+member custody and the exact import claim across `filesystem set --devices`,
+refuse a competing claim without changing bytes, and persist the property
+before clean export. Leave Pool, volume and live setter behavior separate.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
