@@ -2949,9 +2949,11 @@ one member and an extra blank device. Offline inspection now refuses that
 roster before producing verifier evidence. The full mirror still passes,
 label-only status reports `DEGRADED`, and all three images remain unchanged.
 
-**Taken — snajpagent bb61, path type at read-only Pool member open.** Refuse
-a non-member path substituted after discovery without blocking or retaining
-the import claim. Keep regular files and block devices supported.
+**Read-only Pool admission checks the opened member type.** In the Linux
+test, a FIFO substituted after discovery blocked `pool status` while it
+held the import claim. The fixed command returns an error with no health
+result, releases the claim, and leaves the original member unchanged.
+Regular-file and file-backed loop device controls passed.
 
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
