@@ -44371,6 +44371,13 @@ the original deadline. On Linux one historical receipt read error no
 longer forced a caller retry. Two errors still returned EIO and reopened
 the exact predecessor. A publication fence still forbids retry.
 
+**Taken — keep new clean standalone FLUSHes behind the reserved checkpoint drain (snajpagent).**
+An unrelated FLUSH admitted while the old read is pinned can hold the
+owner past the older writer's deadline even after the read releases.
+Compare the existing Linux barrier control with a candidate that
+parks the clean FLUSH until withdrawal or selection. Preserve the
+barrier, deadline and ordinary open admission.
+
 **A pin-free standalone checkpoint turn takes priority over a new clean FLUSH.**
 After the last tracked read pin drops, a new clean local ublk FLUSH
 waits without the Pool owner. On Linux the baseline entered the member
