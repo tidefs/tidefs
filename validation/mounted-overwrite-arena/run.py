@@ -415,6 +415,61 @@ def run(binaries, scratch):
             unmount(target, owner)
             print(f"PASS: independent mounted body progress while first {stage} is held; exact acknowledgements", flush=True)
         unmount(second, other)
+
+        # Two grains stay retained. Alpha uses two births so its first
+        # replacement can retire. Beta takes the final free grain.
+        spec = (scratch / "pressure-member", scratch / "pressure-mount", "arena-qa-pressure",
+                "31" * 16, "32" * 16, "33" * 16)
+        member, target, name, pool, dev, dataset = spec
+        target.mkdir()
+        subprocess.run([binaries / "tidefs-arena-seed", member, name, pool, dev, dataset, "5"],
+                       input=KEY, check=True, timeout=6)
+        arm, ready, release = (scratch / f"pressure-{marker}" for marker in ("arm", "ready", "release"))
+        env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE="witness",
+                   TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                   TIDEFS_ARENA_QA_MEMBER=str(member), TIDEFS_ARENA_QA_RELEASE=str(release))
+        owner = mount(*spec, env=env)
+        alpha, beta = target / "alpha", target / "beta"
+        overwrite(alpha, 0x71)
+        overwrite(alpha, 0x72)
+        arm.touch()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
+            beta_write = threads.submit(overwrite, beta, 0x73)
+            try:
+                until(lambda: ready.exists() or beta_write.done(), "last free grain in publication")
+                assert not beta_write.done()
+                alpha_write = threads.submit(overwrite, alpha, 0x74)
+
+                def waiting_for_grain():
+                    if alpha_write.done():
+                        raise AssertionError(f"write failed before credit was returned: {alpha_write.exception()!r}")
+                    try:
+                        assert pread(alpha, 0, 1) == b"r"
+                        return False
+                    except BlockingIOError:
+                        return True
+
+                until(waiting_for_grain, "pending write while Pool has no free grain")
+                assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"q" * GRAIN
+                assert pread(member, DATA + 3 * GRAIN, GRAIN) == b"r" * GRAIN
+                assert pread(member, DATA + 4 * GRAIN, GRAIN) == b"s" * GRAIN
+                assert not alpha_write.done()
+            finally:
+                arm.unlink(missing_ok=True)
+                release.touch()
+            beta_write.result(timeout=6)
+            alpha_write.result(timeout=6)
+        assert pread(alpha, 0, GRAIN) == b"t" * GRAIN
+        assert pread(beta, 0, GRAIN) == b"s" * GRAIN
+        assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"t" * GRAIN
+        unmount(target, owner)
+        owner = mount(*spec)
+        assert pread(alpha, 0, GRAIN) == b"t" * GRAIN
+        assert pread(beta, 0, GRAIN) == b"s" * GRAIN
+        assert pread(member, DATA, GRAIN) == b"A" * GRAIN
+        assert pread(member, DATA + GRAIN, GRAIN) == b"B" * GRAIN
+        unmount(target, owner)
+        print("PASS: a write at zero free grains waits for selected retirement, without retry", flush=True)
     finally:
         for target in reversed(mounted):
             if os.path.ismount(target):
