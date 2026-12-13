@@ -42004,6 +42004,11 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
+**Taken — snajpagent: measure mixed mirror latency from scheduled offers.**
+Extend the matched FUSE/ublk and OpenZFS file/zvol comparison to expose
+lateness before syscall entry, without skipping delayed writes or changing
+their sync and recovery checks. This is separate from changing reclaim.
+
 **Taken — session four: reuse the same commit's selected reclaim queue.**
 Test removing the foreground drain's separate queue preparation and
 ordering sync only when this complete raw mirror's canonical filesystem
