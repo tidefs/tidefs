@@ -3337,6 +3337,11 @@ writes for either a missing volume or a filesystem target after the fix.
 The same test grew a valid volume from 8 to 16 MiB and read the committed
 capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
+**Taken — snajpagent ba0690, JSON for resolved volume resize size errors.**
+When a parsed `--size` cannot be resolved under the selected units, return
+the existing `volume resize --json` refusal before touching any member or
+contacting an owner. Preserve text validation and successful byte counts.
+
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
 was missing. The Linux FUSE trace now shows no member writes for a missing
