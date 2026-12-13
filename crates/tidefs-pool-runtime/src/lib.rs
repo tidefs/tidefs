@@ -3531,27 +3531,43 @@ impl PoolRuntime {
         if self.root.volume_reclaim_cursors.is_empty() || self.pending_payload.total() != 0 {
             return outcome;
         }
-        if self.root.file_reservations.total != 0 && self.pool.has_single_raw_checkpoint_inventory() {
-            // The serial delete/publish loop cannot spend a selected grant.
-            // Use the same priced turns as mounted reclaim, without falling
-            // back to unpriced deletion if the next turn cannot fit.
-            let mut remaining = limit;
-            while remaining != 0 {
-                match self.resume_mounted_volume_reclaim(remaining) {
-                    Ok(0) => break,
-                    Ok(advanced) => {
-                        remaining -= advanced;
-                        outcome.handed_off_objects += self.last_volume_reclaim.handed_off_objects;
+        if self.pool.has_single_raw_checkpoint_inventory() {
+            // Share the mounted batch, including its cursor and grant quote.
+            // Once it has a bounded protection graph, refusal leaves the
+            // plan pending. Do not retry with an unpriced serial deletion.
+            if self.has_mounted_volume_reclaim_work() {
+                match volume_retirement::mounted_release_protection(self) {
+                    Ok(Some(protection)) => {
+                        let mut remaining = limit;
+                        while remaining != 0 {
+                            match volume_retirement::resume_protected_release(self, remaining, &protection) {
+                                Ok(0) => break,
+                                Ok(advanced) => {
+                                    remaining -= advanced;
+                                    outcome.handed_off_objects += self.last_volume_reclaim.handed_off_objects;
+                                }
+                                Err(error) => {
+                                    outcome.handoff_error = Some(error.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        outcome.pending_objects = self.pending_volume_reclaim_objects();
+                        outcome.pending_plans = self.root.volume_reclaim_cursors.len() as u64;
+                        return outcome;
                     }
+                    Ok(None) => (),
                     Err(error) => {
                         outcome.handoff_error = Some(error.to_string());
-                        break;
+                        return outcome;
                     }
                 }
             }
-            outcome.pending_objects = self.pending_volume_reclaim_objects();
-            outcome.pending_plans = self.root.volume_reclaim_cursors.len() as u64;
-            return outcome;
+            if self.root.file_reservations.total != 0 {
+                // The larger administrative scan cannot use unpriced writes
+                // against an outstanding selected file promise.
+                return outcome;
+            }
         }
         let protected: BTreeSet<_> = match canonical_root_object_keys_for(&self.pool, &self.root) {
             Ok(keys) => keys.into_iter().collect(),

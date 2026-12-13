@@ -34885,15 +34885,32 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
-**Taken — session three, funded batching for stock singleton volume release.**
-Use the existing checked raw retirement batch for eligible released-volume
-cursor work during an administrative operation or writable reopen, instead
-of submitting each object as a separate deletion. Keep read-only open,
-block acknowledgement and the on-disk format unchanged. Compare a real
-raw single-member destroy/reuse and interruption with the serial control;
-verify surviving volume, snapshot, and filesystem bytes, no cursor advance
-past a held read, and bounded clean refusal under pressure. Independent of
-the overwrite arena, FUSE file admission and rebake retirement debt.
+**Landed — funded batching for stock singleton volume release.**
+Administrative destroy and writable reopen now reuse the bounded mounted
+retirement batch. It prices the exact deletions and cursor publication
+before writing. A protected or pinned row cannot authorize deletion;
+a refused funded turn leaves the cursor pending. Only the existing
+ungranted, larger-graph case uses the serial path. Block acknowledgment,
+mirror behavior and the wire format do not change.
+
+On one 64 MiB Linux loop member, both Strict and Writeback reclaimed all
+138 objects of a destroyed 8 MiB volume. The matched Strict control used
+2,396 member writes, 3,903,488 bytes and 1,546 flushes, including export.
+The funded batch used 159 writes, 643,072 bytes and 77 flushes. FUSE and
+ublk verified the file guard, surviving volume, snapshot rollback and the
+recreated volume after cold imports. A separate Strict test killed the
+owner after the first batch retired but before the cursor advanced. The
+read-only import left the whole member unchanged; writable import drained
+the pending plan. In Writeback, a paused scrub held all 138 candidates;
+no row advanced, and the scrub verified all 128 payloads after release.
+[FundedVolumeReleaseCursor](../proofs/local-root/FundedVolumeReleaseCursor.v)
+checks the abstract prefix and selection rules, not Rust or hardware I/O.
+These tests do not establish physical power-loss safety, near-full
+sustained reuse or mounted OpenZFS-class overwrite performance.
+Evidence (matched control / rebased recovery / held scrub):
+`f6bc2d9aec9124ec4a53a30db5399b53370ec7ec9c41167c904c1072c50424ce` /
+`fc9482d48866c2a576c79192d63869f8d848bf66431767d5d76471d8e9c907ac` /
+`2840ec54ccd219b9cff2ab18674b2a5c9b57b535fcf6d512bcee27c0441cdb0c`.
 
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private

@@ -13,9 +13,12 @@ const MAX_OFFLINE_ROLLBACK_ROOT_BIRTHS: usize = 4096;
 // remains on its durable cursor for the existing administrative/reopen path.
 pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
 
-fn mounted_release_protection(
-    runtime: &PoolRuntime,
-) -> Result<Option<(BTreeSet<ObjectKey>, BTreeSet<ObjectKey>)>> {
+pub(super) struct ReleaseProtection {
+    selected: BTreeSet<ObjectKey>,
+    held: BTreeSet<ObjectKey>,
+}
+
+pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option<ReleaseProtection>> {
     let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if runtime.root.dataset_roots.len().saturating_add(pins.roots.len()) > MOUNTED_RELEASE_SCAN_LIMIT {
         return Ok(None);
@@ -37,7 +40,7 @@ fn mounted_release_protection(
         }
         protected.verify_pack_ranges(&runtime.pool)?;
         held.verify_pack_ranges(&runtime.pool)?;
-        Ok((protected.keys, held.keys))
+        Ok(ReleaseProtection { selected: protected.keys, held: held.keys })
     };
     match scan() {
         Ok(protection) => Ok(Some(protection)),
@@ -47,13 +50,25 @@ fn mounted_release_protection(
 }
 
 pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) -> Result<usize> {
+    if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
+        return Ok(0);
+    }
+    let Some(protection) = mounted_release_protection(runtime)? else {
+        return Ok(0);
+    };
+    resume_protected_release(runtime, limit, &protection)
+}
+
+/// The exclusive owner retains the same selected semantic roots across these
+/// cursor-only publications. Keeping formerly selected plan keys in the
+/// protection is conservative. A retired pin cannot add a new live root.
+pub(super) fn resume_protected_release(
+    runtime: &mut PoolRuntime, limit: usize, protection: &ReleaseProtection,
+) -> Result<usize> {
     let limit = limit.min(16);
     if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
         return Ok(0);
     }
-    let Some((protected, held)) = mounted_release_protection(runtime)? else {
-        return Ok(0);
-    };
     // The selected root bounds the cursor list. Charge each full plan read,
     // even if its first key parks. Finish at most one publication per turn.
     let mut budget = MOUNTED_RELEASE_SCAN_LIMIT as u64;
@@ -76,8 +91,8 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
             }
             let mut advanced = 0;
             for &key in plan.iter().skip(cursor.next_index as usize).take(limit) {
-                if !protected.contains(&key) {
-                    if held.contains(&key) {
+                if !protection.selected.contains(&key) {
+                    if protection.held.contains(&key) {
                         break;
                     }
                     keys.push(key);
