@@ -3725,6 +3725,11 @@ refused a wrong key and a held import claim without returning values or
 changing the member. Rooted and live-owner checks still pass. Setters
 and volume properties are unchanged.
 
+**Taken — snajpagent deeb, final label export after an offline filesystem edit.**
+After a successful filesystem close and failed label export, release the
+stopped claim and report the partial outcome. Exercise `filesystem set` on
+an exported mirror. Offline volume properties are a separate slice.
+
 **Offline filesystem property updates hold the exact Pool claim.** The
 `filesystem set --devices` command checks the authenticated target before
 opening the retained members for writes, and reports success only after
