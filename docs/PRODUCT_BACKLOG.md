@@ -2934,6 +2934,11 @@ copies produced no inventory rows or media changes. Repair, selection,
 and the base-label fallback rules are unchanged; these checks used
 synthetic checksum damage on development files.
 
+**Taken — snajpagent ba0690, exact device mutation path arguments.**
+Refuse non-UTF-8 member paths in `device remove`, `device replace`, and
+`device rebuild` before live owner routing. Verify that the CLI never
+substitutes path bytes and that exact UTF-8 paths can still be routed.
+
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.
 The [carrier check](../validation/pool-label-read/README.md) now reports
