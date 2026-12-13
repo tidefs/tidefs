@@ -730,6 +730,9 @@ evidence that it used combined file preparation.
      volume check beside it, then repair and reopen. Check both formats,
      a late result for the old root and unknown coverage after restart.
      Compare status cost with and without retained observations.
+     **Taken — session six:** check the reverse case on one mounted
+     mirror: damage a named ublk payload and compare installed Pool and
+     volume scrubs. Specify the limit of a combined result. No runtime edits.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
