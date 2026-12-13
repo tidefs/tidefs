@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -1373,7 +1373,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             allocation_offset.write_text(str(allocation))
             probed_env['TIDEFS_TEST_STALL_EXACT_READ_OFFSET'] = str(allocation_offset)
         hold_decode = hold_edit_decode or hold_read_decode or hold_payload_assembly
-        if hold_decode:
+        if hold_decode or terminal_hole:
             decode_gate = row / 'decode-release'
             os.mkfifo(decode_gate, 0o600)
             extra_sync_gate = os.open(decode_gate, os.O_RDWR | os.O_NONBLOCK)
@@ -1561,6 +1561,27 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expect_refusal = zeroout in ('early-refusal', 'timeout') and expired_turn != 'wake-wait'
             if zeroout != 'early-refusal':
                 assert not select([second.stdout], [], [], .10)[0], 'boundary request returned while pinned'
+            if terminal_hole:
+                deadline = time.monotonic() + .5
+                while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert (row / 'turn-waiting').exists(), 'no reserved checkpoint turn'
+                during = raw_selector(image)
+                os.write(gate, b'g')
+                deadline = time.monotonic() + .4
+                while not (row / 'checkpoint-wake-held').exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert (row / 'checkpoint-wake-held').exists(), 'checkpoint did not wake on pin release'
+                overlap = bool(select([first.stdout], [], [], .25)[0])
+                assert overlap == (terminal_hole == 'overlap'), 'wrong read completion order'
+                assert not select([second.stdout], [], [], 0)[0], 'checkpoint caller replied before release'
+                assert raw_selector(image) == during, 'checkpoint selected while held'
+                if overlap:
+                    assert first.stdout.readline() == b'verified\n' and first.wait(timeout=5) == 0
+                print('read completed during checkpoint drain' if overlap else 'read waited for checkpoint admission', flush=True)
+                os.write(extra_sync_gate, b'g')
+                os.close(extra_sync_gate)
+                extra_sync_gate = None
             if expired_turn:
                 deadline = time.monotonic() + .5
                 while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
@@ -1598,7 +1619,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 direct_check(devices['sibling'], churn_payload(resume_at - 1))
             if wake_pin:
                 during = unchanged
-            else:
+            elif not terminal_hole:
                 assert first.poll() is None
                 during = raw_selector(image)
                 assert during is not None and (not during[1] or during == before), (before, during)
@@ -1606,7 +1627,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if hold_decode:
                 assert (row / 'turn-waiting').exists(), 'sibling did not reserve a checkpoint turn'
                 (row / 'decode-arm').touch(exist_ok=False)
-            if not wake_pin:
+            if not wake_pin and not terminal_hole:
                 os.write(gate, b"g")
             sibling_resumed = False
             if hold_decode:
@@ -1628,9 +1649,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([second.stdout], [], [], 10)[0], 'no synced boundary request after release'
                 assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
             elapsed = time.monotonic() - start
-            assert select([first.stdout], [], [], 10)[0]
-            assert first.stdout.readline() == (b'synced\n' if hold_edit_decode else b'verified\n')
-            assert first.wait(timeout=5) == 0
+            if terminal_hole != 'overlap':
+                assert select([first.stdout], [], [], 10)[0]
+                assert first.stdout.readline() == (b'synced\n' if hold_edit_decode else b'verified\n')
+                assert first.wait(timeout=5) == 0
             if not expect_refusal:
                 now = raw_selector(image)
                 assert now is not None and now[1] and now[0] > during[0], (during, now)
@@ -1640,6 +1662,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if hold_edit_decode:
                 expected_primary[offset:offset + BLOCK] = payload('primary-overwrite')[:BLOCK]
             direct_check(devices['primary'], expected_primary)
+            if terminal_hole and offset >= ALLOCATION:
+                direct_check(devices['primary'], bytes(primary_blocks * BLOCK), offset)
             expected = churn_payload(resume_at - 1 if expect_refusal else resume_at)
             if zeroout and not expect_refusal:
                 expected = bytes(ALLOCATION)
@@ -1963,6 +1987,8 @@ if __name__ == "__main__":
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
+        parser.add_argument('--terminal-hole', choices=('wait', 'overlap', 'data-wait'),
+                            help='hold a woken checkpoint while a hole or a data read resumes')
         parser.add_argument("--resume-at", type=int, default=-1,
                             help="release the hold during this zero-based write, which must sync without a caller retry")
         parser.add_argument('--zeroout', choices=('resume', 'timeout', 'early-refusal'),
@@ -2175,8 +2201,14 @@ if __name__ == "__main__":
                                           or args.hold_volume_leaf or args.hold_volume_map
                                           or args.hold_allocation_receipt or args.hold_edit_copy):
             parser.error('--hold-payload-assembly needs an ordinary 8-block --resume-at probe without another hold')
+        if args.terminal_hole and (not args.hold_volume_leaf or not args.exhaust_while_pinned
+                                  or args.resume_at < 0 or args.zeroout or args.expired_turn or args.pair_mirror
+                                  or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly
+                                  or args.mapped_hole != (args.terminal_hole != 'data-wait')):
+            parser.error('--terminal-hole requires a singleton leaf hold and pressure write; use --mapped-hole unless data-wait')
         if args.exhaust_while_pinned and (not (args.hold_volume_leaf or args.hold_payload_assembly) or args.write_sibling
-                or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
+                or args.absent_leaf or (args.mapped_hole and not args.terminal_hole)
+                or args.check_range_fallback or args.require_overlap):
             parser.error('--exhaust-while-pinned requires a leaf or payload hold without other probes')
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
@@ -2279,4 +2311,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole)

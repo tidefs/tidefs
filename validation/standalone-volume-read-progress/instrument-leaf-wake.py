@@ -13,13 +13,30 @@ def insert(path, target, hook):
 
 source = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else 'edit'
-assert mode in ('edit', 'read', 'payload', 'deadline')
+assert mode in ('edit', 'read', 'payload', 'deadline', 'terminal-hole')
 insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs',
        '        turn.wait(event, remaining);', '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
             std::fs::File::create(std::path::PathBuf::from(dir).join("turn-waiting"))
                 .expect("QA checkpoint wait marker");
         }
 ''')
+if mode == 'terminal-hole':
+    backend = source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    target = '        turn.wait(event, remaining);\n'
+    assert text.count(target) == 1, backend
+    backend.write_text(text.replace(target, target + """        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
+            use std::io::Read as _;
+            let dir = std::path::PathBuf::from(dir);
+            let mut gate = std::fs::File::open(dir.join("decode-release"))
+                .expect("QA checkpoint release FIFO");
+            std::fs::File::create(dir.join("checkpoint-wake-held")).expect("QA held wake marker");
+            let mut release = [0];
+            gate.read_exact(&mut release).expect("QA checkpoint release byte");
+            assert_eq!(release, [b'g']);
+        }
+"""))
+    sys.exit(0)
 if mode == 'deadline':
     backend = source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
     text = backend.read_text()
