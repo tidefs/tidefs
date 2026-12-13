@@ -17358,6 +17358,10 @@ succeeded and both cold imports verified the overwrite. The eligible
 shared path still succeeded with the read pinned. Keep this experiment
 off `master`; it does not qualify span reuse or post-selection work.
 
+**Taken — snajpagent, measure the legacy parked sync tail with a live read pin.**
+Separate post-selection member writes from the final barrier on the
+private FUSE singleton. Leave the new-format reuse implementation alone.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
