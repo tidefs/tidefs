@@ -16294,9 +16294,15 @@ test supplies mutation notifications explicitly. It does not park the
 production FUSE callback. Integrated Linux run log SHA-256:
 `2e79198c799e107dde1e6fb0255161b5437b15da640c9084abd6fea842845e3a`.
 
-**Taken — snajpagent, isolate adapter preparation before the file-sync barrier.**
-Exercise the normal flush and mirror bookkeeping as separate from
-selection. Preserve the existing synchronous callback and guard.
+**FUSE file-sync preparation leaves the committed root and dirty mirrors intact.**
+The adapter separates its flush and optional block-volume staging from
+the final engine barrier. The synchronous callback holds the same inode
+guard throughout. On a file-backed singleton, the hard-link test ran
+the actual preparation without advancing the committed root or clearing
+dirty markers. A failed barrier retained them; a successful engine
+barrier cleared the target inode's markers but not the unrelated inode's.
+This does not park the production callback. Integrated Linux run log
+SHA-256: `b566bdf5eabc6fd6c65af4a64fa649f9681df976e3b376233654a92d8ea6da60`.
 
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
