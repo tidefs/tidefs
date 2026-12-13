@@ -854,7 +854,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -884,6 +884,72 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    if [ "$mode" = check-abandoned-ticket ] || [ "$mode" = cancel-writer-ticket ]; then
+        socket_identity() { if [ -S "$socket" ]; then busybox stat -c '%i' "$socket"; fi; }
+        original_socket=$(socket_identity) || fail 'unreadable original socket identity'
+        cancel_ticket() { tidefsctl cluster volume-cancel-writer-ticket --deployment /deployment.toml \
+            --holder "$1" --private-key /cert/writer.key --ticket "$2"; }
+        if [ "$mode" = check-abandoned-ticket ]; then
+            grant_view CUT-AFTER-ABANDONED-WAITER
+            grep -Fq '"grants":[]' /cache-grants.log || fail 'waiter or old writer still has a grant'
+            rc=0
+            tidefsctl cluster volume-maintenance --deployment /deployment.toml \
+                --private-key /cert/operator.key enter --revision 0 >/ticket.log 2>&1 || rc=$?
+            cat /ticket.log
+            [ "$rc" = 3 ] && grep -Fq 'active grant or queued writer' /ticket.log || fail 'no abandoned ticket blocker'
+            echo 'CUT-ABANDONED-TICKET-BLOCKS'
+            IFS=' ' read -r action ticket </dev/ttyS0 && [ "$action" = FOREIGN ] || fail 'missing foreign ticket test'
+            # Use this host's valid key with its own enrollment and then with the foreign ID.
+            rc=0
+            cancel_ticket "$writer_holder" "$ticket" >/ticket.log 2>&1 || rc=$?
+            cat /ticket.log
+            [ "$rc" = 3 ] && grep -Fq "writer ticket $ticket cancellation refused" /ticket.log || fail 'wrong owner cancelled ticket'
+            rc=0
+            cancel_ticket 22222222222222222222222222222222 "$ticket" >/ticket.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'private key does not match' /ticket.log || { cat /ticket.log; fail 'wrong key accepted'; }
+            echo 'CUT-FOREIGN-TICKET-REFUSED'
+        else
+            # Use the same state disk, not a fresh incarnation or a reset marker.
+            set -- /state/private/*.once
+            [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing original activation marker'
+            marker=$1
+            original_marker=$(busybox stat -c '%i' "$marker") || fail 'unreadable marker identity'
+            echo 'CUT-TICKET-RECOVERY-ARM'
+            IFS=' ' read -r action ticket </dev/ttyS0 && [ "$action" = MINORITY ] || fail 'missing minority ticket test'
+            rc=0
+            cancel_ticket "$writer_holder" "$ticket" >/ticket.log 2>&1 || rc=$?
+            cat /ticket.log
+            [ "$rc" = 2 ] && grep -Fq "writer ticket $ticket cancellation unconfirmed" /ticket.log || fail 'minority decided ticket'
+            echo 'CUT-TICKET-MINORITY'
+            IFS=' ' read -r action retry </dev/ttyS0 && [ "$action" = MAJORITY ] && [ "$retry" = "$ticket" ] || fail 'changed ticket retry'
+            # First get a fresh barrier after removing the partition.
+            i=0
+            until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --json >/status.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no restored majority'; }
+                sleep 1
+            done
+            rc=0
+            wrong=$((ticket+1))
+            cancel_ticket "$writer_holder" "$wrong" >/ticket.log 2>&1 || rc=$?
+            cat /ticket.log
+            [ "$rc" = 3 ] && grep -Fq "writer ticket $wrong cancellation refused" /ticket.log || fail 'wrong ticket cancelled'
+            for i in 1 2; do
+                cancel_ticket "$writer_holder" "$ticket" >/ticket.log 2>&1 || { cat /ticket.log; fail 'exact ticket cancellation'; }
+                cat /ticket.log
+                grep -Fq "writer ticket $ticket cancellation confirmed" /ticket.log &&
+                    grep -Fq 'no grant returned' /ticket.log || fail 'wrong cancellation receipt'
+            done
+            [ -f "$marker" ] && [ "$(busybox stat -c '%i' "$marker")" = "$original_marker" ] ||
+                fail 'recovery replaced the activation marker'
+            echo 'CUT-TICKET-CANCELLED-AND-REPLAYED'
+        fi
+        # SIGKILL can leave the old socket inode on the surviving state disk.
+        [ "$(socket_identity)" = "$original_socket" ] && [ ! -e /dev/ublkb0 ] ||
+            fail 'ticket recovery changed the socket or exposed a block device'
+        poweroff -f
+        exit 0
+    fi
     if [ "$mode" = read-host-refusal ]; then
         [ -c /dev/ublk-control ] || fail 'valid control device required before masking'
         mkdir -p /run/tidefs/cache-ram
@@ -1221,7 +1287,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         kill -0 "$pid" && [ ! -e /dev/ublkb0 ] &&
             ! grep -Eq 'ublk carrier: serving|managed block endpoint serving' /holder.log ||
             { cat /holder.log; fail 'successor served while old opener was held'; }
-        echo 'CUT-SUCCESSOR-WAITING'
+        ticket=$(sed -n 's/^.*queued writer ticket \([1-9][0-9]*\); waiting for grant returns$/\1/p' /holder.log)
+        case "$ticket" in ''|*[!0-9]*) fail 'missing exact ticket';; esac
+        echo "CUT-SUCCESSOR-WAITING $ticket"
     fi
     i=0
     until grep -q 'managed block endpoint serving' /holder.log; do

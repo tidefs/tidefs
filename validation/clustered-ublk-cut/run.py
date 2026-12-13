@@ -205,7 +205,7 @@ def stage(opts, report, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
+    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
                      'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
@@ -372,9 +372,9 @@ def stage(opts, report, tmp):
         if opts.source_return_reissue and slot == SOURCE_SLOT:
             for name in ('return-current', 'return-other-key', 'return-other-role', 'return-other-name'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
-        if operator and (slot == 4 or (opts.operator_expiry and slot == 6)):
+        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket) and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
-            if slot == 6:
+            if opts.operator_expiry and slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
                     shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
         if learner and slot in (4, 6):
@@ -596,7 +596,8 @@ class Lab:
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
-                'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority')
+                'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority',
+                'cancel-writer-ticket', 'check-abandoned-ticket')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
             serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
@@ -716,7 +717,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+        successor = 6 if self.opts.cancel_writer_ticket else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -949,7 +950,7 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+                            if (self.opts.cancel_writer_ticket or self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                                 self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -1160,6 +1161,65 @@ def writer_handoff(lab, elected):
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
+
+
+def cancel_writer_ticket(lab, votes, elected):
+    owner, waiter, successor = 4, 5, 6
+
+    def send(slot, command):
+        serial = lab.vm[slot].stdin
+        serial.write(f'{command}\n'.encode())
+        serial.flush()
+
+    lab.spawn(owner, 'write-recall')
+    lab.wait('old writer holds an exact device opener',
+             lambda: lab.has(owner, 'CUT-OLD-WRITER-PINNED'), 90)
+    lab.spawn(waiter, 'write-successor')
+    lab.wait('waiter started and owner recalled',
+             lambda: lab.has(waiter, 'CUT-SUCCESSOR-ARM') and
+             lab.has(owner, 'CUT-OLD-WRITER-RECALLED'), 30)
+    send(waiter, 'CHECK-WRITER-WAITING')
+    lab.wait('exact ticket before waiter cut', lambda: lab.has(waiter, 'CUT-SUCCESSOR-WAITING'), 12)
+    tickets = [m[1] for line in lab.lines[waiter]
+               if (m := re.fullmatch(r'CUT-SUCCESSOR-WAITING ([1-9][0-9]*)', line))]
+    require(len(tickets) == 1, 'no exact writer ticket')
+    ticket = tickets[0]
+    lab.take_down(waiter, cut=True)
+    send(owner, 'CLOSE-OPENER')
+    lab.wait('old device retires and old grant returns independently', lambda: owner not in lab.vm,
+             40, holders=(owner,))
+    require(lab.has(owner, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not return')
+
+    lab.spawn(successor, 'check-abandoned-ticket')
+    lab.wait('no grant remains but ticket still prevents maintenance',
+             lambda: lab.has(successor, 'CUT-ABANDONED-TICKET-BLOCKS'), 30)
+    send(successor, f'FOREIGN {ticket}')
+    lab.wait('other writer and wrong key cannot cancel this ticket',
+             lambda: successor not in lab.vm, 30, holders=(successor,))
+    require(lab.has(successor, 'CUT-FOREIGN-TICKET-REFUSED'), 'foreign ticket refusal missing')
+
+    # Keep one service reachable but withhold all its other voting peers.
+    lab.isolated_voters.update(set(votes) - {elected})
+    lab.spawn(waiter, 'cancel-writer-ticket')
+    lab.wait('same stopped incarnation is available for recovery, without admission',
+             lambda: lab.has(waiter, 'CUT-TICKET-RECOVERY-ARM'), 30)
+    send(waiter, f'MINORITY {ticket}')
+    lab.wait('minority cannot confirm cancellation', lambda: lab.has(waiter, 'CUT-TICKET-MINORITY'), 35)
+    require(all(lab.dropped_isolated[elected, peer] for peer in lab.isolated_voters),
+            'no consensus traffic withheld from lone voter')
+    lab.isolated_voters.clear()
+    send(waiter, f'MAJORITY {ticket}')
+    lab.wait('exact paused ticket and its repeat confirm with quorum', lambda: waiter not in lab.vm,
+             40, holders=(waiter,))
+    require(lab.has(waiter, 'CUT-TICKET-CANCELLED-AND-REPLAYED'), 'no confirmed cancellation')
+    require(not lab.successor_write_calls, 'device issued writes before cancellation')
+
+    lab.spawn(successor, 'write-after-recovery', log_label='different-writer-after-cancel')
+    lab.wait('distinct writer verifies, writes, reads back and returns', lambda: successor not in lab.vm,
+             90, holders=(successor,))
+    check_successor(lab, successor, 'write-after-recovery', lab.opts.blocks)
+    require(lab.has(successor, 'writer grant returned at committed index'), 'successor did not return')
+    print(f'PASS: exact ticket {ticket} recovered after waiter kernel cut; live data and returns preserved', flush=True)
 
 
 def holder_retirement(lab, votes, elected):
@@ -2570,6 +2630,9 @@ def run(opts, tmp, expiry_window):
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
             return
+        if opts.cancel_writer_ticket:
+            cancel_writer_ticket(lab, votes, original_leader)
+            return
         if opts.writer_handoff or opts.planned_recall:
             writer_handoff(lab, original_leader)
             return
@@ -3628,6 +3691,8 @@ def main():
     parser.add_argument('--writer-machine-cut', action='store_true',
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
+    parser.add_argument('--cancel-writer-ticket', action='store_true',
+                        help='recover the exact abandoned writer ticket after the waiter kernel is killed')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
     parser.add_argument('--recall-cache', choices=('released', 'held'),
@@ -3838,13 +3903,13 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
-    if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut:
-        selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut')
+    if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
+        selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut', 'cancel_writer_ticket')
                         if getattr(opts, name))
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
-                opts.reader_cache_frames is None and (not (opts.planned_recall or opts.writer_machine_cut) or not opts.rxe_root),
+                opts.reader_cache_frames is None and (not (opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket) or not opts.rxe_root),
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios')
     if opts.seed_install_interrupt:
         conflicting = {name for name, value in vars(opts).items()
@@ -3886,7 +3951,7 @@ def main():
             require(opts.blocks == 2 and opts.rxe_root and not conflicting and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
-    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

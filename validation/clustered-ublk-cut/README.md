@@ -699,6 +699,19 @@ not confirm recall: check `volume-status`, connectivity, and the original
 holder. Exit `1` reports invalid local inputs. This command cannot recall
 another holder with a different key or force-release any grant.
 
+## Recover an abandoned writer ticket
+
+See the [operator procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#cancel-an-abandoned-writer-ticket).
+Run with `--cancel-writer-ticket --blocks 2 --member-mib 112`. The old writer
+keeps a Linux opener while the second writer logs its ticket without
+attaching. The harness kills that guest kernel without running cleanup and
+lets the old writer drain and return. With no grant left, the abandoned ticket
+still blocks maintenance. A different enrolled writer, the wrong key, a
+minority, and the wrong ticket cannot clear it. The original writer cancels
+and repeats the same ticket without resetting its activation marker or
+attaching a device. A third writer reads both old blocks, syncs and reads
+back a third, and commits its grant return.
+
 ## Retire a drained holder
 
 After the holder has returned its grant and withdrawn any queued writer
