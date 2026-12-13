@@ -3041,11 +3041,14 @@ removed. On Linux, both CLI entry points rejected either flag without
 creating a runtime directory or import claim, and the member image stayed
 unchanged. Ordinary supervised import and FUSE property reads passed.
 
-**Taken — snajpagent 1c37, local block guest socket reservation.** Test
-whether a late socket collision can refuse `block guest` after writable Pool
-recovery or label activation. Reserve the exact private socket under the Pool
-claim before writable open, without serving before the backend is ready. Keep
-read-only mode, barrier recovery, transport protocol, and normal cleanup.
+**Local `block guest` reserves its socket before opening a Pool writer.**
+The command is registered as local-only instead of panicking in debug
+builds. In the Linux test, a late bind collision previously changed the
+member's modification time even though its final bytes matched. The command
+now refuses the collision without touching the member or the other listener,
+and releases the import claim. A clean retry answered a guest control
+request and removed its socket and claim on disconnect. The guest data path
+and barrier recovery are unchanged.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
