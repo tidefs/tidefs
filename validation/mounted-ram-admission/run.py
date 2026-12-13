@@ -508,6 +508,49 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
+def returning_files(pool, paths, contents, bound, expand):
+    size = len(contents(0))
+    with ExitStack() as stack:
+        handles = [stack.enter_context(path.open('rb', buffering=0)) for path in paths]
+        expected = [contents(i) for i in range(len(paths))]
+        for turn in range(4):
+            before = pool.activity()
+            begin = time.perf_counter_ns()
+            for i, handle in enumerate(handles):
+                fd = handle.fileno()
+                os.posix_fadvise(fd, 0, size, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, size, 0) == expected[i], i
+            elapsed = time.perf_counter_ns() - begin
+            after = pool.activity()
+            delta = {key: value - before[key] for key, value in after.items() if value != before[key]}
+            active = expand and turn != 0
+            count = 2 * bound if active else bound
+            hits = (bound if turn == 1 else count) if active else 0
+            misses = len(paths) - hits
+            evictions = 0 if active else bound if turn == 0 else len(paths)
+            want = dict(hits=hits, hit_bytes=hits * size, misses=misses, fills=misses,
+                        evictions=evictions, evicted_bytes=evictions * size, refused_fills=0,
+                        scan_bypasses=0, sibling_evictions=0)
+            print(json.dumps(dict(turn=turn, elapsed_ns=elapsed, activity=delta)), flush=True)
+            assert all(delta.get(key, 0) == value for key, value in want.items()), (delta, want)
+            residency = pool.payload_residency(files=count, file_bytes=count * size)
+            cache = pool.status()['mounted_read_cache']
+            [row] = cache['datasets']
+            assert row['mount_residency'] == cache['residency'], row
+            assert row['mount_activity'] == cache['activity'], row
+            assert cache['retained_bytes'] == count * size + residency['table_bytes'], cache
+            assert cache['retained_bytes'] <= cache['dataset_limit_bytes'], cache
+            print('Files, table bytes, total:', count, residency['table_bytes'],
+                  cache['retained_bytes'], flush=True)
+    pool.export()
+    pool.mount('reopen')
+    pool.payload_residency()
+    pool.activity(hits=0, fills=0, evictions=0)
+    for i in (0, bound, len(paths) - 1):
+        assert paths[i].read_bytes() == contents(i), i
+    pool.export()
+
+
 def hot_scan(pool, paths, contents, bound, mode):
     protect = not mode.endswith('-before')
     mixed = mode.startswith('mixed-scan')
@@ -601,7 +644,8 @@ def replacement(cli, scratch, expected):
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
     byte_scan = expected in ('byte-scan', 'byte-scan-before')
-    cold_scan = byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
+    returns = expected in ('returning', 'returning-before')
+    cold_scan = returns or byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
     if byte_scan:
         regular = 128 << 10
         bound = PAYLOAD_LIMIT // 2 // regular - 1
@@ -648,6 +692,9 @@ def replacement(cli, scratch, expected):
             assert observed == (zero, one, two), now
 
         pool.mount('replacement')
+        if returns:
+            returning_files(pool, paths, contents, bound, expected == 'returning')
+            return
         if cold_scan:
             hot_scan(pool, paths, contents, bound, expected)
             return
@@ -2364,7 +2411,8 @@ if __name__ == '__main__':
                                                 'hot-scan-stats', 'byte-scan', 'byte-scan-before',
                                                 'mixed-scan', 'mixed-scan-before',
                                                 'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
-                                                'mixed-scan-interleaved-old-turn'],
+                                                'mixed-scan-interleaved-old-turn',
+                                                'returning', 'returning-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

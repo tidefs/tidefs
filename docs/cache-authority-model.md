@@ -535,6 +535,37 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Pay for returning whole files
+
+At `tidefs/tidefs@b48cc6f7a` the mounted queue replaces one of 256
+files even when the Pool has enough credit for another copy and its
+tables. A repeated walk of 512 files can miss on each pass.
+
+Keep the 256 slots for first reads. Record cold whole-file victims of
+single-slot replacements in eight fixed groups of 64 inode numbers.
+Each group has an exact tag and a membership bitmap. A collision loses
+evidence. Invalidation clears the bit even for a nonresident inode.
+Clear the history on a reset or when the clock spends chances. The bits
+can only propose admission. The owner still reads and validates the
+current bytes and generation before offering a complete file.
+
+A short run of cold replacements can come from switching between sets
+that each fit. Wait for 256 cold whole-file replacements without a
+clock turn that spends chances. Only then use a return to expand. An
+interleaved switch otherwise added 29 slots without a steady-state hit
+benefit. The counter saturates at 256 and resets with the history.
+
+Let one returning file buy one extra slot, up to 512 resident entries.
+Consume its bit on use. Require a cold queue head, local byte room and
+Pool credit for both tables and the copy. Never ask a sibling to pay for
+an extra slot. If expansion fails, retain ordinary replacement at the
+existing count. A removal above 256 also removes that slot. Leave fixed
+constructors, partial reads and unmanaged caches at their old limits.
+
+Compare the first scan, return and steady reads on a writable mount.
+Check collisions, invalidation, denied expansion and release of the
+charged tables. Keep the mixed and all-hot scans as controls.
+
 ### Keep new fills behind older survivors
 
 At `tidefs/tidefs@93635040f`, the owner moved entries that spent a

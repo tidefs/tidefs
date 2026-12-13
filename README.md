@@ -514,6 +514,21 @@ starts at zero but cannot establish the file size. Requests outside
 the cached ranges go back to the filesystem. Windows and whole
 files share the payload budget.
 
+A managed mount starts with room for up to 256 entries. A one-time
+scan cannot raise that limit. After 256 cold whole-file replacements
+without spending eviction chances, the owner can add a slot for each
+returning file, up to 512 entries. It needs a
+cold entry at the front of the queue and spare Pool and dataset credit
+for the copy and tables. If the owner can't pay, it tries normal
+replacement. An invalidation above 256 also removes the extra slot.
+
+To check the effect on a dataset, compare `whole_files`, `whole_file_bytes`
+and `table_bytes` in `mounted_read_cache.datasets[].mount_residency`
+across passes. Check `mount_activity` for changes in hits and evictions.
+The owner keeps a short history of evicted inode numbers. Distant inode
+numbers can replace one another in this history, so a returning file
+might still need to replace a resident file.
+
 Under pressure, a nonempty payload hit lets that entry skip one turn
 in the eviction queue. An entry can earn up to two turns. A file that
 serves frequent reads can survive a scan that touches the other entries

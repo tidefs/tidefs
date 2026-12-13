@@ -224,6 +224,41 @@ const WINDOW_SUMMARIES: usize = 8;
 const WINDOW_HINTS: usize = 4;
 const MAX_CHANCES: u8 = 2;
 
+const FIRST_READ_SLOTS: usize = 256;
+const MAX_MOUNT_SLOTS: usize = 512;
+
+// Keep only cold victim identities, never data. Exact tags make a
+// collision forget demand rather than grant a slot to another inode.
+#[derive(Debug, Default)]
+struct FileReturns {
+    groups: [(u64, u64); 8],
+    // Shorter runs also occur while switching between sets that fit.
+    displaced: usize,
+}
+
+impl FileReturns {
+    fn remember(&mut self, ino: u64) {
+        let group = ino / 64;
+        let slot = &mut self.groups[group as usize % 8];
+        if slot.0 != group {
+            *slot = (group, 0);
+        }
+        slot.1 |= 1 << (ino % 64);
+        self.displaced = (self.displaced + 1).min(FIRST_READ_SLOTS);
+    }
+
+    fn take(&mut self, ino: u64) -> bool {
+        let group = ino / 64;
+        let (tag, bits) = &mut self.groups[group as usize % 8];
+        let bit = 1 << (ino % 64);
+        if *tag != group || *bits & bit == 0 {
+            return false;
+        }
+        *bits &= !bit;
+        true
+    }
+}
+
 // A bypass is not a governor refusal. Keep its evidence separate so it
 // cannot qualify an incoming file to take a sibling mount's credit.
 #[derive(Debug, Default)]
@@ -257,6 +292,7 @@ pub struct ReadCache {
     hot_scan: HotScan,
     // New whole files at the back since the clock last reached a new fill.
     recent_fills: usize,
+    file_returns: Option<FileReturns>,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     summaries: [Option<WindowSummary>; WINDOW_SUMMARIES],
     next_candidate: usize,
@@ -1032,12 +1068,25 @@ impl ReadCache {
             denied: RefusalHistory::default(),
             hot_scan: HotScan::default(),
             recent_fills: 0,
+            file_returns: None,
             window_misses: [None; WINDOW_HINTS],
             summaries: [None; WINDOW_SUMMARIES],
             next_candidate: 0,
             budget: None,
             stats: ReadCacheStats::default(),
         }
+    }
+
+    pub(crate) fn mounted() -> Self {
+        let mut cache = Self::new(FIRST_READ_SLOTS);
+        cache.file_returns = Some(FileReturns::default());
+        cache
+    }
+
+    // A departure takes its extra slot with it. Ordinary replacement
+    // can maintain the current count but cannot increase it above base.
+    fn entry_limit(&self) -> usize {
+        self.bound.max(self.data.len())
     }
 
     /// Install the mount's fixed budget and report whether it permits retention.
@@ -1107,7 +1156,7 @@ impl ReadCache {
 
     pub(crate) fn sample(&self) -> ReadCacheSample {
         // Sample entry metadata only at status time, not on the read path.
-        // The mounted table holds at most 256 entries. Never touch payloads.
+        // The mounted table holds at most 512 entries. Never touch payloads.
         let mut residency = ReadCacheResidency {
             table_bytes: self.table_bytes() as u64,
             ..ReadCacheResidency::default()
@@ -1192,10 +1241,14 @@ impl ReadCache {
     }
 
     fn prepare_tables(&self, ino: u64) -> Option<TableRefill> {
+        self.prepare_with_limit(ino, self.entry_limit())
+    }
+
+    fn prepare_with_limit(&self, ino: u64, limit: usize) -> Option<TableRefill> {
         let len = self.data.len();
-        let grows = len < self.bound && !self.data.contains_key(&ino);
+        let grows = len < limit && !self.data.contains_key(&ino);
         let final_len = len + usize::from(grows);
-        let reserve = if grows { (len * 2).min(self.bound).max(final_len) } else { len };
+        let reserve = if grows { (len * 2).min(limit).max(final_len) } else { len };
         let mut data = None;
         let mut order = None;
         if self.data.capacity() == len {
@@ -1685,6 +1738,24 @@ impl ReadCache {
         true
     }
 
+    // Pay for one extra slot only from spare credit. On failure the
+    // caller still has the original queue and can price a normal refill.
+    fn fund_return(&self, ino: u64, bytes: usize) -> Option<TableRefill> {
+        let ReadCacheBudget(governor, dataset) = self.budget.as_ref()?;
+        if !(FIRST_READ_SLOTS..MAX_MOUNT_SLOTS).contains(&self.data.len())
+            || self.data.contains_key(&ino) || self.data[self.order.front()?].chances != 0
+        {
+            return None;
+        }
+        let tables = self.prepare_with_limit(ino, MAX_MOUNT_SLOTS)?;
+        let growth = tables.bytes.checked_sub(self.table_bytes())?.checked_add(bytes)?;
+        if self.current_bytes + self.table_bytes() + growth > self.max_bytes {
+            return None;
+        }
+        governor.admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64).ok()?;
+        Some(tables)
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
@@ -1701,6 +1772,16 @@ impl ReadCache {
                 return funded;
             }
         }
+        let limit = self.entry_limit();
+        if window.is_none() && self.file_returns.as_mut().is_some_and(|history| {
+            history.take(ino) && history.displaced == FIRST_READ_SLOTS
+        }) {
+            if let Some(tables) = self.fund_return(ino, entry_len) {
+                self.recent_fills = 0;
+                self.install_copy(ino, window, data, generation, Some(tables));
+                return true;
+            }
+        }
         let tables = if self.budget.is_some() {
             let Some(tables) = self.prepare_tables(ino) else { return false };
             Some(tables)
@@ -1712,7 +1793,7 @@ impl ReadCache {
         // A byte-limited mount can need victims before running out of
         // entry slots. Include any table growth in the pressure test.
         if window.is_none()
-            && (self.data.len() >= self.bound || self.current_bytes > remaining)
+            && (self.data.len() >= limit || self.current_bytes > remaining)
             && self.bypass_cold_file(ino, generation, entry_len)
         {
             self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
@@ -1724,7 +1805,7 @@ impl ReadCache {
         let before = self.current_bytes + old_tables;
         // A successful trim funds the entire new entry from held credit.
         // Keep that credit until insertion, then release the surplus below.
-        if self.current_bytes > remaining && self.data.len() < self.bound && !self.data.contains_key(&ino) {
+        if self.current_bytes > remaining && self.data.len() < limit && !self.data.contains_key(&ino) {
             self.trim_clock_head(entry_len, table_bytes.saturating_sub(old_tables));
         }
         let victims = self.refill_victim_bytes(ino, remaining);
@@ -1767,8 +1848,12 @@ impl ReadCache {
             self.order.retain(|&i| i != ino);
         }
         let recent = self.recent_fills;
+        let cold_file = self.order.front().copied().filter(|id| {
+            self.file_returns.is_some() && self.budget.is_some() && window.is_none()
+                && self.data.len() == limit && self.data[id].layout == CopyLayout::Complete
+        });
         let mut rotated = None;
-        while self.data.len() >= self.bound || self.current_bytes > remaining {
+        while self.data.len() >= limit || self.current_bytes > remaining {
             let (bytes, passed) = self.evict();
             rotated = Some(passed);
             self.stats.evictions = self.stats.evictions.saturating_add(1);
@@ -1781,6 +1866,35 @@ impl ReadCache {
             debug_assert_eq!(removed, victims);
             return false;
         }
+        if let (Some(history), Some(passed)) = (&mut self.file_returns, rotated) {
+            if passed != 0 || self.data.len() + 1 != limit {
+                *history = FileReturns::default();
+            } else if let Some(id) = cold_file {
+                history.remember(id);
+            }
+        }
+        // If we are still full after an eviction, this refill had exactly
+        // one victim. Never reorder between victims of the same refill.
+        self.recent_fills = match rotated {
+            Some(passed) if self.data.len() + 1 == limit && self.budget.is_some() && window.is_none() => {
+                self.keep_recent_last(recent, passed)
+            }
+            _ => 0,
+        };
+        self.install_copy(ino, window, data, generation, tables);
+        self.release(before.saturating_sub(after));
+        true
+    }
+
+    fn install_copy(
+        &mut self,
+        ino: u64,
+        window: Option<u32>,
+        data: &[u8],
+        generation: u64,
+        tables: Option<TableRefill>,
+    ) {
+        let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
         if let Some(TableRefill { data, order, .. }) = tables {
             if let Some(mut data) = data {
                 data.extend(self.data.drain());
@@ -1803,20 +1917,10 @@ impl ReadCache {
                 chances: 0,
             },
         );
-        self.current_bytes += entry_len;
-        // If we are still full after an eviction, this refill had exactly
-        // one victim. Never reorder between victims of the same refill.
-        self.recent_fills = match rotated {
-            Some(passed) if self.data.len() == self.bound && self.budget.is_some() && window.is_none() => {
-                self.keep_recent_last(recent, passed)
-            }
-            _ => 0,
-        };
+        self.current_bytes += data.len();
         self.order.push_back(ino);
         self.hot_scan = HotScan::default();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
-        self.release(before.saturating_sub(after));
-        true
     }
 
     // The clock moved older survivors behind the recent fills. Put the
@@ -1846,8 +1950,9 @@ impl ReadCache {
         let replaced = self.data.get(&ino);
         let mut removed = replaced.map_or(0, |entry| entry.bytes.len());
         let mut count = self.data.len() - usize::from(replaced.is_some());
+        let limit = self.entry_limit();
         let need_victim = |count, removed| {
-            count >= self.bound || self.current_bytes - removed > remaining
+            count >= limit || self.current_bytes - removed > remaining
         };
         if !need_victim(count, removed) {
             return removed;
@@ -1899,6 +2004,9 @@ impl ReadCache {
     pub fn invalidate(&mut self, ino: u64) {
         self.forget_window_hint(ino);
         self.denied.forget(ino);
+        if let Some(history) = &mut self.file_returns {
+            history.take(ino);
+        }
         if self.hot_scan.last.is_some_and(|last| last.0 == ino) {
             self.hot_scan.last = None;
         }
@@ -1936,6 +2044,9 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
+        if let Some(history) = &mut self.file_returns {
+            *history = FileReturns::default();
+        }
         self.recent_fills = 0;
         self.hot_scan = HotScan::default();
         self.window_misses.fill(None);
@@ -3775,6 +3886,94 @@ mod tests {
             }
         }
         (cache, governor)
+    }
+
+    fn displaced_files() -> (ReadCache, Governor) {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::mounted();
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for ino in 1..=512 {
+            cache.insert(ino, b"old", 7);
+        }
+        assert_eq!(cache.data.len(), 256);
+        assert_eq!(cache.stats.evictions, 256);
+        (cache, governor)
+    }
+
+    #[test]
+    fn a_partial_turn_does_not_buy_slots_on_the_switch_back() {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::mounted();
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for ino in 1..=511 {
+            cache.insert(ino, b"old", 7);
+        }
+        let before = governor.total_used();
+        cache.insert(1, b"new", 7);
+        assert_eq!(cache.data.len(), 256);
+        assert_eq!(governor.total_used(), before);
+        cache.insert(2, b"new", 7);
+        assert_eq!(cache.data.len(), 257);
+        assert!(governor.total_used() > before);
+    }
+
+    #[test]
+    fn each_cold_return_buys_one_slot_and_charges_the_tables() {
+        let (mut cache, governor) = displaced_files();
+        for ino in 1..=256 {
+            cache.insert(ino, b"new", 8);
+            assert_eq!(cache.data.len(), 256 + ino as usize);
+            assert_eq!(cache.order.len(), cache.data.len());
+            assert_eq!(governor.total_used(), (cache.current_bytes + cache.table_bytes()) as u64);
+        }
+        assert_eq!(cache.stats.evictions, 256);
+        assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
+        cache.insert(513, b"old", 7);
+        assert_eq!(cache.data.len(), 512);
+        cache.invalidate(1);
+        cache.insert(514, b"old", 7);
+        assert_eq!(cache.data.len(), 511);
+        cache.clear();
+        assert_eq!(cache.entry_limit(), 256);
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
+    fn return_evidence_is_exact_and_lost_on_invalidation_or_reset() {
+        let mut history = FileReturns::default();
+        history.remember(0);
+        history.remember(512);
+        assert!(!history.take(0));
+        assert!(history.take(512));
+        assert!(!history.take(512));
+        let (mut cache, _) = displaced_files();
+        cache.invalidate(1);
+        cache.insert(1, b"new", 9);
+        assert_eq!(cache.data.len(), 256);
+        cache.fill(2, Some(0), b"new", 8);
+        assert_eq!(cache.data.len(), 256);
+        cache.clear();
+        for ino in 1000..1256 {
+            cache.insert(ino, b"old", 9);
+        }
+        cache.insert(3, b"new", 9);
+        assert_eq!(cache.data.len(), 256);
+    }
+
+    #[test]
+    fn no_spare_credit_falls_back_to_replacement_without_donations() {
+        let (mut cache, governor) = displaced_files();
+        let home = governor.partition_limit([1; 16].into(), BudgetCategory::DataCache);
+        let charge = governor.total_used();
+        governor.admit_for_partition([2; 16].into(), BudgetCategory::DataCache, home).unwrap();
+        governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - charge).unwrap();
+        cache.insert(1, b"new", 8);
+        assert_eq!(cache.data.len(), 256);
+        assert_eq!(cache.stats.evictions, 257);
+        assert_eq!(cache.stats.sibling_evictions, 0);
+        assert_eq!(cache.stats.refused_fills, 0);
+        assert_eq!(governor.total_used(), 2 * home);
+        assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
     }
 
     #[test]

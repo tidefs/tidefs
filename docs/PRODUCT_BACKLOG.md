@@ -21725,9 +21725,10 @@ After the [interleaved scan](../validation/mounted-ram-admission/README.md#switc
 the owner served all 256 files in the new set on first reuse, up from
 225. Both layouts kept all 224 hot reads.
 
-**Taken — session 1550, admit a larger returning set of small files.**
-Check 512 whole files under the mounted Pool allowance. Use spare credit
-on repeat demand without growing on a single scan or taking sibling space.
+**A managed mount can retain up to 512 returning files.**
+In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),
+the first pass kept 256 files. The second pass used spare Pool credit
+for the other 256. The next two passes hit all 512 files, up from zero.
 
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),

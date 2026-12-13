@@ -1602,6 +1602,34 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Reread 512 small files
+
+On the third and fourth passes, the owner served all 512 files from
+cache, up from zero. Both builds retained 256 files on the first pass,
+including 23,056 bytes of tables in a total charge of 2,120,208 bytes.
+On the second pass the new build admitted the returning 256 files,
+hit the other 256 and evicted none. The charge rose to 4,240,400 bytes,
+including 46,096 bytes of tables. The dataset limit stayed at 16 MiB.
+The grouped and interleaved [mixed scans](#scan-a-mixed-cache) stayed
+at 256 entries. Both hit all 224 hot files and all 256 new files on reuse.
+
+Run `run.py --replacement returning-before` on `tidefs/tidefs@b48cc6f7a`
+and `run.py --replacement returning` on the new build. Reverse the order
+on run 2. Keep the 512 files of 8 KiB open on a writable mount. Drop clean
+pages before each read, compare the bytes and check Pool and dataset
+accounting after each pass. Export, reimport and check for an empty cache.
+
+| Build | Run | First pass ms | Return ms | Third pass ms | Fourth pass ms | Total ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 1 | 389.109 | 427.156 | 434.805 | 446.734 | 1697.804 |
+| After | 1 | 3016.146 | 1768.825 | 263.285 | 191.932 | 5240.188 |
+| Before | 2 | 682.576 | 268.226 | 295.465 | 281.718 | 1527.985 |
+| After | 2 | 388.394 | 220.031 | 188.740 | 165.174 | 962.339 |
+
+The last two passes took less time in both runs. The first two passes
+on the new build varied enough to reverse the total-time comparison.
+These runs don't establish an end-to-end speedup.
+
 ### Switch working sets after a scan
 
 After the interleaved scan, the owner served all 256 files on first

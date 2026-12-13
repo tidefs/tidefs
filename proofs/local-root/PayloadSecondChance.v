@@ -231,3 +231,46 @@ Proof. unfold after_turn. now rewrite !app_assoc. Qed.
 Print Assumptions turn_same_entries.
 Print Assumptions turn_same_charge_and_chances.
 Print Assumptions turn_keeps_fills_last.
+
+(* An optional slot consumes a return bit, never sibling credit.
+   Failure leaves the existing queue for ordinary replacement. *)
+Definition returning_slot (seen cold : bool) (n before after local spare : nat) :=
+  if seen && cold && (256 <=? n) && (n <? 512) && (after <=? local)
+          && (after - before <=? spare)
+  then Some (S n, after, false) else None.
+Theorem returning_slot_needs_evidence cold n before after local spare :
+  returning_slot false cold n before after local spare = None.
+Proof. reflexivity. Qed.
+Theorem returning_slot_bounded seen cold n before after local spare count paid bit :
+  returning_slot seen cold n before after local spare = Some (count, paid, bit) ->
+  seen = true /\ cold = true /\ count = S n /\ 256 < count <= 512 /\
+  paid = after /\ paid <= local /\ paid <= before + spare /\ bit = false.
+Proof.
+  unfold returning_slot. destruct (_ && _) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. repeat rewrite Nat.leb_le in E.
+  rewrite Nat.ltb_lt in E. intro H. inversion H; subst. intuition lia.
+Qed.
+Theorem returning_slot_denied_without_spare seen cold n before after local spare :
+  before + spare < after -> returning_slot seen cold n before after local spare = None.
+Proof.
+  intro H. assert (L : spare < after - before) by lia.
+  unfold returning_slot. rewrite (proj2 (Nat.leb_gt _ _) L), andb_false_r; reflexivity.
+Qed.
+Print Assumptions returning_slot_needs_evidence.
+Print Assumptions returning_slot_bounded.
+Print Assumptions returning_slot_denied_without_spare.
+
+Definition after_cold_run (displaced : nat) seen cold n before after local spare :=
+  returning_slot (seen && (256 <=? displaced)) cold n before after local spare.
+Theorem short_cold_run_preserves_bound displaced seen cold n before after local spare :
+  displaced < 256 -> after_cold_run displaced seen cold n before after local spare = None.
+Proof.
+  intro H. unfold after_cold_run. rewrite (proj2 (Nat.leb_gt _ _) H), andb_false_r.
+  apply returning_slot_needs_evidence.
+Qed.
+Theorem full_cold_run_keeps_credit_check seen cold n before after local spare :
+  after_cold_run 256 seen cold n before after local spare =
+  returning_slot seen cold n before after local spare.
+Proof. unfold after_cold_run. now rewrite Nat.leb_refl, andb_true_r. Qed.
+Print Assumptions short_cold_run_preserves_bound.
+Print Assumptions full_cold_run_keeps_credit_check.

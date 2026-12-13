@@ -3468,7 +3468,7 @@ impl FuseVfsAdapter {
             lookup_counts: None,
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
             block_volume: Mutex::new(None),
-            page_cache: Arc::new(Mutex::new(ReadCache::new(256))),
+            page_cache: Arc::new(Mutex::new(ReadCache::mounted())),
             retain_payload: true,
             writeback_page_cache: None,
             write_page_cache: Arc::new(PageCache::new(1024, 4096)),
