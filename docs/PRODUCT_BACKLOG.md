@@ -789,12 +789,11 @@ evidence that it used combined file preparation.
      property map. Repeat all 24 cases without the CLI, including the
      omission controls. Do not report the stored string as protection.
      The [owner check](../validation/local-dataset-identity/README.md#check-placement-at-the-owner)
-     reproduced all 20 unexpected creates on `d3e781a39`. Keep the
-     unrelated volume write payable through every refusal and reopen.
-     **Taken — session six:** recheck the owner matrix on integrated
-     source and specify the shared decision before property normalization.
-     Check when omission and explicit placement remain distinguishable in
-     `NamedDatasetIdentity.v`. No runtime or CLI changes.
+     still reproduced all 20 unexpected creates on `3607ec183`. Check
+     the [shared scan](../proofs/local-root/NamedDatasetIdentity.v) against
+     original fields, including identical repetitions and a valid value
+     after a malformed one. Keep the unrelated volume write payable
+     through every refusal and reopen.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange

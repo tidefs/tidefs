@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Lia.
+From Stdlib Require Import Arith Lia List.
 
 (* One Pool's serialized administrative root history. A creation allocates the
    next durable generation with the catalog entry. Rename and destroy keep
@@ -116,3 +116,67 @@ End Evidence.
 Print Assumptions state_cannot_name_winner.
 Print Assumptions confirm_exact.
 End LostReply.
+
+Module PlacementIntent.
+Import ListNotations.
+
+(* The adapter classifies original fields before any map insertion. A
+   number stands for a validated layout, not a count of physical copies. *)
+Inductive field := Other | Broken | Value (layout : nat).
+Inductive intent := Omitted | Explicit (layout : nat) | Refuse.
+
+(* Reference decision: keep every reserved occurrence, including errors. *)
+Fixpoint occurrences (fields : list field) : list (option nat) :=
+  match fields with
+  | [] => []
+  | Other :: rest => occurrences rest
+  | Broken :: rest => None :: occurrences rest
+  | Value p :: rest => Some p :: occurrences rest
+  end.
+Definition decide (seen : list (option nat)) :=
+  match seen with
+  | [] => Omitted
+  | [Some p] => Explicit p
+  | _ => Refuse
+  end.
+
+(* Streaming implementation need only retain the first layout or a refusal. *)
+Definition step state f :=
+  match state, f with
+  | _, Other => state
+  | Omitted, Value p => Explicit p
+  | _, _ => Refuse
+  end.
+Lemma step_exact seen f :
+  step (decide seen) f = decide (seen ++ occurrences [f]).
+Proof. destruct seen as [|[p|] [|x xs]], f; reflexivity. Qed.
+
+Theorem scan_exact fields seen :
+  fold_left step fields (decide seen) = decide (seen ++ occurrences fields).
+Proof.
+  revert seen. induction fields as [|f rest IH]; intro seen.
+  - now rewrite app_nil_r.
+  - cbn [fold_left].
+    rewrite step_exact, IH, <- app_assoc. destruct f; reflexivity.
+Qed.
+
+(* Even a correct parser of the surviving value cannot validate the
+   original request after dropping a bare key or overwriting duplicates. *)
+Definition remember (prior : option nat) f :=
+  match f with Value p => Some p | _ => prior end.
+Theorem map_cannot_recover_intent :
+  ~ exists recover : option nat -> intent, forall fields,
+      recover (fold_left remember fields None) = decide (occurrences fields).
+Proof.
+  intros [recover H]. pose proof (H []). specialize (H [Broken]).
+  cbn in *. congruence.
+Qed.
+Example repeated_value p :
+  fold_left remember [Value p; Value p] None = fold_left remember [Value p] None /\
+  fold_left step [Value p; Value p] Omitted = Refuse /\
+  fold_left step [Value p] Omitted = Explicit p.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions scan_exact.
+Print Assumptions map_cannot_recover_intent.
+End PlacementIntent.

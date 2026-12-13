@@ -205,15 +205,42 @@ skips malformed lines and replaces earlier values for the same key.
 After that conversion the owner cannot distinguish omission from a broken
 request or a single value from a conflict.
 
-**First implementation task.** Reserve the key at the shared create
-boundary before either engine prepares metadata. Repeat the check at
-[`PoolRuntime::create_dataset_with_initial_metadata`](../crates/tidefs-pool-runtime/src/lib.rs)
-for direct callers. Use one bounded parser on the original fields, before
-any map insertion, inheritance or reserialization. Preserve everything
-after the first `=` as the value. Reject duplicate, malformed and empty
-placement fields. Until the binding is supported, reject even a valid
-explicit value matching today's Pool. Keep omission working. Do not let
-generic property edits introduce the reserved key.
+**First implementation task.** At `3607ec183` the [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs)
+stages the initial filesystem transaction before calling
+[`PoolRuntime::create_dataset_with_initial_metadata`](../crates/tidefs-pool-runtime/src/lib.rs).
+The volume path calls `create_volume` instead. A check only at final
+publication comes too late. Have both engines validate the original
+fields with the same property decoder **before** preparing metadata.
+Accept only its checked result in the common transaction. A direct entry
+point that still accepts bytes must validate them too.
+
+Scan once before map insertion, inheritance or reserialization. Keep the
+request size and field limits. Split on the first `=` so `replicated=2`
+stays intact. Recognize the reserved key wherever the ordinary decoder
+would, including after trimming the key. A bare key, empty or invalid
+value, or undecodable request must never become omission. Preserve one
+of three results, using constant extra space beyond the bounded layout:
+
+| Result | Before cutover | With typed placement |
+| --- | --- | --- |
+| No placement field | Continue ordinary create | Copy the selected ancestor's binding |
+| One valid placement field | Refuse even if it matches the Pool | Check and bind that exact request |
+| Broken field or second occurrence, even identical | Refuse | Refuse |
+
+Other valid properties do not reset this result. Carry it across field
+batches. Never let a later value clear a refusal. Generic edits must
+reject the reserved key, not reserialize it as an ordinary local value.
+Keep the distinction between omission and an explicit value in the
+[request identity](#which-create-won) even when they resolve to the same
+layout. Only one depended on copying the parent's policy.
+
+[`PlacementIntent.scan_exact`](../proofs/local-root/NamedDatasetIdentity.v)
+checks that starting from any scanned prefix and processing the remaining
+fields gives the same result as keeping every occurrence. The model's
+`map_cannot_recover_intent` shows why the final map is insufficient. It
+assumes correct field classification. Test actual bytes, including two
+equal values separated by unrelated fields and a bare key followed by a
+valid value, on both create paths and direct runtime calls.
 
 Once the [catalog and receipt changes](design/mixed-dataset-recovery.md#bind-the-policy-once-and-verify-it-at-every-use)
 land together, carry explicit or omitted intent separately from ordinary
