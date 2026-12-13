@@ -731,6 +731,80 @@ with any mix of valid and missing arrays. This assumes complete, ordered
 changes and the nested, interchangeable case above. It does not check the
 source of those changes, allocator concurrency, runtime costs or grant safety.
 
+### Place several datasets against the same free slots
+
+At `00191780a` the [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+reserves common costs in `prepare_prepublication_batch`, then chooses and
+debits targets one object at a time. Keep that cheap first attempt. A later
+miss can mean the first choice was bad. Suppose site A has one free disk
+slot and site B has two on different disks. A single-copy file can take
+any slot. A volume needs one copy at each site. Moving the file's tentative
+choice from A to B fits both. If the file **requires** A, adding disks at B
+cannot help.
+
+**Proposed retry before admission.** Use this case only when all parts on
+each disk cost one interchangeable slot there. Price the disk's slots after
+alignment, receipts, publication, retained obligations and existing grants.
+Require that any subset up to that count fits together. To certify shortage,
+also prove no larger count fits. Each object has interchangeable parts, its
+own eligible disks and nested domain caps. Different objects can use different
+policies. Do not round unlike extents into slots to justify a refusal or mix
+tentative choices with already accepted writes.
+
+1. Give each object a private copy of its domain tree. Limit the edge from
+   the source to its root by both width and root cap. Direct edges down, limiting
+   each child by its cap. Connect each eligible leaf with capacity one to
+   the **shared** vertex for that physical disk. Connect that vertex to the
+   sink with the disk's slot count. Sharing site caps across objects would
+   incorrectly forbid reuse of a site. Duplicating the disk balance would
+   spend the same slot twice.
+2. Seed this network with valid tentative assignments. Find a path from
+   source to sink through unused capacity or backwards along assigned edges.
+   Add one unit, undoing the choices on backwards edges. Repeat until every
+   object has its width or no path remains. Break ties in stable policy and
+   target order. Recover each object's disks from its occupied leaf edges.
+   Recheck the complete plan, actual grants and unchanged view before issue.
+   A flow is neither a reservation nor evidence that a replica is durable.
+3. If stuck, take the shared disk vertices still reachable from the source
+   as a proposed bottleneck `C`. Check it independently on the **full**
+   pinned view. Disable those disks in each object's tree and recompute
+   [its slot count](#exact-case-nested-limits-and-interchangeable-targets).
+
+```text
+forced(i, C) = max(0, width(i) - slots_outside(i, C))
+shortage     = sum_i forced(i, C) - sum_{d in C} free_slots(d)
+```
+
+Only a **positive** shortage certifies that these objects cannot all fit
+in this view. In the example the mirror needs A even though it can use
+both disks at B individually. With the restricted file, two slots are
+forced into A and only one exists. [TargetBatch.batch_bound](../proofs/local-root/TargetBatch.v)
+checks this bound for any proposed set, using the existing tree and
+[capacity sums](../proofs/local-root/RefillCut.v). It assumes correct
+eligibility, identities and balances. It does not prove the search code.
+A short search, stale quote or failed certificate is inconclusive. A joint
+shortage alone cannot justify `ENOSPC` on each independent request. Split
+optional batches and retry, never split a required atomic operation.
+
+On small nodes keep the direct walk when it succeeds. For `p` parts and
+`e` edges, repeated breadth-first search costs `O((p+1)e)` work and `O(e)`
+space on the connected candidate graph. Bound graph construction too. At
+fleet scale, expand only contested paths first, using a local snapshot of
+grants, not a remote call per edge. A partial graph can produce a valid plan
+but cannot supply the full outside counts. Budget the independent check or
+use the [bounded fallback](#when-a-count-cannot-decide). Keep the retry only
+where avoided stalls or missed placements repay its CPU, memory and latency.
+
+**Small reference check.** Number the disks 0 at A and 1, 2 at B. Enumerate
+all ordered pairs of requests with width 1 or 2, all eight eligibility masks
+and B cap 1 or 2 per request. Vary each disk's free slots from 0 to 2.
+Of 27,648 cases, 5,407 admitted a pair of legal subsets. Choosing the first
+fitting subset in ascending lexicographic order for each request missed
+381 feasible pairs. A separate breadth-first search matched enumeration.
+Its unfilled width matched the largest shortage over all eight disk sets
+and the shortage on the reachable set. These are model cases, not observed
+write failures or a performance comparison.
+
 ### When a count cannot decide
 
 - **Different roles.** If parity can go only on A but data fits A or B,

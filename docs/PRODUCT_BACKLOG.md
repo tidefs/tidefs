@@ -850,10 +850,14 @@ evidence that it used combined file preparation.
      debit. Drop an update, change all receipt costs, evict a subtree and
      race a grant. No stale allocation or false `ENOSPC`. Count candidate
      construction and both receipt lookups, not just picker time.
-   - **Taken — session six:** specify and check joint placement of equal
-     slots across datasets with different site limits. Cover a stranded
-     mirror and a checkable shortage in the placement contract and
-     `proofs/local-root`. No runtime or mounted refill work.
+   - **Joint placement:** test the [equal-slot retry](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#place-several-datasets-against-the-same-free-slots)
+     against all 27,648 small cases. On the shared file and volume path,
+     strand a two-site mirror with a tentative file choice. Move only the
+     tentative choice, then restrict the file to the scarce site and check
+     the shortage. Hide an eligible disk from the search, change a grant
+     and vary part sizes. No false refusal, double debit or weaker layout.
+     Compare first-fit and retry through sync and reopen, counting graph
+     construction, peak memory, grant retries, missed fits and p95.
    - Compare the flat and indexed counts and emitted targets with enumeration
      on four disks in two groups. Vary disk limits from 0 to 3, group caps
      from 0 to 2, root cap and requested width from 0 to 4, part size from
