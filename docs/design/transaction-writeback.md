@@ -187,6 +187,13 @@ prepare left the owner fenced; reopen selected the predecessor. This
 internal test did not acquire the filesystem's dirty-write permit or run a
 FUSE request.
 
+The [filesystem engine test](../../validation/mounted-successor-ingress/README.md#keep-the-later-write-out-of-the-closing-group)
+kept the later write's permit out of the closing group's inode map. The
+first checkpoint then cleared its own permits without releasing the later
+write's charge. After the first barrier, the normal buffer took the same
+permit and claim. The later file still needed its own `fsync`. This test
+called the engine directly; it did not send a kernel request.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

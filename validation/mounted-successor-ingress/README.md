@@ -246,3 +246,37 @@ losing power. No mounted write, performance change, or new reply contract
 follows from this fixture. The mounted check must take both the ordinary
 file's dirty-write permit and its append credit while the earlier seal
 waits, then exercise both completion orders, cancellation, and recovery.
+
+## Keep the later write out of the closing group
+
+On a disposable singleton, the filesystem engine prepared a checkpoint for
+one 4 KiB overwrite. It exchanged the staged file's placeholder reservation
+for the priced checkpoint under the Pool ledger lock. While the member sync
+waited before submission, another thread took the reserved file slot and
+charged 4 KiB and one operation to the filesystem's admission issuer. The
+later file's permit and bytes remained outside the closing inode map.
+
+In three success runs, the first barrier released only the closing group's
+permits. The second file still returned its previous bytes. The buffer
+then took the original permit and Pool claim without releasing and
+reacquiring them. The buffered write did not select another root; the
+later file's own `fsync` did. Read-only reopen verified both new files.
+
+In three `EIO` runs, the prepare barrier failed before submission. The
+owner fenced the checkpoint debit, refused the handoff, and released the
+later write's dirty permit. Read-only reopen verified both predecessor
+files. The test did not mount FUSE or acknowledge a kernel write.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `8f4ea0e0534df64aee06031d991dd3a8290f934c` |
+| Linux test executable | `7bc81900c3b38da75eddaa830f4aa0acef46f21f045905e6468fc221498d5f87` |
+| Six gated runs and filesystem library suite | `fcc42133c295f08800107981f9d355fcb01b6b5317a8355a6bec44b8c5a4a987` |
+| Exact failure rerun before the change | `04837e206b08bd684e928eb3b13ebdaa3b780953d742b03da48a98f91607e5b0` |
+
+The Linux `7.0.0-44-generic` library run had 1,842 passes, 25 failures, and
+14 ignored tests. All 25 failing tests failed at the preceding experiment
+revision too. This control does not establish mounted progress or matched
+performance. The next check is to originate the later write in the real
+FUSE receive path, with its handle and request bound to the permit, and
+exercise reply ordering and cancellation.
