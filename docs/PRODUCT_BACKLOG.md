@@ -1146,6 +1146,9 @@ evidence that it used combined file preparation.
      missing page or stale receipt. Check mounted and native reopen, scrub,
      snapshot rollback and incremental receive before removing the duplicate
      list. Do not move the full scan into signing or reclaim.
+     **Taken — session six:** specify the dependency order and last-use
+     check for several slices of one frame in a mixed file span. Limit
+     the model to this span. No writer, page format or reclaim edits.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
