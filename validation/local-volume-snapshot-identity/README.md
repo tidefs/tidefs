@@ -17,6 +17,42 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Scrub equal file and volume pages
+
+Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or
+newer in the isolated guest above. This case flips bits **only in the two
+fresh 128 MiB member files** it creates. It requires the current plain,
+two-copy layout. It stops if it cannot identify the copies unambiguously.
+
+1. Write and sync one 4 KiB file through FUSE. Export. Find the page once
+   per member before writing any volume data.
+2. Import, write the same page through ublk, sync, detach and snapshot the
+   volume. Export and reimport. With the disk attached, require the original
+   occurrence and exactly one more per member.
+3. Flip one bit in each occurrence separately. Check all three commands
+   with `--json`, reversing their order on the second member. Require no
+   change in either damaged-state image hash across the checks. Undo each
+   flip, match both original hashes and require all three checks to pass.
+
+| Damaged copy on either member | `pool scrub` | `volume scrub` | `snapshot scrub` |
+| --- | --- | --- | --- |
+| File | Exit 1, one unreadable block | Pass | Pass |
+| Volume | Pass | Exit 1, corrupt mirror target | Exit 1, corrupt mirror target |
+
+All four faults matched this table with the installed `47f11c544` default
+Nix package on Linux `7.0.0-44-generic`. After clean export and reopen,
+the file, live volume page, following hole and snapshot properties matched.
+All three scrubs passed. The separate `--promote-mirror` case also passed.
+Neither run left an owner, mount or ublk disk. The fixture restores bytes
+itself. It does not test repair, power loss or different dataset policies.
+
+| SHA-256 | Value |
+| --- | --- |
+| Installed CLI | `eb7d8e2ab38fa27f0477146233f3b51b99da7bf739e560b463ba72f73f1d9a66` |
+| Runner | `0976bef84e842aada7e54cfe0ad0e9a77fc02bdd15a8776075c21afd53ae4cdf` |
+| Equal page log | `43b5bf0adba82b9ce052955dfcffb088147a237b5d52a33767506d586dd2315b` |
+| Promotion log | `101e04858262e7c33150133fc87b78ecd9cf75a19de68f3e84871a0a0fac072b` |
+
 ## Integrated Linux run on c7fbe3dd4
 
 All four cases passed with the default Nix package and [runner](run.py)

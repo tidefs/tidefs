@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Check volume snapshot identity across recreation, rename or clone promotion."""
+"""Check volume snapshot identity across recreation, rename, promotion or mirror damage."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import secrets
@@ -17,6 +19,8 @@ case = parser.add_mutually_exclusive_group()
 case.add_argument('--expect-name-reuse', action='store_true', help='negative control on the old package')
 case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
+case.add_argument('--equal-payload-scrub', action='store_true',
+                  help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
 args = parser.parse_args()
@@ -64,7 +68,7 @@ def history(root, member):
     snapshot = f'{source}@saved'
     members = ('--devices', member)
     redundancy = ()
-    if args.promote_mirror:
+    if args.promote_mirror or args.equal_payload_scrub:
         peer = root / 'peer'
         with peer.open('xb') as f:
             f.truncate(member.stat().st_size)
@@ -145,6 +149,96 @@ def history(root, member):
     def catalog():
         listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
         return sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
+
+    if args.equal_payload_scrub:
+        page = hashlib.shake_256(b'file and volume scrub control').digest(4096)
+        content = mnt / 'content'
+        images = (member, peer)
+
+        def locate(path):
+            with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                positions = set()
+                pos = media.find(page)
+                while pos >= 0:
+                    positions.add(pos)
+                    pos = media.find(page, pos + 1)
+                return positions
+
+        def hashes():
+            result = []
+            for path in images:
+                with path.open('rb') as f:
+                    result.append(hashlib.file_digest(f, 'sha256').digest())
+            return result
+
+        @contextmanager
+        def flip(index, start):
+            pos = start + 611
+            old = page[611:612]
+            with images[index].open('r+b', buffering=0) as f:
+                assert os.pread(f.fileno(), 1, pos) == old
+                try:
+                    assert os.pwrite(f.fileno(), bytes([old[0] ^ 128]), pos) == 1
+                    os.fsync(f.fileno())
+                    damaged = hashes()
+                    assert [i for i in range(2) if damaged[i] != baseline[i]] == [index]
+                    yield
+                    assert hashes() == damaged
+                finally:
+                    assert os.pwrite(f.fileno(), old, pos) == 1
+                    os.fsync(f.fileno())
+            assert hashes() == baseline
+
+        def scrub(fault=None, reverse=False):
+            scopes = [('pool', pool), ('volume', source), ('snapshot', snapshot)]
+            for kind, name in reversed(scopes) if reverse else scopes:
+                failed = fault == ('file' if kind == 'pool' else 'volume')
+                p = ctl(kind, 'scrub', name, '--json', expected=int(failed))
+                result = json.loads(p.stdout)
+                assert result['pass'] is (not failed) and result['repair_attempted'] is False, result
+                assert result['pool'] == pool and result['state_source'] == 'live-owner', result
+                if kind == 'pool':
+                    assert result['blocks_scanned'] > 0 and result['blocks_unreadable'] == int(failed), result
+                else:
+                    assert result['target'] == name, result
+                    if failed:
+                        assert 'corrupt target copy' in result['scan_error'], result
+                    else:
+                        assert result['payloads'] == 1 and result['volume_generation'] > 0, result
+                        assert (result['snapshot_generation'] is not None) == (kind == 'snapshot'), result
+
+        with imported('file'):
+            with content.open('xb', buffering=0) as f:
+                assert f.write(page) == len(page)
+                os.fsync(f.fileno())
+        # Attribute the first occurrence before the volume owns any payload.
+        first = [locate(path) for path in images]
+        assert all(len(offsets) == 1 for offsets in first), first
+        with imported('volume'):
+            with attach(source) as disk:
+                write(disk, page)
+            captured = cut(snapshot)
+        with imported('damage'):
+            with attach(source) as disk:
+                baseline = hashes()
+                scrub()
+                for index, path in enumerate(images):
+                    both = locate(path)
+                    assert len(both) == 2 and first[index] < both, (first[index], both)
+                    for fault, offsets in [('file', first[index]), ('volume', both - first[index])]:
+                        pos, = offsets
+                        with flip(index, pos):
+                            scrub(fault, reverse=bool(index))
+                        scrub()
+                        print('ISOLATED-FAULT', index, fault, flush=True)
+                check(page, disk)
+        with imported('reopened'):
+            assert describe(snapshot) == captured and content.read_bytes() == page
+            with attach(source) as disk:
+                check(page, disk)
+                scrub()
+        print('EQUAL-PAYLOAD-SCRUB-PASS', source_id, captured['identity.guid'], flush=True)
+        return
 
     if args.promote_mirror:
         clone = f'{pool}/copy'

@@ -752,10 +752,12 @@ evidence that it used combined file preparation.
      policy, rename, delete and recreation. Swap receipts for equal payloads
      in different scopes, then substitute an older receipt in the same scope.
      Both must fail verification.
-     **Taken — session six:** establish the installed mirror control for
-     equal bytes in an ordinary file and a named volume. Damage each
-     physical occurrence separately and check which scrub reports it.
-     Scope: shared FUSE/ublk validation, not a catalog or repair change.
+     The [equal-page mirror control](../validation/local-volume-snapshot-identity/README.md#scrub-equal-file-and-volume-pages)
+     isolated all four faults on `47f11c544`. Only the volume and its
+     snapshot shared a failure. Repeat with the file single and the volume
+     mirrored, then reverse the widths. Locate targets from each receipt
+     instead of assuming two occurrences per member. The uniform control
+     does not test receipt substitution or per-dataset placement.
      Repeat the supported [file](../validation/fuse-to-native/README.md) and
      [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
      before exposure where a mode cannot honor the policy.
