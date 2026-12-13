@@ -4001,6 +4001,80 @@ fn mounted_snapshot_extract_refuses_existing_destinations() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_snapshot_prune_requires_exclusive_admission() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "prune-offline");
+    let peer = work.path().join("prune-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer.clone()];
+    let created = json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    assert_eq!(created["state"], "EXPORTED");
+    pool.mount_again_on(&[], &[&peer]);
+    let witness = pool.mount.join("witness");
+    for (name, contents) in [("held", "keep held"), ("disposable", "prune this"), ("latest", "keep latest")] {
+        fs::write(&witness, contents).unwrap();
+        File::open(&witness).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        success(ctl().args(["snapshot", "create", &format!("{}@{name}", pool.name)]).output().unwrap());
+    }
+    success(ctl().args(["snapshot", "hold", &pool.name, "held"]).output().unwrap());
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let pool_name = pool.name.clone();
+    let prune = || {
+        let mut cmd = ctl();
+        cmd.args(["snapshot", "prune", &pool_name, "--keep-latest", "1", "--devices"])
+            .args(&members);
+        cmd
+    };
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    let digest = || members.each_ref().map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    });
+    let before = digest();
+    let held = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+        let record = fs::read(&claim).unwrap();
+        let output = prune().output().unwrap();
+        assert_eq!(fs::read(&claim).unwrap(), record);
+        output
+    }).unwrap();
+    assert_eq!(held.status.code(), Some(1), "prune bypassed the Pool claim: {held:?}");
+    assert!(held.stdout.is_empty(), "{held:?}");
+    assert!(String::from_utf8_lossy(&held.stderr).contains("refusing to fall back"), "{held:?}");
+    let wrong_key = prune().env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert!(String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"), "{wrong_key:?}");
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+
+    let result = String::from_utf8(success(prune().output().unwrap())).unwrap();
+    assert!(result.lines().any(|line| line == "pruned snapshots: disposable"), "{result}");
+    assert!(result.lines().any(|line| line == "skipped held snapshots: held"), "{result}");
+    assert!(!claim.exists());
+    let status = json(ctl().args(["pool", "status", &pool_name, "--devices"]).args(&members));
+    assert_eq!(status["state"], "EXPORTED");
+
+    pool.mount_again_on(&["--read-only"], &[&peer]);
+    assert_eq!(fs::read(&witness).unwrap(), b"keep latest");
+    for (name, want) in [("held", "keep held"), ("latest", "keep latest")] {
+        let selector = format!("{pool_name}@{name}");
+        assert_eq!(success(ctl().args(["snapshot", "extract", &selector, "witness"]).output().unwrap()), want.as_bytes());
+    }
+    let missing = ctl().args(["snapshot", "extract", &format!("{pool_name}@disposable"), "witness"])
+        .output().unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"), "{missing:?}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
