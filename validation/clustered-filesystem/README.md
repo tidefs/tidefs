@@ -155,6 +155,25 @@ return the grant. The size warning is separate from the first write error.
   that the attempted growth failed for lack of space. The holder reports
   the first write error without a stale-size warning.
 
+<a id="lose-the-truncating-open-reply"></a>
+**Lose the truncating open reply.** Run `--mounted --truncate-open
+--reply-cut retry`. The voters commit one resize to zero, but the relay
+discards the reply. `open(O_WRONLY | O_TRUNC)` returns `EIO` and no new
+descriptor. The fixture checks that a retained read and new file and
+directory opens all fail while the result is pending.
+
+The fixture calls `fsync` on a directory opened before the failure. A
+one-byte read on the original file descriptor must then return EOF.
+The mount still blocks writes. All three voters must recover the same
+single resize after restart, and a second holder must find the same
+inode with length zero.
+
+Use `--reply-cut abandon` instead to unmount without resolving the edit.
+The next writer must remain blocked after restart. With `--reply-cut
+syncfs` on Linux `7.4.0-070400rc6-generic`, the kernel forwarded the
+mount-wide sync on a retained descriptor. It succeeded with a majority
+and returned `EIO` with one voter.
+
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
 serial six-byte overwrites followed by `fsync`. It excludes eight warmup
 pairs, reports pairs per second and p95, and verifies guarded bytes and

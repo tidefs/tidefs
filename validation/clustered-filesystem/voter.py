@@ -133,6 +133,7 @@ def main():
     edit = p.add_mutually_exclusive_group()
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
+    edit.add_argument('--truncate-open', action='store_true', help='lose the reply to open with O_TRUNC')
     p.add_argument('--rename-preflight', action='store_true', help='check alias, occupied target and writes after name reuse')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
@@ -160,6 +161,10 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.truncate_open:
+        if not args.mounted or not args.reply_cut or args.mount_refused or args.interrupt_waiter:
+            p.error('--truncate-open needs --mounted and --reply-cut')
+        args.resize = True
     if args.observe_window:
         if not args.overwrite or args.reply_cut or args.interrupt_waiter or args.mount_refused:
             p.error('--observe-window needs its own mounted overwrite')
@@ -1420,10 +1425,10 @@ def main():
             return
         guards = ['alias', 'occupied'] if args.rename_preflight else []
         initial = sorted([*guards, 'source'])
-        renamed = sorted([*guards, 'destination'])
-        captured = None
         rename = not (args.overwrite or args.resize)
-        if rename:
+        renamed = sorted([*guards, 'destination']) if rename else initial
+        captured = None
+        if rename or args.truncate_open:
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
@@ -1468,7 +1473,7 @@ def main():
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
         dest = 'destination' if rename else 'source'
         if args.resize:
-            expected = DATA + bytes(33)
+            expected = b'' if args.truncate_open else DATA + bytes(33)
         writable = not rename or args.rename_preflight
         mode = 'r+b' if writable else 'rb'
         with (mount / 'source').open(mode, buffering=0) as opened:
@@ -1504,7 +1509,7 @@ def main():
                 # though the logical root is unchanged.
                 require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
                 os.fsync(opened.fileno())
-            if args.resize:
+            if args.resize and not args.truncate_open:
                 fd = opened.fileno()
                 path = mount / 'source'
                 fail_with(errno.EFBIG, lambda: os.ftruncate(fd, 4033), 'oversized truncate was admitted')
@@ -1529,6 +1534,8 @@ def main():
             def mutate():
                 if args.overwrite:
                     require(os.pwrite(opened.fileno(), b'QUORUM', 7) == 6, 'short clustered overwrite')
+                elif args.truncate_open:
+                    os.close(os.open(mount / 'source', os.O_WRONLY | os.O_TRUNC))
                 elif args.resize:
                     os.ftruncate(opened.fileno(), len(expected))
                 else:
@@ -1543,16 +1550,28 @@ def main():
                 # nor a fresh mutation, even though its network is restored.
                 fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
                           'pending holder served an existing FD')
+                if args.truncate_open:
+                    # No new descriptor came back from the failed open. Check
+                    # whether either ordinary recovery handle can be acquired.
+                    fail_with(errno.EIO, lambda: os.close(os.open(mount / 'source', os.O_RDONLY)),
+                              'pending truncate admitted a new file handle')
+                    fail_with(errno.EIO, lambda: os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY)),
+                              'pending truncate admitted a new directory handle')
                 if args.overwrite:
                     fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(DATA)),
                               'same-length truncate bypassed a pending overwrite')
                 fail_with(errno.EIO,
                           (lambda: os.pwrite(opened.fileno(), b'OTHER!', 7)) if args.overwrite
-                          else (lambda: os.ftruncate(opened.fileno(), len(expected) - 1)) if args.resize
+                          else (lambda: os.ftruncate(opened.fileno(), len(expected) + 1)) if args.resize
                           else (lambda: os.rename(mount / 'source', mount / 'other')),
                           'pending holder admitted different operands')
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
                          'the dropped mutation did not commit exactly one log entry')
+                if args.truncate_open:
+                    edits = committed_edits(journal(SLOTS[0]), 1)
+                    require(edits[0][0] == previous + 1 and edits[0][1].startswith(b'TFSSIZE1')
+                            and all(committed_edits(journal(s), 1) == edits for s in SLOTS),
+                            'failed O_TRUNC did not leave exactly one matching resize')
                 exchanges = []
                 while True:
                     try:
@@ -1594,7 +1613,7 @@ def main():
                     os.fsync(captured if captured is not None else opened.fileno())
                 # Linux can return zero without forwarding syncfs. Check the
                 # pending holder before any other operation can resolve it.
-                require(os.pread(opened.fileno(), len(expected), 0) == expected,
+                require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
                         f'{via} did not restore the pending descriptor')
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
@@ -1706,13 +1725,13 @@ def main():
                 mutate()
             if captured is not None:
                 os.fsync(captured)
-                require(os.listdir(mount) == renamed, 'fresh directory missed rename')
+                require(os.listdir(mount) == renamed, 'unexpected fresh directory listing')
                 require(os.listdir(captured) == initial, 'open directory changed its capture')
             if rename:
                 require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
             require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
-            require(os.pread(opened.fileno(), len(expected), 0) == expected, 'pre-existing FD lost bytes')
+            require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected, 'pre-existing FD lost bytes')
             os.fsync(opened.fileno())
             if args.rename_preflight:
                 # Put a different file under the old path. Both descriptors
@@ -1762,6 +1781,9 @@ def main():
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
+        if args.truncate_open:
+            require(all(committed_edits(journal(s), 1) == edits for s in SLOTS),
+                    'cold restart changed the truncating open history')
         if args.rename_preflight:
             check_reuse(mount, expected)
             require(os.pread(retained, len(DATA), 0) == expected, 'cold retained FD lost its write')
@@ -1803,6 +1825,9 @@ def main():
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
+        if args.truncate_open:
+            st = (mount2 / dest).stat()
+            require(st.st_ino == ino and st.st_size == 0, 'replacement lost the truncated inode')
         for name, contents in siblings.items():
             require((mount2 / name).read_bytes() == contents, f'handback changed {name}')
         if args.rename_preflight:

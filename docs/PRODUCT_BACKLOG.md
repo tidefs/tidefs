@@ -40936,10 +40936,12 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
-**Taken — session 6952, clustered FUSE lost truncating open reply.**
-In `validation/clustered-filesystem`, drop the reply to a committed
-`O_TRUNC` open. Check recovery through an existing descriptor or a
-retained directory, EOF, and grant return across a voter restart.
+**Clustered FUSE lost `O_TRUNC` reply.** The [mounted test](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply)
+returned `EIO` from `open` after all voters committed one resize. Syncing
+a retained directory recovered the empty file. Abandoning the operation
+kept the next writer blocked across restart. **Open:** while the result
+is pending, ordinary file and directory opens also fail. Callers without
+a usable descriptor need a way to resolve the exact edit.
 
 **Clustered FUSE size changes.** At shutdown, `filesystem-mount` now
 [reports why writes stayed blocked](../openspec/changes/design-verified-tidefs/cluster-protocol.md#report-a-size-fence-at-unmount).
