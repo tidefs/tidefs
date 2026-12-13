@@ -1066,6 +1066,10 @@ evidence that it used combined file preparation.
      now checks all eight edits and the unrelated publication. It still
      fails on `db9c9c185`. Keep the direct set and reopen cases when
      adding explicit clears and replacements of existing unbound text.
+     **Taken — session six:** check generic replacement of selected file
+     and volume rows that already contain placement text. Record clear,
+     replacement and unrelated edit outcomes in local dataset validation.
+     No changes to the owner, CLI or catalog.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and
