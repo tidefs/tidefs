@@ -5,7 +5,7 @@
 mod edit;
 mod read;
 pub use read::{ReadAdmission, ReadBuffer, ReadCompletion, ReadReply, ReadView, ReadWork};
-mod selection;
+pub(super) mod selection;
 #[cfg(target_os = "linux")]
 mod remote;
 #[cfg(target_os = "linux")]

@@ -52,19 +52,19 @@ fn page_offset(reference: ArenaRef) -> Result<u64> {
     Geometry::page_offset(reference.slot).ok_or_else(|| refusal("invalid arena page address"))
 }
 
-fn row<const N: usize>(fields: &[u64]) -> [u8; N] {
+pub(in crate::overwrite_arena) fn row<const N: usize>(fields: &[u64]) -> [u8; N] {
     let mut row = [0; N];
     for (bytes, field) in row.chunks_exact_mut(8).zip(fields) { bytes.copy_from_slice(&field.to_le_bytes()); }
     row
 }
 
-fn logical_row(((InodeKey(inode, instance), logical), locator): (MappingKey, Locator)) -> [u8; 88] {
+pub(in crate::overwrite_arena) fn logical_row(((InodeKey(inode, instance), logical), locator): (MappingKey, Locator)) -> [u8; 88] {
     let mut bytes = row(&[inode, instance, logical, locator.grain, locator.birth.0, locator.birth.1, GRAIN_BYTES]);
     bytes[56..].copy_from_slice(&locator.digest);
     bytes
 }
 
-fn range_row(grain: u64, allocation: Allocation) -> [u8; 48] {
+pub(in crate::overwrite_arena) fn range_row(grain: u64, allocation: Allocation) -> [u8; 48] {
     let state = if allocation.death == 0 { 1 } else { 2 };
     row(&[grain, state, allocation.birth.0, allocation.birth.1, allocation.introduced, allocation.death])
 }
@@ -73,7 +73,7 @@ fn retirement_row(grain: u64, allocation: Allocation) -> [u8; 32] {
     row(&[allocation.death, grain, allocation.birth.0, allocation.birth.1])
 }
 
-fn inode_row(InodeKey(key, incarnation): InodeKey, inode: &Inode) -> [u8; 104] {
+pub(in crate::overwrite_arena) fn inode_row(InodeKey(key, incarnation): InodeKey, inode: &Inode) -> [u8; 104] {
     let mut bytes = row(&[key, incarnation, 0, 0, inode.size, inode.data_version, inode.metadata_version,
         inode.times_ns[0] as u64, inode.times_ns[1] as u64, inode.times_ns[2] as u64,
         inode.times_ns[3] as u64, inode.subtree_revision]);

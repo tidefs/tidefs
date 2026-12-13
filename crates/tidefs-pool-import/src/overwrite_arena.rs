@@ -21,6 +21,7 @@ use tidefs_types_pool_label_core::{
 
 #[cfg(target_os = "linux")]
 pub mod host;
+pub mod seed;
 pub mod writer;
 
 type Result<T> = std::result::Result<T, ImportError>;
