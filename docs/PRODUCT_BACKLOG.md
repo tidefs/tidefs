@@ -3210,10 +3210,12 @@ without rows under another claim or a wrong key, and the exact persisted
 `posix_acl` row after release. Both member images and their modification times
 stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
-**Taken — snajpagent deeb, offline named filesystem strategy edits.**
-Validate and persist edits on the selected named filesystem, including on
-Pools with no default root. Verify that refusals do not write and a sibling
-keeps its own flags. Upgrade and live routing are separate.
+**Offline strategy edits use the selected named filesystem.** The CLI
+validates the full edit on that filesystem and rechecks its identity after
+writable recovery. On Linux, enable and disable survived cold reopen on a
+Pool without a default root, and the sibling kept its own flags. A rejected
+edit, wrong key, and held import claim left the member unchanged. Filesystem
+upgrade and live routing are unchanged.
 
 **Offline strategy listing reads the selected named filesystem's flags.**
 On Linux, `filesystem set-strategy --list --devices` reported the same
