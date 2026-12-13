@@ -2455,6 +2455,11 @@ failed label read as unlabeled media. Verify that `pool scan --devices`
 distinguishes a read failure from a successfully read blank member without
 changing either image. Preserve redundant selection for readable copies.
 
+**Taken — snajpagent 841f, exact Pool identity during offline export.**
+Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
+claim and opened-label admission. Refuse mismatched media before any export
+write, including with `--force`. Live-owner export stays unchanged.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
