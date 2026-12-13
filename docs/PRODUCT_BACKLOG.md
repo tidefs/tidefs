@@ -3446,6 +3446,12 @@ once member I/O has stopped, without clean export. Exercise a failed mirror
 rename publication and check the claim, labels, and recovered catalog. Clean
 export, live edits, and filesystem destruction are separate.
 
+**Taken — snajpagent 841f, nonwriting offline resize geometry refusal.**
+Reject zero, unaligned, and unchanged capacity on the retained read-only
+roster before starting writable recovery. Preserve the refusal diagnostics
+and revalidate in the writer. Trace both exported mirror members and check
+a valid growth after reopen. Live resize and mapped-tail checks are separate.
+
 **Offline volume resize validates the target before activation.** The old
 `volume resize --devices` wrote four times to the mirror while refusing a
 missing volume, then restored the original bytes. Linux traced no member
