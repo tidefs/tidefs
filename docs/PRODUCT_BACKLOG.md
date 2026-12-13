@@ -26248,10 +26248,10 @@ error names the completed deletion and the snapshot where pruning stopped.
 It advises checking inventory before retrying instead of claiming the failed
 deletion did or did not publish. Manual prune is still not an atomic batch.
 
-**Taken — session e384, validate live no-op prune inventory.**
-When manual prune has nothing to delete, check that retained records still
-agree with the Pool catalog and typed roots before reporting success.
-Live listing, scheduled prune, and offline admission are separate.
+**Live no-op prune checks retained metadata before reporting success.** An
+inconsistent retained record now causes both keep-all and all-held policies
+to refuse without changing the selected root. A healthy all-held policy still
+returns the retention report. Offline admission and scheduled pruning are unchanged.
 
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
