@@ -34,6 +34,7 @@ use tidefs_intent_log::{
 mod committed_root;
 mod import_process;
 pub mod overwrite_arena;
+mod overwrite_arena_graph;
 #[cfg(target_os = "linux")]
 pub mod seed_copy;
 use import_process::{ImportProcess, Scope};

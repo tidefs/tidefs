@@ -59,14 +59,14 @@ fn frame_key(identity: Identity, root: ArenaRef) -> FrameKey {
     }
 }
 
-fn decode_reference(bytes: &[u8]) -> ArenaRef {
+pub(super) fn decode_reference(bytes: &[u8]) -> ArenaRef {
     ArenaRef {
         slot: u64_at(bytes, 0), epoch: u64_at(bytes, 8), sequence: u64_at(bytes, 16),
         digest: bytes[24..56].try_into().unwrap(),
     }
 }
 
-fn write_reference(bytes: &mut [u8], reference: ArenaRef) {
+pub(super) fn write_reference(bytes: &mut [u8], reference: ArenaRef) {
     bytes[..8].copy_from_slice(&reference.slot.to_le_bytes());
     bytes[8..16].copy_from_slice(&reference.epoch.to_le_bytes());
     bytes[16..24].copy_from_slice(&reference.sequence.to_le_bytes());

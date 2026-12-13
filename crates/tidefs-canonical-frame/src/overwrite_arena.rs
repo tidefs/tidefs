@@ -6,6 +6,7 @@ use crate::FRAME_BYTES;
 
 pub mod page;
 pub mod root;
+pub mod view;
 
 pub const ARENA_SLOTS: u64 = 16_384;
 /// The format owns these extents separately from labels and selector copies.
@@ -54,6 +55,14 @@ pub struct ArenaRef {
     pub epoch: u64,
     pub sequence: u64,
     pub digest: [u8; 32],
+}
+
+impl ArenaRef {
+    /// Immutable parents only name already allocated descendants.
+    pub fn precedes(self, parent: Self) -> bool {
+        self.slot < ARENA_SLOTS && self.slot != parent.slot && self.epoch != 0
+            && self.sequence != 0 && (self.epoch, self.sequence) < (parent.epoch, parent.sequence)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

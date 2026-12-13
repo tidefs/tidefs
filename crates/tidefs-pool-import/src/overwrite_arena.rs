@@ -49,25 +49,92 @@ impl AdmittedMember {
 
     pub fn retain_member_io(&self) -> Result<File> { self.owner.retain_member_io() }
 
+    fn read_root(&self, choice: tidefs_canonical_frame::overwrite_arena::Choice) -> std::result::Result<Root, overwrite_selector::Error> {
+        let offset = Geometry::page_offset(choice.root.slot)
+            .ok_or(overwrite_selector::Error::UnverifiedClosure)?;
+        let mut frame = [0; FRAME_BYTES];
+        self.member().read_exact_at(&mut frame, offset)?;
+        Root::verify(self.identity, self.geometry, choice, &frame)
+            .map_err(|_| overwrite_selector::Error::UnverifiedClosure)
+    }
+
     /// Verify the selected descriptor from its physical slot. Does not
-    /// read descendant trees or authorize serving a filesystem. The
-    /// runtime must verify the entire selected metadata closure first.
+    /// read descendant trees or authorize serving a filesystem.
     pub fn inspect_selected_root(&self, key: &[u8; 32]) -> Result<(Selection, Root)> {
-        let selector = Selector::new(self.member(), key, self.identity);
         let mut root = None;
-        let selection = selector.recover(|choice| {
-            let offset = Geometry::page_offset(choice.root.slot)
-                .ok_or(overwrite_selector::Error::UnverifiedClosure)?;
-            let mut frame = [0; FRAME_BYTES];
-            self.member().read_exact_at(&mut frame, offset)?;
-            root = Some(Root::verify(self.identity, self.geometry, choice, &frame)
-                .map_err(|_| overwrite_selector::Error::UnverifiedClosure)?);
+        let selection = Selector::new(self.member(), key, self.identity).recover(|choice| {
+            root = Some(self.read_root(choice)?);
             Ok(())
         }).map_err(|error| refusal(format!("verify selected overwrite arena root: {error:?}")))?;
         Ok((selection, root.expect("selector verified the winning root")))
     }
 
+    /// Rebuild the protected slots from the selected metadata. Nothing is
+    /// repaired or made writable by this observation.
+    pub fn inspect_metadata(&self, key: &[u8; 32]) -> Result<VerifiedMetadata> {
+        let (selection, root) = self.inspect_selected_root(key)?;
+        let census = super::overwrite_arena_graph::verify(self, selection.winner.choice(), root)
+            .map_err(|error| refusal(format!("verify selected overwrite arena metadata: {error}")))?;
+        Ok(VerifiedMetadata { selection, root, occupied_pages: census.pages, retired_grains: census.retired })
+    }
+
+    /// Verify the graph and converge the selector copies before spending
+    /// the reserved takeover page. Reissue no grants in a recovered epoch.
+    pub fn begin_writable_epoch<'a>(&'a mut self, key: &'a [u8; 32]) -> Result<WritableEpoch<'a>> {
+        use tidefs_canonical_frame::overwrite_arena::{ArenaRef, Choice, ARENA_SLOTS};
+        if self.read_only { return Err(refusal("read-only arena cannot begin a writable epoch")); }
+        let mut observed = None;
+        let mut failure = None;
+        let mut publisher = Selector::new(self.member(), key, self.identity).repair(|choice| {
+            let root = self.read_root(choice)?;
+            let census = super::overwrite_arena_graph::verify(self, choice, root).map_err(|error| {
+                failure = Some(error.to_string());
+                overwrite_selector::Error::UnverifiedClosure
+            })?;
+            observed = Some((root, census));
+            Ok(())
+        }).map_err(|error| refusal(format!("arena takeover: {}", failure.unwrap_or_else(|| format!("{error:?}")))))?;
+        let (root, mut census) = observed.expect("repair verified the winning graph");
+        let old = publisher.head().map_err(|error| refusal(format!("arena takeover: {error:?}")))?;
+        let occupied: std::collections::BTreeSet<_> = census.pages.iter().map(|page| page.slot).collect();
+        let slot = (0..ARENA_SLOTS).find(|slot| !occupied.contains(slot))
+            .ok_or_else(|| refusal("no arena page remains for writer handoff"))?;
+        let epoch = old.choice().root.epoch.checked_add(1).ok_or_else(|| refusal("arena epoch exhausted"))?;
+        let generation = old.choice().generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;
+        let mut choice = Choice { generation, root: ArenaRef { slot, epoch, sequence: 0, digest: [0; 32] }, predecessor: old.tag() };
+        let mut frame = [0; FRAME_BYTES];
+        choice.root = root.encode(self.identity, self.geometry, choice, &mut frame)
+            .map_err(|error| refusal(format!("encode arena handoff: {error:?}")))?;
+        self.member().write_all_at(&frame, Geometry::page_offset(slot).expect("bounded arena slot"))
+            .map_err(|error| refusal(format!("stage arena handoff: {error}")))?;
+        publisher.publish(choice, |candidate| {
+            if self.read_root(candidate)? != root { return Err(overwrite_selector::Error::UnverifiedClosure); }
+            Ok(())
+        }).map_err(|error| refusal(format!("select arena handoff: {error:?}")))?;
+        // Both normal copies and the witness now exclude the former root.
+        census.pages.retain(|page| *page != old.choice().root);
+        census.pages.push(choice.root);
+        Ok(WritableEpoch { _publisher: publisher, choice, occupied_pages: census.pages, retired_grains: census.retired })
+    }
+
     pub fn export(self) -> Result<()> { self.owner.export() }
+}
+
+/// The converged handoff stays bound to its exclusive import claim.
+/// No allocation or write service is exposed by this type yet.
+pub struct WritableEpoch<'a> {
+    _publisher: overwrite_selector::Publisher<'a>,
+    pub choice: tidefs_canonical_frame::overwrite_arena::Choice,
+    pub occupied_pages: Vec<tidefs_canonical_frame::overwrite_arena::ArenaRef>,
+    pub retired_grains: usize,
+}
+
+/// Observation of the exact selected metadata, not permission to allocate.
+pub struct VerifiedMetadata {
+    pub selection: Selection,
+    pub root: Root,
+    pub occupied_pages: Vec<tidefs_canonical_frame::overwrite_arena::ArenaRef>,
+    pub retired_grains: usize,
 }
 
 /// Take the existing Pool import exclusion, then read the exact opened
