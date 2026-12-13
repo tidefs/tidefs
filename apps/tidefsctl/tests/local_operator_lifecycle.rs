@@ -1195,11 +1195,33 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     assert_eq!(fs::read(previous_stream).unwrap(), b"leave this stream unchanged");
     assert_eq!(fs::read_link(symlink).unwrap(), pool.member);
 
+    for (flag, value) in [
+        ("--pool-id", "001122"),
+        ("--pool-id", "gg00112233445566778899aabbccddee"),
+        ("--dataset-id", ""),
+        ("--dataset-id", "+100112233445566778899aabbccddee"),
+    ] {
+        let output = send().args(["--format", "vfssend2", flag, value]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{flag}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("invalid {flag}:")),
+            "{output:?}"
+        );
+        assert!(!output_path.exists(), "invalid {flag} created a stream");
+    }
+    assert_eq!(digest(), before);
+
     for (format, incremental) in [("vfssend1", false), ("vfssend1", true), ("vfssend2", false), ("vfssend2", true)] {
         let mut command = send();
         command.args(["--format", format]);
         if incremental {
             command.args(["--incremental", "--from-root", &key]);
+        }
+        if format == "vfssend2" && incremental {
+            command.args([
+                "--pool-id", "0x00112233445566778899AaBbCcDdEeFf",
+                "--dataset-id", "ffeeddccbbaa99887766554433221100",
+            ]);
         }
         success(command.output().unwrap());
         let stream = fs::read(&output_path).unwrap();
@@ -1214,8 +1236,16 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
             assert_eq!(&stream[..8], b"VFSSEND2");
             assert_eq!(u16::from_le_bytes(stream[10..12].try_into().unwrap()) & 1, u16::from(incremental));
             if incremental {
+                let expected_pool = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+                let mut expected_dataset = expected_pool;
+                expected_dataset.reverse();
+                assert_eq!(&stream[12..28], &expected_pool);
+                assert_eq!(&stream[28..44], &expected_dataset);
                 assert_eq!(&stream[44..52], &base.transaction_id.to_le_bytes());
                 assert_eq!(&stream[52..60], &base.generation.to_le_bytes());
+            } else {
+                assert_eq!(&stream[12..44], &[0; 32]);
             }
         }
         fs::remove_file(&output_path).unwrap();
