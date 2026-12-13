@@ -150,6 +150,11 @@ reads. The new build must hit all 256 and charge 8 KiB plus tables.
 Check the gap, a read past the header, invalidation of both halves,
 truncation, sparse extension and read-only reopen.
 
+Run `--read-window adjacent-control` on the split-only build and
+`--read-window adjacent` on the new build. Warm pages 36 and 37, then
+request both in one 8 KiB read. Expect one miss on the control and one
+hit with the new build. Asking for a third page must still miss.
+
 Compare `--read-window turnover-control` on the previous build with
 `--read-window turnover` on the new build. Read a different page twice,
 then return to page 37. Switch sides of page 37 on each of 32 rounds.

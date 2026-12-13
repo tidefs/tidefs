@@ -246,8 +246,8 @@ At `tidefs/tidefs@e743f40ef`, alternating between a header and a later
 page erased all demand evidence. If both ranges repeat and have equal
 lengths, keep the two disjoint copies at one generation in one slot.
 Store the header first and the other range second, with its original
-page index. Split the allocation in half before checking coverage. Never
-read across the split or infer EOF from either half. A write invalidates
+page index. Check the file offsets before reading across the split. Neither
+half proves EOF. A write invalidates
 both. The queue and the donor walk treat the pair as one entry; status
 counts two windows and charges both copies.
 
@@ -259,6 +259,14 @@ distance of 1 to 65,535 pages. Keep the earlier range first in memory
 regardless of arrival order. Reject overlap and unrepresentable distances
 before joining or remembering the second interior page. A request before
 the lower page must miss just like a request across either edge.
+
+At `tidefs/tidefs@44caabcbd`, even two adjacent windows missed when
+a read crossed the split. If the lower window ends at the upper file
+offset, both halves form one verified range at the same generation.
+A covered read can use the joined slice without a second lookup or
+allocation. Keep the two-window charge and record one hit. Otherwise
+limit coverage to one half. Compare alternating 4 KiB and 8 KiB reads
+on the same pair and verify gaps, partial coverage and stale generations.
 
 At `tidefs/tidefs@d420c653b`, admitting a third range discarded both
 halves, even when the reader still used one. For an equal-size window

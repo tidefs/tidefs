@@ -279,10 +279,11 @@ def interleaved_windows(cli, scratch, control):
 
 def read_window(cli, scratch, mode):
     turnover = mode.startswith('turnover')
-    interior = turnover or mode.startswith('interior')
+    adjacent = mode.startswith('adjacent')
+    interior = turnover or adjacent or mode.startswith('interior')
     pair = interior or mode.startswith('pair')
     header = mode.startswith('header')
-    control = not turnover and mode.endswith('control')
+    control = not (turnover or adjacent) and mode.endswith('control')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
     print('fixture:', pool.row, flush=True)
     page = 4096
@@ -304,7 +305,7 @@ def read_window(cli, scratch, mode):
 
             for i in range(16):
                 probe((i + 1) * page)
-            lower = 23 * page if interior else 0
+            lower = offset - page if adjacent else (23 * page if interior else 0)
             starts = (lower, offset) if pair else (offset,)
             for pos in starts:
                 probe(pos)
@@ -351,7 +352,20 @@ def read_window(cli, scratch, mode):
                 assert pool.status()['mounted_read_cache']['retained_bytes'] == used
                 pool.payload_residency(windows=2, window_bytes=2 * page)
                 print(f'partner changes: {rounds}, retained hits: {hits}, fills: {fills}', flush=True)
-            if pair:
+            if adjacent:
+                # An 8 KiB request can use the two contiguous 4 KiB windows
+                # as one reply. Neither half covers the following page.
+                probe(lower, 2 * page)
+                joined = int(mode == 'adjacent')
+                stats = pool.activity(hits=stats['hits'] + joined, misses=stats['misses'] + 1 - joined,
+                                      window_hit_bytes=stats['window_hit_bytes'] + 2 * page * joined,
+                                      fills=2, refused_fills=0)
+                pool.payload_residency(windows=2, window_bytes=2 * page)
+                assert pool.status()['mounted_read_cache']['retained_bytes'] == used
+                probe(lower, 3 * page)
+                assert pool.activity()['misses'] > stats['misses']
+                print(f'adjacent windows: {joined} joined hits, overrun missed', flush=True)
+            elif pair:
                 # Contiguous storage in the cache cannot bridge a file gap.
                 probe(lower, 2 * page)
                 assert pool.activity()['misses'] > stats['misses']
@@ -2003,7 +2017,8 @@ if __name__ == '__main__':
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
                                                  'interleave', 'interleave-control', 'pair', 'pair-control',
                                                  'interior', 'interior-control',
-                                                 'turnover', 'turnover-control'),
+                                                 'turnover', 'turnover-control',
+                                                 'adjacent', 'adjacent-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control', 'alternate', 'alternate-control'),
                       help='check repeated scans at the recent/frequent inode boundary')

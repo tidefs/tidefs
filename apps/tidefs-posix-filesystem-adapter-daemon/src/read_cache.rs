@@ -543,13 +543,15 @@ impl ReadCache {
                 return None;
             }
             let base = u64::from(entry.page) * WINDOW_UNIT;
-            // Split before checking coverage. Adjacent bytes in this buffer
-            // can be separated by a large gap in the file.
+            // Both halves share a generation. Join them for coverage only
+            // when the lower range ends at the higher file offset.
             let lower_half = offset < base;
             let (base, source) = if entry.layout.paired() {
                 let (lower, higher) = entry.bytes.split_at(entry.bytes.len() / 2);
                 if lower_half {
-                    (u64::from(entry.lower_page()?) * WINDOW_UNIT, lower)
+                    let start = u64::from(entry.lower_page()?) * WINDOW_UNIT;
+                    let contiguous = start.checked_add(lower.len() as u64) == Some(base);
+                    (start, if contiguous { entry.bytes.as_ref() } else { lower })
                 } else {
                     (base, higher)
                 }
@@ -1178,6 +1180,32 @@ mod tests {
         assert_eq!(pair_distance(0, high, 4), Some(0));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<ReadCacheEntry>(), 32);
+    }
+
+    #[test]
+    fn adjacent_windows_cover_one_read_but_do_not_prove_eof() {
+        let len = WINDOW_UNIT as usize;
+        let data = [vec![11; len], vec![22; len]].concat();
+        for page in [0_u32, 7, u32::MAX - 1] {
+            let start = u64::from(page) * WINDOW_UNIT;
+            let mut cache = ReadCache::with_byte_limit(1, data.len());
+            cache.fill(1, Some(page + 1), &data[len..], 4);
+            cache.fill(1, Some(page), &data[..len], 4);
+            let crossing = start + WINDOW_UNIT - 2;
+            assert_eq!(cache.get_through_eof(1, crossing, 4, 4), Some(vec![11, 11, 22, 22]));
+            assert_eq!(cache.stats.window_hits, 1);
+            assert_eq!(cache.stats.window_hit_bytes, 4);
+            assert_eq!(cache.get_through_eof(1, start, data.len() as u32, 4), Some(data.clone()));
+            assert_eq!(cache.get_through_eof(1, start, data.len() as u32 + 1, 4), None);
+            assert_eq!(cache.get_range(1, crossing, 4, 4), None);
+            assert_eq!(cache.get_through_eof(1, crossing, 4, 5), None);
+            assert_eq!(cache.sample().residency.windows, 2);
+        }
+        // A one-byte hole is enough to prevent joining the allocations.
+        let mut cache = ReadCache::new(1);
+        cache.fill(1, Some(0), &data[..len - 1], 4);
+        cache.fill(1, Some(1), &data[len + 1..], 4);
+        assert_eq!(cache.get_through_eof(1, WINDOW_UNIT - 2, 4, 4), None);
     }
 
     #[test]

@@ -416,3 +416,30 @@ Proof.
   all: split; [repeat rewrite length_app; lia | apply equal_halves_recover_each_window; congruence].
 Qed.
 Print Assumptions turnover_keeps_charge_and_bytes.
+
+(* File offsets must meet, not just the two halves in memory. *)
+Lemma joined_adjacent_ranges data low span high :
+  low + span = high ->
+  range data low span ++ range data high span = range data low (span + span).
+Proof.
+  intro Meets. unfold range. subst high.
+  replace (low + span) with (span + low) by lia. rewrite <- skipn_skipn.
+  generalize (skipn low data) as tail. intro tail.
+  rewrite <- (firstn_skipn span (firstn (span + span) tail)) at 1.
+  rewrite firstn_firstn, skipn_firstn_comm. rewrite Nat.min_l by lia.
+  now replace (span + span - span) with span by lia.
+Qed.
+
+Theorem adjacent_pair_hit_is_exact live low span high current offset size result :
+  low + span = high ->
+  window_reply (File (generation live)
+    (range (bytes live) low span ++ range (bytes live) high span))
+    current low offset size = Some result ->
+  current <= generation live /\ low <= offset /\
+  length result = size /\ result = range (bytes live) offset size.
+Proof.
+  intro Adjacent. rewrite joined_adjacent_ranges by exact Adjacent.
+  apply current_window_is_exact.
+Qed.
+Print Assumptions joined_adjacent_ranges.
+Print Assumptions adjacent_pair_hit_is_exact.
