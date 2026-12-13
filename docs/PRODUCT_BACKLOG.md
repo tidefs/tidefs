@@ -4095,6 +4095,11 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
+**Taken — snajpagent deeb, exact catalog kind for live dataset rename and destroy.**
+Refuse filesystem commands targeting a volume and vice versa at the mounted
+owner before a renamed or destroyed entry can publish. Offline and file
+namespace operations are separate.
+
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
 owner through either order of overlapping loop windows. They now refuse
