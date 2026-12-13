@@ -2918,9 +2918,11 @@ assembly, or Pool name check fails under `--json`. Verify list and volume
 property refusals without changing member bytes. Text diagnostics and live
 routing remain separate.
 
-**Taken — snajpagent bb61, admitted member count for offline Store inspection.**
-An extra blank path must not bypass the complete-singleton check. Keep
-label-only status available for a degraded mirror.
+**Offline Store inspection counts admitted members, not input paths.** The
+Linux FUSE regression reproduced a passing integrity report for a mirror with
+one member and an extra blank device. Offline inspection now refuses that
+roster before producing verifier evidence. The full mirror still passes,
+label-only status reports `DEGRADED`, and all three images remain unchanged.
 
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
