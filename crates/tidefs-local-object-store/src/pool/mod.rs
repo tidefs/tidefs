@@ -36123,6 +36123,55 @@ mod tests {
     }
 
     #[test]
+    fn shared_checkpoint_leaves_held_data_on_every_member() {
+        for copies in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = if copies == 1 {
+                single_regular_file_pool_config(dir.path())
+            } else {
+                let config = two_regular_file_pool_config(dir.path());
+                create_regular_file_device_with_size(&config.devices[1].path, 4 << 20);
+                config
+            };
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(copies),
+                ..Default::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, root, b"prior").unwrap();
+            pool.sync_all().unwrap();
+            let key = ObjectKey::from_name(b"fresh data");
+            let body = [0x73; 4096];
+            let entries = [(key, body.as_slice())];
+            let next = [0x31; 8192];
+            let before = || config.devices.iter()
+                .map(|member| std::fs::read(&member.path).unwrap()).collect::<Vec<_>>();
+            let images = before();
+            let generation = pool.next_placement_receipt_generation;
+            // Leave enough for the dependency, but not the larger root.
+            let held = pool.raw_data_append_credit().unwrap().unwrap() - 8192;
+            assert!(!pool.can_append_combined_raw_checkpoint(&entries, next.len(), held).unwrap());
+            let mut started = false;
+            let selected = pool.try_put_canonical_root_with_shared_dependencies(
+                &entries, next.len(), held, false, &mut started, &mut || {}, |_| next.to_vec(),
+            ).unwrap();
+            assert!(!selected && !started, "spent held credit with replica count {copies}");
+            assert_eq!(pool.next_placement_receipt_generation, generation);
+            assert!(before() == images);
+            assert!(pool.try_put_canonical_root_with_shared_dependencies(
+                &entries, next.len(), held - 65536, false, &mut started, &mut || {}, |_| next.to_vec(),
+            ).unwrap());
+            assert!(pool.raw_data_append_credit().unwrap().unwrap() >= held - 65536);
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(next.as_slice()));
+            assert_eq!(cold.get(IoClass::Data, key).unwrap().as_deref(), Some(body.as_slice()));
+        }
+    }
+
+    #[test]
     fn single_raw_checkpoint_shared_prefix_uses_exact_births_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());

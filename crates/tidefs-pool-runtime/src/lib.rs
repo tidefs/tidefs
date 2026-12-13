@@ -8193,6 +8193,54 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_volumes_fund_both_sync_orders_at_the_watermark() {
+        for reverse in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+            for (image, size) in images.iter().zip([16, 20]) {
+                OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                    .set_len(size << 20).unwrap();
+            }
+            let mut owner = PoolRuntime::open_block_devices(
+                dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+                &StoreOptions::default(),
+            ).unwrap();
+            create_volume(&mut owner, "left", 31);
+            create_volume(&mut owner, "right", 32);
+            let mut left = owner.open_volume_export("left").unwrap();
+            let mut right = owner.open_volume_export("right").unwrap();
+            left.write_blocks(&owner, 0, &[1; 4096]).unwrap();
+            let held = left.claim.reserved_bytes();
+            let free = owner.pool().pool_stats().available_bytes;
+            let births = owner.pool().raw_member_next_records();
+            // Equal writes on two volumes, each copied to both members.
+            let floor = free - 4 * held;
+            owner.pool_mut().set_low_watermark_bytes(floor + 1);
+            assert!(matches!(
+                right.write_blocks(&owner, 0, &[2; 4096]),
+                Err(PoolRuntimeError::PhysicalNoSpace { .. })
+            ));
+            assert_eq!(owner.pending_payload.total(), held);
+            assert_eq!(owner.pool().raw_member_next_records(), births);
+            assert_eq!(right.read_blocks(&owner, 0, 1).unwrap(), [0; 4096]);
+            owner.pool_mut().set_low_watermark_bytes(floor);
+            right.write_blocks(&owner, 0, &[2; 4096]).unwrap();
+            assert_eq!(owner.pending_payload.total(), 2 * held);
+            let (first, last) = if reverse { (right, left) } else { (left, right) };
+            for mut volume in [first, last] {
+                volume.flush(&mut owner).unwrap();
+                assert!(owner.pool().pool_stats().available_bytes >= floor);
+            }
+            assert_eq!(owner.pending_payload.total(), 0);
+            let owner = reopen(owner);
+            for (name, value) in [("left", 1), ("right", 2)] {
+                let volume = owner.open_volume(name).unwrap();
+                assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [value; 4096]);
+            }
+        }
+    }
+
+    #[test]
     fn volume_admission_shares_map_parents_but_not_sibling_claims() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
