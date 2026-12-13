@@ -1297,6 +1297,13 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             }
                                                         }
                                                     }
+                                                    if export_requests.is_some() && standalone_stop.is_none()
+                                                        && stop_retry_at.is_none()
+                                                        && !shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                                                        && !stop_requested.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+                                                    {
+                                                        backend.serve_named_pack_request();
+                                                    }
                                                     if !poll_budget::take(&mut remaining) {
                                                         break 'io_loop;
                                                     }

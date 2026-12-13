@@ -2055,6 +2055,7 @@ pub enum LivePoolAdminCommand {
     VolumeAttach,
     VolumeDetach,
     VolumeScrub,
+    BlockLocalPacks,
 }
 
 const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
@@ -2145,6 +2146,7 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     (LivePoolAdminCommand::VolumeAttach, "volume", "attach"),
     (LivePoolAdminCommand::VolumeDetach, "volume", "detach"),
     (LivePoolAdminCommand::VolumeScrub, "volume", "scrub"),
+    (LivePoolAdminCommand::BlockLocalPacks, "block", "local-packs"),
 ];
 
 impl LivePoolAdminCommand {

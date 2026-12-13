@@ -16,6 +16,9 @@
 #[path = "block_pack_move.rs"]
 mod pack_move;
 #[cfg(target_os = "linux")]
+#[path = "block_local_packs.rs"]
+mod local_packs;
+#[cfg(target_os = "linux")]
 #[path = "block_reclaim.rs"]
 mod reclaim;
 mod recovery;
@@ -253,6 +256,9 @@ pub enum BlockCommand {
     /// Inspect or queue a verified replica move on a native pack-backed disk.
     #[cfg(target_os = "linux")]
     PackMove(pack_move::Args),
+    /// Configure and move named local packs on a serving standalone Pool volume.
+    #[cfg(target_os = "linux")]
+    LocalPacks(local_packs::Args),
     /// List attached ublk block devices
     #[command(visible_alias = "ls")]
     List,
@@ -442,6 +448,8 @@ pub fn handle_block(cmd: BlockCommand) {
                 process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        BlockCommand::LocalPacks(args) => args.run(),
         #[cfg(target_os = "linux")]
         BlockCommand::PackMove(args) => {
             let _guard = super::authz::require_local_only("block pack-move");
@@ -939,12 +947,17 @@ fn handle_attach(
         rebuild_only: false,
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
+    let named_packs = backend.enable_named_pack_control().unwrap_or_else(|error| {
+        eprintln!("tidefsctl block attach: named-pack control unavailable: {error}");
+        None
+    });
     let mut live_owner = match start_block_owner(
         owner_config,
         Arc::clone(&runtime),
         target.dataset.clone(),
         Arc::clone(&shutdown),
         request_stop,
+        named_packs,
     ) {
         Ok(owner) => owner,
         Err(error) => {

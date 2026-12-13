@@ -1533,7 +1533,8 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::PerformanceAdmissionSnapshot
             | LivePoolAdminCommand::BlockAttach
             | LivePoolAdminCommand::VolumeAttach
-            | LivePoolAdminCommand::VolumeDetach => true,
+            | LivePoolAdminCommand::VolumeDetach
+            | LivePoolAdminCommand::BlockLocalPacks => true,
             LivePoolAdminCommand::DatasetSetStrategy => !matches!(
                 request.args.0.get("list"),
                 Some(LivePoolAdminArg::Bool(true))

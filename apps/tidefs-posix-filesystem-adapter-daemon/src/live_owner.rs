@@ -281,6 +281,8 @@ struct PoolExportCompletionState {
     standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
     #[cfg(feature = "block-volume")]
     standalone_admin: StandaloneAdminActivity,
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    standalone_named_packs: Option<tidefs_block_volume_adapter_daemon::storage_backend::NamedPackControl>,
     #[cfg(target_os = "linux")]
     secondary: Option<Arc<Mutex<SecondaryFilesystemMounts>>>,
 }
@@ -296,6 +298,8 @@ impl PoolExportCompletion {
                 standalone_stop: None,
                 #[cfg(feature = "block-volume")]
                 standalone_admin: StandaloneAdminActivity::default(),
+                #[cfg(all(feature = "block-volume", target_os = "linux"))]
+                standalone_named_packs: None,
                 #[cfg(target_os = "linux")]
                 secondary: None,
             }),
@@ -1195,11 +1199,14 @@ pub fn start_block_owner(
     active_volume: String,
     shutdown: Arc<AtomicBool>,
     stop: std::sync::mpsc::Sender<StandaloneExportRequest>,
+    #[cfg(target_os = "linux")]
+    named_packs: Option<tidefs_block_volume_adapter_daemon::storage_backend::NamedPackControl>,
 ) -> Result<LiveOwnerHandle, String> {
     let mut completion = PoolExportCompletion::new();
-    Arc::get_mut(&mut completion.state)
-        .expect("new export completion is private")
-        .standalone_stop = Some(Mutex::new(stop));
+    let state = Arc::get_mut(&mut completion.state).expect("new export completion is private");
+    state.standalone_stop = Some(Mutex::new(stop));
+    #[cfg(target_os = "linux")]
+    { state.standalone_named_packs = named_packs; }
     start_owner(
         config,
         "ublk",
@@ -1739,6 +1746,13 @@ fn dispatch_request(
             mounted_filesystem_request(&request, name, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::VolumeScrub => volume_scrub(&request, admin, shutdown),
+        LivePoolAdminCommand::BlockLocalPacks => {
+            #[cfg(all(feature = "block-volume", target_os = "linux"))]
+            if let Some(control) = &export_completion.state.standalone_named_packs {
+                return named_local_packs(&request, control);
+            }
+            unsupported_admin_command_response(&request)
+        }
         LivePoolAdminCommand::SnapshotScrub => {
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
@@ -1831,6 +1845,44 @@ fn dispatch_request(
         | LivePoolAdminCommand::VolumeDetach => {
             unsupported_admin_command_response(&request)
         }
+    }
+}
+
+#[cfg(all(feature = "block-volume", target_os = "linux"))]
+fn named_local_packs(
+    request: &LivePoolAdminRequest,
+    control: &tidefs_block_volume_adapter_daemon::storage_backend::NamedPackControl,
+) -> LivePoolAdminResponse {
+    use tidefs_block_volume_adapter_daemon::storage_backend::NamedPackAction;
+    let parse = || -> Result<_, LivePoolAdminError> {
+        let volume = required_request_arg_str(&request.args, "volume")?;
+        let instance = request_arg_str(&request.args, "instance")?;
+        let action = match required_request_arg_str(&request.args, "action")? {
+            "status" => NamedPackAction::Status,
+            "configure" => NamedPackAction::Configure(required_request_arg_str(&request.args, "directory")?.into()),
+            "move" => NamedPackAction::Move(request_arg_u64(&request.args, "chunk")?
+                .ok_or_else(|| LivePoolAdminError::malformed("local-pack move requires chunk"))?),
+            _ => return Err(LivePoolAdminError::malformed("unknown local-pack action")),
+        };
+        Ok((volume, instance, action))
+    };
+    let (volume, instance, action) = match parse() {
+        Ok(parsed) => parsed,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    match control.request(volume, action, instance) {
+        Ok(result) if request.output.wants_json() => LivePoolAdminResponse::ok_machine_json(json!({
+            "pool": request.pool, "volume": volume, "instance": control.instance(),
+            "directory": result.directory, "moved": result.moved,
+            "publication_requires_reopen": result.publication_requires_reopen,
+        }).to_string()),
+        Ok(result) => {
+            let directory = result.directory.as_deref().and_then(Path::to_str).unwrap_or("not configured");
+            let moved = match result.moved { Some(true) => "; moved", Some(false) => "; nothing to move", None => "" };
+            let fenced = if result.publication_requires_reopen { "; publication fenced (recovery required)" } else { "" };
+            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
+        }
+        Err(error) => LivePoolAdminResponse::error(1, format!("block local-packs: {error}")),
     }
 }
 
@@ -4789,6 +4841,8 @@ mod tests {
             "vol".to_string(),
             Arc::clone(&shutdown),
             std::sync::mpsc::channel().0,
+            #[cfg(target_os = "linux")]
+            None,
         )
         .unwrap();
 

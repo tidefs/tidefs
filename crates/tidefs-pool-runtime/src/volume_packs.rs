@@ -4,6 +4,11 @@
 use super::*;
 
 impl PoolRuntime {
+    /// Directory selected by the canonical root, not an auxiliary cache path.
+    pub fn named_pack_directory(&self) -> Option<&Path> {
+        self.root.pack_directory.as_deref()
+    }
+
     /// Select a local directory for this plain singleton Pool. Once selected,
     /// its path cannot be removed or replaced by an ordinary property edit.
     pub fn configure_named_pack_directory(&mut self, path: &Path) -> Result<()> {

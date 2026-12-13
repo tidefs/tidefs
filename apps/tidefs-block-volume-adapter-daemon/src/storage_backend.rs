@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#[cfg(target_os = "linux")]
+#[path = "storage_backend/live_named_pack.rs"]
+mod live_named_pack;
+#[cfg(target_os = "linux")]
+pub use live_named_pack::{NamedPackAction, NamedPackControl, NamedPackObservation};
+
 use std::fmt;
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, TryLockError, TryLockResult};
 use std::time::{Duration, Instant};
@@ -150,6 +156,9 @@ pub use canonical_volume::CanonicalVolumeBackend;
 /// The backend translates block-number ranges into reads and writes against
 /// the concrete storage layer (file image, object store, or future backends).
 pub trait BlockVolumeStorageBackend {
+    /// Use the original serving export for one pending administrative turn.
+    #[cfg(target_os = "linux")]
+    fn serve_named_pack_request(&mut self) {}
     /// A fixed-size fresh-device session: no kernel recovery or request reissue
     /// after server loss. The reported byte ceiling applies to all requests.
     fn fresh_only_max_io(&self) -> Option<u32> {
@@ -613,6 +622,8 @@ pub struct PoolVolumeBackend {
     clustered_authority: Option<ClusteredPoolVolumeAuthority>,
     #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
     pack_test_requests: Option<pack_ublk_test::Requests>,
+    #[cfg(target_os = "linux")]
+    named_pack_requests: Option<std::sync::mpsc::Receiver<live_named_pack::Request>>,
 }
 
 impl PoolVolumeBackend {
@@ -765,6 +776,8 @@ impl PoolVolumeBackend {
             clustered_authority: None,
             #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
             pack_test_requests: None,
+            #[cfg(target_os = "linux")]
+            named_pack_requests: None,
         })
     }
 
@@ -969,6 +982,10 @@ impl PoolVolumeBackend {
 }
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
+    #[cfg(target_os = "linux")]
+    fn serve_named_pack_request(&mut self) {
+        self.service_named_pack_request();
+    }
     fn accepts_whole_pool_requests(&self) -> bool {
         self.clustered_authority.is_none()
     }
