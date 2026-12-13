@@ -725,6 +725,15 @@ quorum, saved route and wire format are unchanged. See the [operator procedure](
 - Installed CLI SHA-256: `59a5aedde7f46498a87b48baf0214dc95778f9dc3331f4b1e9e8e897b6d12149`.
 - Promoted consensus renewal (29 Linux boots): `98efbad7d4f1d13650ff2834c38b6064a46e5e3cca94ee213c6a43bfaee0398b`.
 
+**Taken — session nine, recover an abandoned clustered block writer ticket:**
+Expose exact, authenticated cancellation of a still-waiting writer ticket
+through `tidefsctl`. A stopped waiter can keep the volume reserved after
+its host dies. Use the existing quorum operation, not a local marker reset
+or forced release. Wrong tickets, other holders, minorities, and already
+issued grants must remain unaffected. Exercise an interrupted Linux writer
+handoff on the installed CLI, followed by exact data and committed return
+through a different holder.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
