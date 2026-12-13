@@ -443,6 +443,38 @@ workload, a timing result, or evidence that either reserve can be reduced.
 | Diagnostic refusal console | `99411eb5c23204b0a2732ed0aa6062f432345827265830ceb3cd3310a3afb43f` |
 | Refusal cold boot console | `431845707ed1cd12c33c5e02e800d916bf93d0620f74b6f43fb031e2e14fef6d` |
 
+#### Why the tight mirror missed its clean reclaim turn
+
+A private trace on `tidefs/tidefs@919f64260` found a clean mounted turn
+with no peer claim and 31,118,782 bytes of append credit. Reclaim had
+finished its file protection scan and submitted 1,021 candidates. The
+first member already had 1,437 canonical roots and 1,437 receipts, above
+the online limit of 1,024 for either list. The Pool returned no credit.
+The next five captured clean attempts hit the same limit. The refusal
+arm still recovered both acknowledged prefixes and completed rollback.
+
+A second private build used the offline 4,096-root limit for this mirror
+scan. It changed no writer claim, reserve, media size or selector rule.
+Its first inventory installed at Pool generation 1,451, retired 1,023
+queued entries and raised append credit from 30,856,859 to 60,014,951
+bytes on the same mounted Pool. Both writers then finished: 12,289 volume
+and 1,536 file syncs, with 650 overlapping file syncs. After the whole-VM
+cut, both members had inventory generation 13. A separate boot verified
+the live file and volume, saved file and clone, then checked rollback and
+exported cleanly.
+
+The wider scan is not shipped. The result isolates a missed inventory
+handoff and shows physical append reuse, not an acceptable scan latency,
+an OpenZFS comparison or a named-pack reclamation test.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Trace-only release CLI | `0096cf7f832a9235faa27ad895faad1a1332782b1f79c9d443ab734a32585f6b` |
+| Trace-only writer console | `ca1c99a6cf0f98d89a795dd18e8cf5fd85514944cb584b0619b0f0f1dabce3a4` |
+| Wider-scan release CLI | `b532ea3efc29338734a79cd43c042bd44b578d0cc9a19b89c49e31a099489b5a` |
+| Wider-scan writer console | `b45d3310bffd71b14254df9097e37f3773a84f853a47e52cffcb5cd3f768e418` |
+| Wider-scan cold console | `73a49ec63cffb3d9eb0442dcf176284bf6ccead69e50ef7dd2b1ba53e9f027a0` |
+
 #### Why the mirror refused offline rollback
 
 **Each member was 338 bytes short in the ordinary data budget.** The

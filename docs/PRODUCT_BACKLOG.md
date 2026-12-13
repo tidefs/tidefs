@@ -1622,10 +1622,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     was a second publisher's checkpoint workspace, not a file grant or
     a raw tail with zero append credit. Reclaim was due but could not
     run at that point. Preserve both synced prefixes on refusal.
-    **Taken — session 926a, why the tight mixed mirror misses its reclaim turn.**
-    Measure the first due inventory attempt and its refusal reason before
-    trying a bounded handoff. This does not claim singleton refill,
-    independent filesystem grant conversion, or cold import. Require both writers, cold checks, rollback and
+    The [first clean reclaim turn](../validation/power-cut/README.md#why-the-tight-mirror-missed-its-clean-reclaim-turn)
+    already had 1,437 roots and receipts per member, beyond the limit of
+    1,024. A private wider scan restored append credit and completed the
+    workload and cold recovery; the live scan bound is unchanged.
+    **Taken — session 926a, bounded inventory handoff on the tight mixed mirror.**
+    Keep the reserve and physical geometry. Check whether an earlier
+    bounded turn can select a useful window before history outgrows the
+    scan. Do not copy the wider scan into the mounted path. Require both writers, cold checks, rollback and
     export to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
