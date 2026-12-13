@@ -2046,7 +2046,7 @@ if __name__ == "__main__":
         if args.short_mirror_map and (not args.pair_mirror or not (args.hold_pair_map
                 or (args.flush_primary and (args.hold_volume_map or args.pack_during_sync))
                 or (args.edit_primary == 'write' and args.hold_volume_leaf)
-                or (mirror_read and not args.cross_leaf_map))):
+                or mirror_read)):
             parser.error('--short-mirror-map needs a bounded held mirror node')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):

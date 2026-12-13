@@ -12514,6 +12514,52 @@ mod tests {
     }
 
     #[test]
+    fn prepared_volume_read_mirror_split_rejects_stale_second_path() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for image in &images {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(32 << 20).unwrap();
+        }
+        let mut pool = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        let boundary = 1_u64 << 60;
+        let start = boundary / BLOCK as u64 - 1;
+        pool.create_volume("vol", DatasetId::from_bytes([5; 16]), boundary + 2 * BLOCK as u64,
+                           Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, start, &[3; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a verified absent second path");
+        };
+        assert_eq!(bytes, [[3; BLOCK], [0; BLOCK]].concat());
+
+        volume.write_blocks(&pool, start + 1, &[4; BLOCK]).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, start, 2, true).unwrap().is_none());
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected both verified leaves");
+        };
+        assert_eq!(bytes, [[3; BLOCK], [4; BLOCK]].concat());
+
+        let level = volume.root.geometry.map_level();
+        let root = load_immutable_ref(pool.pool(), volume.root.map_root.unwrap()).unwrap();
+        let right = select_volume_map_child(&root, level, 1).unwrap().unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, right.object_key, b"other bytes").unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
+    }
+
+    #[test]
     fn prepared_volume_read_pads_only_the_checked_absent_neighbor() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
