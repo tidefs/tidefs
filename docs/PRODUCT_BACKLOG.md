@@ -30204,6 +30204,23 @@ trial. Verify on Linux that it both preserves first fill and completes
 every refill with the named writer active. A production format still
 requires common admission on both carriers and measured small-read cost.
 
+**Compact receipts did not restore 128 KiB refills.**
+The private non-selecting singleton wire stored 170 instead of 269
+bytes per receipt and reconstructed the exact ordinary transcript before
+checking it. Three codec tests passed. Actual staging used the smaller
+rows, but both profiles still lost 128 KiB from every refill after a
+257,687,552-byte first fill. This was true with and without exact terminal
+selection. With terminal selection enabled, 652 Strict and 702 Writeback
+flushes overlapped the refills without refusal, fixing that trial’s named
+writer regression but not its filesystem shortfall. After owner loss, the
+files, guard, metadata and whole volume matched in all four runs. One
+Strict exact quote still fell 36,864 bytes below the unchanged reserve.
+Do not ship the compact wire on this result. Measure whole sectors kept
+live by the remaining dependencies, not just serialized receipt bytes.
+Archives, terminal selection off and on, respectively:
+`216b15b793cf2058f5f5b9f24616cecd1006daee461bcc5a48cf8b662838ec84`,
+`3bab793429b761bb756e0b0a6d719bf7c27854bb54a9a20b702cfef99f379b38`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
