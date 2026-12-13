@@ -1494,26 +1494,26 @@ fn flush_ready_volume(
                 let admission = guard.standalone_checkpoint_admission();
                 // A declined pin is not a request outcome. Joint selection can
                 // still authenticate that predecessor on the guarded path.
-                let (early, left) = match early {
+                let (early, maps) = match early {
                     Some(prepared) => {
-                        let pinned = if singleton { prepared.pin_map(&guard).ok().flatten() } else { None };
-                        (Some(prepared), pinned)
+                        let maps = if singleton {
+                            prepared.volume().pin_local_flush_map_pair(other.volume(), &guard)
+                        } else {
+                            None
+                        };
+                        (Some(prepared), maps)
                     }
-                    None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
-                    None => (None, None),
+                    None if singleton => (None, volume.pin_local_flush_map_pair(other.volume(), &guard)),
+                    None => (None, None), // Mirrors authenticate maps under the owner.
                 };
-                let right = if singleton {
-                    other.volume().pin_local_flush_map(&guard).ok().flatten()
-                } else {
-                    None // A mirror still authenticates maps under the owner.
-                };
-                let pinned = left.is_some() || right.is_some();
                 drop(guard);
-                let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
-                let right = right.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
-                if pinned {
+                let [left, right] = if let Some(maps) = maps {
+                    let read = maps.read();
                     admission.read_stage_finished();
-                }
+                    read
+                } else {
+                    [None, None]
+                };
                 let left = match (early, left) {
                     (Some(prepared), Some(read)) => prepared.with_read_map(read).ok(),
                     (Some(prepared), None) => Some(prepared),

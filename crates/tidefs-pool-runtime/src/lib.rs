@@ -27,7 +27,8 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    ObservedMemberNode, PreparedMemberNodeWalk, PreparedMemberReads, RawCanonicalSelection, RawReceiptIdentity,
+    MemberMapWalk, ObservedMemberNode, PreparedMemberMapPair, PreparedMemberNodeWalk, PreparedMemberReads,
+    RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
@@ -4909,10 +4910,21 @@ impl ParkedLocalVolumeFlush {
 /// A committed map root and its bounded touched descendants, pinned for reads only.
 #[must_use]
 pub struct PinnedLocalFlushMap {
+    plan: LocalFlushMapPlan,
+    walk: PreparedMemberNodeWalk,
+}
+
+/// The two roots keep separate bindings and path budgets on the shared pin.
+#[must_use]
+pub struct PinnedLocalFlushMapPair {
+    plans: [Option<LocalFlushMapPlan>; 2],
+    walks: PreparedMemberMapPair,
+}
+
+struct LocalFlushMapPlan {
     owner: Arc<PendingPayload>,
     root: DatasetRootRef,
-    key: ObjectKey,
-    read: PreparedMemberNodeWalk,
+    map: ImmutableObjectRef,
     level: u8,
     budget: usize,
     paths: [Option<u64>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
@@ -4945,9 +4957,22 @@ impl PinnedFlushPredecessor {
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
+        self.plan.read(self.walk.map_walk())
+    }
+}
+
+impl PinnedLocalFlushMapPair {
+    pub fn read(self) -> [Option<ReadLocalFlushMap>; 2] {
+        let Self { mut plans, walks } = self;
+        walks.read(|side, walk| plans[side].take()?.read(walk))
+    }
+}
+
+impl LocalFlushMapPlan {
+    fn read(self, walk: MemberMapWalk<'_>) -> Option<ReadLocalFlushMap> {
         let mut node = None;
         let mut children = Vec::new();
-        let (root, observations) = self.read.read_map_descendants(self.level, self.budget,
+        let (root, observations) = walk.read_map_descendants(self.level, self.budget,
             |bytes, level, prefix, (object_key, digest)| {
                 let map = decode_volume_map_at_level(bytes, level).ok()?;
                 let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
@@ -4974,7 +4999,7 @@ impl PinnedLocalFlushMap {
             })?;
         Some(ReadLocalFlushMap {
             predecessor: PinnedFlushPredecessor {
-                owner: self.owner, root: self.root, key: self.key, node: root, children: observations,
+                owner: self.owner, root: self.root, key: self.map.object_key, node: root, children: observations,
             },
             node: node?, children,
         })
@@ -5076,6 +5101,11 @@ pub enum PreparedStandalonePair<'a> {
 }
 
 impl<'a> PreparedLocalVolumeFlush<'a> {
+    /// The exclusive export still owns the map bindings of a packed pair side.
+    pub fn volume(&self) -> &PoolVolume {
+        self.volume
+    }
+
     /// The serial caller already owns the bounded leaf pack. Pin only when
     /// the map is still needed; the live owner must recheck it at selection.
     pub fn pin_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
@@ -6479,6 +6509,21 @@ impl PoolVolume {
     /// Select a bounded published map without reading member bytes.
     /// If this refuses, the caller retains its existing guarded fallback.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        let Some(plan) = self.plan_local_flush_map(runtime)? else { return Ok(None); };
+        let walk = runtime.pool().prepare_published_member_node_walk(plan.map.object_key, plan.map.digest);
+        Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk }))
+    }
+
+    /// Select both authoritative map references under the same owner, then
+    /// borrow one generation slot. Either declined side can fall back alone.
+    pub fn pin_local_flush_map_pair(&self, other: &Self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMapPair> {
+        let plans = [self, other].map(|volume| volume.plan_local_flush_map(runtime).ok().flatten());
+        let maps = std::array::from_fn(|side| plans[side].as_ref().map(|p| (p.map.object_key, p.map.digest)));
+        let walks = runtime.pool().prepare_published_member_map_pair(maps).ok().flatten()?;
+        Some(PinnedLocalFlushMapPair { plans, walks })
+    }
+
+    fn plan_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<LocalFlushMapPlan>> {
         if !self.can_prepare_local_flush() {
             return Ok(None);
         }
@@ -6510,11 +6555,9 @@ impl PoolVolume {
             }
         }
         self.check_flush_predecessor(runtime, false)?;
-        let Some(read) = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)
-            .ok().flatten() else { return Ok(None); };
-        Ok(Some(PinnedLocalFlushMap {
+        Ok(Some(LocalFlushMapPlan {
             owner: Arc::clone(&runtime.pending_payload), root: self.committed_reference,
-            key: map.object_key, read, level, budget, paths,
+            map, level, budget, paths,
         }))
     }
 
@@ -13064,8 +13107,9 @@ mod tests {
             volume.flush(&mut owner).unwrap();
             volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
         }
-        let left_read = left.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        let right_read = right.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let [Some(left_read), Some(right_read)] = left.pin_local_flush_map_pair(&right, &owner).unwrap().read() else {
+            panic!("both maps fit the shared pin");
+        };
         let left_key = left_read.predecessor.key;
         let right_key = right_read.predecessor.key;
         let first = left.prepare_local_flush().unwrap().with_read_map(left_read).unwrap();

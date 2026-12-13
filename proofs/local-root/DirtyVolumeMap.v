@@ -891,6 +891,21 @@ Theorem singleton_pair_keeps_owner_only_with_both_empty_packs le re lp rp :
     le = true /\ re = true /\ lp = true /\ rp = true.
 Proof. now destruct le, re, lp, rp. Qed.
 
+(* The two walks share a generation pin, not authority or observations.
+   Failure of either walk does not suppress the other observation. *)
+Definition paired_walk {Left Right : Type} (pinned : bool)
+    (left : option Left) (right : option Right) :=
+  if pinned then (left, right) else (None, None).
+
+Theorem pair_needs_one_slot_with_a_disjoint_reader (used : nat) :
+  used = 1 -> used + 1 <= 2 /\ ~(used + 2 <= 2).
+Proof. lia. Qed.
+
+Theorem shared_pair_pin_preserves_healthy_side {Map : Type} (map : option Map) :
+  paired_walk true map (@None Map) = (map, None) /\
+  paired_walk true (@None Map) map = (None, map).
+Proof. now split. Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=

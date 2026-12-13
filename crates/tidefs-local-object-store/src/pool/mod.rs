@@ -2380,12 +2380,33 @@ pub const DETACHED_MEMBER_METADATA_LIMIT: u64 = 8 * 1024;
 /// One pin for the published root and bounded paths selected from it.
 /// Neither the raw index nor the read result grants visibility authority.
 pub struct PreparedMemberNodeWalk {
+    reader: PinnedMemberNodeReader,
+    root: MemberWalkRoot,
+}
+
+/// Up to two independently authenticated roots on one pinned member.
+pub struct PreparedMemberMapPair {
+    reader: PinnedMemberNodeReader,
+    roots: [Option<MemberWalkRoot>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct MemberWalkRoot {
+    birth: RawReceiptIdentity,
+    digest: [u8; 32],
+}
+
+struct PinnedMemberNodeReader {
     raw: crate::store::RawReadSource,
     lease: crate::store::RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
-    root: RawReceiptIdentity,
-    digest: [u8; 32],
     read_checksum: bool,
+}
+
+/// A bounded map walk borrowed from a prepared generation pin.
+pub struct MemberMapWalk<'a> {
+    reader: &'a PinnedMemberNodeReader,
+    root: MemberWalkRoot,
 }
 
 pub struct ObservedMemberNode {
@@ -2410,6 +2431,132 @@ impl PreparedMemberNodeWalk {
     /// Interior slots for two disjoint paths below the root.
     pub const MAX_TWO_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
 
+    /// Select a child only from verified root bytes. An absent edge performs
+    /// no child I/O. Both observations require owner revalidation on return.
+    pub fn read(
+        self,
+        select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
+    ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        let (root, [child, _]) = self.read_children(|bytes| Some([select_child(bytes)?, None]))?;
+        Some((root, child))
+    }
+
+    /// Verify at most two edges selected from the same verified root image.
+    pub fn read_children(
+        self,
+        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
+        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
+    }
+
+    pub fn map_walk(&self) -> MemberMapWalk<'_> {
+        MemberMapWalk { reader: &self.reader, root: self.root }
+    }
+
+    fn read_selected_children<const N: usize>(
+        &self,
+        selected: [Option<(ObjectKey, [u8; 32])>; N],
+        interior: &[Option<ObservedMemberNode>],
+    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; N]> {
+        let mut children = std::array::from_fn(|_| None);
+        for (result, reference) in children.iter_mut().zip(selected) {
+            if let Some((key, digest)) = reference {
+                if interior.iter().flatten().any(|node| node.birth.payload.key == key) {
+                    return None;
+                }
+                *result = Some(self.reader.read_edge(self.root.birth, key, digest)?);
+            }
+        }
+        Some(children)
+    }
+
+    /// Verify two paths from the same root under one pin.
+    pub fn read_two_paths(
+        self,
+        level: u8,
+        mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        if level > Self::MAX_PATH_LEVEL { return None; }
+        let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
+        let mut selected = select(&bytes, level, [true; 2], (self.root.birth.payload.key, self.root.digest))?;
+        drop(bytes);
+        let mut interior: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR] = std::array::from_fn(|_| None);
+        let mut count = 0;
+        for level in (0..level).rev() {
+            let shared = selected[0].is_some() && selected[0] == selected[1];
+            let mut next = [None, None];
+            for (index, reference) in selected.into_iter().enumerate() {
+                let Some((key, digest)) = reference else { continue; };
+                if count == interior.len() { return None; }
+                if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
+                    return None;
+                }
+                let (node, bytes) = self.reader.read_edge(self.root.birth, key, digest)?;
+                interior[count] = Some(node);
+                count += 1;
+                let children = select(&bytes, level, [index == 0, shared || index == 1], (key, digest))?;
+                if shared {
+                    next = children;
+                    break;
+                }
+                next[index] = children[index];
+            }
+            selected = next;
+        }
+        let leaves = self.read_selected_children(selected, &interior[..count])?;
+        Some((root, interior, leaves))
+    }
+}
+
+impl PreparedMemberMapPair {
+    /// A refusal on either side does not suppress the other walk. The pin
+    /// is released before returning either result to the commit path.
+    pub fn read<T>(self, mut read: impl FnMut(usize, MemberMapWalk<'_>) -> Option<T>) -> [Option<T>; 2] {
+        std::array::from_fn(|side| {
+            read(side, MemberMapWalk { reader: &self.reader, root: self.roots[side]? })
+        })
+    }
+}
+
+impl MemberMapWalk<'_> {
+    /// Verify a bounded set of map descendants under one pin. The selector
+    /// assigns each edge a logical prefix and may only select from this node.
+    pub fn read_map_descendants(
+        self,
+        level: u8,
+        budget: usize,
+        mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
+            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
+        if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || budget > PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS { return None; }
+        let (root, bytes) = self.reader.read_node(self.root.birth, self.root.digest).ok()??;
+        let mut pending = Vec::with_capacity(budget);
+        let mut observations: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
+        let mut count = 0;
+        let mut children = select(&bytes, level, 0, (self.root.birth.payload.key, self.root.digest))?;
+        let mut depth = level;
+        loop {
+            for edge in children.into_iter().rev().flatten() {
+                if depth == 0 || count + pending.len() == budget { return None; }
+                pending.push((depth - 1, edge));
+            }
+            let Some((child_level, (prefix, key, digest))) = pending.pop() else {
+                return Some((root, observations));
+            };
+            if observations[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
+                return None; // A captured node cannot be consumed by two edits.
+            }
+            let (node, bytes) = self.reader.read_edge(self.root.birth, key, digest)?;
+            observations[count] = Some(node);
+            count += 1;
+            depth = child_level;
+            children = select(&bytes, depth, prefix, (key, digest))?;
+        }
+    }
+}
+
+impl PinnedMemberNodeReader {
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
             return Ok(None);
@@ -2436,122 +2583,14 @@ impl PreparedMemberNodeWalk {
         Ok(Some((ObservedMemberNode { birth, checksum }, bytes)))
     }
 
-    /// Select a child only from verified root bytes. An absent edge performs
-    /// no child I/O. Both observations require owner revalidation on return.
-    pub fn read(
-        self,
-        select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
-    ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
-        let (root, [child, _]) = self.read_children(|bytes| Some([select_child(bytes)?, None]))?;
-        Some((root, child))
-    }
-
-    /// Verify at most two edges selected from the same verified root image.
-    pub fn read_children(
-        self,
-        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
-    }
-
-    /// Verify a bounded set of map descendants under one pin. The selector
-    /// assigns each edge a logical prefix and may only select from this node.
-    pub fn read_map_descendants(
-        self,
-        level: u8,
-        budget: usize,
-        mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
-            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_FLUSH_DESCENDANTS]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
-        if level > Self::MAX_PATH_LEVEL || budget > Self::MAX_TWO_PATH_FLUSH_DESCENDANTS { return None; }
-        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let mut pending = Vec::with_capacity(budget);
-        let mut observations: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
-        let mut count = 0;
-        let mut children = select(&bytes, level, 0, (self.root.payload.key, self.digest))?;
-        let mut depth = level;
-        loop {
-            for edge in children.into_iter().rev().flatten() {
-                if depth == 0 || count + pending.len() == budget { return None; }
-                pending.push((depth - 1, edge));
-            }
-            let Some((child_level, (prefix, key, digest))) = pending.pop() else {
-                return Some((root, observations));
-            };
-            if observations[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
-                return None; // A captured node cannot be consumed by two edits.
-            }
-            let (node, bytes) = self.read_edge(key, digest)?;
-            observations[count] = Some(node);
-            count += 1;
-            depth = child_level;
-            children = select(&bytes, depth, prefix, (key, digest))?;
-        }
-    }
-
-    fn read_selected_children<const N: usize>(
-        &self,
-        selected: [Option<(ObjectKey, [u8; 32])>; N],
-        interior: &[Option<ObservedMemberNode>],
-    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; N]> {
-        let mut children = std::array::from_fn(|_| None);
-        for (result, reference) in children.iter_mut().zip(selected) {
-            if let Some((key, digest)) = reference {
-                if interior.iter().flatten().any(|node| node.birth.payload.key == key) {
-                    return None;
-                }
-                *result = Some(self.read_edge(key, digest)?);
-            }
-        }
-        Some(children)
-    }
-
-    /// Verify two paths from the same root under one pin.
-    pub fn read_two_paths(
-        self,
-        level: u8,
-        mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        if level > Self::MAX_PATH_LEVEL { return None; }
-        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let mut selected = select(&bytes, level, [true; 2], (self.root.payload.key, self.digest))?;
-        drop(bytes);
-        let mut interior: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR] = std::array::from_fn(|_| None);
-        let mut count = 0;
-        for level in (0..level).rev() {
-            let shared = selected[0].is_some() && selected[0] == selected[1];
-            let mut next = [None, None];
-            for (index, reference) in selected.into_iter().enumerate() {
-                let Some((key, digest)) = reference else { continue; };
-                if count == interior.len() { return None; }
-                if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
-                    return None;
-                }
-                let (node, bytes) = self.read_edge(key, digest)?;
-                interior[count] = Some(node);
-                count += 1;
-                let children = select(&bytes, level, [index == 0, shared || index == 1], (key, digest))?;
-                if shared {
-                    next = children;
-                    break;
-                }
-                next[index] = children[index];
-            }
-            selected = next;
-        }
-        let leaves = self.read_selected_children(selected, &interior[..count])?;
-        Some((root, interior, leaves))
-    }
-
-    fn read_edge(&self, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
+    fn read_edge(&self, root: RawReceiptIdentity, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
         if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
-            || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
+            || crate::store::is_strict_pool_authority_key(key) || key == root.payload.key
         {
             return None;
         }
         let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
-        let birth = RawReceiptIdentity { payload, receipt, ..self.root };
+        let birth = RawReceiptIdentity { payload, receipt, ..root };
         self.read_node(birth, digest).ok()?
     }
 }
@@ -12619,17 +12658,32 @@ impl Pool {
     pub fn prepare_published_member_node_walk(
         &self, key: ObjectKey, digest: [u8; 32],
     ) -> Result<Option<PreparedMemberNodeWalk>> {
-        let Some(root) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
-        if root.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || root.receipt.payload_len > 4096 {
-            return Ok(None);
-        }
+        let Some(root) = self.published_member_walk_root(key, digest) else { return Ok(None); };
+        Ok(self.pin_member_node_reader()?.map(|reader| PreparedMemberNodeWalk { reader, root }))
+    }
+
+    /// Pin once for the verified predecessor walks of a bounded ready pair.
+    pub fn prepare_published_member_map_pair(
+        &self, maps: [Option<(ObjectKey, [u8; 32])>; 2],
+    ) -> Result<Option<PreparedMemberMapPair>> {
+        let roots = maps.map(|map| map.and_then(|(key, digest)| self.published_member_walk_root(key, digest)));
+        if roots.iter().all(Option::is_none) { return Ok(None); }
+        Ok(self.pin_member_node_reader()?.map(|reader| PreparedMemberMapPair { reader, roots }))
+    }
+
+    fn published_member_walk_root(&self, key: ObjectKey, digest: [u8; 32]) -> Option<MemberWalkRoot> {
+        let birth = self.raw_receipt_identity(IoClass::Data, key)?;
+        (birth.payload.payload_len <= DETACHED_MEMBER_METADATA_LIMIT && birth.receipt.payload_len <= 4096)
+            .then_some(MemberWalkRoot { birth, digest })
+    }
+
+    fn pin_member_node_reader(&self) -> Result<Option<PinnedMemberNodeReader>> {
         let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
         let member = self.raw_primary_store();
         let Some(raw) = member.raw_read_source()? else { return Ok(None); };
         let Some(lease) = raw.pin_shared() else { return Ok(None); };
-        Ok(Some(PreparedMemberNodeWalk {
-            raw, lease, accounting: device.read_accounting(), root, digest,
-            read_checksum: member.read_checksum_enabled(),
+        Ok(Some(PinnedMemberNodeReader {
+            raw, lease, accounting: device.read_accounting(), read_checksum: member.read_checksum_enabled(),
         }))
     }
 
