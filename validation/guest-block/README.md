@@ -266,17 +266,24 @@ Use a new artifact directory for each fault case:
   while the write is held. The replacement queue and cold ublk readback must
   see the drained write, even though the old guest never received its result.
 - `--failed-barrier` returns `EIO` at the first member sync after writing the
-  second payload. Linux must receive `EIO` on the direct write itself. The
-  guest owner stops and leaves the labels active; a fresh named ublk attach
-  must recover the first acknowledged page, not the failed second write.
-- `--failed-selector` fails the second receipt selector write before it
-  changes the member, after a real sync and readback of the first new copy.
-  Linux must receive `EIO` and the guest owner must stop. The original copies
-  must show the successor and predecessor generations, and a fresh named
-  ublk attach must recover the exact selected successor despite the error.
+  second payload. The test arms a kernel syscall filter on the publishing
+  thread and exact member descriptor, so it also catches a direct
+  `fdatasync` syscall. Linux must receive `EIO` on the direct write. The
+  guest owner stops and leaves the labels active. Both normal selectors
+  must still agree on the predecessor, and a fresh named ublk attach must
+  recover the acknowledged page without the failed second write.
+- `--failed-selector` fails the second normal selector write. The shim
+  checks that the first normal selector matches the prepared witness and
+  reads that normal selector back without syncing it. Linux must receive
+  `EIO` and the guest owner must stop. The two normal copies must show the
+  successor and predecessor generations. A fresh named ublk attach must
+  recover the exact selected successor despite the error. This is I/O error
+  recovery on a live host, not a claim that the first selector had crossed
+  the publication barrier or would survive power loss.
 
-The fault cases use a test-only shim and a dynamically linked CLI. The reset
-case also uses QEMU's `vhost_user_write` and `vhost_user_read` trace events.
+The fault cases use a test-only shim and a dynamically linked CLI on a
+little-endian Linux host. The reset case also uses QEMU's
+`vhost_user_write` and `vhost_user_read` trace events.
 
 ## Matched OpenZFS comparison for the ordinary guest volume
 

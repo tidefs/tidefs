@@ -4,21 +4,27 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 /* after-commit is used only for the append-only virtiofs member. */
 enum { INITIAL, TRACK_ROOT, PRIMARY_WRITTEN, DONE, TRACK_MEMBER_SYNC,
-       TRACK_RECEIPT, FIRST_RECEIPT_WRITTEN, FIRST_RECEIPT_SYNCED };
+       TRACK_RECEIPT, FIRST_RECEIPT_WRITTEN };
 static _Thread_local int phase, member_fd;
 static _Thread_local unsigned char selected[80];
 static _Thread_local off64_t first_slot;
 /* The two fixed raw receipt slots, not the raw inventory/span selectors. */
 #define RECEIPT_SLOT0 282624
 #define RECEIPT_SLOT1 286720
+#define RECEIPT_WITNESS 290816
 
 static unsigned long long le64(const unsigned char *p)
 {
@@ -38,6 +44,32 @@ static void hold(const char *fifo, const char *marker)
         _exit(82);
     if (dprintf(STDERR_FILENO, "guest-block release-member-write\n") < 0)
         _exit(83);
+}
+
+/* The funded raw path uses a direct fdatasync syscall, not a libc symbol.
+ * Arm only the publishing thread and its verified member descriptor. Once
+ * armed, the kernel refuses either sync on that descriptor until owner exit.
+ */
+static void fail_member_barriers(int fd)
+{
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fdatasync, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fsync, 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned)fd, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EIO),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog prog = { .len = sizeof filter / sizeof filter[0], .filter = filter };
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+        prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog))
+        _exit(86);
+#else
+    (void)fd;
+    _exit(86);
+#endif
 }
 
 ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
@@ -75,8 +107,11 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
         const unsigned char *bytes = buf;
         if (phase == TRACK_RECEIPT) {
             unsigned long long generation = le64(bytes);
+            unsigned char witness[sizeof selected];
             if (!generation || !le64(bytes + 8) ||
-                off != ((generation & 1) ? RECEIPT_SLOT1 : RECEIPT_SLOT0))
+                off != ((generation & 1) ? RECEIPT_SLOT1 : RECEIPT_SLOT0) ||
+                pread64(fd, witness, n, RECEIPT_WITNESS) != (ssize_t)n ||
+                memcmp(witness, bytes, n))
                 _exit(87);
             ssize_t written = real(fd, buf, n, off);
             if (written != (ssize_t)n)
@@ -86,15 +121,21 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
             phase = FIRST_RECEIPT_WRITTEN;
             return written;
         }
-        if (phase == FIRST_RECEIPT_SYNCED) {
-            unsigned char before[80];
-            ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
-            if (off == first_slot || memcmp(bytes, selected, n) || !get ||
-                get(fd, before, n, off) != (ssize_t)n ||
+        if (phase == FIRST_RECEIPT_WRITTEN) {
+            /* Both normal writes precede the publication barrier. Verify
+             * what the first write installed, without adding a sync here. */
+            unsigned char before[sizeof selected], first[sizeof selected];
+            if (off == first_slot || memcmp(bytes, selected, n) ||
+                pread64(fd, first, n, first_slot) != (ssize_t)n ||
+                memcmp(first, selected, n) ||
+                pread64(fd, before, n, off) != (ssize_t)n ||
                 le64(before) + 1 != le64(selected))
                 _exit(89);
             phase = DONE;
             if (dprintf(STDERR_FILENO,
+                        "guest-block verified-first-receipt offset=%lld generation=%llu\n",
+                        (long long)first_slot, le64(selected)) < 0 ||
+                dprintf(STDERR_FILENO,
                         "guest-block fail-second-receipt offset=%lld generation=%llu\n",
                         (long long)off, le64(selected)) < 0)
                 _exit(90);
@@ -106,8 +147,16 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
     if (phase == TRACK_MEMBER_SYNC && fd == member_fd) {
         if (written != (ssize_t)n)
             _exit(85);
-        if (dprintf(STDERR_FILENO, "guest-block named payload offset=%lld bytes=%zu\n",
-                    (long long)off, n) < 0)
+        unsigned char a[sizeof selected], b[sizeof selected];
+        if (pread64(fd, a, sizeof a, RECEIPT_SLOT0) != sizeof a ||
+            pread64(fd, b, sizeof b, RECEIPT_SLOT1) != sizeof b ||
+            memcmp(a, b, sizeof a) || !le64(a))
+            _exit(91);
+        phase = DONE;
+        fail_member_barriers(fd);
+        if (dprintf(STDERR_FILENO,
+                    "guest-block armed member sync EIO after payload generation=%llu\n",
+                    le64(a)) < 0)
             _exit(84);
     }
     if (phase == TRACK_ROOT && fd == member_fd && (off == 4096 || off == 8192) &&
@@ -116,47 +165,11 @@ ssize_t pwrite64(int fd, const void *buf, size_t n, off64_t off)
     return written;
 }
 
-static int fail_payload_sync(int fd, const char *barrier)
-{
-    if (phase != TRACK_MEMBER_SYNC || fd != member_fd)
-        return 0;
-    phase = DONE;
-    if (dprintf(STDERR_FILENO, "guest-block fail-member-%s-after-payload\n", barrier) < 0)
-        _exit(86);
-    errno = EIO;
-    return 1;
-}
-
-int fdatasync(int fd)
-{
-    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
-    if (!real)
-        _exit(80);
-    if (fail_payload_sync(fd, "fdatasync"))
-        return -1;
-    int rc = real(fd);
-    if (rc == 0 && phase == FIRST_RECEIPT_WRITTEN && fd == member_fd) {
-        unsigned char observed[80];
-        ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
-        if (!get || get(fd, observed, sizeof observed, first_slot) != sizeof observed ||
-            memcmp(observed, selected, sizeof observed))
-            _exit(91);
-        phase = FIRST_RECEIPT_SYNCED;
-        if (dprintf(STDERR_FILENO,
-                    "guest-block synced-first-receipt offset=%lld generation=%llu\n",
-                    (long long)first_slot, le64(selected)) < 0)
-            _exit(92);
-    }
-    return rc;
-}
-
 int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real)
         _exit(80);
-    if (fail_payload_sync(fd, "fsync"))
-        return -1;
     int rc = real(fd);
     if (rc == 0 && phase == PRIMARY_WRITTEN && fd == member_fd) {
         phase = DONE;

@@ -186,21 +186,26 @@ def run(opts, scratch):
                 observations = lines(owner_log)
                 if late:
                     first, second = [line for line in observations if line.startswith('guest-block ')]
-                    synced = re.fullmatch(r'guest-block synced-first-receipt offset=(\d+) generation=(\d+)', first)
+                    written = re.fullmatch(r'guest-block verified-first-receipt offset=(\d+) generation=(\d+)', first)
                     failed = re.fullmatch(r'guest-block fail-second-receipt offset=(\d+) generation=(\d+)', second)
-                    assert synced and failed, observations
-                    a, b = int(synced[1]), int(failed[1])
-                    assert {a, b} == {282624, 286720} and synced[2] == failed[2], observations
+                    assert written and failed, observations
+                    a, b = int(written[1]), int(failed[1])
+                    assert {a, b} == {282624, 286720} and written[2] == failed[2], observations
                     with member.open('rb', buffering=0) as f:
                         copies = [os.pread(f.fileno(), 80, offset) for offset in (a, b)]
                     generations = [int.from_bytes(copy[:8], 'little') for copy in copies]
-                    assert generations == [int(synced[2]), int(synced[2]) - 1], generations
+                    assert generations == [int(written[2]), int(written[2]) - 1], generations
                     (dest / 'receipt-generations.json').write_text(json.dumps(generations) + '\n')
                 else:
-                    assert sum(line.startswith('guest-block named payload offset=') for line in observations) == 1, observations
-                    fail_markers = [line for line in observations
-                                    if re.fullmatch(r'guest-block fail-member-f(?:data)?sync-after-payload', line)]
-                    assert len(fail_markers) == 1, observations
+                    [armed] = [line for line in observations if line.startswith('guest-block ')]
+                    marker = re.fullmatch(r'guest-block armed member sync EIO after payload generation=(\d+)', armed)
+                    assert marker, observations
+                    with member.open('rb', buffering=0) as f:
+                        copies = [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720, 290816)]
+                    generations = [int.from_bytes(copy[:8], 'little') for copy in copies]
+                    predecessor = int(marker[1])
+                    assert copies[0] == copies[1] and generations == [predecessor, predecessor, predecessor + 1], generations
+                    (dest / 'receipt-generations.json').write_text(json.dumps(generations) + '\n')
                 assert any('canonical write barrier failed; Pool requires recovery' in line for line in observations), observations
                 status = json.loads(ctl('pool', 'status', pool, '--json', *devices, expected=1).stdout)
                 assert status['state'] == 'ACTIVE' and status['owner_required'] is True, status

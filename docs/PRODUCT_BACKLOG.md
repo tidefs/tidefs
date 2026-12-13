@@ -23318,12 +23318,29 @@ outstanding.
 
 ### M4: retest local guest handback on one installed package
 
-**Taken — session b851, guest handback on the M2 and M3 package.**
-Use the unchanged signed `tidefs/tidefs@67e854024` install to run the ordinary
-named virtiofs and vhost-user-blk handbacks and the held-request reset rows.
-Check the exact bytes on host reopen and distinguish named virtiofs VMM loss
-from the pinned virtiofs in-flight reset. This does not claim board driver
-validation or take over mirror recovery.
+The signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
+package from the M2 and M3 runs passed six guest rows after import into an
+empty, disconnected Nix store. The installed CLI, virtiofs worker and Linux
+7.3.8 kernel matched the previous run. The ARM64 virtiofs fixtures used a
+separate guest kernel.
+
+| Path | Observed result |
+| --- | --- |
+| Ordinary named virtiofs | ARM64 Linux checked exact contents, permissions, file and directory sync, inherited `EROFS` and second-owner refusal. After QEMU process loss the backend refused clean export; a fresh host FUSE mount verified the synced state. |
+| Pinned virtiofs in-flight reset | Queue stop held the old request; a replacement guest synced through the same scrubbed RAM. A fresh guest and host FUSE verified the result. |
+| Ordinary named vhost-user-blk | Linux refused direct and inherited read-only writes. Clean and held-write QMP resets each handed back the same volume; host ublk verified all 8 MiB including holes. The held-write case required stop before rebind. |
+| Named vhost-user-blk write errors | The failed member prepare sync left normal selectors at generations 4 and 4 and the witness at 5. The failed second normal selector left generations 5 and 4. Both writes returned `EIO` and fenced the owner. Fresh ublk verified all 8 MiB: predecessor in the first case, selected successor in the second. |
+
+Evidence: `m4-exact-guest-faults.MBf6dz`, manifest SHA-256
+`33990b912545ed600fb4990198edebac551d2f89b472fdd2fcb8c9b1abef5597`.
+The original fixture missed the direct member sync and expected a barrier
+between normal selector writes; both injections then missed and the guest
+writes succeeded. The corrected fixture uses the actual publication order
+without adding a sync or changing the installed binaries. Named virtiofs
+VMM loss does not cover an in-flight reset on that named path. This run
+also does not qualify performance, physical loss, or FPGA behavior.
+
+#### Earlier installed package
 
 The default Nix profile from `tidefs/tidefs@f3c6eecae` exercised these
 histories without a development binary or worker:
