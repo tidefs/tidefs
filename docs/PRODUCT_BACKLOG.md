@@ -16549,6 +16549,12 @@ envelope. A failed envelope write can leave an incomplete file. This
 assumes a stable operator-owned directory and does not qualify power
 loss or resumption of partially written encrypted members.
 
+**Taken — snajpagent ba0690, encrypted create on retained labels.**
+Do not let `pool create` write a new key envelope against an existing
+encrypted creation label. Check the original envelope and full member
+bytes are unchanged. Keep plaintext retry and internal same-key bootstrap
+separate; do not add an operator resume path in this slice.
+
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
