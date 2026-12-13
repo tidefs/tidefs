@@ -28540,24 +28540,56 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
-        let options = StoreOptions::default();
+        for member in &config.devices {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&member.path)
+                .unwrap()
+                .set_len(16 * 1024 * 1024)
+                .unwrap();
+        }
+        let budget = crate::worker_budget::WorkerBudget::new(Some(4));
+        let options = StoreOptions {
+            worker_budget: budget.clone(),
+            ..StoreOptions::default()
+        };
         let properties = PoolProperties {
             redundancy_policy: PoolRedundancyPolicy::replicated(2),
             ..PoolProperties::default()
         };
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
-        let mut objects = [b"low".as_slice(), b"high".as_slice()].map(ObjectKey::from_name);
+        let mut objects: Vec<_> = (0_u32..1030)
+            .map(|row| ObjectKey::from_name(&row.to_le_bytes()))
+            .collect();
         objects.sort_unstable_by_key(|key| placement_receipt_object_key(*key));
-        let [low, high] = objects.map(placement_receipt_object_key);
-        let (_, prior) = pool.put_with_receipt(IoClass::Data, objects[0], b"first").unwrap();
-        let (_, later) = pool.put_with_receipt(IoClass::Data, objects[1], b"second").unwrap();
+        // Put both failures on opposite sides of the wave boundary and
+        // write the two test keys last so the expected ceiling is explicit.
+        for &key in &objects[1..objects.len() - 1] {
+            pool.put_with_receipt(IoClass::Data, key, b"inventory row")
+                .unwrap();
+        }
+        let [first, last] = [objects[0], *objects.last().unwrap()];
+        let [low, high] = [first, last].map(placement_receipt_object_key);
+        let (_, prior) = pool
+            .put_with_receipt(IoClass::Data, first, b"first")
+            .unwrap();
+        let (_, later) = pool
+            .put_with_receipt(IoClass::Data, last, b"second")
+            .unwrap();
         let compare = |pool: &Pool| {
             let devices = &pool.devices;
-            let compact = compact_mirror_receipt_max([
+            let stores = [
                 devices[0].single_raw_receipt_store().unwrap(),
                 devices[1].single_raw_receipt_store().unwrap(),
-            ]);
-            let general = discover_placement_receipt_inventory(devices).map(|result| result.max_generation);
+            ];
+            let compact = compact_mirror_receipt_max(stores);
+            let inline = {
+                let _occupied = budget.try_reserve(4).unwrap();
+                compact_mirror_receipt_max(stores)
+            };
+            assert_eq!(format!("{compact:?}"), format!("{inline:?}"));
+            let general =
+                discover_placement_receipt_inventory(devices).map(|result| result.max_generation);
             assert_eq!(format!("{compact:?}"), format!("{:?}", general.map(Some)));
             compact
         };
@@ -28567,7 +28599,9 @@ mod tests {
         assert_eq!(compare(&pool).unwrap(), Some(later.generation));
         let mut changed = prior.clone();
         changed.generation = later.generation + 1;
-        pool.devices[1].put_pool_internal(low, &changed.encode().unwrap()).unwrap();
+        pool.devices[1]
+            .put_pool_internal(low, &changed.encode().unwrap())
+            .unwrap();
         assert_eq!(compare(&pool).unwrap(), Some(changed.generation));
         // A decoded older wire has no replay seal to rebind when changing
         // epoch. The ceiling reader already accepts that wire on either arm.
@@ -28580,35 +28614,67 @@ mod tests {
             wire
         };
         changed.generation = prior.generation;
-        pool.devices[1].put_pool_internal(low, &with_epoch(&changed, prior.epoch + 1)).unwrap();
+        pool.devices[1]
+            .put_pool_internal(low, &with_epoch(&changed, prior.epoch + 1))
+            .unwrap();
         assert_invalid_options_reason_contains(compare(&pool), "reuse one pool generation");
         // A later original-generation conflict must not hide an earlier epoch error.
         changed.generation = later.generation + 1;
-        pool.devices[0].put_pool_internal(low, &with_epoch(&prior, prior.epoch + 1)).unwrap();
-        pool.devices[1].put_pool_internal(low, &changed.encode().unwrap()).unwrap();
+        pool.devices[0]
+            .put_pool_internal(low, &with_epoch(&prior, prior.epoch + 1))
+            .unwrap();
+        pool.devices[1]
+            .put_pool_internal(low, &changed.encode().unwrap())
+            .unwrap();
         let mut colliding = later.clone();
         colliding.generation = prior.generation;
-        pool.devices[1].put_pool_internal(high, &colliding.encode().unwrap()).unwrap();
-        assert_invalid_options_reason_contains(compare(&pool), "epoch and generation order conflict");
+        pool.devices[1]
+            .put_pool_internal(high, &colliding.encode().unwrap())
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            compare(&pool),
+            "epoch and generation order conflict",
+        );
 
         // Frame damage at a later key wins over semantics on the same
         // member; damage on a later member cannot hide an earlier error.
         pool.sync_all().unwrap();
         let location = pool.devices[1].store().location_of(high).unwrap();
-        let disk = fs::OpenOptions::new().read(true).write(true).open(&config.devices[1].path).unwrap();
+        let disk = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&config.devices[1].path)
+            .unwrap();
         let mut prior_byte = [0];
-        disk.read_exact_at(&mut prior_byte, location.payload_offset).unwrap();
-        disk.write_all_at(&[prior_byte[0] ^ 1], location.payload_offset).unwrap();
-        assert!(matches!(compare(&pool), Err(StoreError::ChecksumMismatch { .. })));
-        pool.devices[0].put_pool_internal(low, b"invalid receipt").unwrap();
+        disk.read_exact_at(&mut prior_byte, location.payload_offset)
+            .unwrap();
+        disk.write_all_at(&[prior_byte[0] ^ 1], location.payload_offset)
+            .unwrap();
+        assert!(matches!(
+            compare(&pool),
+            Err(StoreError::ChecksumMismatch { .. })
+        ));
+        pool.devices[0]
+            .put_pool_internal(low, b"invalid receipt")
+            .unwrap();
         assert_invalid_options_reason_contains(compare(&pool), "corrupt or unverifiable");
-        disk.write_all_at(&prior_byte, location.payload_offset).unwrap();
+        disk.write_all_at(&prior_byte, location.payload_offset)
+            .unwrap();
         pool.sync_all().unwrap();
         drop(pool);
-        let before: Vec<_> = config.devices.iter().map(|member| fs::read(&member.path).unwrap()).collect();
-        for open in [Pool::open_for_mount_access_probe, Pool::open_read_only_existing, Pool::open] {
+        let before: Vec<_> = config
+            .devices
+            .iter()
+            .map(|member| fs::read(&member.path).unwrap())
+            .collect();
+        for open in [
+            Pool::open_for_mount_access_probe,
+            Pool::open_read_only_existing,
+            Pool::open,
+        ] {
             assert_invalid_options_reason_contains(
-                open(config.clone(), properties.clone(), &options), "corrupt or unverifiable",
+                open(config.clone(), properties.clone(), &options),
+                "corrupt or unverifiable",
             );
             for (member, prior) in config.devices.iter().zip(&before) {
                 assert_eq!(&fs::read(&member.path).unwrap(), prior);
