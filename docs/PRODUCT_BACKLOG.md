@@ -16011,6 +16011,10 @@ and intent replay tests. Production dispatch and commit ordering are
 unchanged. The fixture still stages its own candidate and does not carry
 the full commit continuation or clean the adapter's dirty ranges.
 
+**Taken — snajpagent, split synchronous filesystem commit preparation.**
+Carry the schedule, replay undo, and exact successor accounting across
+the preparation boundary without changing publication or intent order.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
