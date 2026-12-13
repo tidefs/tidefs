@@ -57,7 +57,17 @@ Section CatalogInspection.
     destruct claim, exported, exact; simpl; try discriminate.
     intros H; inversion H; auto.
   Qed.
+
+  Theorem catalog_inspection_refuses_unused_input claim exported supplied admitted selected :
+    admitted < supplied ->
+    inspect_catalog claim exported (Nat.eqb supplied admitted) selected = None.
+  Proof.
+    intro H. assert (supplied <> admitted) by (intros ->; now apply Nat.lt_irrefl in H).
+    apply Nat.eqb_neq in H0. rewrite H0. destruct claim, exported; reflexivity.
+  Qed.
 End CatalogInspection.
+
+Print Assumptions catalog_inspection_refuses_unused_input.
 
 (* Label discovery does not authorize an offline status result. Present
    members must be disjoint; missing members still report degraded health. *)

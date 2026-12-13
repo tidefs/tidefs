@@ -1125,7 +1125,8 @@ pub fn with_exported_pool_inspection<T>(
 }
 
 /// Open the selected exported roster read-only, retaining the members
-/// checked under the import claim. Finish all member I/O in the callback.
+/// checked under the import claim. Every supplied path must select a
+/// member. Finish all member I/O in the callback.
 pub fn with_exported_read_only_pool<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1144,6 +1145,13 @@ pub fn with_exported_read_only_pool<T>(
             return Err(ImportError::BadPoolState { state: config.state.to_string() });
         }
         let mut members = open_admitted_members(&config.device_tree, &selected.offsets, true)?;
+        // The scan and assembler reject duplicate inputs and member identities.
+        // A shorter admitted roster therefore means a supplied path was unused.
+        if members.len() != device_paths.len() {
+            return Err(ImportError::Assembly {
+                msg: "offline inspection requires every supplied device to be an admitted Pool member".into(),
+            });
+        }
         let report = build_label_agreement_report_for_devices(&mut members, true)?;
         verify_label_agreement(&report)?;
         verify_opened_roster(&config, &report)?;
