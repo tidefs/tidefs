@@ -65,3 +65,19 @@ Proof. apply close_preserves_dirty_owners. Qed.
 
 Print Assumptions hosted_close_success_requires_terminal_live.
 Print Assumptions hosted_close_preserves_dirty_owners.
+
+(* A busy try-lock is a clean refusal only before a provider owns the
+   write. The ordinary close still supplies its own result. *)
+Definition close_after_busy (posted : bool) ordinary owners :=
+  if posted then close (Refused 5) None owners else close ordinary None owners.
+
+Theorem busy_before_post_uses_ordinary_close ordinary owners :
+  close_after_busy false ordinary owners = close ordinary None owners.
+Proof. reflexivity. Qed.
+
+Theorem busy_after_post_cannot_retry_or_acknowledge ordinary owners :
+  close_after_busy true ordinary owners = (Some 5, false, false, owners).
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_before_post_uses_ordinary_close.
+Print Assumptions busy_after_post_cannot_retry_or_acknowledge.

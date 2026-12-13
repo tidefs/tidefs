@@ -3770,7 +3770,11 @@ impl SharedPoolDatasetOwner {
         if close { return Ok(None); }
         let minimum = if close { 1 } else { 16 * 1024 };
         let capture = {
-            let mut owner = self.try_borrow_checked()?;
+            let mut owner = match self.try_borrow_checked() {
+                // No provider transfer or mutation authority has been opened.
+                Err(Errno::EBUSY) if close => return Ok(None),
+                result => result?,
+            };
             #[cfg(feature = "root-bound-allocation-trial")]
             if close && !owner.store.pool().trial_detached_file_enabled() { return Ok(None); }
             if !owner.allows_detached_file_encoding()
@@ -3806,7 +3810,11 @@ impl SharedPoolDatasetOwner {
             return Ok(None);
         };
         let Some((leaf, bytes)) = prepared.single_new_leaf() else { return Ok(None); };
-        let mut owner = self.try_borrow_checked()?;
+        let mut owner = match self.try_borrow_checked() {
+            // The captured image only pins bytes; drop it before ordinary close.
+            Err(Errno::EBUSY) if close => return Ok(None),
+            result => result?,
+        };
         if !owner.detached_file_image_is_current(inode, &image) { return Ok(None); }
         owner.ensure_mutation_allowed("post file sync append")
             .map_err(|error| vfs_engine_impl::map_errno(&error))?;
