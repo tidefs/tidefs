@@ -753,6 +753,11 @@ fn handle_attach(
         tidefs_pool_import::verify_selected_label_features(&selected.features)
             .map_err(|error| error.to_string())?;
         tidefs_pool_import::verify_selected_device_layouts(selected)
+            .and_then(|()| tidefs_pool_import::verify_selected_commit_groups(selected))
+            .and_then(|()| tidefs_pool_import::verify_selected_label_feature_agreement(selected))
+            .and_then(|()| tidefs_pool_import::verify_selected_device_classes(selected))
+            .and_then(|()| tidefs_pool_import::verify_selected_pool_states(selected))
+            .and_then(|()| tidefs_pool_import::verify_selected_pool_lifecycle(selected))
             .map_err(|error| error.to_string())?;
         // Live routing and standalone recovery both precede the importer's
         // final geometry check on the handles it will use for I/O.
