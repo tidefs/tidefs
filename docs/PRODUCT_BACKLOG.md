@@ -29208,6 +29208,39 @@ near-full fixture and verify original volume and file bytes after handoff.
 This does not claim the stock serial planner, concurrent volume mutation,
 mirror tuning or the native wire cutover.
 
+**Verified privately — near-full refill and detached block handoff.** With
+only the mixed-roster Runtime change, the same 256 MiB Strict fixture
+refilled 257,687,552 bytes and 61 full files instead of 12,582,912 bytes
+and three full files. It passed again keeping the detached 128 KiB file
+and receipt at their original offsets through an ordinary ublk `fsync`
+and cold reattachment. The named volume's entire 8 MiB and the FUSE
+cohort, metadata and guard matched. On each Strict run the operator
+refused the damaged selected body and the damaged selected receipt before
+any member byte changed. Both Writeback cuts passed the same refill and
+named handoff: read-only recovery left the member unchanged, selected the
+exact predecessor before the first normal copy and the exact successor
+before the second, and allowed writable repair. The recovery floor stayed
+unchanged.
+
+The Runtime rejects the entire retirement if its exact nomination set
+intersects the unchanged volume's semantic root, map, leaf, or payload, or
+the successor filesystem root. The focused Linux loop check also rejects
+a changed sibling reference; removing just the separate mapped named
+publisher makes that test fail at FLUSH with `PublicationOutcomeUncertain`.
+Rocq checked the abstract retained-set and recovery arithmetic rules, not
+the Rust closure reader, selector or device. The trial rewalks the named
+volume on each affected publication; it is not bounded for large
+volumes. Keep it private: no mixed concurrent writer, sustained refill,
+native or OpenZFS qualification follows from these runs.
+
+| Private 256 MiB Linux evidence | SHA-256 |
+| --- | --- |
+| Candidate CLI | `6018267483ee2cdc8759a816bbfcb811661d429de84a7b4476ba9a9f00a22984` |
+| Strict two runs and implementation patch | `bc1282931498067dd66ea42796c1e77e701836be311d679b9e641830488f60f0` |
+| Writeback two cuts | `d8a51c7631b3c1a3100fd02c542d3ab89f629684b4eac09add5efeaaf5a407ab` |
+| Sibling exclusion test | `17fd06f97c00883126c295d303f640c82783a5c89b6395aa1b48516215a31c3c` |
+| Separate named publisher positive and mutation | `0b3ef71efd1ac9c4dba714ab12f8e5fd473b4b0c65196c7f1b0cd4fef910f752` |
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
