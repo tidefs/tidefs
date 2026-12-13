@@ -7605,34 +7605,109 @@ fn explicit_pool_commands_report_early_refusals_as_json() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn offline_integrity_cannot_pad_a_missing_mirror_member_with_a_blank_device() {
+fn live_and_exported_integrity_refuse_unused_mirror_inputs() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "padded-roster");
     let peer = work.path().join("mirror.img");
     File::create(&peer).unwrap().set_len(256 << 20).unwrap();
     let blank = work.path().join("blank.img");
     File::create(&blank).unwrap().set_len(256 << 20).unwrap();
-    let created = json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    let created =
+        json(
+            pool.create()
+                .arg(&peer)
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
     assert_eq!(created["state"], "EXPORTED");
     pool.mount_again_on(&[], &[&peer]);
     fs::create_dir(pool.mount.join("directory")).unwrap();
+    let witness = pool.mount.join("directory/witness");
+    let bytes = b"synced data in the selected mirror";
+    fs::write(&witness, bytes).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(pool.mount.join("directory"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
     File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    pool.mount_again_on(&["--read-only"], &[&peer]);
+    let digest = || {
+        [&pool.member, &peer, &blank].map(|member| {
+            let file = File::open(member).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            (
+                blake3::Hasher::new()
+                    .update_reader(file)
+                    .unwrap()
+                    .finalize(),
+                modified,
+            )
+        })
+    };
+    let check = |operation| {
+        let mut cmd = ctl();
+        cmd.args(["pool", operation, &pool.name]);
+        cmd
+    };
+    let owner = json(&mut check("status"));
+    let live = json(&mut check("integrity-check"));
+    assert_eq!(live["pass"], true, "{live}");
+    assert_eq!(live["state_source"], "live-owner", "{live}");
+    let exact = json(
+        check("integrity-check")
+            .arg("--devices")
+            .args([&pool.member, &peer]),
+    );
+    assert_eq!(exact["pass"], true, "{exact}");
+    assert_eq!(exact["state_source"], "live-owner", "{exact}");
+    let before = digest();
+    for paths in [[&pool.member, &peer, &blank], [&blank, &pool.member, &peer]] {
+        let output = check("integrity-check")
+            .arg("--devices")
+            .args(paths)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "unused integrity path: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pass"], false, "{report}");
+        assert!(report.get("verifier").is_none(), "{report}");
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("every supplied device"),
+            "{report}"
+        );
+    }
+    assert_eq!(json(&mut check("status"))["pid"], owner["pid"]);
+    assert_eq!(fs::read(&witness).unwrap(), bytes);
+    assert_eq!(digest(), before);
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
-    let digest = || [&pool.member, &peer, &blank].map(|member| {
-        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
-    });
     let before = digest();
     let check = |operation| {
         let mut cmd = ctl();
-        cmd.args(["pool", operation, &pool.name, "--devices"]).arg(&pool.member);
+        cmd.args(["pool", operation, &pool.name, "--devices"])
+            .arg(&pool.member);
         cmd
     };
-    let status = json(check("status").arg(&blank));
+    let status = json(&mut check("status"));
     assert_eq!(status["health"], "DEGRADED", "{status}");
-    assert_eq!(json(check("integrity-check").arg(&peer))["pass"], true);
-    for extra in [None, Some(&blank)] {
+    let exact = json(check("integrity-check").arg(&peer));
+    assert_eq!(exact["pass"], true, "{exact}");
+    assert_eq!(exact["state_source"], "offline-explicit-devices", "{exact}");
+    for (extra, reason) in [
+        (None, "requires one complete Pool member"),
+        (Some(&blank), "every supplied device"),
+    ] {
         let mut cmd = check("integrity-check");
         if let Some(extra) = extra {
             cmd.arg(extra);
@@ -7641,7 +7716,12 @@ fn offline_integrity_cannot_pad_a_missing_mirror_member_with_a_blank_device() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(1), "{report}");
         assert_eq!(report["pass"], false, "{report}");
-        assert!(report["error"].as_str().is_some_and(|error| error.contains("requires one complete Pool member")), "{report}");
+        assert!(
+            report["error"]
+                .as_str()
+                .is_some_and(|error| error.contains(reason)),
+            "{report}"
+        );
         assert!(report.get("verifier").is_none(), "{report}");
     }
     assert_eq!(digest(), before);
