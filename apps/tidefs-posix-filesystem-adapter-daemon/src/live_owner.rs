@@ -625,6 +625,18 @@ fn prepare_namespace_mount_dir(path: &Path, require_empty: bool) -> Result<(), S
     inspect_mount_directory(path, require_empty)
 }
 
+#[cfg(target_os = "linux")]
+fn sync_mount_parent(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync mount directory parent {}: {error}", path.display()))
+}
+
 struct SecondaryFilesystemMount {
     owner: SharedPoolDatasetOwner,
     dataset_id: [u8; 16],
@@ -927,7 +939,7 @@ impl SecondaryFilesystemMounts {
             && root.unmount.is_visible()
     }
 
-    fn automatic_mountpoint(&self, dataset: &str) -> Result<Option<PathBuf>, String> {
+    fn automatic_mountpoint(&self, dataset: &str, sync_namespace: bool) -> Result<Option<PathBuf>, String> {
         let (parent, leaf) = dataset.rsplit_once('/').unwrap_or(("root", dataset));
         let normal = |component: &str| !matches!(component, "" | "." | "..") && !component.contains('\0');
         if !dataset.split('/').all(normal) || dataset == "root" {
@@ -952,6 +964,14 @@ impl SecondaryFilesystemMounts {
         }
         let path = directory.join(leaf);
         prepare_namespace_mount_dir(&path, true)?;
+        if sync_namespace {
+            // The new catalog entry must not outlive the path that a
+            // read-only reimport needs in order to mount it.
+            sync_mount_parent(&directory)?;
+            if directory != parent_mount.path {
+                sync_mount_parent(&parent_mount.path)?;
+            }
+        }
         Ok(Some(path))
     }
 
@@ -979,7 +999,7 @@ impl SecondaryFilesystemMounts {
                 .collect()
         };
         for path in paths {
-            let mount = self.automatic_mountpoint(&path).and_then(|mountpoint| {
+            let mount = self.automatic_mountpoint(&path, false).and_then(|mountpoint| {
                 let Some(mountpoint) = mountpoint else { return Ok(None); };
                 SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
             });
@@ -3971,7 +3991,7 @@ fn create_dataset_request(
         ) {
             return live_admin_malformed("only filesystems can be mounted on create");
         }
-        let mountpoint = match mounts.automatic_mountpoint(dataset) {
+        let mountpoint = match mounts.automatic_mountpoint(dataset, true) {
             Ok(Some(path)) => path,
             Ok(None) => return LivePoolAdminResponse::error(1, "parent filesystem is not mounted; mount it first or use --no-mount"),
             Err(error) => return LivePoolAdminResponse::error(1, error),
