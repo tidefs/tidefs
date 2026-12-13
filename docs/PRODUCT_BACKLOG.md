@@ -4439,9 +4439,11 @@ features, bad layout checksums, and layout size mismatches, preserving the
 owner, import claim, and both images. Export with the original member still
 works. Offline admission and export by name are unchanged.
 
-**Taken — snajpagent 065d, unique live owner for name-only Pool export.**
-Refuse to export by name when two reachable Pools use that name. Keep
-explicit device selection and kernel export unchanged.
+**Name-only Pool export refuses two reachable Pools with the same name.**
+On Linux, the old command silently stopped one of two same-name userspace
+owners. Normal and forced export now refuse and list both UUIDs without
+changing either claim. Export with explicit devices still selects the
+intended Pool, and export by name works once only one owner matches.
 
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
