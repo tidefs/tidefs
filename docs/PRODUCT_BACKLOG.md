@@ -32954,6 +32954,21 @@ covers one cold fold, not repeated interruption of the fold, power loss
 or OpenZFS parity. Evidence SHA-256:
 `a6a5a7d98997453603b80fda84f9c509f5c67800663092b5ad9a70568649e026`.
 
+The private recovery now reuses a complete prepared checkpoint when the
+selected inline edit reproduces its exact root and dependencies. On the
+same filled-member fixture, the second checkpoint append passed its
+barrier before the selector write failed. The first writable recovery
+then hit another injected `EIO` at the selecting write and did not mount.
+A fresh read-only import still returned the exact volume without writing;
+a second writable import recovered the same volume and synced FUSE files
+and exported successfully. Both writable recovery attempts wrote only
+fixed selector offsets, with no new append in Strict or Writeback. An
+earlier cut, before the checkpoint append, instead took the funded cold
+fold and recovered the same bytes in both modes. These are syscall fault
+cuts, not physical power-loss tests or an equal-durability throughput
+result. Evidence SHA-256:
+`c250206ff07e01c4c3865a9c38c3a6039a7f5531499390ea796edfc2f5532c53`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
