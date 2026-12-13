@@ -37167,10 +37167,12 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — detach three bottom nodes of a two-level standalone FLUSH map (snajpagent).**
-Check sibling progress while the third bottom node is held, refusal on
-damage, same-descriptor retry and exact reopen. Keep mounted, deeper
-three-path, and wider shapes guarded; preserve the publication checks.
+**Standalone FLUSH can read three bottom nodes of a two-level map outside the Pool lock.**
+On Linux, a sibling write synced while the third node was held. The
+baseline and the wider control waited. Damage to the third node caused
+`EIO` without advancing the selector. Restoring it let the same descriptor
+flush its staged edits, and both volumes reopened byte-for-byte. Mounted
+admission and final publication checks are unchanged.
 
 **Standalone FLUSH uses the existing six-interior-node budget at every map depth.**
 On Linux, a sibling write synced during the held second bottom-node read
