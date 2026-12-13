@@ -39,7 +39,7 @@ fn verified(path: &Path) -> [u8; 32] {
 }
 
 #[test]
-fn name_and_inode_range_require_all_retained_data() {
+fn voter_observations_require_all_retained_data() {
     use std::num::NonZeroU64;
     use tidefs_canonical_frame::FrameError;
     use tidefs_local_member::FileEdit;
@@ -87,6 +87,14 @@ fn name_and_inode_range_require_all_retained_data() {
     let check_damage = |voter: &FilesystemVoterMember| {
         disk.write_all_at(b"!", at as u64).unwrap();
         disk.sync_all().unwrap();
+        assert!(matches!(
+            voter.verify_selected(),
+            Err(Error::Frame(FrameError::DigestMismatch))
+        ));
+        assert!(matches!(
+            voter.entries(),
+            Err(Error::Frame(FrameError::DigestMismatch))
+        ));
         for name in [b"source".as_slice(), b"target", b"missing"] {
             assert!(matches!(
                 voter.lookup(name),
@@ -101,6 +109,14 @@ fn name_and_inode_range_require_all_retained_data() {
         }
         disk.write_all_at(&bytes[at..at + 1], at as u64).unwrap();
         disk.sync_all().unwrap();
+        voter.verify_selected().unwrap();
+        assert_eq!(
+            voter.entries().unwrap(),
+            vec![
+                (b"source".to_vec(), file.inode),
+                (b"target".to_vec(), sibling.inode),
+            ]
+        );
         assert_eq!(voter.lookup(b"source").unwrap(), Some(file));
         assert_eq!(voter.lookup(b"missing").unwrap(), None);
     };

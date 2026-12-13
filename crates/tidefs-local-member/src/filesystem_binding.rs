@@ -337,6 +337,7 @@ pub struct FilesystemVoterMember {
     selected: Enrollment,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum FileQuery<'a> {
     Name(&'a [u8]),
     Range {
@@ -347,22 +348,29 @@ pub(super) enum FileQuery<'a> {
 }
 
 pub(super) struct FileRead<'a> {
-    selected: &'a Enrollment,
     query: FileQuery<'a>,
     reply: &'a mut Option<(NamedFile, Vec<u8>)>,
 }
 
-impl FileRead<'_> {
-    pub(super) fn verify(self, view: &PoolView<'_>, retained: Retained) -> Result<(), Error> {
-        if view.filesystem_binding.as_ref() != Some(self.selected) {
+impl Enrollment {
+    pub(super) fn verify_observation(
+        &self,
+        view: &PoolView<'_>,
+        retained: Retained,
+        file: Option<FileRead<'_>>,
+    ) -> Result<(), Error> {
+        if view.filesystem_binding.as_ref() != Some(self) {
             return Err(Error::FilesystemBindingMismatch);
         }
-        *self.reply = view.voter_file(
-            self.selected.binding.dataset,
-            self.selected.cursor.root(),
-            self.query,
+        let reply = view.verify_voter_data(
+            self.binding.dataset,
+            self.cursor.root(),
+            file.as_ref().map(|f| f.query),
             retained,
         )?;
+        if let Some(file) = file {
+            *file.reply = reply;
+        }
         Ok(())
     }
 }
@@ -768,14 +776,24 @@ impl FilesystemVoterMember {
         }
     }
 
+    // A barrier and a directory open need the same fresh verification
+    // as a file read, but neither needs to capture a file range.
+    fn observe(&self, file: Option<FileRead<'_>>) -> Result<PoolView<'_>, Error> {
+        let reader = self.reader()?;
+        let (view, _) = reader.walk_for(
+            &reader.retained_roots(0)?,
+            WalkGoal::Observe(&self.selected, file),
+        )?;
+        Ok(view)
+    }
+
     pub fn verify_selected(&self) -> Result<(), Error> {
-        self.selected.checked_view(self.reader()?).map(|_| ())
+        self.observe(None).map(|_| ())
     }
 
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
-        self.selected
-            .checked_view(self.reader()?)?
-            .voter_entries(self.selected.binding.dataset)
+        self.observe(None)?
+            .into_voter_entries(self.selected.binding.dataset)
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
@@ -798,16 +816,11 @@ impl FilesystemVoterMember {
     }
 
     fn observe_file(&self, query: FileQuery<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
-        let reader = self.reader()?;
         let mut reply = None;
-        reader.walk_for(
-            &reader.retained_roots(0)?,
-            WalkGoal::File(FileRead {
-                selected: &self.selected,
-                query,
-                reply: &mut reply,
-            }),
-        )?;
+        self.observe(Some(FileRead {
+            query,
+            reply: &mut reply,
+        }))?;
         Ok(reply)
     }
 

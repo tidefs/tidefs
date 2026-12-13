@@ -41881,10 +41881,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, verified clustered FUSE listings and barriers.**
-Use one verification pass per voter observation for `entries` and
-`verify_selected` in `tidefs-local-member`. Measure mounted listings
-and sync. Check corruption, retained directory handles and quorum loss.
+**Clustered FUSE listings and barriers.** Each observation checks the
+retained data once. With 14 files, a [fresh listing](../validation/clustered-filesystem/README.md#listings-and-clean-file-sync)
+took 140 member reads instead of 227. A clean `fsync` took 28 instead
+of 45. A damaged predecessor still blocked both. Each page and sync
+still requires fresh quorum authority.
 
 **Clustered FUSE name lookup.** The voter uses the names and inode
 metadata from the current verification pass. With 13 sibling files,

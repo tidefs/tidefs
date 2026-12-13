@@ -224,6 +224,29 @@ namespace, including on slow storage. The same quorum and serial owner
 still limit concurrency. Extending beyond this bounded profile would
 require a different authentication and recovery contract.
 
+### Verify listings and barriers in one pass per observation
+
+At `tidefs/tidefs@10292c34c`, a fresh listing of 14 files took 227
+member reads. A clean file `fsync` took 45. Each barrier checked the
+retained roots and then read the selected metadata and payloads again
+for the logical digest. A directory open also reread the names.
+
+Use the same [split verification](#check-each-retained-payload-once)
+for every voter observation. A barrier needs no file result. For a
+directory open, move the ordered names out of the verified view only
+after the digest and remaining retained frames pass. Neither path keeps
+a view across requests. File and directory sync still require a fresh
+majority after any pending edit resolves. A captured directory still
+needs fresh authority for each page. Allocator marks, takeover and
+publication keep their own checks.
+
+Reject this change if damage to a current or preceding frame permits
+success, if a minority serves a page or completes sync, or if an open
+directory changes after rename. Count reads per mounted call and time
+separate runs. Each extra inode must cost one member read per barrier,
+not two. Several observations can still precede one listing. This does
+not address round-trip cost or the linear cost of checking all files.
+
 ### Truncate to the current length
 
 At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the

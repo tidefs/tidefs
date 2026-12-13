@@ -559,15 +559,18 @@ impl PoolView<'_> {
         Ok((root, bytes))
     }
 
-    pub(super) fn voter_entries(&self, id: DatasetId) -> Result<DirectoryEntries, Error> {
-        fs(&self.catalog, id)?.entries(self.reader, id)
+    pub(super) fn into_voter_entries(mut self, id: DatasetId) -> Result<DirectoryEntries, Error> {
+        match self.catalog.remove(&id.0) {
+            Some(Dataset::Filesystem(fs)) => Ok(fs.names.into_iter().collect()),
+            _ => Err(Error::FilesystemNotFound),
+        }
     }
 
-    pub(super) fn voter_file(
+    pub(super) fn verify_voter_data(
         &self,
         id: DatasetId,
         expected: [u8; 32],
-        query: filesystem_binding::FileQuery<'_>,
+        query: Option<filesystem_binding::FileQuery<'_>>,
         mut retained: Retained,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         use filesystem_binding::FileQuery;
@@ -575,15 +578,16 @@ impl PoolView<'_> {
         // read_inodes checked every name against this table. A lookup
         // needs only metadata, but even a miss must finish the full scan.
         let (wanted, offset, size) = match query {
-            FileQuery::Name(name) => {
+            None => (None, 0, 0),
+            Some(FileQuery::Name(name)) => {
                 valid_name(name)?;
                 (fs.names.get(name).copied(), 0, 0)
             }
-            FileQuery::Range {
+            Some(FileQuery::Range {
                 inode,
                 offset,
                 size,
-            } => (Some(inode), offset, size),
+            }) => (Some(inode), offset, size),
         };
         let mut reply = None;
         let root = hash_files(self.reader, id, &fs.names, &fs.inodes, None, |inode, bytes| {

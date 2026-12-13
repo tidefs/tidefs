@@ -149,7 +149,7 @@ def main():
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--measure-read', choices=('time', 'trace'),
-                   help='time reads and name lookups or count their member reads before --overwrite')
+                   help='time reads, lookups, listings and sync or count their member reads before --overwrite')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -1762,6 +1762,9 @@ def main():
                 source, missing = mount / 'source', mount / 'missing'
                 measure_observation('hits', lambda: lookup(source), (ino, len(DATA), 1), traces.values())
                 measure_observation('misses', lambda: lookup(missing), None, traces.values())
+                names = sorted([*siblings, 'source'])
+                measure_observation('listings', lambda: os.listdir(mount), names, traces.values())
+                measure_observation('syncs', lambda: os.fsync(fd), None, traces.values())
             if streams is not None:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.

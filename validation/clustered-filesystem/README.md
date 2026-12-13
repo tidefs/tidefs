@@ -507,8 +507,9 @@ voter does not determine which other voter will win the election.
 
 Run `voter.py CLI NEW_WORK_DIR --mounted --overwrite --measure-read trace`
 to count `pread64` calls on the three voters' member files. The test
-measures three batches of 64 calls: reads of the same 442-byte file,
-`stat` on that file and `stat` on a missing name. This uses the [member tracer](../performance/hosted-singleton/trace.c)
+measures five batches of 64 calls: reads of the same 442-byte file,
+`stat` on that file, `stat` on a missing name, fresh directory listings
+and `fsync` on the clean file. This uses the [member tracer](../performance/hosted-singleton/trace.c)
 and needs a C compiler. It measures requests to the kernel, not physical
 disk traffic. Use `--measure-read time` in a fresh directory for 512
 calls per batch without the tracer. Both modes check every reply, then exercise
@@ -570,6 +571,28 @@ hits/s before the change and 98.5–98.7 after it. Misses rose from
 128.4–136.4/s to 145.0–145.2/s. The middle pair ran the changed build
 first. Each retained read still took 28 member reads. All three voters
 ran on one Linux VM. These results do not measure scaling across hosts.
+
+#### Listings and clean file sync
+
+Each voter [checks retained data once per observation](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#verify-listings-and-barriers-in-one-pass-per-observation).
+The listing test opens the directory each time and checks every name in
+order. The clean `fsync` test measures the quorum check without a pending
+write. With 13 siblings, each listing still took five times as many
+member reads as one sync.
+
+| Siblings | Operation | `tidefs/tidefs@10292c34c` | Single pass |
+| ---: | --- | ---: | ---: |
+| 0 | Listing | 97 calls, 428 KiB | 75 calls, 340 KiB |
+| 0 | Sync | 19 calls, 84 KiB | 15 calls, 68 KiB |
+| 13 | Listing | 227 calls, 948 KiB | 140 calls, 600 KiB |
+| 13 | Sync | 45 calls, 188 KiB | 28 calls, 120 KiB |
+
+Three pairs of untraced debug runs used 13 siblings and three voter
+processes on one Linux VM. The middle pair ran the changed build first.
+Median listing times fell from 18.370–23.947 ms to 16.260–17.034 ms.
+Median sync times fell from 3.466–3.631 ms to 3.153–3.397 ms. Sync p95
+rose from 5.071 ms to 10.909 ms in the middle pair and fell in the
+other two. These runs don’t establish lower tail latency.
 
 ### Low-capacity FUSE
 
