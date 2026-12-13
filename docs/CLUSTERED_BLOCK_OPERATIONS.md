@@ -56,14 +56,15 @@ list does not authorize an attachment; the attachment still needs its own
 grant. A maintenance hold blocks new acquisition. It does not drain an
 existing holder or prove that a machine or RDMA endpoint is fenced.
 
-An expired holder certificate stays in the sealed roster. It does not
+An expired holder or operator certificate stays in the sealed roster. It does not
 prevent voters from reopening an existing journal or another, valid holder
-from authenticating. The expired holder cannot start a new attachment.
+from authenticating. The expired holder cannot start a new attachment, and an
+expired operator cannot make a new maintenance request or query operator status.
 Expiry does not release an existing grant or constitute a fence. Return
 grants before their holder certificates expire. Do not remove the expired
 row or substitute a new certificate: either edit changes the roster seal.
-Expiry of a voter, holder-service, or operator certificate is outside this
-recovery path.
+An existing maintenance hold stays in force. Expiry of a voter or holder-service
+certificate is outside this recovery path.
 
 ## Replace one original voter
 

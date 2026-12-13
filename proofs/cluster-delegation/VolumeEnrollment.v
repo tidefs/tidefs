@@ -444,3 +444,18 @@ Proof.
   destruct retained as [leaf|]; [|discriminate]. simpl.
   rewrite !andb_true_iff, Nat.eqb_eq. intros [[H ->] G]. auto.
 Qed.
+
+(* The optional operator is also a passive client row for roster recovery.
+   A maintenance request uses its own live certificate, not holder authority. *)
+Definition operator_may_manage retained current_tls presented quorum :=
+  use_holder retained current_tls presented quorum.
+
+Theorem expired_operator_remains_pinned_but_cannot_manage pin presented quorum :
+  retain_holder false Expired true pin = Some pin /\
+  operator_may_manage (retain_holder false Expired true pin) false presented quorum = false.
+Proof. now split. Qed.
+
+Theorem operator_management_requires_exact_current_credential retained live presented quorum :
+  operator_may_manage retained live presented quorum = true ->
+  retained = Some presented /\ live = true /\ quorum = true.
+Proof. apply live_holder_still_requires_exact_current_credential. Qed.

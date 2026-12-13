@@ -70,7 +70,7 @@ def certificates(out, readers=0):
 
 
 def block_credentials(cli, out, readers, operator=False, learners=0, replacement=False,
-                      holder_expiry=False):
+                      expiring_leaf=None):
     # Each role gets its own request and key. Only the public request goes
     # through the issuer, and only the leaf and the public CA go back.
     def credential(*args):
@@ -94,7 +94,7 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
             # The signer gets the public copy, not access to a node directory.
             request = shutil.copyfile(local / 'request.der', offline / f'{name}.request.der')
             issued = offline / name
-            days = '4' if holder_expiry and name != 'w3' else '1'
+            days = '4' if expiring_leaf and name != expiring_leaf else '1'
             credential('issue', issued, '--ca', ca, '--request', request,
                        '--role', cert_role, '--days', days,
                        *(() if cert_role in ('holder', 'operator') else ('--name', 'learner' if prefix == 'l' else name)))
@@ -197,10 +197,10 @@ def stage(opts, report, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.maintenance_hold or learner
+    operator = opts.maintenance_hold or opts.operator_expiry or learner
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
-                                         holder_expiry=opts.holder_expiry)
+                                         expiring_leaf='w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else None)
 
     def stage_key(name, destination):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
@@ -254,7 +254,7 @@ def stage(opts, report, tmp):
                 (role / 'reordered.toml').write_text('[[holders]]'.join([prefix, *reversed(holders)]))
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
-        if operator and slot == 4:
+        if operator and (slot == 4 or (opts.operator_expiry and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
         if learner and slot in (4, 6):
             for i in (1, 2):
@@ -553,7 +553,8 @@ class Lab:
         src, dst, _, payload = tcp
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
                           self.opts.planned_recall or self.opts.roster_drift or
-                          self.opts.holder_retirement or self.opts.holder_expiry or self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
+                          self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
+                          self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
         if slot == successor and (dest <= 3 or (self.opts.block_replace and dest == 6)) and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -753,7 +754,7 @@ class Lab:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
                                 self.opts.planned_recall or
-                                self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or
+                                self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                                 self.opts.member_rebuild or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
@@ -1566,7 +1567,14 @@ def geometry_check(lab, votes, leader):
     print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
-def holder_expiry(lab, votes, leader):
+def credential_expiry(lab, votes, leader):
+    operator = lab.opts.operator_expiry
+    role = 'operator' if operator else 'holder'
+    if operator:
+        lab.spawn(6, 'probe-operator-current')
+        lab.wait('current operator confirmed status', lambda: 6 not in lab.vm, 90, holders=(6,))
+        require(lab.has(6, 'CUT-OPERATOR-CURRENT'), 'operator not usable before expiry')
+        lab.lines[6] = []
     lab.spawn(4, 'write')
     lab.wait('initial writer returned', lambda: 4 not in lab.vm, 120, holders=(4,))
     require(lab.has(4, f'CUT-EXACT write {lab.opts.blocks} ') and
@@ -1576,21 +1584,21 @@ def holder_expiry(lab, votes, leader):
     for slot in votes:
         lab.take_down(slot, cut=True)
         lab.lines[slot] = []
-    # Do not change the host clock or the sealed deployment. Only w3 expires
+    # Do not change the host clock or the sealed deployment. Only one leaf expires
     # at guest t+2 days; the other leaves and CA still cover the new time.
     lab.rtc = (datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%S')
-    print(f'HOST: restarting every kernel after holder 3 expiry (guest UTC {lab.rtc})', flush=True)
+    print(f'HOST: restarting every kernel after {role} expiry (guest UTC {lab.rtc})', flush=True)
     for slot in votes:
         lab.spawn(slot, 'reopen')
-    lab.wait('recovered quorum despite unused holder expiry',
+    lab.wait(f'recovered quorum despite unused {role} expiry',
              lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
-    lab.spawn(6, 'probe-expired-holder')
-    lab.wait('expired holder refused without a device', lambda: 6 not in lab.vm, 90, holders=(6,))
-    require(lab.has(6, 'CUT-EXPIRED-HOLDER-REFUSED'), 'missing exact expiry refusal')
+    lab.spawn(6, f'probe-expired-{role}')
+    lab.wait(f'expired {role} refused', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, f'CUT-EXPIRED-{role.upper()}-REFUSED'), 'missing exact expiry refusal')
     lab.spawn(5, 'write-after-recovery')
     lab.wait('healthy holder returned after exact successor I/O', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
-    print('PASS: an expired unused holder neither stopped voter restart nor attached a device', flush=True)
+    print(f'PASS: an expired {role} could not act and did not stop voter restart or exact successor I/O', flush=True)
 
 
 def run(opts, tmp):
@@ -1626,8 +1634,8 @@ def run(opts, tmp):
         if opts.holder_retirement:
             holder_retirement(lab, votes, original_leader)
             return
-        if opts.holder_expiry:
-            holder_expiry(lab, votes, leader)
+        if opts.holder_expiry or opts.operator_expiry:
+            credential_expiry(lab, votes, leader)
             return
         if opts.roster_drift:
             roster_drift(lab, votes)
@@ -2594,6 +2602,8 @@ def main():
                         help='retire a drained holder, restart all voters and reject the retired identity')
     parser.add_argument('--holder-expiry', action='store_true',
                         help='restart all voters with an unused holder expired and verify exact successor I/O')
+    parser.add_argument('--operator-expiry', action='store_true',
+                        help='restart all voters with the operator expired and verify maintenance refusal and exact I/O')
     parser.add_argument('--block-learner', action='store_true',
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--block-replace', action='store_true',
@@ -2833,7 +2843,7 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
-    offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'holder_expiry', 'member_rebuild',
+    offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
                           if getattr(opts, name)), None)
     if offline_check:
@@ -2853,7 +2863,7 @@ def main():
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
                 'geometry requires an isolated two-block case and 192 MiB members')
     opts.guests = (7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
-                   6 if opts.holder_expiry else 5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
+                   6 if opts.holder_expiry or opts.operator_expiry else 5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')

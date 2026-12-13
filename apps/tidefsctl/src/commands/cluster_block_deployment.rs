@@ -431,7 +431,7 @@ enum Validation {
     ExistingDeployment,
 }
 
-fn validate_holder_row(
+fn validate_passive_client_row(
     verifier: &dyn ClientCertVerifier,
     leaf: &CertificateDer<'_>,
     now: UnixTime,
@@ -536,7 +536,7 @@ impl Deployment {
                     "deployment holder IDs and all TLS public keys must be distinct",
                 ));
             }
-            validate_holder_row(clients.as_ref(), &leaf, now, validation).map_err(|e| {
+            validate_passive_client_row(clients.as_ref(), &leaf, now, validation).map_err(|e| {
                 configuration_error(&format!("holder {} certificate", canonical_hex(id)), e)
             })?;
             entries.push(Enrollment {
@@ -560,7 +560,7 @@ impl Deployment {
             if !pins.insert(public_key_pin(&leaf)?) {
                 return Err(bad("operator TLS public key must be distinct from all other identities"));
             }
-            clients.verify_client_cert(&leaf, &[], now)
+            validate_passive_client_row(clients.as_ref(), &leaf, now, validation)
                 .map_err(|e| configuration_error("operator certificate", e))?;
             Ok(leaf)
         }).transpose()?;
@@ -1006,6 +1006,8 @@ impl Validated {
 
     fn operator_client(self, private_key: &Path) -> io::Result<Client> {
         let operator = self.operator.ok_or_else(|| bad("no operator enrolled in this deployment"))?;
+        self.clients.verify_client_cert(&operator, &[], UnixTime::now())
+            .map_err(|e| configuration_error("selected operator certificate", e))?;
         Client::new(self.domain, self.services, self.roots, vec![operator], key(private_key)?)
             .map_err(|e| configuration_error("invalid local operator certificate or private key does not match", e))
     }

@@ -94,6 +94,11 @@ must then read both original blocks, sync a third, verify all three, and
 return its grant. This does not test expiration of a live grant or credential
 renewal.
 
+Run with `--operator-expiry --blocks 2 --member-mib 192` to test the optional
+operator certificate. The operator first confirms maintenance status. After the
+same voter restart, its attempt to enter maintenance must fail, and a valid
+holder must still verify, write, and return as in the holder-expiry check.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

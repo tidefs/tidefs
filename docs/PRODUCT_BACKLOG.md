@@ -477,11 +477,13 @@ expired holder obtained no device; a valid successor verified two old
 blocks, synced a third, verified all three, and returned its grant. This
 does not rotate keys, release stale grants, or change clustered FUSE.
 
-**Taken — session nine, clustered block operator expiry:** verify whether
-expiry of the optional operator certificate blocks recovery, and preserve
-the sealed operator identity without allowing expired maintenance requests.
-Scope: block deployment validation and the installed ublk expiry check;
-no certificate rotation, grant release, or voter/service expiry change.
+**Clustered block restart survives expiry of the optional operator.** The
+installed `--operator-expiry` check reproduced the restart refusal on the
+earlier package. With the fix, the operator confirmed status before expiry;
+after all three voters restarted, the expired operator could not enter
+maintenance and a valid holder verified, wrote, and returned through ublk.
+The holder-expiry check passed on the same package. Existing holds are not
+lifted by expiry; credential renewal remains open.
 
 ### Shared storage implementation
 
