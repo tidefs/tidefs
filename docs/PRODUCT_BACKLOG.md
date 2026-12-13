@@ -42054,12 +42054,22 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
-**Taken — Pool cache delivery: bound live auxiliary pack custody bytes.**
-Try an optional limit on one following attachment. Reserve the full pack
-before staging, transfer the charge with its exact inode into the map or
-retirement, and return it only when TideFS closes that custody. Exercise
-refusal and refill under real ublk with a sibling attachment and separate
-cold recovery. Do not treat the counter as a disk quota or cluster limit.
+**Experimental — bound live auxiliary pack custody bytes.**
+The prototype at `tidefs/tidefs@e156754c7` reserves the complete pack
+before staging. The reservation follows the exact inode into placement
+and retirement, and only returns when TideFS closes that custody.
+On Linux ublk with ext4 project quotas, the uncapped control installed
+two packs. A 12 KiB custody limit kept one and served the new range from
+the member; the sibling continued serving its pack. When directory sync
+failed after unlink, the old inode stayed charged and replacement waited.
+After sync, the replacement verified on the same device. Fresh live and
+snapshot attachments returned exact bytes. The cap peaked at 12 KiB with
+three custody refusals and no filesystem quota or free-space refusals.
+Rocq checked the admission bound and exact release arithmetic.
+
+Runtime and fixtures remain on `experiment/auxiliary-custody-bytes`.
+This bounds logical bytes held by one attachment, not device space, total
+RAM, or aggregate node or cluster usage. No matched performance result.
 
 **Experimental — eight indexed failures for auxiliary S3 mirroring.**
 The prototype at `tidefs/tidefs@8d2f44252` retains at most eight failed
