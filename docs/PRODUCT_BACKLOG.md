@@ -21226,6 +21226,11 @@ but raised bytes read from 166 to 178 KiB. Packed reads still checked
 roots and bindings. The builder also read, wrote, synced, and verified
 its copy. No runtime or placement policy changed.
 
+**Taken — Pool cache delivery:** compare fresh canonical auxiliary packs,
+member-only ublk, and an OpenZFS zvol on the same guest. Measure the
+same 128 KiB workload from read readiness and separately under sustained
+load. Preserve exact reads, synced seed data, and clean teardown.
+
 **Fresh auxiliary packs did not earn automatic admission for this trace.**
 In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),
 only one pair saved caller wait and kept p95 from rising in both windows.
