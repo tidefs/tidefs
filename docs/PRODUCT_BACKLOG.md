@@ -4519,10 +4519,13 @@ Explicit-device requests still reach the selected owner, and name-only
 requests reach the owner again once only one remains. This verifies routing,
 not a successful ublk attachment. Standalone recovery is unchanged.
 
-**Taken — snajpagent deeb, selected member agreement before block attach.**
-Refuse disagreements on committed transaction group, feature flags, device
-class, Pool state, and lifecycle before explicit-device block attach can
-reach a live owner or proceed with standalone recovery.
+**Explicit-device block attach checks selected mirror label agreement.**
+On Linux, mirror labels with different committed transaction groups previously
+reached the owner's ublk preflight. Both attach scans now reject disagreement
+on transaction group, feature flags, device class, Pool state, or lifecycle.
+The regression verified unchanged member copies and import claim, refusal of
+mixed lifecycle records after export, and that agreeing members still reach
+the live owner. This verifies routing and refusal, not successful ublk attach.
 
 **Explicit-device block attach validates selected label features and layouts.**
 On Linux, a label with an unsupported feature flag previously reached the
