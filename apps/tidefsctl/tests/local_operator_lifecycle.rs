@@ -699,6 +699,105 @@ fn offline_pool_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+fn offline_snapshot_holds_requires_the_exported_roster_claim() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "offline-holds");
+    let peer = work.path().join("holds-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [&pool.member, &peer];
+    let created =
+        json(
+            pool.create()
+                .arg(&peer)
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
+    assert_eq!(created["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("hold-state"),
+        &[pool.member.clone(), peer.clone()],
+        &pool.name,
+        PoolRedundancyPolicy::Replicated { copies: 2 },
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_snapshot("retained").unwrap();
+    fs.hold_snapshot("retained").unwrap();
+    fs.close_mounted().unwrap();
+
+    let digest = || {
+        members.map(|path| {
+            blake3::Hasher::new()
+                .update_reader(File::open(path).unwrap())
+                .unwrap()
+                .finalize()
+        })
+    };
+    let before = digest();
+    let holds = |name| {
+        let mut command = ctl();
+        command.args(["snapshot", "holds", &pool.name]);
+        if let Some(name) = name {
+            command.arg(name);
+        }
+        command.arg("--devices").args(members);
+        command
+    };
+    let expected = b"snapshot hold 'retained' kind=snapshot holds=1\n";
+    assert_eq!(success(holds(None).output().unwrap()), expected);
+    assert_eq!(success(holds(Some("retained")).output().unwrap()), expected);
+
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    tidefs_pool_import::with_exported_pool_inspection(
+        &[pool.member.clone(), peer.clone()],
+        locks,
+        guid,
+        |_| {
+            let before = fs::read(&claim).unwrap();
+            let refused = holds(None).output().unwrap();
+            assert_eq!(
+                refused.status.code(),
+                Some(1),
+                "hold inventory ignored the import claim: {refused:?}"
+            );
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            assert!(
+                String::from_utf8_lossy(&refused.stderr)
+                    .contains("no reachable live owner interface"),
+                "{refused:?}"
+            );
+            assert_eq!(fs::read(&claim).unwrap(), before);
+        },
+    )
+    .unwrap();
+    let absent = holds(Some("missing")).output().unwrap();
+    assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+    assert!(absent.stdout.is_empty(), "{absent:?}");
+    assert!(
+        String::from_utf8_lossy(&absent.stderr).contains("failed to inspect 'missing'"),
+        "{absent:?}"
+    );
+    assert!(!claim.exists());
+    let wrong_key = holds(None).env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"),
+        "{wrong_key:?}"
+    );
+    assert!(!claim.exists());
+    assert_eq!(success(holds(None).output().unwrap()), expected);
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
