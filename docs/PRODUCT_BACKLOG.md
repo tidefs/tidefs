@@ -5435,9 +5435,10 @@ regression matches the host filesystem under both umasks, checks that
 regular files still honor the umask, and verifies the modes after read-only
 reopen. Existing symlinks are not rewritten.
 
-**Taken — snajpagent, Linux FUSE no-follow symlink chmod.**
-Compare a mode change on the symlink itself against the host filesystem.
-Keep following chmod and explicit symlink timestamp updates unchanged.
+On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
+`fchmodat2` with `AT_SYMLINK_NOFOLLOW` and left the link and target modes
+unchanged. Following `chmod` changed the target mode, and no-follow
+`utimensat` changed the link's timestamp. No setter change was needed.
 
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
