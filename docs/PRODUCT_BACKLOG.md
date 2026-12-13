@@ -1885,7 +1885,8 @@ clears on a new attachment; it does not authorize retirement.
 **Taken — session 926a, anonymous Btrfs device identity in live ublk pack admission.**
 Try Btrfs on the serving volume, including a subvolume or bind alias.
 Check the held mount's actual backing devices before the Pool probes
-it; retain usable independent Btrfs and prior Linux backing checks.
+it. Verify independent Btrfs sealing with the held inode when statx
+does not advertise the verity attribute; retain prior Linux backing checks.
 No on-disk change or general nested-filesystem safety claim.
 
 **Live ublk pack admission follows the loop backing device.**
