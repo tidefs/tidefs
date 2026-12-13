@@ -249,6 +249,13 @@ bytes and charges them to the same dataset. The Pool keeps its one host
 slot until export. This checks retained daemon payload, not latency or
 the kernel page cache.
 
+The same run checks `mount_activity` in JSON against `active mounts`
+in text status. The root recorded 171 misses, one eviction and no hits.
+Reading the child again added one hit to the child alone. The root's
+counters stayed the same across child detach and remount. The child's
+first read on the new mount showed one miss and no hits. A repeat gave
+it one hit and brought the Pool total to two.
+
 Add `--table-charge funded` to read 32 files and observe both payload and
 table charges. Overwriting 31 files releases their payload charges but
 keeps the tables charged. Overwriting the last file releases both. A

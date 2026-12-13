@@ -939,3 +939,28 @@ Theorem deferred_handler_stamp hit atime probe done :
 Proof. intros H. rewrite one_handler_stamp. destruct hit, atime; intuition congruence. Qed.
 Print Assumptions one_handler_stamp.
 Print Assumptions deferred_handler_stamp.
+
+(* One component of a status-time view. The Pool starts with the retired
+   counters, while each dataset row starts empty and sees only live mounts. *)
+Definition active_counter (cap key : nat) (mounts : list (nat * nat)) :=
+  fold_left (fun total m =>
+    if Nat.eqb key (fst m) then
+      Some (Nat.min cap (match total with Some n => n | None => 0 end + snd m))
+    else total) mounts None.
+Theorem other_dataset_no_effect cap key other n mounts :
+  key <> other -> active_counter cap key ((other,n) :: mounts) = active_counter cap key mounts.
+Proof. intro H. unfold active_counter. simpl. apply Nat.eqb_neq in H.
+  now rewrite H. Qed.
+Theorem no_matching_mount_unavailable cap key mounts :
+  Forall (fun m => key <> fst m) mounts -> active_counter cap key mounts = None.
+Proof. intro H. induction H as [|[other n] rest Ne _ IH].
+  - reflexivity.
+  - rewrite other_dataset_no_effect; assumption. Qed.
+Theorem active_remount_starts_fresh cap key n mounts :
+  Forall (fun m => key <> fst m) mounts ->
+  active_counter cap key (mounts ++ [(key,n)]) = Some (Nat.min cap n).
+Proof. intros H. apply no_matching_mount_unavailable with (cap:=cap) in H.
+  unfold active_counter in *. rewrite fold_left_app, H. simpl. now rewrite Nat.eqb_refl. Qed.
+Print Assumptions other_dataset_no_effect.
+Print Assumptions no_matching_mount_unavailable.
+Print Assumptions active_remount_starts_fresh.

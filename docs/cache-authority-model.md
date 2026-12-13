@@ -507,6 +507,19 @@ both counters on that path. Record the handler histogram after releasing
 the cache lock. If the owner still has work to do, keep the timer through
 the access-time update or engine read. Count a failed dispatch once too.
 
+At `tidefs/tidefs@d70b2e4ba`, the owner reported payload activity only
+for the Pool. To tell which dataset benefited, group the same mount
+samples by their governor partition at status time. Match each charge by
+its full key, never by row order. Use the same saturating addition as the
+Pool. The temporary map has at most one entry per distinct mounted
+dataset. Reads and unmounts need no new allocation or lock.
+
+Only the Pool total includes detached mounts. A remount starts fresh.
+If sampling fails, withhold all activity. A charge without a matching
+sample has unknown activity. Compare the quiet child and busy root before
+and after a hit, child detach and remount. Reject the change if the
+child's hit appears under the root or disappears from the Pool total.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

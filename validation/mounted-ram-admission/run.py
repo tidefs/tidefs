@@ -855,6 +855,20 @@ def sibling_budget(cli, scratch):
         assert all(want <= rows[key] <= want + (32 << 10) for key, want in expected.items()), (expected, rows)
         return rows
 
+    def active_mounts():
+        cache = pool.status()['mounted_read_cache']
+        text = pool.status(text=True).splitlines()
+        rows = {}
+        for row in cache['datasets']:
+            key = row['dataset_id']
+            stats = row['mount_activity']
+            assert stats.keys() == cache['activity'].keys(), row
+            prefix = f"{key}: {row['retained_bytes']} bytes, active mounts: "
+            [line] = [line.strip() for line in text if line.strip().startswith(prefix)]
+            assert set(line[len(prefix):].split()) == {f'{k}={v}' for k, v in stats.items()}, line
+            rows[key] = stats
+        return rows
+
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
         policy = configure('one')
@@ -892,12 +906,23 @@ def sibling_budget(cli, scratch):
                         assert retained({ROOT: (i + 1) * size, dataset: len(quiet_data)})[dataset] == quiet_charge
                 before = retained({ROOT: after_replace, dataset: len(quiet_data)})
                 assert before[dataset] == quiet_charge
+                active = active_mounts()
+                busy = active[ROOT]
+                assert busy['fills'] == count + 1 and busy['evictions'] == 1, busy
+                assert busy['hits'] == 0 and busy['misses'] == count + 1, busy
+                child = active[dataset]
+                assert (child['hits'], child['misses'], child['fills']) == (0, 1, 1), child
                 os.posix_fadvise(hot.fileno(), 0, len(quiet_data), os.POSIX_FADV_DONTNEED)
                 assert os.pread(hot.fileno(), len(quiet_data), 0) == quiet_data
                 assert retained({ROOT: after_replace, dataset: len(quiet_data)}) == before
                 pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2,
                               evictions=1, evicted_bytes=size)
                 both = pool.payload_residency(count + 1, after_replace + len(quiet_data))
+                active = active_mounts()
+                assert active[ROOT] == busy
+                first = active[dataset]
+                assert first['hits'] == 1 and first['hit_bytes'] == len(quiet_data), first
+                assert first['hit_probe_ns'] > 0 and first['miss_probe_ns'] == child['miss_probe_ns']
                 assert both['one_chance_bytes'] == len(quiet_data), both
 
             pool.ctl('fs', 'umount', target)
@@ -905,6 +930,7 @@ def sibling_budget(cli, scratch):
             assert_locked(policy / 'slot-0', True)
             assert retained({ROOT: after_replace}) == {ROOT: before[ROOT]}
             pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2)
+            assert active_mounts() == {ROOT: busy}
             root = pool.payload_residency(count, after_replace)
             assert root['table_bytes'] < both['table_bytes'], (both, root)
             print('payload before and after detach:', json.dumps([both, root]))
@@ -920,12 +946,21 @@ def sibling_budget(cli, scratch):
                 assert cold == dict(both, one_chance_bytes=0,
                                     zero_chance_bytes=both['zero_chance_bytes'] + len(quiet_data)), (both, cold)
                 assert retained({ROOT: after_replace, dataset: len(quiet_data)}) == before
+                active = active_mounts()
+                assert active[ROOT] == busy
+                fresh = active[dataset]
+                assert (fresh['hits'], fresh['misses'], fresh['fills']) == (0, 1, 1), fresh
+                assert fresh['hit_probe_ns'] == 0 and fresh['miss_probe_ns'] > 0, fresh
                 os.posix_fadvise(reopened.fileno(), 0, len(quiet_data), os.POSIX_FADV_DONTNEED)
                 assert os.pread(reopened.fileno(), len(quiet_data), 0) == quiet_data
                 pool.activity(hits=2, hit_bytes=2 * len(quiet_data), fills=count + 3,
                               evictions=1, evicted_bytes=size)
                 warm = pool.payload_residency(count + 1, after_replace + len(quiet_data))
                 assert warm == both and retained({ROOT: after_replace, dataset: len(quiet_data)}) == before, (both, warm)
+                active = active_mounts()
+                assert active[ROOT] == busy and active[dataset]['hits'] == 1, active
+                print('active child hits before detach, on refill and after hit:',
+                      first['hits'], fresh['hits'], active[dataset]['hits'])
                 print('new child entry before and after hit:', json.dumps([cold, warm]), flush=True)
         pool.export()
         assert_locked(policy / 'slot-0', False)

@@ -298,6 +298,14 @@ and `window_refused_fills`. These counts are part of the corresponding
 Pool totals. A short read from a whole file counts as a whole-file hit.
 A cached header counts as a window even though it starts at offset zero.
 
+To see which datasets benefit, check
+`mounted_read_cache.datasets[].mount_activity` or the `active mounts`
+line in text status. Each dataset with a payload charge shows the same
+counters for its current mounts. A remount starts fresh. The Pool total
+keeps the previous mount's activity, so the rows need not add up to the
+Pool total. A `null` value means the owner couldn't match a complete
+sample to that charge.
+
 To measure how long the owner takes to reach a cache decision, sample
 `mounted_read_cache.activity` twice during the same import. Divide the
 increase in `hit_probe_ns` by the increase in `hits` to get mean

@@ -211,14 +211,33 @@ impl fmt::Display for ReadCacheResidency {
     }
 }
 
+// Group after releasing the adapter lock. Only the Pool includes retired mounts.
+#[derive(Default)]
+pub(crate) struct ReadCacheReport {
+    pub(crate) pool: ReadCacheSample,
+    pub(crate) by_dataset: std::collections::BTreeMap<[u8; 16], ReadCacheStats>,
+}
+
+impl ReadCacheReport {
+    pub(crate) fn include(&mut self, mount: ReadCacheSample) {
+        if let Some(key) = mount.dataset {
+            let row = self.by_dataset.entry(*key.as_bytes()).or_default();
+            *row = row.plus(mount.activity);
+        }
+        self.pool.include(mount);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReadCacheSample {
+    dataset: Option<BudgetPartitionKey>,
     pub(crate) activity: ReadCacheStats,
     pub(crate) residency: ReadCacheResidency,
 }
 
 impl ReadCacheSample {
-    pub(crate) fn include(&mut self, mount: Self) {
+    fn include(&mut self, mount: Self) {
+        self.dataset = None;
         self.activity = self.activity.plus(mount.activity);
         let now = &mut self.residency;
         now.whole_files += mount.residency.whole_files;
@@ -749,7 +768,11 @@ impl ReadCache {
             + 2 * residency.two_window_entries
             + 3 * residency.three_window_entries
             + residency.cluster_windows;
-        ReadCacheSample { activity: self.stats, residency }
+        ReadCacheSample {
+            dataset: self.budget.as_ref().map(|budget| budget.1),
+            activity: self.stats,
+            residency,
+        }
     }
 
     pub(crate) fn table_bytes(&self) -> usize {
@@ -2071,6 +2094,22 @@ mod tests {
         assert_eq!(cache.repeated_window(4, 0, 8192, 2), None);
         assert_eq!(cache.used_bytes(), 0);
         assert_eq!(cache.table_bytes(), 0);
+    }
+
+    #[test]
+    fn active_dataset_rows_combine_only_matching_live_mounts() {
+        let mut report = ReadCacheReport::default();
+        report.pool.activity.hits = 7; // retired
+        for (key, hits) in [(1, 3), (2, 5), (1, 4)] {
+            let mut mount = ReadCacheSample::default();
+            mount.dataset = Some([key; 16].into());
+            mount.activity.hits = hits;
+            report.include(mount);
+        }
+        assert_eq!(report.pool.activity.hits, 19);
+        assert_eq!(report.by_dataset[&[1; 16]].hits, 7);
+        assert_eq!(report.by_dataset[&[2; 16]].hits, 5);
+        assert_eq!(report.by_dataset.len(), 2);
     }
 
     #[test]
