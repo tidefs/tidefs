@@ -31,7 +31,7 @@ use tidefs_delegation_rpc::{
     Access, Scope, VOLUME_BLOCK_BYTES, authority::EnrolledHolder, matches_client_reissue,
 };
 use tidefs_pool_log::{
-    BlockLearner, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
+    BlockLearner, BlockMemberRebuild, BlockRoster, Domain, LearnerFrontier, Replacement, SavedBlockRoute, Voter,
     public_key_pin,
     transport::{Peer, VoterNet},
     write_rpc::{Client, Enrollment, Server},
@@ -1372,18 +1372,21 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
         LearnerCommand::Serve { candidate, private_key, consensus_certificate_reissue, service, state_dir, devices, create, rebuild_member } => {
             check_address(candidate.address)?;
             let original = leaf(&candidate.certificate)?;
-            let consensus_key_pin = public_key_pin(&original)?;
-            let net = VoterNet::for_block_learner(&roster, candidate.address, candidate.name, deploy.roots.clone(), original,
-                consensus_certificate_reissue.as_deref().map(leaf).transpose()?, key(&private_key)?)
-                .map_err(|e| configuration_error("local learner identity", e))?;
             check_directory(&state_dir, create)?;
             if devices.iter().any(|p| !p.is_absolute()) {
                 return Err(bad("learner devices must be absolute local paths"));
             }
             if let Some(expected) = rebuild_member {
-                rebuild_member_offline(4, &state_dir, &devices, deploy.domain, deploy.volume, net, expected)?;
+                let binding = BlockMemberRebuild::learner(
+                    &roster, candidate.address, candidate.name, &original, key(&private_key)?, deploy.roots,
+                ).map_err(|e| configuration_error("original learner rebuild identity", e))?;
+                rebuild_member_offline(&state_dir, &devices, deploy.volume, binding, expected)?;
                 return Ok(0);
             }
+            let consensus_key_pin = public_key_pin(&original)?;
+            let net = VoterNet::for_block_learner(&roster, candidate.address, candidate.name, deploy.roots.clone(), original,
+                consensus_certificate_reissue.as_deref().map(leaf).transpose()?, key(&private_key)?)
+                .map_err(|e| configuration_error("local learner identity", e))?;
             let holders = if let Some(addr) = service.service_address {
                 let svc = leaf(&service.service_certificate.expect("checked certificate argument"))?;
                 if addr == candidate.address || public_key_pin(&svc)? == consensus_key_pin {
@@ -1482,21 +1485,20 @@ pub(in crate::commands::cluster) fn maintenance(args: MaintenanceArgs) -> io::Re
 }
 
 fn rebuild_member_offline(
-    slot: u64,
     state_dir: &Path,
     devices: &[PathBuf],
-    domain: Domain,
     volume: String,
-    net: VoterNet,
+    binding: BlockMemberRebuild,
     expected: blake3::Hash,
 ) -> io::Result<()> {
     let metadata_dir = state_dir.parent().expect("checked state parent");
-    let pool_id = domain.pool;
+    let pool_id = binding.pool();
+    let slot = binding.slot();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(devices, Path::new(IMPORT_DIR), pool_id)
         .map_err(|e| configuration_error("claim voter Pool", e))?;
     let result = runtime.block_on(Voter::rebuild_canonical_member(
-        state_dir, domain, slot, net, |read_only| {
+        state_dir, binding, |read_only| {
             if !read_only {
                 owner.activate_admitted_labels()
                     .map_err(|e| io::Error::other(format!("activate voter Pool labels: {e}")))?;
@@ -1518,6 +1520,22 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         Validation::ExistingDeployment
     };
     let deployment = validate_for(&args.deployment, validation)?;
+    let state_dir = if args.check {
+        None
+    } else {
+        let state_dir = args.state_dir.as_deref().ok_or_else(|| bad("missing voter state directory"))?;
+        check_directory(state_dir, args.create)?;
+        if args.devices.iter().any(|p| !p.is_absolute()) {
+            return Err(bad("voter devices must be absolute local paths"));
+        }
+        if let Some(expected) = args.rebuild_member {
+            let binding = BlockMemberRebuild::original(
+                &deployment.block_roster()?, args.slot, key(&args.private_key)?, key(&args.holder_service_key)?,
+            ).map_err(|e| configuration_error("original voter rebuild keys", e))?;
+            return rebuild_member_offline(state_dir, &args.devices, deployment.volume, binding, expected);
+        }
+        Some(state_dir)
+    };
     let reissues = LocalReissues {
         consensus: args.consensus_certificate.as_deref().map(leaf).transpose()?,
         service: args.holder_service_certificate.as_deref().map(leaf).transpose()?,
@@ -1540,17 +1558,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         print!("Certificate expiry dates (local clock; not a live health check):\n{dates}");
         return Ok(());
     }
-    let state_dir = args
-        .state_dir
-        .as_deref()
-        .ok_or_else(|| bad("missing voter state directory"))?;
-    check_directory(state_dir, args.create)?;
-    if args.devices.iter().any(|p| !p.is_absolute()) {
-        return Err(bad("voter devices must be absolute local paths"));
-    }
-    if let Some(expected) = args.rebuild_member {
-        return rebuild_member_offline(args.slot, state_dir, &args.devices, domain, volume, net, expected);
-    }
+    let state_dir = state_dir.expect("non-check mode selected a journal directory");
     let metadata_dir = state_dir.parent().expect("checked state parent");
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

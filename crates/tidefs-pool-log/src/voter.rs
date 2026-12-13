@@ -164,24 +164,21 @@ impl Voter {
     /// backup. This takes local custody and cannot start Raft or mutate the log.
     pub async fn rebuild_canonical_member(
         dir: &Path,
-        domain: Domain,
-        node: u64,
-        network: impl transport::CanonicalNetwork,
+        enrolled: BlockMemberRebuild,
         open_member: impl FnMut(bool) -> io::Result<tidefs_pool_runtime::PoolRuntime>,
         path: String,
         expected_journal: [u8; 32],
     ) -> io::Result<u64> {
-        let roster = network.roster_for(&domain, node)?;
         let (canonical, mut store) = canonical::Canonical::open(
             open_member,
             path,
-            &domain,
+            &enrolled.domain,
             dir,
-            node,
-            roster,
+            enrolled.slot,
+            enrolled.seal,
             canonical::OpenMode::Rebuild(expected_journal),
         )?;
-        let mut applied = Machine::new(domain, Some(volume::Volume::canonical(canonical)));
+        let mut applied = Machine::new(enrolled.domain, Some(volume::Volume::canonical(canonical)));
         replay_canonical(&mut store, &mut applied).await?;
         store.committed_id()?.map(|id| id.index).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }

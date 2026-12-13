@@ -229,6 +229,28 @@ Proof.
   - now rewrite Outcome, Id.
 Qed.
 
+(* The offline path authenticates the original custody at the journal, not
+   a live endpoint. The original leaf must still validate as historical
+   identity and the local key must match. A build receipt starts no voter. *)
+Definition offline_member_rebuild historical keys matches seed expected committed log binding :=
+  if historical && keys then rebuild_binding matches seed expected committed log binding
+  else None.
+Definition rebuilt_can_serve (receipt : option nat) (current : bool) :=
+  match receipt with Some _ => current | None => false end.
+
+Theorem offline_rebuild_requires_original_custody historical keys matches seed expected committed log binding id :
+  offline_member_rebuild historical keys matches seed expected committed log binding = Some id ->
+  historical = true /\ keys = true /\
+  exists n j, committed = Some n /\ log = Some j /\ id = key j /\ matches = true /\ expected = id.
+Proof.
+  unfold offline_member_rebuild. destruct (historical && keys) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [H K]. intros R. repeat split; auto.
+  now apply rebuild_needs_surviving_committed_journal in R.
+Qed.
+
+Theorem offline_rebuild_does_not_restore_live_authority receipt : rebuilt_can_serve receipt false = false.
+Proof. now destruct receipt. Qed.
+
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
    supply a second domain or roster. Preparing a client is not a grant. *)

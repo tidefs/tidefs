@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use crate::{transport::Peer, write_rpc::Enrollment, Domain};
-use std::{collections::BTreeSet, io};
-use tokio_rustls::rustls::pki_types::CertificateDer;
+use crate::{block_learner::{self, BlockLearner}, tls, transport::Peer, write_rpc::Enrollment, Domain};
+use std::{collections::BTreeSet, io, net::SocketAddr, sync::Arc, time::Duration};
+use tokio_rustls::rustls::{
+    self, client::danger::ServerCertVerifier,
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime}, RootCertStore,
+};
 use tidefs_delegation_rpc::Access;
 
 /// Initial authority for one canonical block volume. Consensus and holder
@@ -81,6 +84,62 @@ impl BlockRoster {
             .chain(self.operator.iter())
             .any(|leaf| blake3::hash(leaf.as_ref()).as_bytes() == &pin)
     }
+}
+
+/// Original slot and sealed identity for stopped-member replay. This has no
+/// TLS configuration and cannot be used to open a live voter.
+pub struct BlockMemberRebuild {
+    pub(crate) domain: Domain,
+    pub(crate) slot: u64,
+    pub(crate) seal: [u8; 32],
+}
+
+impl BlockMemberRebuild {
+    /// Restore the same slot using the original keys from a checked roster.
+    pub fn original(
+        roster: &BlockRoster,
+        slot: u64,
+        consensus_key: PrivateKeyDer<'static>,
+        holder_service_key: PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        let local = slot.checked_sub(1).filter(|i| *i < 3).ok_or_else(invalid)? as usize;
+        check_key(&roster.voters[local].leaf, consensus_key)?;
+        check_key(&roster.services[local].leaf, holder_service_key)?;
+        Ok(Self { domain: roster.domain.clone(), slot, seal: roster.seal })
+    }
+
+    /// Check the exact original candidate leaf. A valid expired leaf still
+    /// identifies the stopped journal; its replacement cannot match the seal.
+    pub fn learner(
+        roster: &BlockRoster,
+        address: SocketAddr,
+        name: String,
+        leaf: &CertificateDer<'static>,
+        key: PrivateKeyDer<'static>,
+        roots: RootCertStore,
+    ) -> io::Result<Self> {
+        let candidate = BlockLearner::distinct_identity(address, name, leaf, roster)?;
+        let name = ServerName::try_from(candidate.name).map_err(io::Error::other)?;
+        let last_valid = tls::not_after(leaf)?;
+        let at = UnixTime::since_unix_epoch(Duration::from_secs(UnixTime::now().as_secs().min(last_valid)));
+        tls::server_verifier(Arc::new(roots.clone()))?.verify_server_cert(leaf, &[], &name, &[], at)
+            .map_err(io::Error::other)?;
+        tls::client_verifier(roots)?.verify_client_cert(leaf, &[], at).map_err(io::Error::other)?;
+        check_key(leaf, key)?;
+        Ok(Self {
+            domain: roster.domain.clone(), slot: block_learner::LEARNER,
+            seal: block_learner::member_seal(roster.seal, candidate.pin),
+        })
+    }
+
+    pub fn slot(&self) -> u64 { self.slot }
+
+    pub fn pool(&self) -> [u8; 16] { self.domain.pool }
+}
+
+fn check_key(leaf: &CertificateDer<'static>, key: PrivateKeyDer<'static>) -> io::Result<()> {
+    rustls::sign::CertifiedKey::from_der(vec![leaf.clone()], key, &rustls::crypto::ring::default_provider())
+        .and_then(|cert| cert.keys_match()).map_err(io::Error::other)
 }
 
 fn distinct_leaf(leaf: &[u8], seen: &mut BTreeSet<[u8; 32]>) -> io::Result<[u8; 32]> {
