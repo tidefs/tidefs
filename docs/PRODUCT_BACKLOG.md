@@ -1169,9 +1169,16 @@ qualification programs. Extend the linked fixtures where a case is missing.
     flush survived reopen. The offline CLI also withholds clean export
     after an uncertain selection: a failed member selector write left
     `ACTIVE` labels and a cold read verified the selected volume and clone.
-    **Taken — session e384, near-full mirrored rollback:** find safe space
-    for the complete plan on the 64 MiB pairs without weakening the
-    reserve. The admission fix alone does not make the short pair payable.
+    **Offline rollback can reuse a full mirror window.** When both raw
+    members are healthy and no accepted writes or file grants need the
+    space, offline rollback can run one bounded named-inventory checkpoint
+    and price both roots again. In the 64 MiB Linux CLI regression, the
+    parent refused the rollback. The new path restored the saved volume
+    and clone, recovered append space and exported cleanly. Injecting an
+    inventory selector write failure instead left `ACTIVE` labels and
+    preserved the exact previous volume on a fresh open. This test uses
+    ordinary volume writes on disposable members; it does not rerun both
+    historical mixed FUSE/ublk crash pairs or qualify a physical power cut.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
