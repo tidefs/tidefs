@@ -177,9 +177,10 @@
                 || pkgs.lib.hasPrefix ".cargo/" rel
                 || top == "apps"
                 || top == "crates"
-                # Cargo loads the replay member even for a package-only build.
-                || builtins.elem rel [ "gateware" "gateware/frame" "gateware/frame/replay" ]
+                # Cargo loads both frame workspace members even for a package-only build.
+                || builtins.elem rel [ "gateware" "gateware/frame" "gateware/frame/replay" "gateware/frame/peer" ]
                 || pkgs.lib.hasPrefix "gateware/frame/replay/" rel
+                || pkgs.lib.hasPrefix "gateware/frame/peer/" rel
                 || top == "kmod"
                 || top == "xtask"
               );
