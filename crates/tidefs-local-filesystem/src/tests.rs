@@ -8032,6 +8032,12 @@ fn invalid_transaction_manifest_makes_newer_root_candidate_unselectable() {
         .pool_mut()
         .sync_all()
         .expect("sync corrupt manifest candidate");
+    let audit = fs.recovery_audit().expect("audit selected filesystem");
+    assert_eq!(audit.outcome, RecoveryAuditOutcome::SelectedCommittedRoot);
+    assert_eq!(audit.root_candidates_seen, 1);
+    let selected = audit.selected_root.expect("selected committed root");
+    assert_eq!(selected.generation, committed_generation);
+    assert_eq!(audit.valid_committed_roots, [selected]);
     drop(fs);
 
     let reopened = LocalFileSystem::open_with_options(&root, options())

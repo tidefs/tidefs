@@ -7069,7 +7069,7 @@ mod receipt_validation_tests {
         fs.store.publish_dataset_root(dataset_id, DatasetRootKind::Filesystem,
             changed.transaction_id, &encode_root_commit(&changed)).unwrap();
         assert!(matches!(
-            load_canonical_committed_state(&fs.store, key),
+            fs.recovery_audit(),
             Err(FileSystemError::CorruptState {
                 reason: "transaction manifest does not exactly match the loaded committed root"
             })
