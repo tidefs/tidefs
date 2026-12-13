@@ -507,7 +507,8 @@ evidence that it used combined file preparation.
   in this order, coordinating with [grant recovery](#mixed-file-grants-after-mirror-rebuild)
   and allocator turnover. The model checks the arithmetic, not the encoders
   or the ability to find usable ranges.
-  1. **Pool:** derive costs from the actual [batch planner](../crates/tidefs-local-object-store/src/pool/mod.rs).
+  1. **Taken — session two, price each Pool batch before the first member write.**
+     Derive costs from the actual [batch planner](../crates/tidefs-local-object-store/src/pool/mod.rs).
      Include exact receipts, changed roots, marker growth and the following
      workspace. Compare with emitted records on a singleton and unequal pair.
      Force the last receipt number and a short tail. Check that the first
