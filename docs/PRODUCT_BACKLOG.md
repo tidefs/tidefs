@@ -4299,6 +4299,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, selected device-layout checks before dataset owner routing.**
+Validate the selected layouts for explicit-device dataset commands, including
+list fallback. Refuse invalid checksums and layout capacities before sending a
+live request. Pool inspection, import, and snapshot commands are separate.
+
 **Ordinary explicit-device dataset commands refuse encrypted member labels.**
 On Linux, `dataset list` previously returned live inventory when a supplied
 member's selected label declared device-level encryption. Both `dataset list`
