@@ -8934,6 +8934,11 @@ successfully, but `pool import --owner kernel --range-writes` returned
 established at that size. Guest b851 `m3-signed-native-rename-locality.rmZ1qo`:
 `7a92cbbd43db2bf4b14bbf0817ceaaefbb36c07abbfc664dceee97ea8d3e1afc`.
 
+**Taken — session b851, diagnose the native import refusal after a FUSE seed.**
+Repeat the signed 128-file handoff without changing selectors. Capture
+kernel diagnostics and compare read-only native, writable native and cold
+FUSE admission on copies of the same exported member.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
