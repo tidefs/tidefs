@@ -137,7 +137,7 @@ cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--fsync-contention', choices=['capture', 'post'])
 parser.add_argument('--expect-prepost-busy', action='store_true')
 cases.add_argument('--group-directory', action='store_true')
-cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'interrupt-reuse', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--paged-check', choices=['reuse-damage', 'cut-first', 'cut-second'],
                     help='verify physical allocation pages in the wide directory case')
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
@@ -370,7 +370,7 @@ def hosted_ingress(first, A, B, C):
     runtime.mkdir(mode=0o700)
     os.mkfifo(release, 0o600)
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
-    worker = a = b = None
+    worker = a = b = retry = None
     a_offset = first[0] + 132 * 1024
     b_offset = a_offset + 132 * 1024
     width = '1' if args.write_ingress == 'width-one' else '2'
@@ -412,7 +412,8 @@ def hosted_ingress(first, A, B, C):
               if fault else None)
         baseline = selectors()
         waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
-        a = actor(point / 'target', 'b', args.write_ingress)
+        interrupt = args.write_ingress in ('interrupt', 'interrupt-reuse')
+        a = actor(point / 'target', 'b', 'interrupt' if interrupt else args.write_ingress)
         line(a, b'issued')
         until(lambda: held.is_file() and held.stat().st_size != 0, a)
         assert int(held.read_text()) == a_offset and locations(B) == [] and selectors() == baseline
@@ -470,16 +471,45 @@ def hosted_ingress(first, A, B, C):
             if mounted():
                 sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
             print('parent barrier fault did not select A:', args.write_ingress, flush=True)
-        elif args.write_ingress == 'interrupt':
+        elif interrupt:
             import signal
             a.send_signal(signal.SIGUSR1)
             time.sleep(.2)
             os.write(gate, b'g')
             line(a, b'error EINTR')
-            assert a.wait(timeout=5) == 1 and locations(B)[0][0] == a_offset
+            assert a.wait(timeout=5) == 1
+            [(discarded_slot, discarded_birth)] = locations(B)
+            assert discarded_slot == a_offset
             assert (point / 'target').read_bytes() == b''
             print('interrupted ingress returned EINTR; the transferred body remained unselected', flush=True)
-            export()
+            if args.write_ingress == 'interrupt-reuse':
+                replacement = hashlib.shake_256(b'd').digest(128 << 10)
+                prior = selectors()
+                held.unlink()
+                retry = actor(point / 'target', 'd')
+                line(retry, b'issued')
+                until(lambda: held.is_file() and held.stat().st_size != 0, retry)
+                assert int(held.read_text()) == discarded_slot
+                assert locations(B) == [(discarded_slot, discarded_birth)] and not locations(replacement)
+                assert selectors() == prior and (point / 'target').read_bytes() == b''
+                assert (point / 'other').read_bytes() == C
+                os.write(gate, b'g')
+                line(retry, b'written')
+                line(retry, b'synced')
+                assert retry.wait(timeout=5) == 0
+                [(retry_slot, retry_birth)] = locations(replacement)
+                assert retry_slot == discarded_slot and retry_birth > discarded_birth and not locations(B)
+                assert sum(x != y for x, y in zip(selectors(), prior)) == 2
+                assert (point / 'target').read_bytes() == replacement
+                owner.kill()
+                assert owner.wait(timeout=5) == -9
+                owner = None
+                if mounted():
+                    sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+                print('reused discarded slot with a new birth, then killed owner after fsync',
+                      retry_slot, discarded_birth, retry_birth, flush=True)
+            else:
+                export()
         else:
             if width == '2':
                 os.write(gate, b'g')
@@ -504,14 +534,19 @@ def hosted_ingress(first, A, B, C):
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
         mount('ingress-reopen', '--read-only')
         assert (point / 'file').read_bytes() == A
-        assert (point / 'target').read_bytes() == (b'' if args.write_ingress in ('owner-loss', 'timeout', 'interrupt', 'parent-cut', 'parent-damage') else B)
+        if args.write_ingress == 'interrupt-reuse':
+            assert (point / 'target').read_bytes() == replacement
+        elif args.write_ingress in ('owner-loss', 'timeout', 'interrupt', 'parent-cut', 'parent-damage'):
+            assert (point / 'target').read_bytes() == b''
+        else:
+            assert (point / 'target').read_bytes() == B
         assert (point / 'other').read_bytes() == C
         export()
         print('exact cold root and payloads:', args.write_ingress, flush=True)
     finally:
         os.write(gate, b'g' * 8)
         os.close(gate)
-        for process in (a, b, worker):
+        for process in (a, b, retry, worker):
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)

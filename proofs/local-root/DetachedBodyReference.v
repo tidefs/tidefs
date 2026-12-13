@@ -20,3 +20,38 @@ Proof.
   destruct expected, actual; cbn in *. congruence.
 Qed.
 Print Assumptions read_requires_exact_frame.
+
+(* One slot in one arena. Selection, reader pins and worker custody keep
+   its address occupied until the Pool can prove it is free. This model
+   assumes terminal collection has verified the transfer identity. *)
+Inductive Custody := Idle | Transferring | Discarded | Retained.
+
+Definition cancel (terminal : bool) (custody : Custody) :=
+  match custody with
+  | Transferring => if terminal then Discarded else Transferring
+  | other => other
+  end.
+
+Definition reusable (selected pinned : bool) (custody : Custody) :=
+  negb (selected || pinned) &&
+  match custody with Idle | Discarded => true | _ => false end.
+
+Theorem interrupted_slot_stays_occupied_until_terminal selected pinned :
+  reusable selected pinned (cancel false Transferring) = false.
+Proof. destruct selected, pinned; reflexivity. Qed.
+
+Theorem discarded_slot_can_be_reused_only_if_not_referenced selected pinned :
+  reusable selected pinned (cancel true Transferring) = true <->
+  selected = false /\ pinned = false.
+Proof. destruct selected, pinned; cbn; intuition discriminate. Qed.
+
+Theorem a_new_birth_cannot_satisfy_an_old_reference selected old replacement :
+  birth old <> birth replacement -> can_read selected old replacement = false.
+Proof.
+  intros Distinct. destruct (can_read selected old replacement) eqn:Read; [|reflexivity].
+  apply read_requires_exact_frame in Read as [_ Equal]. congruence.
+Qed.
+
+Print Assumptions interrupted_slot_stays_occupied_until_terminal.
+Print Assumptions discarded_slot_can_be_reused_only_if_not_referenced.
+Print Assumptions a_new_birth_cannot_satisfy_an_old_reference.

@@ -429,3 +429,31 @@ instrumented append worker used by the existing held-write tests.
 | Runtime and model | `68bbabda544c93683c19926e521ee4ac99688563` |
 | Mounted Linux comparison and held-transfer controls | `b8727c6179b68e3445eeb394ee3b8d0a52616479742ea2be03dc20d8a63cc94d` |
 | Rocq assumptions | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
+## Reuse a slot after an interrupted write
+
+Use `--write-ingress interrupt-reuse` with the instrumented append worker.
+Hold A before its transfer, let B sync, interrupt A, then release the
+worker. A returns `EINTR`. The physical slot contains A, but the live
+file stays empty. Pause the new write to the same file at its transfer.
+The slot must still contain A, both selector copies must stay unchanged,
+and B must remain readable. After the new write and `fsync`, the same
+slot must contain the replacement with a greater allocation birth.
+Kill the owner without export. A read-only reopen must recover the
+replacement, B and the unchanged guard.
+
+Three runs passed on the dedicated SSD-backed Linux guest. In each, slot
+129,757,184 held the discarded birth 4,100 and the replacement birth
+4,115. The ordinary interrupt, timeout, owner loss and successful ingress
+controls also passed. The owner-loss and timeout controls refuse import
+while delegated work still holds custody. This qualifies the
+experimental detached arena. It does not change ordinary close, prove
+physical power-loss behavior, or show an archive speedup.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `tidefs/tidefs@68bbabda` |
+| Stock experimental CLI | `623859f14cbb049bf452b3200ec5d3e1681bc74db728ae239d3de2b9ee78bfab` |
+| Instrumented append worker | `0db9afdb835bc74f49ad49d3eee0469978f6978d8d67be1b74a4df4dc718ff72` |
+| Mounted Linux log | `6901865d321124f3bcd758df895af6331550c56bb2e988819654a2aec9841d36` |
+| Rocq assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
