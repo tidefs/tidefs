@@ -3195,6 +3195,11 @@ without rows under another claim or a wrong key, and the exact persisted
 `posix_acl` row after release. Both member images and their modification times
 stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
+**Taken — snajpagent deeb, offline named filesystem strategy edits.**
+Validate and persist edits on the selected named filesystem, including on
+Pools with no default root. Verify that refusals do not write and a sibling
+keeps its own flags. Upgrade and live routing are separate.
+
 **Offline strategy listing reads the selected named filesystem's flags.**
 On Linux, `filesystem set-strategy --list --devices` reported the same
 `posix_acl` row as the live named FUSE owner after export, even without a
