@@ -33,6 +33,7 @@ use tidefs_intent_log::{
 
 mod committed_root;
 mod import_process;
+pub mod overwrite_arena;
 #[cfg(target_os = "linux")]
 pub mod seed_copy;
 use import_process::{ImportProcess, Scope};
@@ -1339,6 +1340,11 @@ fn read_admitted_admin_labels(
                     msg: format!("decode label: {error}"),
                 }
             })?;
+            if label.features_incompat & tidefs_types_pool_label_core::features::OVERWRITE_ARENA_INCOMPAT != 0 {
+                return Err(ImportError::IncompatibleFeatures {
+                    unsupported: tidefs_types_pool_label_core::features::OVERWRITE_ARENA_INCOMPAT,
+                });
+            }
             verify_opened_leaf(
                 config,
                 &leaf,

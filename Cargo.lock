@@ -3512,6 +3512,7 @@ dependencies = [
  "tempfile",
  "tidefs-auth",
  "tidefs-binary_schema-checksum",
+ "tidefs-canonical-frame",
  "tidefs-checksum-tree",
  "tidefs-commit_group",
  "tidefs-encryption",

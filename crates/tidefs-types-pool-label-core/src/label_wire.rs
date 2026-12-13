@@ -308,6 +308,9 @@ pub mod features {
     /// the selected topology instead of silently allocating to the member.
     /// Incompat bit 10.
     pub const DEVICE_ADMIN_OFFLINE_INCOMPAT: u64 = 1 << 10;
+    /// Direct selector and allocation-arena format. Legacy Store import
+    /// must refuse it rather than scanning this member as an append log.
+    pub const OVERWRITE_ARENA_INCOMPAT: u64 = 1 << 11;
 
     /// Cluster-aware topology metadata is present in the label.
     /// Stored in `features_compat` — standalone importers can safely open

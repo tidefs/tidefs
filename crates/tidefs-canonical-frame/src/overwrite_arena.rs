@@ -7,6 +7,37 @@ use crate::FRAME_BYTES;
 pub mod page;
 
 pub const ARENA_SLOTS: u64 = 16_384;
+/// The format owns these extents separately from labels and selector copies.
+pub const ARENA_START: u64 = 1 << 20;
+pub const DATA_START: u64 = ARENA_START + ARENA_SLOTS * FRAME_BYTES as u64;
+pub const GRAIN_BYTES: u64 = 128 << 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Geometry {
+    grains: u64,
+}
+
+impl Geometry {
+    pub fn from_member_bytes(member_bytes: u64, backup_label_bytes: u64) -> Option<Self> {
+        if member_bytes > i64::MAX as u64 || member_bytes % FRAME_BYTES as u64 != 0 {
+            return None;
+        }
+        let usable = member_bytes.checked_sub(backup_label_bytes)?.checked_sub(DATA_START)?;
+        let grains = usable / GRAIN_BYTES;
+        (grains >= 2).then_some(Self { grains })
+    }
+
+    pub const fn grains(self) -> u64 { self.grains }
+
+    pub fn data_offset(self, grain: u64) -> Option<u64> {
+        (grain < self.grains).then(|| DATA_START + grain * GRAIN_BYTES)
+    }
+
+    pub fn page_offset(slot: u64) -> Option<u64> {
+        (slot < ARENA_SLOTS).then(|| ARENA_START + slot * FRAME_BYTES as u64)
+    }
+}
+
 pub const SELECTOR_OFFSETS: [u64; 3] = [282_624, 286_720, 290_816];
 const MAGIC: &[u8; 8] = b"TIDERNG1";
 const ENVELOPE_END: usize = 144;
