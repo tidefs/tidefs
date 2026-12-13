@@ -42226,6 +42226,13 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach the inherited manifest during mirrored FUSE sync preparation (snajpagent).**
+For bounded dirty writes that entirely replace touched chunks without
+changing EOF, use the existing mirror verifier before materialization.
+Hold the peer manifest payload during a mounted child fsync and check
+that an unrelated root file can sync. Leave partial chunks, dispatch,
+and final sync/publication ordering alone.
+
 **A bounded mirrored FUSE overwrite verifies its admission manifest off-lock.**
 On mounted Linux, the root file synced while a child overwrite waited on
 the peer manifest read; the matched baseline waited. The plan verifies both
