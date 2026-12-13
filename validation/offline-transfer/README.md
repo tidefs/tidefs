@@ -1011,3 +1011,26 @@ verify physical power loss, and this run does not qualify performance.
 | Clustered FUSE election | `6789355dac16ff826714841c7863f60771bf2f3d2f4e61fa86c665119c573433` |
 | Clustered FUSE minority | `c74d1acd51d5ee973507b0c6ed8e168f3bdf5f8a21f6c605ce32500cd150c343` |
 | Cluster Rocq and extracted handoff checks | `1a5e5ea88b7ff9e1749a8abd9403e5284f7a4704ede5420d7fe682009b83d323` |
+
+### Signed receiver after restoring the frame peer sources
+
+On December 13, 2026 UTC, the locked `14130300b` build stopped before
+signing: Nix's source filter removed `gateware/frame/peer`, a Cargo
+workspace member. The filter repair `e135a92d3` restored both the member
+and its files. The locked `tidefs/tidefs@91ba456da24e963a07537bf0e09f1254a6cc554c` build
+compiled the frame peer and passed the offline receiver gate.
+
+The empty, network-isolated receiver authenticated the QA signature and
+verified 28 store paths and Linux 7.3.8. It rejected six invalid inputs
+before import and two signed substitutions before profile publication.
+The installed local M2 power-cut and corruption checks passed, as did
+native filesystem recovery through FUSE (including the hard link) and
+native block recovery of the pending, acknowledged height change.
+These checks validate the package repair and local recovery, not
+clustered recovery, throughput, or physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `a7814d349e5fbb8820fd09a8eec17d187fb38d117de9e296f8186e4d3151d112` |
+| Installed receiver runtime manifest | `78635779c84acb8d7f03d7c86944c26435cd3e0c0c4142f18dc23e1e0a702570` |
+| Offline install and local recovery log | `9a962ba5b97e3b4007e84a3ef1b57946859eb67d2afbfe9a361927b676aecb02` |
