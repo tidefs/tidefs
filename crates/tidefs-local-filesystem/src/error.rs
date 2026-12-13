@@ -126,6 +126,12 @@ pub enum FileSystemError {
         hold_count: u32,
         hold_tag: Option<String>,
     },
+    /// A manual prune stopped after zero or more completed deletions.
+    SnapshotPruneInterrupted {
+        completed: Vec<String>,
+        failed: String,
+        source: Box<FileSystemError>,
+    },
 
     DirectoryNotEmpty {
         path: String,
@@ -375,6 +381,15 @@ impl fmt::Display for FileSystemError {
                 }
             }
             Self::DirectoryNotEmpty { path } => write!(f, "directory is not empty: {path}"),
+            Self::SnapshotPruneInterrupted { completed, failed, source } => {
+                write!(f, "stopped at snapshot '{failed}': {source}; completed deletions: ")?;
+                if completed.is_empty() {
+                    write!(f, "none")?;
+                } else {
+                    write!(f, "{}", completed.join(", "))?;
+                }
+                write!(f, "; inspect the snapshot inventory before retrying")
+            }
             Self::Unsupported { operation, reason } => {
                 write!(f, "unsupported {operation}: {reason}")
             }
@@ -516,6 +531,7 @@ impl std::error::Error for FileSystemError {
         match self {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
             Self::PoolRuntime(err) => Some(err),
+            Self::SnapshotPruneInterrupted { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }

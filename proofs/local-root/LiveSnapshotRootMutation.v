@@ -52,3 +52,17 @@ Proof. now destruct selected, regular. Qed.
 Theorem non_snapshot_cannot_be_a_manual_prune_candidate selected held :
   manual_prune_candidate selected false held = false.
 Proof. now destruct selected. Qed.
+
+(* Each successful deletion publishes its own root. A failed operation may
+   have published, but has not confirmed completion to the caller. *)
+Fixpoint completed_prune_prefix {Name : Type} (outcomes : list (Name * bool)) : list Name :=
+  match outcomes with
+  | (name, true) :: later => name :: completed_prune_prefix later
+  | _ => []
+  end.
+
+Theorem interrupted_prune_reports_only_completed_deletions {Name : Type}
+    (completed : list Name) (failed : Name) (later : list (Name * bool)) :
+  completed_prune_prefix
+    (map (fun name => (name, true)) completed ++ (failed, false) :: later) = completed.
+Proof. induction completed; simpl; congruence. Qed.

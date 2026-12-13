@@ -1579,7 +1579,14 @@ impl LocalFileSystem {
         mut report: SnapshotRetentionReport,
     ) -> Result<SnapshotRetentionReport> {
         for name in names {
-            report.pruned_snapshots.push(self.delete_snapshot(&name)?);
+            match self.delete_snapshot(&name) {
+                Ok(snapshot) => report.pruned_snapshots.push(snapshot),
+                Err(source) => return Err(FileSystemError::SnapshotPruneInterrupted {
+                    completed: report.pruned_snapshots.into_iter().map(|snapshot| snapshot.name).collect(),
+                    failed: name,
+                    source: Box::new(source),
+                }),
+            }
         }
         Ok(self.finish_snapshot_prune_report(report))
     }
