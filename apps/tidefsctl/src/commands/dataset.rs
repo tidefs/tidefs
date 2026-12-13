@@ -981,7 +981,7 @@ fn resize_exported_volume(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    match (resized, owner.export()) {
+    match (resized, owner.export_offline()) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(format!("resize committed but Pool export failed: {error}")),
         (Err(resize), Err(error)) => Err(format!("{resize}; Pool export also failed: {error}")),
