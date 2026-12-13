@@ -4407,6 +4407,10 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, selected device class agreement before dataset routing.**
+Apply fresh import's device class check before explicit-device dataset listing
+or mutation can reach the live owner. Pool and snapshot commands are separate.
+
 **Explicit-device dataset commands require selected label feature agreement.**
 On Linux, `dataset list` previously returned live inventory when supplied
 mirror labels disagreed on a supported feature word. List and volume creation
