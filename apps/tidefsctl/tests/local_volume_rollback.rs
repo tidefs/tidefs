@@ -549,6 +549,90 @@ fn compile_selector_fault(dir: &Path) -> PathBuf {
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_snapshot_hold_selector_failure_releases_the_claim_without_export() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-hold-fault",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let open = |recovery| {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(),
+            &members,
+            &pool,
+            PoolRedundancyPolicy::Replicated { copies: 2 },
+            StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            recovery,
+        )
+        .unwrap()
+    };
+    let mut fs = open(RecoveryPolicy::default());
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.replace_file("/payload", b"retained across hold refusal")
+        .unwrap();
+    let saved = fs.create_snapshot("saved").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let fault = compile_selector_fault(work.path());
+    let failure = ctl()
+        .args(["snapshot", "hold", &pool, "saved", "--devices"])
+        .args(&members)
+        .env("LD_PRELOAD", &fault)
+        .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        error.contains("injected mirrored rollback selector EIO"),
+        "{error}"
+    );
+    assert!(
+        error.contains("Pool not cleanly exported; reopen"),
+        "{error}"
+    );
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let probe = std::fs::symlink_metadata(&claim);
+    assert!(
+        matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "uncertain hold left an import claim after exit: {probe:?}"
+    );
+
+    let labels = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let labels = labels["devices"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels.iter().all(|member| member["pool_state"] == "ACTIVE"),
+        "{labels:?}"
+    );
+    let reopened = open(RecoveryPolicy::ReadOnly);
+    assert_eq!(reopened.list_snapshots_checked().unwrap(), vec![saved]);
+    assert_eq!(
+        reopened.read_file("/payload").unwrap(),
+        b"retained across hold refusal"
+    );
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_clone_selector_failure_releases_the_claim_without_export() {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
