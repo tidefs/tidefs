@@ -267,6 +267,36 @@ for the initrd. The QA host kernel and its OpenZFS install were unchanged.
 | Staged comparator checksum list | `385c3dd766217659f569f192826a4a0d978b269654521990afe28752b3596b92` |
 | Smoke console | `42d5ecc24c8eadca793e815c9f99015853223d1834ad82860d865a2855bcc5c9` |
 
+### Sustained stock Linux 7.0 result on 9aee41c3
+
+**Performance failed; all cut checks passed.** The offline-installed CLI
+from `9aee41c369ff826ba894667fbdfda57aa0c8375d` used the same signed stock
+Linux `7.0.0-44-generic` as OpenZFS `2.4.1-1ubuntu5.1`. This is not a
+comparison on the packaged Linux `7.3.8` kernel. Each arm acknowledged
+12,288 synced 4 KiB writes before the whole VM was cut. Reopen verified all
+16,384 pages per trial, including untouched pages. All three TideFS trials
+reopened with both members at inventory selector generation 17.
+
+| Median | TideFS ublk | OpenZFS zvol |
+| --- | ---: | ---: |
+| Synced writes/s | 186.919 | 378.278 |
+| p95 latency | 5.920 ms | 3.002 ms |
+| Max deviation, rate / p95 | 0.10% / 0.70% | 1.26% / 1.41% |
+
+TideFS delivered 49.4% of OpenZFS throughput with 1.97× its p95 latency.
+The QA guest sampled its own virtual disk and CPU counters every two seconds.
+Across the three write-VM windows per arm, the backing virtual disk recorded
+37,712–37,885 flush completions for TideFS and 12,479–12,532 for OpenZFS;
+QA guest CPU steal was 0.73–0.81 and 0.38–0.50 CPU-seconds, respectively.
+These windows include boot and are bracketed by the samples. They do not
+count physical-media flushes, isolate the timed write loop, or attribute the
+extra flushes to a particular TideFS layer.
+
+Sustained log SHA-256:
+`49f5f9ccb045a0d3e05532c94267341617295269f872a0ee8f9cc3929aace2b0`.
+Separate guest-counter log SHA-256:
+`96c4728fb3edd421af8e06035ab26181636ecf10d9c50d6dbcdd66f05e61fa7a`.
+
 ### Sustained stock Linux 7.0 result: excessive timing variation
 
 On the same offline-installed `tidefs/tidefs@39d5cac6` CLI and stock
