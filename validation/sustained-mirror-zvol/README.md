@@ -852,12 +852,19 @@ Console SHA-256: `d628b3ea308647fdec0552dd787eb5bc284db8170181dda6cfa833c8d01c80
 
 ### Where the volume tail spent its time on `29a174f2f`
 
-In the first matched pair on December 13, 2026, 90.2% of the TideFS
-volume replies came after the last file `fsync`. Subsequent volume calls
-spent 197.593 s in `pwrite` and 64.365 s in `fsync`. Most of the tail was
-in the write call itself, not the following sync. This locates the delay
-at the application boundary; it does not separate owner-lock waits,
-checkpoint work, media I/O, or the cost of staging the next block.
+All three matched pairs on December 13, 2026 passed clean export, exact cold
+access, and volume rollback. **The performance gate failed.** Median
+throughput through export was 30.545 writes/s for TideFS and 408.367 for
+OpenZFS. Median first verified file read after cold import was 23.219 s
+and 6.386 s, respectively. Neither the speed target nor the run's 5%
+spread check passed. The results describe this run, not a regression
+against another machine or revision.
+
+After the last file `fsync`, TideFS still had 89.6–90.3% of its volume
+replies left. Volume `pwrite` accounted for 74.7–75.4% of that interval
+in each trial. The measurement locates the delay at the application
+boundary; it does not separate owner-lock waits, checkpoint work, media
+I/O, or the cost of staging the next block.
 
 Both two-vCPU KVM guests used Linux `7.0.0-44-generic` and the same
 256 MiB-per-member mirror geometry. The TideFS guest used the signed,
@@ -865,24 +872,21 @@ disconnected-install CLI from `29a174f2fcfb577dea2a078cc314a4da8100ff6d`
 (SHA-256 `0ee37dbea2dc1ed1a1b0a41126b32a388289e6fb49297a760c6c27c41dbd43d6`),
 with the fixture from `d821b1a79` (published as `a1ab8eb62`). Each arm
 ran 12,289 volume and 1,536 file writes with a separate `fsync` after
-each 4 KiB write. After clean export, both fresh guests verified the live
-and saved data and completed the rollback check. This pair is diagnostic,
-not a substitute for the three-pair performance verdict. The kernel is
-the comparator kernel, not the packaged carrier kernel.
+each 4 KiB write. The kernel is the comparator kernel, not the packaged
+carrier kernel. The tail measurements do not affect acceptance limits.
 
-| Arm | Volume replies left | Tail (s) | `pwrite` (s) | `fsync` (s) | Other (s) | Through export (writes/s) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| OpenZFS | 10,776 | 30.431 | 2.341 | 27.949 | 0.141 | 394.485 |
-| TideFS | 11,084 | 262.104 | 197.593 | 64.365 | 0.146 | 30.545 |
-
-Log SHA-256 (write guest, then fresh reopen guest):
-
-- `zvol-write`: `5dedb5b790679ed0c06cfdf396b31099a2bfe28e938bc47d18c7be895fd0274b`
-- `zvol-reopen`: `e5a1b02d9d50ab4b266e8b7aa1185effd32047f0abedbcdce074bfa2782b45b6`
-- `ublk-write`: `45377c1273c77255093a750c59c53fdc6c9be8ad1bb64751ede5f899fa3c0a32`
-- `ublk-reopen`: `db02a91205c4d346017176400663a8cab5b31d142bcd749e239d5b43088b3bed`
+| Pair | Arm | Volume replies left | Tail (s) | `pwrite` (s) | `fsync` (s) | Other (s) | Through export (writes/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | OpenZFS | 10,776 | 30.431 | 2.341 | 27.949 | 0.141 | 394.485 |
+| 1 | TideFS | 11,084 | 262.104 | 197.593 | 64.365 | 0.146 | 30.545 |
+| 2 | TideFS | 11,096 | 244.144 | 182.353 | 61.649 | 0.142 | 32.592 |
+| 2 | OpenZFS | 10,760 | 29.387 | 2.310 | 26.935 | 0.142 | 408.367 |
+| 3 | OpenZFS | 10,782 | 28.662 | 2.337 | 26.185 | 0.140 | 415.781 |
+| 3 | TideFS | 11,014 | 292.734 | 219.321 | 73.263 | 0.149 | 29.487 |
 
 The first setup refused stale comparator library hashes before booting a
 guest. The measured run used the same pinned kernel and OpenZFS tools
 with a freshly hashed runtime-library snapshot; no failed setup is a
-sample. The new fixture measurements do not affect acceptance limits.
+sample. QA host aggregate CPU steal was 0.17% over the run (not per-guest
+steal). SHA-256 of the full transcript: `66cb5b52f2768519b988120cb74b0629d3c2165a080da82ab2da37d916f60ad5`;
+comparator library manifest: `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f`.

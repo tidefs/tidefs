@@ -972,11 +972,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     passed clean recovery and rollback. Median throughput through export
     was 32.062 writes/s against 394.411 on OpenZFS. Even the shortest
     interval from last file sync to last volume sync was 243.852 s.
-    The [first timed pair on `29a174f2f`](../validation/sustained-mirror-zvol/README.md#where-the-volume-tail-spent-its-time-on-29a174f2f)
-    reopened exactly on both carriers. TideFS spent 197.593 of 262.104 s
-    after the last file sync in volume `pwrite`, versus 64.365 s in
-    volume `fsync`. Diagnose the mounted write path too; reducing only
-    the separate flush call cannot remove most of this measured tail.
+    All [three timed pairs on `29a174f2f`](../validation/sustained-mirror-zvol/README.md#where-the-volume-tail-spent-its-time-on-29a174f2f)
+    reopened exactly and missed performance: median 30.545 writes/s through
+    export versus 408.367 on OpenZFS. Volume `pwrite` took about three
+    quarters of TideFS's 244–293 s tail after the last file `fsync` in
+    every trial. Reducing only the separate flush leaves most of that tail.
     **Taken — session four: measure foreground checkpoint time in mixed writes.**
     Trace the existing mounted backend and its pre-write checkpoint on the
     exact installed CLI. Compare nested time with the volume `pwrite` tail;
