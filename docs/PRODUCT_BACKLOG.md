@@ -16352,10 +16352,12 @@ written, naming the member, label offset, and both sizes. Neither image
 changes, and the claim is released. Destroy succeeds at the original
 length, and all five interrupted-destroy recovery cases still pass.
 
-**Taken — snajpagent ba0690, same-generation redundant member identity in offline Pool destroy.**
-Do not overwrite a valid redundant copy naming a different member of the
-same Pool and generation. Refuse before either tombstone family is written;
-leave older topology copies and witnessed recovery under their existing rules.
+**Offline Pool destroy preserves conflicting redundant member labels.** Linux
+reproduced successful destroy with a backup naming a different member of the
+same Pool and generation. Ordinary and zeroing requests now refuse before
+writing, report the member identities and copy offset, and leave the images
+and import claim unchanged. Restoring the matching backup permits destroy.
+Older topology copies and witnessed recovery keep their existing rules.
 
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled

@@ -890,8 +890,13 @@ fn offline_export_refuses_invalid_selected_device_layouts() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
-fn offline_destroy_refuses_a_foreign_redundant_label() {
-    for (name, zero) in [("foreign-tombstone", false), ("foreign-zero", true)] {
+fn offline_destroy_preserves_conflicting_redundant_labels() {
+    for (name, zero, same_pool) in [
+        ("foreign-tombstone", false, false),
+        ("foreign-zero", true, false),
+        ("wrong-member-tombstone", false, true),
+        ("wrong-member-zero", true, true),
+    ] {
         let work = tempfile::tempdir().unwrap();
         let [first, second, foreign] = ["first", "second", "foreign"].map(|leaf| {
             let path = work.path().join(leaf);
@@ -909,7 +914,12 @@ fn offline_destroy_refuses_a_foreign_redundant_label() {
             }).unwrap()
         };
         let pool = create(&members, name, 2);
-        let other = create(std::slice::from_ref(&foreign), "unrelated", 1);
+        let (source, reason) = if same_pool {
+            (&members[0], "names a different member of the same Pool topology generation")
+        } else {
+            create(std::slice::from_ref(&foreign), "unrelated", 1);
+            (&foreign, "belongs to another Pool")
+        };
         let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let claim = Path::new("/run/tidefs/import").join(&uuid);
         let backup = CAPACITY - POOL_LABEL_SIZE as u64;
@@ -917,8 +927,15 @@ fn offline_destroy_refuses_a_foreign_redundant_label() {
         let mut original = vec![0; POOL_LABEL_SIZE];
         second.read_exact_at(&mut original, backup).unwrap();
         let mut other_label = vec![0; POOL_LABEL_SIZE];
-        File::open(&foreign).unwrap().read_exact_at(&mut other_label, backup).unwrap();
-        assert_eq!(decode_label(&other_label).unwrap().pool_guid, other.pool_guid);
+        File::open(source).unwrap().read_exact_at(&mut other_label, backup).unwrap();
+        let conflicting = decode_label(&other_label).unwrap();
+        let selected = decode_label(&original).unwrap();
+        assert_eq!(conflicting.pool_guid == selected.pool_guid, same_pool);
+        if same_pool {
+            assert_eq!(conflicting.topology_generation, selected.topology_generation);
+            assert_ne!(conflicting.device_guid, selected.device_guid);
+            assert_ne!(conflicting.device_index, selected.device_index);
+        }
         second.write_all_at(&other_label, backup).unwrap();
         second.sync_all().unwrap();
         let before = members.each_ref().map(|path| digest(path));
@@ -937,7 +954,7 @@ fn offline_destroy_refuses_a_foreign_redundant_label() {
         let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
         let error = report["error"].as_str().unwrap();
         assert_eq!(report["ok"], false, "{report}");
-        assert!(error.contains("belongs to another Pool"), "{report}");
+        assert!(error.contains(reason), "{report}");
         assert!(error.contains(&format!("{} at offset {backup}", members[1].display())), "{report}");
         assert_eq!(members.each_ref().map(|path| digest(path)), before);
         assert!(!claim.exists(), "{}", claim.display());

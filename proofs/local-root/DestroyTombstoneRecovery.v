@@ -43,6 +43,25 @@ Proof.
   unfold may_publish_destroyed. rewrite forallb_app. simpl. now rewrite andb_false_r, andb_false_r.
 Qed.
 
+(* Within a generation a redundant label must name the same member and
+   index. This predicate does not change older topology handling. *)
+Definition conflicting_member same_generation same_guid same_index :=
+  same_generation && negb (same_guid && same_index).
+
+Theorem same_generation_wrong_member_refuses_publication admitted supported layouts_valid capacity
+    before after same_guid same_index :
+  same_guid && same_index = false ->
+  may_publish_destroyed admitted supported layouts_valid capacity
+    (before ++ conflicting_member true same_guid same_index :: after) = false.
+Proof.
+  intro H. unfold conflicting_member. rewrite H.
+  apply foreign_redundant_label_refuses_publication.
+Qed.
+
+Theorem other_generation_is_not_a_same_generation_conflict same_guid same_index :
+  conflicting_member false same_guid same_index = false.
+Proof. reflexivity. Qed.
+
 Theorem one_matching_tombstone_fences_import before after s :
   import_permitted (before ++ select s true :: after) = false.
 Proof.
@@ -76,3 +95,4 @@ Print Assumptions foreign_redundant_label_refuses_publication.
 Print Assumptions unsupported_label_refuses_publication.
 Print Assumptions invalid_label_layout_refuses_publication.
 Print Assumptions shortened_member_refuses_publication.
+Print Assumptions same_generation_wrong_member_refuses_publication.

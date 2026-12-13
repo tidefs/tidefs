@@ -1788,9 +1788,8 @@ fn destroy_pool_labels(
         )?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         verify_admin_member_capacity(&handle, copy_offsets.member_size, label.device_capacity_bytes)?;
-        // Selecting this member does not authorize overwriting another
-        // Pool's label or unknown features in its unselected copy. Check
-        // every member before publishing either tombstone family.
+        // Check every redundant copy before publishing either tombstone
+        // family. Selection alone cannot authorize overwriting a conflict.
         for offset in [Some(copy_offsets.primary), copy_offsets.backup]
             .into_iter()
             .flatten()
@@ -1810,6 +1809,18 @@ fn destroy_pool_labels(
                         "discovery label on {} at offset {offset} belongs to another Pool ({})",
                         handle.device_path.display(),
                         hex_uuid(&other.pool_guid),
+                    ),
+                });
+            }
+            if other.topology_generation == label.topology_generation
+                && (other.device_guid != label.device_guid || other.device_index != label.device_index)
+            {
+                return Err(ImportError::Assembly {
+                    msg: format!(
+                        "discovery label on {} at offset {offset} names a different member of the same Pool topology generation {} (member {} at index {}, expected {} at index {})",
+                        handle.device_path.display(), label.topology_generation,
+                        hex_uuid(&other.device_guid), other.device_index,
+                        hex_uuid(&label.device_guid), label.device_index,
                     ),
                 });
             }
