@@ -79,6 +79,28 @@ on the original ticket, activation, recall and release. A third writer
 must mount, read the unchanged file and return its own grant. Both
 cases passed twice on a single Linux VM with a stable leader.
 
+<a id="withdraw-during-election"></a>
+**Withdraw during election.** Stop the leader just before sending
+`SIGTERM` to the queued writer. Run each case in a fresh work directory:
+
+- `--interrupt-waiter --waiter-election leader`: The first writer still
+  holds its grant. Both survivors must record one withdrawal for the
+  original ticket in a newer term before the first writer unmounts.
+- `--issue-cut signal --waiter-election leader`: The first writer has
+  returned its grant. Both survivors must agree on the second writer’s
+  activation, then on one recall and release in the new term.
+- `--issue-cut signal --waiter-election minority`: Stop a second voter.
+  The waiter must report unconfirmed cleanup. Restart the two voters
+  other than the old leader. They must still refuse a third writer and
+  identify the unused grant as the blocker.
+
+At `tidefs/tidefs@d6cde45e7` both leader-loss cases failed. The waiter
+tried the roster once, before the next leader could reply. With retries,
+both cases passed twice and a third writer mounted and read the original
+bytes each time. In the issued case the process exited 1.52 and 1.62
+seconds after the signal. Both minority runs reached the shared 12-second
+cleanup deadline. These runs used three voter processes on one Linux VM.
+
 <a id="queued-writer-with-failed-stderr"></a>
 **Queued writer with failed stderr.** Pass `--waiter-log-full` to send
 the second writer’s diagnostics to `/dev/full`. The fixture checks the

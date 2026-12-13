@@ -372,10 +372,19 @@ pub(super) async fn wait_for_handoff(
         }
         // A final lost reply might have created a ticket or issued this grant.
         // Withdraw the same sequence, never a new attempt or another ticket.
-        let (id, outcome) = route(client, slot, async |id| {
-            client.withdraw_writer(id, holder, Nz::MIN).await
-        })
-        .await?;
+        // A sweep can finish before the next leader takes office. Keep
+        // withdrawal and any subsequent return inside one cleanup deadline.
+        let (id, outcome) = loop {
+            match route(client, slot, async |id| {
+                client.withdraw_writer(id, holder, Nz::MIN).await
+            })
+            .await
+            {
+                Ok(reply) => break reply,
+                Err(e) if routing_error(&e) => sleep(POLL).await,
+                Err(e) => return Err(e),
+            }
+        };
         match outcome {
             QueueResult::Cancelled => Ok("withdrawal committed"),
             QueueResult::Issued(serial) => {

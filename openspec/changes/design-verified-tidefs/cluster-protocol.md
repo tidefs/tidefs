@@ -1133,6 +1133,29 @@ the same enrolled principal and write permission as the queue request.
   replaces the previous record; the ledger is not an unlimited history. On a
   transport error, retry the same withdrawal against the trusted roster.
 
+#### Withdraw during a leader election
+
+At `tidefs/tidefs@d6cde45e7`, the launcher tried each voter once. After
+the leader stopped with a committed activation but an undelivered offer,
+that sweep ended before a new leader could confirm the issued serial.
+The interrupted launcher exited in 165 ms without returning the grant.
+A pending ticket also survived an interrupted wait.
+
+On a routing error, the shared handoff launcher waits one poll interval
+(100 ms) after each failed roster sweep and repeats only the original
+withdrawal. The existing 12-second cleanup deadline covers all sweeps,
+sleeps and the return of any unused grant. An authenticated decision or
+a non-routing error ends the search. No new worker, durable record or
+normal-path request is needed. A continuous outage can now delay failure
+until the deadline. The caller must treat missing confirmation as unknown,
+not as permission to mount or to remove another holder’s reservation.
+
+The queue model allows a lost exchange either to miss the voter or to
+commit before its reply disappears. Repeating withdrawal cannot activate
+the attempt or change its issued serial. A concurrent activation can win
+before withdrawal commits. The surviving majority must then confirm the
+exact grant return. No election or return is guaranteed within the budget.
+
 `poll_recall` on `tidefs-self-close/1` uses types `0x030b` / `0x030c` with the
 same fixed body sizes as voluntary close. An authenticated poll of the holder's
 own open row returns three zero round fields (`NoRecall`); it does not request

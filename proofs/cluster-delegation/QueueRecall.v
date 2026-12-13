@@ -105,6 +105,42 @@ Theorem handoff_withdrawal_cannot_attach stopping phase historical :
  phase = Issued historical /\ attach_after_response stopping (HistoricalSerial historical) = None.
 Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|now destruct stopping]. Qed.
 
+(* One exact sequence at the leader. A failed route may have reached
+   the commit point (true) or not (false). Start after the last competing
+   event: activation before withdrawal gives Issued, not Abandoned. *)
+Fixpoint missed_withdrawals (p:queue_phase) (misses:list bool) :=
+  match misses with
+  | [] => p
+  | committed :: rest =>
+      missed_withdrawals (if committed then queue_step p Withdraw else p) rest
+  end.
+Theorem retry_withdrawal_exact p misses :
+  queue_step (missed_withdrawals p misses) Withdraw = queue_step p Withdraw.
+Proof.
+  revert p. induction misses as [|committed rest IH]; intro p; simpl; auto.
+  rewrite IH. now destruct committed, p.
+Qed.
+
+(* Only a confirmed decision can retire the ticket or identify a serial
+   for return. A deadline or a terminal transport error is not a reply. *)
+Definition withdrawal_report p misses (confirmed:bool) :=
+  if confirmed then
+    match queue_step (missed_withdrawals p misses) Withdraw with
+    | Abandoned => Withdrawn
+    | Issued g => HistoricalSerial g
+    | _ => Refused
+    end
+  else Missing.
+Theorem withdrawal_retry_never_offers p misses confirmed stopping :
+  attach_after_response stopping (withdrawal_report p misses confirmed) = None /\
+  (confirmed = false -> withdrawal_report p misses confirmed = Missing) /\
+  (forall g, withdrawal_report p misses confirmed = HistoricalSerial g ->
+             confirmed = true /\ p = Issued g).
+Proof.
+  unfold withdrawal_report. rewrite retry_withdrawal_exact.
+  destruct confirmed, p, stopping; simpl; intuition congruence.
+Qed.
+
 (* The launcher still owns the same attempt when the progress write
    returns, including when it returns an error. Neither result is a vote
    or permission to attach. *)

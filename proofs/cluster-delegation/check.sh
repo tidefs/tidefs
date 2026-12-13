@@ -16,6 +16,7 @@ set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sy
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" unmount_retries_need_exact_receipt
+set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers
 set -- "$@" overwrite_requires_fresh_inode
 set -- "$@" verified_range_matches_lookup failed_frame_discards_range
 set -- "$@" split_verification_exact no_second_selected_read

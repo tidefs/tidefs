@@ -41526,10 +41526,12 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, clustered FUSE withdrawal during election.**
-Stop the leader while a handoff is pending or the issued grant reply
-is missing. Check the original attempt, cleanup deadline and minority
-refusal in `quorum_holder.rs`, `QueueRecall.v` and the mounted tests.
+**Clustered FUSE withdrawal during election.** After a routing error,
+the launcher now retries the same withdrawal within the existing
+12-second cleanup deadline. In the [mounted tests](../validation/clustered-filesystem/README.md#withdraw-during-election),
+the new majority retired the pending ticket or confirmed return of the
+unused grant. A lone voter confirmed neither. After restart, the pair
+still refused the replacement because the grant remained outstanding.
 
 **Clustered FUSE interruption after activation.** The [mounted test](../validation/clustered-filesystem/README.md#interrupt-after-activation)
 withheld the grant reply after the voters activated the second writer’s

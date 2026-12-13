@@ -107,6 +107,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--waiter-election', choices=('leader', 'minority'),
+                   help='stop voters immediately before interrupting the queued writer')
     p.add_argument('--issue-cut', choices=('signal', 'timeout'),
                    help='stop a queued FUSE writer after activation but before its offer arrives')
     p.add_argument('--waiter-pipe', choices=('ready', 'full', 'timeout'),
@@ -172,6 +174,11 @@ def main():
     waiter = args.interrupt_waiter or args.waiter_log_full or args.waiter_pipe
     if args.issue_cut and waiter:
         p.error('--issue-cut needs a separate queued writer run')
+    if args.waiter_election and not (args.issue_cut == 'signal' or
+                                     (args.interrupt_waiter and not args.waiter_pipe and not args.waiter_log_full)):
+        p.error('--waiter-election requires --issue-cut signal or --interrupt-waiter')
+    if args.waiter_election == 'minority' and not args.issue_cut:
+        p.error('minority requires --issue-cut signal')
     waiter = waiter or args.issue_cut
     if waiter and (args.mount_refused or args.virtiofs or args.overwrite or args.resize or args.rename_preflight
                    or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
@@ -398,6 +405,12 @@ def main():
             proc.wait(timeout=5)
         running.clear()
 
+    def kill(slot):
+        proc, _ = running.pop(slot)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+
     def ready(earlier, slots=SLOTS):
         return all(reported(i, 'holder service on') for i in slots) and any(
             reported(i, 'confirmed a fresh majority') for i in slots) and all(
@@ -474,14 +487,16 @@ def main():
         print(f'both survivors recorded a newer commit by {time.monotonic() - started:.3f}s',
               flush=True)
 
-    def check_blocked_writer(slots, *, recalled):
+    def check_blocked_writer(slots, *, recalled, grant=1):
         floor = max(boundary(s)['committed']['index'] for s in slots)
         wait_for(lambda: all(boundary(s)['committed']['index'] == floor for s in slots),
                  'voters did not settle before the replacement attempt')
-        target, argv = mount_cmd(2)
+        # In this fixture each writer receives its first grant in enrollment order.
+        target, argv = mount_cmd(grant + 1)
         refused = lab.run(*argv, check=False)
+        holder = ('aa' if grant == 1 else 'bb') * 16
         diagnostic = (f'outstanding reservations at applied index {floor + 1}:'
-                      f' holder={"aa" * 16} incarnation=1 grant=1 mode=write '
+                      f' holder={holder} incarnation=1 grant={grant} mode=write '
                       f'recall-requested={str(recalled).lower()};')
         require(refused.returncode == 1 and not target.is_mount()
                 and b'filesystem writer is blocked' in refused.stderr and diagnostic.encode() in refused.stderr,
@@ -570,30 +585,55 @@ def main():
                 and issued[0][1] == ticket and issued[2][2][48:] == struct.pack('<Q', ticket)
                 and issued[1][2][48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1),
                 'the held reply did not follow release and activation of the queued ticket')
+        voters = SLOTS
+        if args.waiter_election:
+            kill(leader)
+            voters = tuple(s for s in SLOTS if s != leader)
+            if args.waiter_election == 'minority':
+                kill(voters[1])
+        interrupted = time.monotonic()
         if args.issue_cut == 'signal':
             waiting.terminate()
             hold.resume.set()
         status = waiting.wait(timeout=18)
         hold.resume.set()
         message = log.read_text()
+        elapsed = time.monotonic() - interrupted
+        if args.waiter_election:
+            print(f'voter {leader} stopped in term {term}; cleanup after {elapsed:.3f}s: {message.strip()}', flush=True)
+        if args.waiter_election == 'minority':
+            require(status == 1 and not target.is_mount()
+                    and 'operation interrupted; withdrawal or return unconfirmed: timed out' in message
+                    and 'unused grant returned' not in message and 'withdrawal committed' not in message,
+                    'minority claimed to have cleaned up the unused grant')
+            stop()
+            for s in voters:
+                start('unused-cold', s)
+            wait_for(lambda: ready(term, voters), 'cold pair did not elect a leader')
+            require(all(history(s) == issued for s in voters), 'cold election changed the issued grant')
+            check_blocked_writer(voters, recalled=False, grant=2)
+            return
         cause = 'operation interrupted' if args.issue_cut == 'signal' else 'timed out'
         require(status == 1 and not target.is_mount()
                 and f'{cause}; unused grant returned; no filesystem mounted' in message,
                 f'waiting writer failed to return the unused grant: {status}: {message}')
         # Withdrawal reports the issued serial, not another queue entry.
         # Only recall and release of that serial may follow activation.
-        wait_for(lambda: all(len(history(s)) >= 5 for s in SLOTS), 'missing unused grant return')
-        rows = history(leader)
-        require(all(history(s) == rows for s in SLOTS) and rows[:3] == issued
-                and [p[5] for _, _, p in rows[3:]] == [5, 6]
-                and all(t == term and p[:5] == b'TDLG\x01' and p[8:40] == bytes.fromhex(POOL + FS)
+        wait_for(lambda: all(len(history(s)) >= 5 for s in voters), 'missing unused grant return')
+        rows = history(voters[0])
+        returned = rows[3][0]
+        require(all(history(s) == rows for s in voters) and rows[:3] == issued
+                and all(t == term for t, _, _ in issued)
+                and (returned > term if args.waiter_election else returned == term)
+                and rows[4][0] == returned and [p[5] for _, _, p in rows[3:]] == [5, 6]
+                and all(p[:5] == b'TDLG\x01' and p[8:40] == bytes.fromhex(POOL + FS)
                         for t, _, p in rows), 'inconsistent activation or unused grant history')
         _, recall, _ = rows[3]
         _, release, payload = rows[4]
         owner = bytes.fromhex('bb' * 16) + struct.pack('<Q', 1)
         require(rows[0][2][48:] == owner + struct.pack('<Q', 1) + certificate('w2.der').read_bytes()
                 and all(p[48:80] == owner + struct.pack('<Q', 2) for _, _, p in rows[3:])
-                and payload[80:104] == struct.pack('<QQQ', term, 1, recall)
+                and payload[80:104] == struct.pack('<QQQ', returned, 1, recall)
                 and payload[104:] == certificate('w2.der').read_bytes()
                 and f'previously issued unused grant 2 returned at committed index {release}' in message,
                 f'wrong holder, recall or release for the unused grant: {message}')
@@ -861,12 +901,12 @@ def main():
                 waiting = sp.Popen([args.cli, *argv, '--handoff-timeout', seconds], stdout=out, stderr=err)
             mounted.append((target, waiting, log))
 
-            def committed(kind):
+            def committed(kind, voters=SLOTS):
                 # Queue and Withdraw name the same enrolled writer and sequence.
                 owner = bytes.fromhex('bb' * 16) + struct.pack('<QQ', 1, 1)
                 return all(any(p[:6] == b'TDLG\x01' + bytes([kind]) and p[8:40] == bytes.fromhex(POOL + FS)
                                and p[48:80] == owner for _, _, p in journal_commands(journal(i), committed_only=True))
-                           for i in SLOTS)
+                           for i in voters)
 
             wait_for(lambda: committed(9), 'second holder did not queue')
             if not args.waiter_log_full and not args.waiter_pipe:
@@ -876,15 +916,39 @@ def main():
                 cutting.set()
                 require(hold.poll.wait(timeout=3), 'no queued poll to activate')
             if withdraw:
+                voters = SLOTS
+                if args.waiter_election:
+                    leader, term = current_leader()
+                    kill(leader)
+                    voters = tuple(s for s in SLOTS if s != leader)
                 if args.interrupt_waiter:
                     waiting.terminate()
                 status = waiting.wait(timeout=18)
-                wait_for(lambda: committed(10), 'second holder did not withdraw its ticket')
+                if args.waiter_election:
+                    print(f'voter {leader} stopped in term {term}: {log.read_text().strip()}', flush=True)
+                    require('withdrawal committed' in log.read_text(), 'pending ticket was not withdrawn')
+                    wait_for(lambda: ready(term, voters), 'no newer majority for withdrawal')
+                wait_for(lambda: committed(10, voters), 'second holder did not withdraw its ticket')
+                if args.waiter_election:
+                    # No activation, replacement queue or second withdrawal before unmount.
+                    def decisions(slot):
+                        return [(t, i, p) for t, i, p in journal_commands(journal(slot), committed_only=True)
+                                if p.startswith(b'TDLG')]
+
+                    rows = decisions(voters[0])
+                    require(rows == decisions(voters[1]) and [p[5] for _, _, p in rows] == [8, 9, 10]
+                            and rows[1][0] == term and rows[2][0] > term and rows[1][2][48:] == rows[2][2][48:],
+                            'expected only an exact withdrawal after the election')
                 require(status == 1, 'withdrawn mount did not return its normal error status')
             sp.run(['umount', first[0]], timeout=10, check=True)
             require(first[1].wait(timeout=15) == 0, f'first holder handback failed: {first[2].read_text()}')
             if args.issue_cut:
                 check_unused_offer(target, waiting, log)
+                if args.waiter_election == 'minority':
+                    require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                            'minority changed the filesystem')
+                    print('cluster FUSE: cold pair retained the unused grant after minority refusal', flush=True)
+                    return
             elif not withdraw:
                 wait_for(lambda: waiting.poll() is not None or target.is_mount(), 'handoff did not finish')
                 attached = target.is_mount()
@@ -1059,12 +1123,6 @@ def main():
             slots = root_slots(seeded[slot][1][0])
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
                         if s == copy), default=0)
-
-        def kill(slot):
-            proc, _ = running.pop(slot)
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait(timeout=5)
 
         if args.cold_takeover:
             member = seeded[2][1][0]
