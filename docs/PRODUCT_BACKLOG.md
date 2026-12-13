@@ -3733,9 +3733,11 @@ received only the exit status and a log path. Background import now reports
 the measured and declared sizes directly without starting the child. The
 child still validates the members it opens.
 
-**Taken — snajpagent bb61, label feature diagnostics before fresh background Pool import.**
-Return unsupported feature and device-level encryption refusals from the
-background launcher before starting an owner. Keep the retained checks.
+**Fresh background Pool import reports unsupported label features before launch.**
+On Linux, the launcher now reports unsupported feature flags and device-level
+encryption instead of pointing to a failed child's log. It does not create
+a mountpoint or change the member. Compatible labels still start or reuse
+the requested owner, and the child still validates the members it opens.
 
 **Explicit live Pool commands reject shortened members before contacting the owner.**
 On Linux, a shortened mirror copy with an intact label previously obtained
