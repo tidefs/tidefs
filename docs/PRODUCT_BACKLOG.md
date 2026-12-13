@@ -42305,6 +42305,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, unresolved clustered FUSE unmount.**
+Report the pending edit kind and retained grant instead of a bare
+`WouldBlock` at `FilesystemQueue::finish_unmounted`. Verify the
+stopped mount and successor after lost replies, without naming files.
+
 **Clustered FUSE publication checks.** Each voter checks the old root
 before staging and the new root after publication, in separate passes.
 With 13 siblings, [24 synced overwrites](../validation/clustered-filesystem/README.md#publication-checks)
