@@ -575,6 +575,25 @@ pub struct SnapshotDestroyArgs {
     pub devices: Option<Vec<PathBuf>>,
 }
 
+#[cfg(feature = "replication-io")]
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum SnapshotSendFormat {
+    #[value(name = "vfssend1")]
+    Vfssend1,
+    #[value(name = "vfssend2")]
+    Vfssend2,
+}
+
+#[cfg(feature = "replication-io")]
+impl SnapshotSendFormat {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Vfssend1 => "vfssend1",
+            Self::Vfssend2 => "vfssend2",
+        }
+    }
+}
+
 /// `snapshot send <pool> [--devices <dev>...] --output <path>`
 #[cfg(feature = "replication-io")]
 #[derive(Args, Debug)]
@@ -631,8 +650,8 @@ pub struct SnapshotSendArgs {
     pub server_node_id: Option<u64>,
 
     /// Stream format: vfssend1 (default) or vfssend2.
-    #[arg(long = "format", default_value = "vfssend1")]
-    pub format: String,
+    #[arg(long = "format", value_enum, default_value = "vfssend1")]
+    format: SnapshotSendFormat,
 
     /// Send an incremental delta from the specified base root.
     /// The hex key encodes (tid: u64, gen: u64, csum: u64) = 48 hex chars = 24 bytes.
@@ -3110,7 +3129,7 @@ fn snapshot_send_live_args(args: &SnapshotSendArgs) -> Result<LivePoolAdminArgs,
             "server_node_id",
             super::live_owner::live_admin_optional_u64(args.server_node_id),
         ),
-        ("format", LivePoolAdminArg::String(args.format.clone())),
+        ("format", LivePoolAdminArg::String(args.format.label().into())),
         ("incremental", LivePoolAdminArg::Bool(args.incremental)),
         (
             "from_root",
@@ -3170,7 +3189,7 @@ fn handle_send(args: SnapshotSendArgs) {
                 println!(
                     "pushed stream to {addr}: {message} ({}, format={})",
                     crate::output::bytes(encoded.len() as u64),
-                    args.format
+                    args.format.label()
                 );
             }
             Some(SnapshotPushReply::Error(message)) => {
@@ -3219,7 +3238,7 @@ fn handle_send(args: SnapshotSendArgs) {
         "wrote stream to {} ({}, format={})",
         output.display(),
         crate::output::bytes(encoded.len() as u64),
-        args.format
+        args.format.label()
     );
 }
 
@@ -3286,17 +3305,20 @@ fn encode_snapshot_send(
     } else {
         fs.export_changed_records()
     }.map_err(|error| format!("changed-record export failed: {error}"))?;
-    if args.format != "vfssend2" {
-        return Ok(export.encode());
-    }
     use tidefs_local_filesystem::vfssend2_bridge::{
         export_incremental_vfssend2_from_changed_records, export_vfssend2_from_changed_records,
     };
-    if args.incremental {
-        export_incremental_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
-    } else {
-        export_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
-    }.map_err(|error| format!("VFSSEND2 export failed: {error}"))
+    match args.format {
+        SnapshotSendFormat::Vfssend1 => Ok(export.encode()),
+        SnapshotSendFormat::Vfssend2 if args.incremental => {
+            export_incremental_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
+                .map_err(|error| format!("VFSSEND2 export failed: {error}"))
+        }
+        SnapshotSendFormat::Vfssend2 => {
+            export_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
+                .map_err(|error| format!("VFSSEND2 export failed: {error}"))
+        }
+    }
 }
 
 #[cfg(feature = "replication-io")]
@@ -3577,7 +3599,7 @@ mod tests {
             node_id: None,
             #[cfg(feature = "remote-snapshot")]
             server_node_id: None,
-            format: "vfssend1".into(),
+            format: SnapshotSendFormat::Vfssend1,
             incremental: false,
             from_root: None,
             pool_id: None,
