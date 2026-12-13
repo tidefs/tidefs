@@ -192,6 +192,16 @@ using rollback as a cold oracle only. This test covers local CLI admission and
 an acknowledged move, not selector-boundary cuts, physical backing-space
 reuse, native operation, or throughput.
 
+On December 13, 2026, the release CLI from `e2ae7ea4a27c5ba5b42a4f21643ee3177f2a5d07`
+passed on Linux `7.0.0-44-generic`. CLI SHA-256:
+`684b1ef2150e22e2a65f5ffe3b7f8f482b18e310c9a53bf0caf107da9435a36d`.
+The open descriptor kept diskseq 12 across configuration, move, retry and
+another synced write. The separate boot matched both 64 MiB image hashes.
+Write console SHA-256: `80b16c491af188bba10d4c3262b70e264689aba8f7ee9ff5b8a13acde44d724e`.
+Cold console SHA-256: `e1802386c0c575484b3abe8fd8118b1cb78e13f567320ca873e7320a2358f1b1`.
+The same source passed 43 live-owner unit tests. Rocq checked the narrow
+instance gate and its emitted Rust predicate, not the queue wait or kernel I/O.
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
