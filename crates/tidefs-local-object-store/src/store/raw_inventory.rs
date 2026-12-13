@@ -137,6 +137,8 @@ pub(super) fn decode(
     #[cfg(not(feature = "root-bound-allocation-trial"))]
     let (inventory, group): (_, AllocationGroup) = (Inventory::decode(&checkpoint.payload).map_err(invalid)?, None);
     if group.as_ref().is_some_and(|g| {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if super::raw_allocation_group::slots_in_detached_range(g).is_none() { return true; }
         g.start < raw_span::DATA_START || g.start >= g.end || g.end > checkpoint.device_end
             || g.start % raw_span::ALIGN != 0 || g.end % raw_span::ALIGN != 0
             || [&checkpoint.metadata, &checkpoint.window].into_iter().any(|r| r.start < g.end && g.start < r.end)

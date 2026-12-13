@@ -4,7 +4,9 @@
 //! canonical selection resolves it. Raw append sees neither its birth nor key.
 use super::*;
 use crate::store::raw_allocation_group::DetachedReadFrame;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+
+pub use crate::store::raw_allocation_group::slots_in_detached_range;
 
 pub const DETACHED_FILE_BIRTH: u64 = 1 << 63;
 pub const MAX_DETACHED_BODY: usize = crate::store::raw_allocation_group::MAX_BODY;
@@ -12,7 +14,7 @@ pub const DETACHED_SLOT_BYTES: u64 = crate::store::raw_allocation_group::SLOT_BY
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DetachedBody {
-    pub slot: u8,
+    pub slot: u16,
     pub birth: u64,
     pub len: u64,
     pub sum: u64,
@@ -34,15 +36,17 @@ pub(super) struct State {
     enabled: bool,
     selected: BTreeMap<ObjectKey, DetachedBody>,
     pending: BTreeMap<ObjectKey, DetachedBody>,
-    pins: Arc<AtomicU32>,
+    free: BTreeSet<u16>,
+    slots: u16,
+    pins: Arc<Mutex<BTreeSet<u16>>>,
     #[cfg(target_os = "linux")]
     hosted_writer: Option<crate::host_manifest_read::AppendWriter>,
     #[cfg(target_os = "linux")]
     completed_write: Option<CompletedDetachedWrite>,
     #[cfg(target_os = "linux")]
-    transfer_slots: Arc<AtomicU32>,
+    transfer_slots: Arc<Mutex<BTreeSet<u16>>>,
     #[cfg(target_os = "linux")]
-    transfer_keys: BTreeMap<ObjectKey, u8>,
+    transfer_keys: BTreeMap<ObjectKey, u16>,
 }
 
 /// A live position is admitted while holding the Pool owner. A slot enters
@@ -55,13 +59,13 @@ pub struct DetachedFileRead {
 }
 
 struct SlotRead {
-    slots: Arc<AtomicU32>,
-    bit: u32,
+    slots: Arc<Mutex<BTreeSet<u16>>>,
+    slot: Option<u16>,
 }
 
 impl Drop for SlotRead {
     fn drop(&mut self) {
-        self.slots.fetch_and(!self.bit, Ordering::Release);
+        if let Some(slot) = self.slot { self.slots.lock().unwrap().remove(&slot); }
     }
 }
 
@@ -105,7 +109,7 @@ impl Drop for PendingDetachedFileRead {
     fn drop(&mut self) {
         // EOF/short status is not proof of terminal custody. Leave the slot
         // charged until reopen, whose import fence is held by the provider.
-        if !self.frames.has_terminal_status() { self.plan.pin.bit = 0; }
+        if !self.frames.has_terminal_status() { self.plan.pin.slot = None; }
     }
 }
 
@@ -155,14 +159,14 @@ impl Drop for CompletedDetachedWrite {
 // joined transfer can return this reservation to the live allocator.
 #[cfg(target_os = "linux")]
 struct TransferSlot {
-    slots: Arc<AtomicU32>,
-    bit: u32,
+    slots: Arc<Mutex<BTreeSet<u16>>>,
+    slot: u16,
 }
 
 #[cfg(target_os = "linux")]
 impl TransferSlot {
     fn release(&self) {
-        self.slots.fetch_and(!self.bit, Ordering::Release);
+        self.slots.lock().unwrap().remove(&self.slot);
     }
 }
 
@@ -175,17 +179,27 @@ impl Pool {
         self.detached_file.enabled
     }
 
-    pub fn trial_select_file_bodies(&mut self, bodies: BTreeMap<ObjectKey, DetachedBody>) {
-        self.detached_file.selected = bodies;
-        self.detached_file.pending.clear();
-        self.detached_file.enabled = true;
+    pub fn trial_select_file_bodies(&mut self, slots: u16, bodies: BTreeMap<ObjectKey, DetachedBody>) {
+        let state = &mut self.detached_file;
+        if state.slots != slots {
+            state.free = (0..slots).collect();
+            state.slots = slots;
+        } else {
+            for body in state.selected.values().chain(state.pending.values()) {
+                if !bodies.contains_key(&body.key) { state.free.insert(body.slot); }
+            }
+        }
+        for body in bodies.values() { state.free.remove(&body.slot); }
+        state.selected = bodies;
+        state.pending.clear();
+        state.enabled = true;
     }
 
-    pub fn trial_enable_detached_file(&mut self) -> Result<()> {
+    pub fn trial_enable_detached_file(&mut self, slots: u16) -> Result<()> {
         self.trial_check_detached_file_writer()?;
         self.trial_verify_allocation_selectors()?;
-        self.trial_reserve_body_group()?;
-        self.detached_file.enabled = true;
+        self.trial_reserve_body_group(slots)?;
+        self.trial_select_file_bodies(slots, BTreeMap::new());
         Ok(())
     }
 
@@ -204,22 +218,24 @@ impl Pool {
         self.detached_file.selected.values().chain(self.detached_file.pending.values()).copied()
     }
 
-    fn occupied_detached_file_slots(&self) -> u32 {
-        let pins = self.detached_file.pins.load(Ordering::Acquire);
-        self.trial_file_bodies().fold(pins, |bits, row| bits | (1 << row.slot))
-    }
-
-    fn unavailable_detached_file_slots(&self) -> u32 {
-        let occupied = self.occupied_detached_file_slots();
+    fn free_detached_file_slots(&self, count: usize) -> Vec<u16> {
+        let state = &self.detached_file;
+        let pins = state.pins.lock().unwrap();
         #[cfg(target_os = "linux")]
-        return occupied | self.detached_file.transfer_slots.load(Ordering::Acquire);
-        #[cfg(not(target_os = "linux"))]
-        occupied
+        let transfers = state.transfer_slots.lock().unwrap();
+        state.free.iter().copied().filter(|slot| {
+            #[cfg(target_os = "linux")]
+            if transfers.contains(slot) { return false; }
+            !pins.contains(slot)
+        }).take(count).collect()
     }
 
-    pub(super) fn trial_require_free_file_slot(&self, slot: u8) -> Result<()> {
-        let bit = 1_u32.checked_shl(u32::from(slot)).ok_or_else(invalid)?;
-        if self.unavailable_detached_file_slots() & bit != 0 {
+    pub(super) fn trial_require_free_file_slot(&self, slot: u16) -> Result<()> {
+        let state = &self.detached_file;
+        let busy = (state.enabled && !state.free.contains(&slot)) || state.pins.lock().unwrap().contains(&slot);
+        #[cfg(target_os = "linux")]
+        let busy = busy || state.transfer_slots.lock().unwrap().contains(&slot);
+        if busy {
             return Err(crate::store::io_error("write reserved detached slot", &self.config.root_path,
                 std::io::ErrorKind::WouldBlock.into()));
         }
@@ -251,8 +267,7 @@ impl Pool {
             return Err(crate::store::io_error("reserve hosted detached body", &self.config.root_path,
                 std::io::ErrorKind::WouldBlock.into()));
         }
-        let used = self.unavailable_detached_file_slots();
-        let slot = (0_u8..32).find(|&slot| used & (1 << slot) == 0).ok_or(StoreError::NoSpace)?;
+        let slot = self.free_detached_file_slots(1).into_iter().next().ok_or(StoreError::NoSpace)?;
         self.trial_verify_allocation_selectors()?;
         let arena = self.trial_body_group()?.ok_or_else(invalid)?;
         let birth = self.allocate_placement_receipt_generation()?;
@@ -262,11 +277,10 @@ impl Pool {
         let write = self.devices[0].store_mut().post_detached_body(
             self.detached_file.hosted_writer.as_ref().unwrap(), body, bytes)?;
         // Posting and registration take place in the same Pool owner turn.
-        let bit = 1 << slot;
         let slots = Arc::clone(&self.detached_file.transfer_slots);
-        slots.fetch_or(bit, Ordering::Release);
+        slots.lock().unwrap().insert(slot);
         self.detached_file.transfer_keys.insert(key, slot);
-        Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, bit }, arena }))
+        Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, slot }, arena }))
     }
 
     #[cfg(target_os = "linux")]
@@ -276,9 +290,10 @@ impl Pool {
         if self.trial_body_group()?.as_ref() != Some(&pending.arena)
             || self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
             || !Arc::ptr_eq(&self.detached_file.transfer_slots, &pending.slot.slots)
-            || self.detached_file.transfer_slots.load(Ordering::Acquire) & pending.slot.bit == 0
+            || !self.detached_file.transfer_slots.lock().unwrap().contains(&pending.slot.slot)
             || self.detached_file.transfer_keys.get(&pending.body.key) != Some(&pending.body.slot)
-            || self.occupied_detached_file_slots() & (1 << pending.body.slot) != 0
+            || !self.detached_file.free.contains(&pending.body.slot)
+            || self.detached_file.pins.lock().unwrap().contains(&pending.body.slot)
             || pending.body.birth > self.reserved_placement_receipt_generation_through
         { return Err(invalid()); }
         if !self.devices[0].store_mut().collect_detached_body(&mut pending.write, pending.body)? {
@@ -310,12 +325,9 @@ impl Pool {
             return Ok(None);
         }
         self.trial_body_group()?;
-        let bit = 1 << body.slot;
         let slots = &self.detached_file.pins;
-        if slots.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
-            return Ok(None);
-        }
-        let pin = SlotRead { slots: Arc::clone(slots), bit };
+        if !slots.lock().unwrap().insert(body.slot) { return Ok(None); }
+        let pin = SlotRead { slots: Arc::clone(slots), slot: Some(body.slot) };
         let frame = self.devices[0].store().trial_prepare_body(body.slot, body.birth, key, len, body.sum)?;
         Ok(Some(DetachedFileRead { frame, digest: body.digest, pin }))
     }
@@ -376,8 +388,7 @@ impl PoolStoreMut<'_> {
             }
             bodies.push(body);
         } else {
-            let used = pool.unavailable_detached_file_slots();
-            let slots: Vec<_> = (0_u8..32).filter(|&slot| used & (1 << slot) == 0).take(rows.len()).collect();
+            let slots = pool.free_detached_file_slots(rows.len());
             if slots.len() != rows.len() { return Err(StoreError::NoSpace); }
             pool.trial_verify_allocation_selectors()?;
             for ((key, bytes), slot) in rows.iter().copied().zip(slots) {
@@ -404,7 +415,10 @@ impl PoolStoreMut<'_> {
         #[cfg(not(target_os = "linux"))]
         let mut parents = pool.put_prepublication_batch_with_receipts(IoClass::Data, &entries)?;
         let (receipt, _) = parents.pop().ok_or_else(invalid)?;
-        pool.detached_file.pending.extend(bodies.into_iter().map(|body| (body.key, body)));
+        for body in bodies {
+            pool.detached_file.free.remove(&body.slot);
+            pool.detached_file.pending.insert(body.key, body);
+        }
         Ok(receipt)
     }
 }

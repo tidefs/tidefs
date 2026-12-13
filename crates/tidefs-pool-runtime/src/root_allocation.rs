@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Disposable one-page implementation of Pool-owned body selection.
+//! Bounded directory for disposable Pool-owned body selection.
 use super::*;
 
 const MAGIC: &[u8; 8] = b"TFSBMAP1";
 const FILE_MAGIC: &[u8; 8] = b"TFSBFL02";
-const SLOTS: u32 = 32;
+const GROUPED_FILE_MAGIC: &[u8; 8] = b"TFSBFL03";
+const LEGACY_SLOTS: u16 = 32;
 const ROW: usize = 97;
 const HEADER: usize = 8 + 16 + 16 + 8 + 8 + 4 + 2 + 2;
 
@@ -16,7 +17,7 @@ pub(super) fn page_key(digest: &[u8; 32]) -> ObjectKey {
     ObjectKey::from_name([b"tidefs:detached-allocation-page:v1\0".as_slice(), digest].concat())
 }
 
-use tidefs_local_object_store::pool::{DetachedBody as Body, PrepublicationLeaf, MAX_DETACHED_BODY};
+use tidefs_local_object_store::pool::{DetachedBody as Body, PrepublicationLeaf, MAX_DETACHED_BODY, slots_in_detached_range};
 
 fn read_body(body: Body, pool: &Pool) -> Result<Vec<u8>> {
     Ok(pool.trial_read_body(body.slot, body.birth, body.key, body.len, body.sum, &body.digest)?)
@@ -28,6 +29,7 @@ pub(super) struct Page {
     pool: [u8; 16],
     member: [u8; 16],
     range: std::ops::Range<u64>,
+    pub(super) slots: u16,
     live: BTreeMap<u64, Body>,
     retained: BTreeMap<u64, Body>,
 }
@@ -35,33 +37,36 @@ pub(super) struct Page {
 impl Page {
     fn empty(pool: &Pool) -> Result<Self> {
         let (member, range) = pool.trial_body_group()?.ok_or_else(invalid)?;
-        Ok(Self { file: false, pool: pool.pool_guid(), member, range, live: BTreeMap::new(), retained: BTreeMap::new() })
+        let slots = slots_in_detached_range(&range).ok_or_else(invalid)?;
+        Ok(Self { file: false, pool: pool.pool_guid(), member, range, slots, live: BTreeMap::new(), retained: BTreeMap::new() })
     }
 
-    fn occupied(&self) -> Result<(u32, BTreeMap<u8, Body>)> {
+    fn occupied(&self) -> Result<BTreeMap<u16, Body>> {
         let mut slots = BTreeMap::new();
         let mut births = BTreeMap::new();
-        let mut used = 0;
         for &body in self.live.values().chain(self.retained.values()) {
-            if u32::from(body.slot) >= SLOTS || !(1..=MAX_DETACHED_BODY as u64).contains(&body.len) || body.birth == 0
+            if body.slot >= self.slots || !(1..=MAX_DETACHED_BODY as u64).contains(&body.len) || body.birth == 0
                 || slots.insert(body.slot, body).is_some_and(|prior| prior != body)
                 || births.insert(body.birth, body.slot).is_some_and(|prior| prior != body.slot)
             {
                 return Err(invalid());
             }
-            used |= 1_u32 << body.slot;
         }
-        Ok((used, slots))
+        Ok(slots)
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
-        let (used, _) = self.occupied()?;
-        let mut bytes = Vec::with_capacity(HEADER + ROW * (self.live.len() + self.retained.len()));
-        bytes.extend_from_slice(if self.file { FILE_MAGIC } else { MAGIC });
+        let occupied = self.occupied()?;
+        let wide = self.slots != LEGACY_SLOTS;
+        if wide && !self.file { return Err(invalid()); }
+        let row = ROW + usize::from(wide);
+        let mut bytes = Vec::with_capacity(HEADER + row * (self.live.len() + self.retained.len()));
+        bytes.extend_from_slice(if wide { GROUPED_FILE_MAGIC } else if self.file { FILE_MAGIC } else { MAGIC });
         bytes.extend_from_slice(&self.pool);
         bytes.extend_from_slice(&self.member);
         bytes.extend_from_slice(&self.range.start.to_le_bytes());
         bytes.extend_from_slice(&self.range.end.to_le_bytes());
+        let used = if wide { occupied.len() as u32 } else { legacy_slot_mask(&occupied) };
         bytes.extend_from_slice(&used.to_le_bytes());
         for map in [&self.live, &self.retained] {
             bytes.extend_from_slice(&(map.len() as u16).to_le_bytes());
@@ -70,7 +75,8 @@ impl Page {
             for field in [logical, body.birth, body.len, body.sum] {
                 bytes.extend_from_slice(&field.to_le_bytes());
             }
-            bytes.push(body.slot);
+            if wide { bytes.extend_from_slice(&body.slot.to_le_bytes()); }
+            else { bytes.push(body.slot as u8); }
             bytes.extend_from_slice(body.key.as_bytes());
             bytes.extend_from_slice(&body.digest);
         }
@@ -87,7 +93,14 @@ impl Page {
     }
 
     fn decode(pool: &Pool, bytes: &[u8]) -> Result<Self> {
-        if bytes.len() < HEADER || (&bytes[..8] != MAGIC && &bytes[..8] != FILE_MAGIC) { return Err(invalid()); }
+        if bytes.len() < HEADER { return Err(invalid()); }
+        let (file, wide) = match &bytes[..8] {
+            magic if magic == MAGIC => (false, false),
+            magic if magic == FILE_MAGIC => (true, false),
+            magic if magic == GROUPED_FILE_MAGIC => (true, true),
+            _ => return Err(invalid()),
+        };
+        let row = ROW + usize::from(wide);
         let mut at = MAGIC.len();
         let saved_pool = take_array(bytes, &mut at)?;
         let member = take_array(bytes, &mut at)?;
@@ -95,10 +108,11 @@ impl Page {
         let used = take_u32(bytes, &mut at)?;
         let counts = [take_u16(bytes, &mut at)?, take_u16(bytes, &mut at)?];
         let mut page = Self::empty(pool)?;
-        page.file = &bytes[..8] == FILE_MAGIC;
+        page.file = file;
         if page.pool != saved_pool || page.member != member || page.range != range
-            || counts.iter().any(|&count| u32::from(count) > SLOTS)
-            || bytes.len() != HEADER + ROW * (usize::from(counts[0]) + usize::from(counts[1]))
+            || wide != (page.slots != LEGACY_SLOTS)
+            || counts.iter().any(|&count| count > page.slots)
+            || bytes.len() != HEADER + row * (usize::from(counts[0]) + usize::from(counts[1]))
         {
             return Err(invalid());
         }
@@ -108,7 +122,8 @@ impl Page {
                 let birth = take_u64(bytes, &mut at)?;
                 let len = take_u64(bytes, &mut at)?;
                 let sum = take_u64(bytes, &mut at)?;
-                let [slot] = take_array(bytes, &mut at)?;
+                let slot = if wide { take_u16(bytes, &mut at)? }
+                    else { u16::from(take_array::<1>(bytes, &mut at)?[0]) };
                 let key = ObjectKey::from_bytes32(take_array(bytes, &mut at)?);
                 let digest = take_array(bytes, &mut at)?;
                 if map.last_key_value().is_some_and(|(&prior, _)| prior >= logical) {
@@ -117,7 +132,9 @@ impl Page {
                 map.insert(logical, Body { slot, birth, len, sum, key, digest });
             }
         }
-        if used != page.occupied()?.0 { return Err(invalid()); }
+        let occupied = page.occupied()?;
+        let expected = if wide { occupied.len() as u32 } else { legacy_slot_mask(&occupied) };
+        if used != expected { return Err(invalid()); }
         Ok(page)
     }
 
@@ -137,11 +154,15 @@ impl Page {
     }
 
     pub(super) fn verify_bodies(&self, pool: &Pool) -> Result<()> {
-        for body in self.occupied()?.1.into_values() {
+        for body in self.occupied()?.into_values() {
             read_body(body, pool)?;
         }
         Ok(())
     }
+}
+
+fn legacy_slot_mask(occupied: &BTreeMap<u16, Body>) -> u32 {
+    occupied.keys().fold(0, |mask, &slot| mask | (1 << slot))
 }
 
 /// The private carrier edits one logical block or retains/releases one view.
@@ -191,7 +212,7 @@ impl PoolRuntime {
         Ok(sources)
     }
 
-    pub fn trial_enable_filesystem_allocation(&mut self) -> Result<()> {
+    pub fn trial_enable_filesystem_allocation(&mut self, slots: u16) -> Result<()> {
         self.ensure_writable_owner("enable detached file trial")?;
         if !self.can_protect_ordinary_root() || self.root.allocation_page.is_some()
             || self.root.replicated_volume.is_some() || self.root.pack_directory.is_some()
@@ -201,7 +222,7 @@ impl PoolRuntime {
         {
             return Err(invalid());
         }
-        Ok(self.pool.trial_enable_detached_file()?)
+        Ok(self.pool.trial_enable_detached_file(slots)?)
     }
 
     pub fn trial_publish_filesystem_allocation(
@@ -240,7 +261,7 @@ impl PoolRuntime {
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let credit = self.held_payload_with_grants(floor)?;
         self.publish_root_with_required_dependencies(next, &deps, Some(credit))?;
-        self.pool.trial_select_file_bodies(selected);
+        self.pool.trial_select_file_bodies(page.slots, selected);
         self.pending_metadata = None;
         Ok(())
     }
@@ -271,23 +292,22 @@ impl PoolRuntime {
             Page::load(&self.pool, digest)?
         } else {
             if !matches!(edit, AllocationTrialEdit::Write { .. }) { return Err(invalid()); }
-            self.pool.trial_reserve_body_group()?;
+            self.pool.trial_reserve_body_group(LEGACY_SLOTS)?;
             Page::empty(&self.pool)?
         };
         if page.file { return Err(invalid()); }
         match edit {
             AllocationTrialEdit::Write { block, bytes } => {
-                let occupied = page.occupied()?.0;
-                let slot = (!occupied).trailing_zeros();
-                if slot >= SLOTS { return Err(StoreError::NoSpace.into()); }
+                let occupied = page.occupied()?;
+                let slot = (0..page.slots).find(|slot| !occupied.contains_key(slot)).ok_or(StoreError::NoSpace)?;
                 let digest = *blake3::hash(bytes).as_bytes();
                 let mut identity = blake3::Hasher::new_derive_key("TideFS detached trial body v1");
                 identity.update(&page.pool);
                 identity.update(&block.to_le_bytes());
                 identity.update(&digest);
                 let key = ObjectKey::from_bytes32(*identity.finalize().as_bytes());
-                let (birth, sum) = self.pool.trial_write_body(slot as u8, key, bytes)?;
-                page.live.insert(block, Body { slot: slot as u8, birth, len: bytes.len() as u64, sum, key, digest });
+                let (birth, sum) = self.pool.trial_write_body(slot, key, bytes)?;
+                page.live.insert(block, Body { slot, birth, len: bytes.len() as u64, sum, key, digest });
             }
             AllocationTrialEdit::Trim { block } => { page.live.remove(&block); }
             AllocationTrialEdit::Retain => {
@@ -446,13 +466,14 @@ mod tests {
         write(&mut owner, 1, b"selected body");
         let page = selected(&owner);
         let body = page.live[&1];
-        let spare = (!page.occupied().unwrap().0).trailing_zeros() as u8;
+        let occupied = page.occupied().unwrap();
+        let spare = (0..page.slots).find(|slot| !occupied.contains_key(slot)).unwrap();
         let key = ObjectKey::from_content(b"staged outside selection");
         owner.pool.trial_write_body(spare, key, b"staged outside selection").unwrap();
         let config = owner.pool.config().clone();
         drop(owner);
         let owner = cold(&config, true).unwrap();
-        assert_eq!(selected(&owner).occupied().unwrap().1.len(), 1);
+        assert_eq!(selected(&owner).occupied().unwrap().len(), 1);
         assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap(), None);
         assert_eq!(owner.read_allocation_trial(1, false).unwrap().as_deref(), Some(b"selected body".as_slice()));
         drop(owner);

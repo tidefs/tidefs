@@ -5818,7 +5818,7 @@ impl PoolDatasetOwner {
     /// mounted reopen fence authoritative for non-filesystem carriers while
     /// avoiding a filesystem-shaped forwarding path.
     #[cfg(feature = "root-bound-allocation-trial")]
-    pub fn enable_detached_filesystem_trial(&mut self) -> Result<()> {
+    pub fn enable_detached_filesystem_trial(&mut self, slots: u16) -> Result<()> {
         if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID
             || self.filesystem.dedup_enabled || !checkpoint_retirement_enabled(self.store.pool())
             || self.mounted_mutation_quiescence_failure().is_some()
@@ -5829,7 +5829,7 @@ impl PoolDatasetOwner {
         if self.store.pool().trial_detached_file_enabled() {
             return Ok(());
         }
-        Ok(self.store.trial_enable_filesystem_allocation()?)
+        Ok(self.store.trial_enable_filesystem_allocation(slots)?)
     }
 
     pub fn pool_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {

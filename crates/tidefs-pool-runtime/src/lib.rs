@@ -736,7 +736,7 @@ impl PoolRuntime {
                 let allocation = root_allocation::Page::load(&pool, digest)?;
                 allocation.verify_bodies(&pool)?;
                 if let Some(bodies) = allocation.file_bodies()? {
-                    pool.trial_select_file_bodies(bodies);
+                    pool.trial_select_file_bodies(allocation.slots, bodies);
                 }
             }
             pool

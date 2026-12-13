@@ -18,7 +18,7 @@ pub mod commit_group;
 #[cfg(feature = "root-bound-allocation-trial")]
 mod detached_file;
 #[cfg(feature = "root-bound-allocation-trial")]
-pub use detached_file::{DetachedBody, DetachedFileRead, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
+pub use detached_file::{DetachedBody, DetachedFileRead, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES, slots_in_detached_range};
 #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
 pub use detached_file::{PendingDetachedFileRead, PendingDetachedFileWrite};
 pub mod transform_pipeline;
@@ -5703,18 +5703,18 @@ impl Pool {
     }
 
     #[cfg(feature = "root-bound-allocation-trial")]
-    pub fn trial_reserve_body_group(&mut self) -> Result<()> {
+    pub fn trial_reserve_body_group(&mut self, slots: u16) -> Result<()> {
         self.trial_body_group()?;
         self.ensure_writable("reserve detached allocation group")?;
         if self.config.devices[0].backing != DeviceBacking::RegularFileDev {
             return Err(StoreError::InvalidOptions { reason: "detached allocation trial requires a file member" });
         }
         self.validate_receipt_generation_high_water()?;
-        self.devices[0].store_mut().trial_reserve_body_group()
+        self.devices[0].store_mut().trial_reserve_body_group(slots)
     }
 
     #[cfg(feature = "root-bound-allocation-trial")]
-    pub fn trial_write_body(&mut self, slot: u8, key: ObjectKey, bytes: &[u8]) -> Result<(u64, u64)> {
+    pub fn trial_write_body(&mut self, slot: u16, key: ObjectKey, bytes: &[u8]) -> Result<(u64, u64)> {
         self.trial_body_group()?.ok_or(StoreError::NoSpace)?;
         self.ensure_writable("write detached allocation")?;
         self.trial_require_free_file_slot(slot)?;
@@ -5724,7 +5724,7 @@ impl Pool {
     }
 
     #[cfg(feature = "root-bound-allocation-trial")]
-    pub fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey, len: u64, sum: u64,
+    pub fn trial_read_body(&self, slot: u16, birth: u64, key: ObjectKey, len: u64, sum: u64,
                            digest: &[u8; 32]) -> Result<Vec<u8>> {
         self.trial_body_group()?.ok_or(StoreError::NoSpace)?;
         if birth > self.reserved_placement_receipt_generation_through {

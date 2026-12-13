@@ -5,7 +5,15 @@ use super::*;
 use std::ops::Range;
 
 pub(crate) const SLOT_BYTES: u64 = 132 * 1024;
-pub(crate) const GROUP_BYTES: u64 = 32 * SLOT_BYTES;
+pub(crate) const MIN_SLOTS: u16 = 32;
+pub(crate) const MAX_SLOTS: u16 = 8192;
+
+pub fn slots_in_detached_range(range: &Range<u64>) -> Option<u16> {
+    let bytes = range.end.checked_sub(range.start)?;
+    if bytes % SLOT_BYTES != 0 { return None; }
+    let slots = u16::try_from(bytes / SLOT_BYTES).ok()?;
+    ((MIN_SLOTS..=MAX_SLOTS).contains(&slots) && slots % MIN_SLOTS == 0).then_some(slots)
+}
 pub(crate) const MAX_BODY: usize = 128 * 1024 + 64;
 
 fn invalid() -> StoreError {
@@ -110,11 +118,13 @@ impl LocalObjectStore {
         self.verify_live_checkpoint_receipt_selector()
     }
 
-    pub(crate) fn trial_reserve_body_group(&mut self) -> Result<()> {
+    pub(crate) fn trial_reserve_body_group(&mut self, slots: u16) -> Result<()> {
         self.ensure_writable("reserve detached allocation group")?;
         self.ensure_pool_raw_mutation_allowed()?;
-        if self.trial_body_group().is_some() {
-            return Ok(());
+        let bytes = u64::from(slots) * SLOT_BYTES;
+        if slots_in_detached_range(&(0..bytes)) != Some(slots) { return Err(invalid()); }
+        if let Some((_, range)) = self.trial_body_group() {
+            return if slots_in_detached_range(&range) == Some(slots) { Ok(()) } else { Err(invalid()) };
         }
         if !self.raw_checkpoint_authority_settled() || !self.supports_raw_retirement() {
             return Err(invalid());
@@ -132,7 +142,7 @@ impl LocalObjectStore {
         let size = layout.encoded_len(&projected, &omissions).ok_or(StoreError::NoSpace)? as u64 + 16;
         let metadata = raw_span::Active::checkpoint_metadata_bytes(size).ok_or(StoreError::NoSpace)?;
         let descriptor = gap.end.checked_sub(metadata).ok_or(StoreError::NoSpace)?;
-        let start = descriptor.checked_sub(GROUP_BYTES).filter(|start| *start >= gap.start)
+        let start = descriptor.checked_sub(bytes).filter(|start| *start >= gap.start)
             .ok_or(StoreError::NoSpace)?;
         let group = Some(start..descriptor);
         held.extend(group.iter().cloned());
@@ -153,22 +163,21 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    fn trial_body_location(&self, slot: u8, birth: u64, key: ObjectKey,
+    fn trial_body_location(&self, slot: u16, birth: u64, key: ObjectKey,
                            len: u64, checksum: u64) -> Result<ObjectLocation> {
         let (_, group) = self.trial_body_group().ok_or_else(invalid)?;
-        if group.end - group.start != GROUP_BYTES {
+        if slot >= slots_in_detached_range(&group).ok_or_else(invalid)? || birth == 0
+            || len == 0 || len > MAX_BODY as u64
+        {
             return Err(invalid());
         }
         let start = group.start + u64::from(slot) * SLOT_BYTES;
-        if birth == 0 || len == 0 || len > MAX_BODY as u64 || start + SLOT_BYTES > group.end {
-            return Err(invalid());
-        }
         Ok(ObjectLocation { key, segment_id: 0, record_offset: start,
             payload_offset: start + RECORD_HEADER_LEN_U64, sequence: birth,
             payload_len: len, payload_checksum: IntegrityDigest64(checksum) })
     }
 
-    pub(crate) fn trial_write_body(&mut self, slot: u8, birth: u64, key: ObjectKey,
+    pub(crate) fn trial_write_body(&mut self, slot: u16, birth: u64, key: ObjectKey,
                                    bytes: &[u8]) -> Result<u64> {
         self.ensure_writable("write detached allocation")?;
         self.ensure_pool_raw_mutation_allowed()?;
@@ -235,13 +244,13 @@ impl LocalObjectStore {
         write.install.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)
     }
 
-    pub(crate) fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey,
+    pub(crate) fn trial_read_body(&self, slot: u16, birth: u64, key: ObjectKey,
                                   len: u64, sum: u64, digest: &[u8; 32]) -> Result<Vec<u8>> {
         let at = self.trial_body_location(slot, birth, key, len, sum)?;
         read_body(&self.current_file, &self.root, at, digest)
     }
 
-    pub(crate) fn trial_prepare_body(&self, slot: u8, birth: u64, key: ObjectKey,
+    pub(crate) fn trial_prepare_body(&self, slot: u16, birth: u64, key: ObjectKey,
                                      len: u64, sum: u64) -> Result<DetachedReadFrame> {
         let location = self.trial_body_location(slot, birth, key, len, sum)?;
         let file = self.current_file.try_clone()

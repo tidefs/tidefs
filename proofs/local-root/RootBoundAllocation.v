@@ -188,3 +188,32 @@ Proof.
 Qed.
 
 Print Assumptions new_root_requires_both_readbacks.
+
+(* The group is one reserved span with an injective slot-to-address map.
+   The recovery directory and the live allocator use the same stride. *)
+Definition slot_address base stride slot := base + slot * stride.
+
+Theorem bounded_group_slots_are_disjoint base stride left right offset :
+  0 < stride -> left < right ->
+  slot_address base stride left <= offset < slot_address base stride (S left) ->
+  ~ (slot_address base stride right <= offset < slot_address base stride (S right)).
+Proof. unfold slot_address; intros; nia. Qed.
+
+Theorem bounded_group_slot_stays_in_reserved_span base stride slots slot offset :
+  0 < stride -> slot < slots ->
+  slot_address base stride slot <= offset < slot_address base stride (S slot) ->
+  base <= offset < slot_address base stride slots.
+Proof. unfold slot_address; intros; nia. Qed.
+
+Definition has_slot (bodies : list body) slot := exists b, In b bodies /\ address b = slot.
+Definition detached_group_free r pending reads writes slot :=
+  ~ has_slot (occupied r ++ pending ++ reads ++ writes) slot.
+
+Theorem group_free_excludes_selected_and_in_flight r pending reads writes slot b :
+  detached_group_free r pending reads writes slot ->
+  In b (occupied r ++ pending ++ reads ++ writes) -> address b <> slot.
+Proof. intros Free Held At; apply Free; exists b; auto. Qed.
+
+Print Assumptions bounded_group_slots_are_disjoint.
+Print Assumptions bounded_group_slot_stays_in_reserved_span.
+Print Assumptions group_free_excludes_selected_and_in_flight.

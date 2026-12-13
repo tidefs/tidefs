@@ -2079,7 +2079,12 @@ fn prepare_mount(
         if !mount || config.rebuild_only || snapshot_export || config.mount_authority.is_cluster_authorized() {
             return Err("detached trial requires a local file-backed filesystem mount".to_string());
         }
-        shared_pool_owner.borrow_mut().enable_detached_filesystem_trial()
+        let slots = match std::env::var("TIDEFS_QA_DETACHED_FILE_SLOTS") {
+            Ok(value) => value.parse::<u16>().map_err(|_| "invalid detached file slot count")?,
+            Err(std::env::VarError::NotPresent) => 32,
+            Err(_) => return Err("invalid detached file slot count".to_string()),
+        };
+        shared_pool_owner.borrow_mut().enable_detached_filesystem_trial(slots)
             .map_err(|error| format!("enable detached file trial: {error}"))?;
     }
     #[cfg(feature = "cluster")]

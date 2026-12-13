@@ -147,7 +147,7 @@ mod tests {
             fs.create_file(path, crate::DEFAULT_FILE_PERMISSIONS).unwrap();
         }
         fs.sync_all().unwrap();
-        fs.enable_detached_filesystem_trial().unwrap();
+        fs.enable_detached_filesystem_trial(32).unwrap();
         fs.set_auto_commit(false).unwrap();
         let socket = dir.path().join("io");
         let held = dir.path().join("held");
@@ -228,7 +228,7 @@ mod tests {
             fs.create_file(path, crate::DEFAULT_FILE_PERMISSIONS).unwrap();
         }
         fs.sync_all().unwrap();
-        fs.enable_detached_filesystem_trial().unwrap();
+        fs.enable_detached_filesystem_trial(32).unwrap();
         fs.set_auto_commit(false).unwrap();
         let first = vec![0x31; 128 * 1024];
         let second = vec![0x52; 128 * 1024];
@@ -297,7 +297,7 @@ mod tests {
         fs.create_file("/file", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
         fs.create_file("/other", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
         fs.sync_all().unwrap();
-        fs.enable_detached_filesystem_trial().unwrap();
+        fs.enable_detached_filesystem_trial(32).unwrap();
         fs.set_auto_commit(false).unwrap();
         write(&mut fs, "/file", &data);
         let allocated = bodies(&fs);
