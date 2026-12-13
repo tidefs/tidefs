@@ -63,8 +63,15 @@ expired operator cannot make a new maintenance request or query operator status.
 Expiry does not release an existing grant or constitute a fence. Return
 grants before their holder certificates expire. Do not remove the expired
 row or substitute a new certificate: either edit changes the roster seal.
-An existing maintenance hold stays in force. Expiry of a voter or holder-service
-certificate is outside this recovery path.
+An existing maintenance hold stays in force.
+
+If an original voter reports an expired consensus or holder-service
+certificate, keep its row and keys. That slot cannot start with the expired
+local credential. The other two original voters can reopen and confirm
+grants if their own credentials and connectivity are intact. An expired
+credential does not remove a voter or reduce the majority requirement.
+If only one voter is available, restore a majority; do not reinitialize or
+replace a pin in the manifest. This is not a certificate renewal procedure.
 
 ## Replace one original voter
 

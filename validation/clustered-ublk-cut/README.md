@@ -99,6 +99,13 @@ operator certificate. The operator first confirms maintenance status. After the
 same voter restart, its attempt to enter maintenance must fail, and a valid
 holder must still verify, write, and return as in the holder-expiry check.
 
+Run `--consensus-expiry` and `--service-expiry` separately, each with
+`--blocks 2 --member-mib 192`, to expire one endpoint on slot 3 after the
+initial write. Slots 1 and 2 must reopen the original journals, and slot 3
+must refuse to start. After cutting one healthy voter, a holder must report
+unknown status and refuse acquisition. Restoring the original pair must
+allow the exact successor read, write, and return.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

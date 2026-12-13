@@ -422,6 +422,7 @@ struct Validated {
     services: [Peer; 3],
     holders: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
+    servers: Arc<dyn ServerCertVerifier>,
     clients: Arc<dyn ClientCertVerifier>,
 }
 
@@ -431,20 +432,19 @@ enum Validation {
     ExistingDeployment,
 }
 
-fn validate_passive_client_row(
-    verifier: &dyn ClientCertVerifier,
-    leaf: &CertificateDer<'_>,
+fn validate_roster_certificate<T>(
     now: UnixTime,
     validation: Validation,
+    verify: impl Fn(UnixTime) -> Result<T, rustls::Error>,
 ) -> Result<(), rustls::Error> {
-    match verifier.verify_client_cert(leaf, &[], now) {
+    match verify(now) {
         Ok(_) => Ok(()),
         Err(rustls::Error::InvalidCertificate(CertificateError::ExpiredContext { not_after, .. }))
             if matches!(validation, Validation::ExistingDeployment) =>
         {
             // Retain the exact roster row, not a credential for a live session.
             // An expiry error alone does not establish its chain or purpose.
-            verifier.verify_client_cert(leaf, &[], not_after).map(|_| ())
+            verify(not_after).map(|_| ())
         }
         Err(error) => Err(error),
     }
@@ -487,7 +487,7 @@ impl Deployment {
             .add(leaf(&base.join(self.ca))?)
             .map_err(io::Error::other)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier =
+        let servers =
             WebPkiServerVerifier::builder_with_provider(Arc::new(roots.clone()), provider.clone())
                 .build()
                 .map_err(io::Error::other)?;
@@ -515,13 +515,15 @@ impl Deployment {
                     ));
                 }
                 let check = || format!("slot {} {role} certificate", row.slot);
-                verifier
-                    .verify_server_cert(&peer.leaf, &[], &peer.name, &[], now)
-                    .map_err(|e| configuration_error(&check(), e))?;
+                validate_roster_certificate(now, validation, |time| {
+                    servers.verify_server_cert(&peer.leaf, &[], &peer.name, &[], time)
+                })
+                .map_err(|e| configuration_error(&check(), e))?;
                 if client_auth {
-                    clients
-                        .verify_client_cert(&peer.leaf, &[], now)
-                        .map_err(|e| configuration_error(&check(), e))?;
+                    validate_roster_certificate(now, validation, |time| {
+                        clients.verify_client_cert(&peer.leaf, &[], time)
+                    })
+                    .map_err(|e| configuration_error(&check(), e))?;
                 }
                 peers.push(peer);
             }
@@ -536,9 +538,10 @@ impl Deployment {
                     "deployment holder IDs and all TLS public keys must be distinct",
                 ));
             }
-            validate_passive_client_row(clients.as_ref(), &leaf, now, validation).map_err(|e| {
-                configuration_error(&format!("holder {} certificate", canonical_hex(id)), e)
-            })?;
+            validate_roster_certificate(now, validation, |time| {
+                clients.verify_client_cert(&leaf, &[], time)
+            })
+            .map_err(|e| configuration_error(&format!("holder {} certificate", canonical_hex(id)), e))?;
             entries.push(Enrollment {
                 holder: EnrolledHolder {
                     scope: Scope {
@@ -560,8 +563,10 @@ impl Deployment {
             if !pins.insert(public_key_pin(&leaf)?) {
                 return Err(bad("operator TLS public key must be distinct from all other identities"));
             }
-            validate_passive_client_row(clients.as_ref(), &leaf, now, validation)
-                .map_err(|e| configuration_error("operator certificate", e))?;
+            validate_roster_certificate(now, validation, |time| {
+                clients.verify_client_cert(&leaf, &[], time)
+            })
+            .map_err(|e| configuration_error("operator certificate", e))?;
             Ok(leaf)
         }).transpose()?;
         Ok(Validated {
@@ -574,6 +579,7 @@ impl Deployment {
                 .map_err(|_| bad("expected three services"))?,
             holders: entries,
             operator,
+            servers,
             clients,
         })
     }
@@ -599,6 +605,19 @@ impl Validated {
     }
 
     fn prepare(self, args: &Args) -> io::Result<Prepared> {
+        let local = (args.slot - 1) as usize;
+        let now = UnixTime::now();
+        for (peer, label) in [
+            (&self.peers[local], "local consensus certificate"),
+            (&self.services[local], "local holder service certificate"),
+        ] {
+            self.servers
+                .verify_server_cert(&peer.leaf, &[], &peer.name, &[], now)
+                .map_err(|e| configuration_error(label, e))?;
+        }
+        self.clients
+            .verify_client_cert(&self.peers[local].leaf, &[], now)
+            .map_err(|e| configuration_error("local consensus certificate", e))?;
         let roster = self.block_roster()?;
         let source = args
             .frame_source_config
@@ -613,7 +632,6 @@ impl Validated {
             services,
             ..
         } = self;
-        let local = (args.slot - 1) as usize;
         let peer_addr = peers[local].addr;
         let peer_leaf = peers[local].leaf.clone();
         let service = &services[local];

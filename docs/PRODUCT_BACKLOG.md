@@ -485,12 +485,14 @@ maintenance and a valid holder verified, wrote, and returned through ublk.
 The holder-expiry check passed on the same package. Existing holds are not
 lifted by expiry; credential renewal remains open.
 
-**Taken — session nine, clustered block endpoint expiry:** check whether a
-single expired original voter endpoint prevents an otherwise healthy majority
-from reopening a volume. Preserve exact roster pins and current authentication
-on live routes; verify exact ublk recovery and refusal without a majority.
-Scope: block deployment validation and installed restart checks, not renewal
-or membership changes.
+**Clustered block restart survives expiry of one original voter endpoint.**
+The installed `--consensus-expiry` and `--service-expiry` checks reproduced
+the previous refusal on a healthy voter. With the fix, the healthy pair
+reopened its original journals and the expired slot refused startup. A
+single healthy voter could not confirm status or attach a writer. After
+restoring the pair, a new writer verified the original data, synced and
+verified another block, and returned its grant. Roster pins and the quorum
+threshold are unchanged; this does not renew or replace a credential.
 
 ### Shared storage implementation
 

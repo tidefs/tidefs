@@ -163,7 +163,7 @@ rollback-local)
     busybox cmp /rollback-before.log /rollback-after.log || fail 'rollback changed snapshot inventory'
     echo CUT-LOCAL-ROLLBACK-INVENTORY-EXACT
     poweroff -f;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -234,6 +234,23 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|r
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
         --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
         --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+    case "$mode" in
+    probe-expired-consensus|probe-expired-service)
+        [ "$slot" = 3 ] || fail 'wrong slot for expired endpoint'
+        case "$mode" in
+            probe-expired-consensus) role=consensus; marker=CUT-EXPIRED-CONSENSUS-REFUSED ;;
+            probe-expired-service) role='holder service'; marker=CUT-EXPIRED-SERVICE-REFUSED ;;
+        esac
+        rc=0
+        (voter) >/expiry.log 2>&1 || rc=$?
+        cat /expiry.log
+        [ "$rc" = 1 ] && grep -F "local $role certificate" /expiry.log | grep -iq expired ||
+            fail 'missing local endpoint expiry refusal'
+        ! grep -Eq 'listening on|holder service on|journal ID' /expiry.log || fail 'expired slot went live'
+        echo "$marker"
+        poweroff -f
+        ;;
+    esac
     if [ "$mode" = rebuild-cut ] || [ "$mode" = rebuild-resume ]; then
         for word in $(cat /proc/cmdline); do
             case "$word" in tfs_journal=*) journal=${word#*=};; esac

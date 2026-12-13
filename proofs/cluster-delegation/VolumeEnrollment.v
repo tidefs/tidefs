@@ -459,3 +459,17 @@ Theorem operator_management_requires_exact_current_credential retained live pres
   operator_may_manage retained live presented quorum = true ->
   retained = Some presented /\ live = true /\ quorum = true.
 Proof. apply live_holder_still_requires_exact_current_credential. Qed.
+
+(* The original endpoint roster is retained byte-for-byte; only currently
+   authenticated routes can reach the existing two-of-three quorum. *)
+Definition live_endpoint retained current_tls presented :=
+  use_holder retained current_tls presented true.
+
+Definition original_majority first second third :=
+  (first && second) || (first && third) || (second && third).
+
+Theorem expired_endpoint_keeps_pin_without_counting pin presented first second :
+  retain_holder false Expired true pin = Some pin /\
+  original_majority first second
+    (live_endpoint (retain_holder false Expired true pin) false presented) = (first && second).
+Proof. split; [reflexivity|now destruct first, second]. Qed.
