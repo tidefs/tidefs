@@ -161,8 +161,7 @@ impl Pool {
         let directory = self.pack_directory()?;
         let err = |error| pack_io(&directory.path, error);
         let expected = [0x73; PAGE as usize];
-        let (writer, file) = directory.staged_file(&expected).map_err(err)?;
-        drop(writer);
+        let file = directory.staged_file(&expected).map_err(err)?;
         tidefs_linux_fsverity::enable(&file).map_err(err)?;
         file.sync_all().map_err(err)?;
         let mut bytes = [0; PAGE as usize];
@@ -303,9 +302,9 @@ impl Directory {
         Ok(file)
     }
 
-    // Retain the writable descriptor until the caller has either linked the
-    // inode for real preparation or opened its read-only admission probe.
-    fn staged_file(&self, bytes: &[u8]) -> io::Result<(File, File)> {
+    // Hold the unnamed inode through a read-only descriptor, then close the
+    // last writer before the caller tries to enable verity.
+    fn staged_file(&self, bytes: &[u8]) -> io::Result<File> {
         let writer = File::from(fs::openat(
             &self.dir, ".", OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
@@ -313,7 +312,8 @@ impl Directory {
         writer.write_all_at(bytes, 0)?;
         writer.sync_all()?;
         let reader = File::open(format!("/proc/self/fd/{}", writer.as_raw_fd()))?;
-        Ok((writer, reader))
+        drop(writer);
+        Ok(reader)
     }
 
     fn prepare(&self, pool: [u8; 16], key: ObjectKey, bytes: &[u8]) -> Result<PreparedNamedPack> {
@@ -328,16 +328,10 @@ impl Directory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::existing(&self.dir, &name),
             other => other,
         };
-        let file = match candidate {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let (write, file) = self.staged_file(bytes).map_err(err)?;
-                let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
-                fs::linkat(CWD, proc_fd, &self.dir, name.as_str(), AtFlags::SYMLINK_FOLLOW)
-                    .map_err(|error| err(error.into()))?;
-                drop(write);
-                Self::existing(&self.dir, &name).map_err(err)?
-            }
+        let (file, unnamed) = match candidate {
+            Ok(file) => (file, false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound =>
+                (self.staged_file(bytes).map_err(err)?, true),
             Err(error) => return Err(err(error)),
         };
         let mut check = vec![0; bytes.len()];
@@ -345,20 +339,29 @@ impl Directory {
             return Err(err(io::Error::other("sealed pack length differs")));
         }
         if !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
-            // A cut after link can leave this exact, complete inode unsealed.
-            // Never mutate its bytes or adopt a different candidate.
-            file.read_exact_at(&mut check, 0).map_err(err)?;
-            if check != bytes {
-                return Err(err(io::Error::other("unsealed pack candidate differs")));
+            // Older owners could leave a complete but unsealed staging
+            // inode. Verify it before sealing; never repair or replace bytes.
+            if !unnamed {
+                file.read_exact_at(&mut check, 0).map_err(err)?;
+                if check != bytes {
+                    return Err(err(io::Error::other("unsealed pack candidate differs")));
+                }
             }
             tidefs_linux_fsverity::enable(&file).map_err(err)?;
         }
         file.sync_all().map_err(err)?;
-        self.dir.sync_all().map_err(err)?;
         file.read_exact_at(&mut check, 0).map_err(err)?;
         if check != bytes || !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
             return Err(err(io::Error::other("sealed pack readback differs")));
         }
+        // A failed seal or verification must not leave a staging name that
+        // neither the Pool nor retirement can trust.
+        if unnamed {
+            let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+            fs::linkat(CWD, proc_fd, &self.dir, name.as_str(), AtFlags::SYMLINK_FOLLOW)
+                .map_err(|error| err(error.into()))?;
+        }
+        self.dir.sync_all().map_err(err)?;
         Ok(PreparedNamedPack { key, file, pool })
     }
 
