@@ -2871,6 +2871,11 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
+**Taken — snajpagent deeb, live filesystem upgrade persistence.** Reuse
+confirmed flag publication for mounted `filesystem upgrade`. Verify that a
+member write failure leaves the confirmed flags visible and requires reopen.
+Keep feature selection and the on-media layout unchanged.
+
 **Live strategy keeps confirmed flags after a persistence error.** On Linux,
 an injected member write failure previously left the attempted flag visible
 through the live owner. The owner now keeps the last confirmed flag set,
