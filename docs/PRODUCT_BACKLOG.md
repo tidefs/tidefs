@@ -547,6 +547,12 @@ voter in its majority. The fix reported unknown status, refused writer attach,
 and served exact block I/O after reconnecting the two current voters. Roster,
 grant return, and fencing rules are unchanged.
 
+**Taken — session nine, live block leader service expiry:** check whether a
+running leader with an expired holder-service certificate prevents the other
+two original voters from serving the volume. Reproduce in the installed
+Linux block carrier with the original voters still up. No roster or grant
+changes.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
