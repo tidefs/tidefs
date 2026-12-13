@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice) ;;
+    placement|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|unbound|seal-before-name|shared-slice|shared-before|shared-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -25,9 +25,10 @@ install "$here/init" root/init
 install "$here/retirement" root/retirement
 install "$here/coalescing" root/coalescing
 cc -O2 -Wall -Wextra -Werror -fPIC -shared "$here/retire-cut.c" -ldl -o root/retire-cut.so
-if [[ "$pack_case" == coalesce-before || "$pack_case" == coalesce-after ]]; then
-    cc -O2 -fPIC -shared "$here/../../power-cut/checkpoint-cut.c" -ldl -pthread -o root/checkpoint-cut.so
-fi
+case "$pack_case" in
+    coalesce-before|coalesce-after|shared-before|shared-after)
+        cc -O2 -fPIC -shared "$here/../../power-cut/checkpoint-cut.c" -ldl -pthread -o root/checkpoint-cut.so;;
+esac
 cc -Wall -Wextra -Werror -O2 -static "$here/fd-check.c" -o root/bin/fd-check
 ldd "$binary" > ldlibs
 ! grep -q 'not found' ldlibs

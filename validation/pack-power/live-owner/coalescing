@@ -112,6 +112,19 @@ write_shared_slice() {
     grep -q 'retained by a selected root or open reader' /tmp/refused
     head -c 65536 /dev/urandom >/tmp/new
     fd-check write 3145728 /tmp/new
+    case "$pack_case" in
+        shared-before|shared-after)
+            sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+            printf '%s\n' "$inst" >/backing/old.instance
+            ls /backing/packs/.selected >/backing/old.packs
+            printf '%s\n' "$old" >/backing/victims
+            sync
+            touch /named-pack-selector /coalesce-selector /cut-selector
+            if [ "$pack_case" = shared-before ]; then touch /cut-before-selection; fi
+            touch /arm
+            packs coalesce 2 --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
     touch /backing/live.sha /backing/old.instance /backing/victim /backing/shared.pack /backing/snapshot.pack
     fill_backing
     size=$(stat -c %s /backing/fill)
@@ -160,7 +173,7 @@ expect_coalesce_retirement() {
 verify_coalesce_cut() {
     compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
     [ "${#compacted}" = 64 ]
-    if [ "$pack_case" = coalesce-before ]; then
+    if [ "$pack_case" = coalesce-before ] || [ "$pack_case" = shared-before ]; then
         for key in $(cat /backing/victims); do
             if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 45; fi
             grep -q 'retained by a selected root or open reader' /tmp/refused

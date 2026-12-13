@@ -28,7 +28,8 @@ try:
             assert vm.wait(10) == -9
             print(f'Killed guest at verified {pack_case} directory barrier', flush=True)
             break
-        selector = {'coalesce-before': 'before-first-selector', 'coalesce-after': 'first-selector-synced'}.get(pack_case)
+        selector = {'coalesce-before': 'before-first-selector', 'coalesce-after': 'first-selector-synced',
+                    'shared-before': 'before-first-selector', 'shared-after': 'first-selector-synced'}.get(pack_case)
         if selector and 'M2:named-pack-' in log and f'M2:named-pack-{selector} ' not in log:
             raise RuntimeError(f'unexpected selector boundary: {log[-1500:]}')
         if selector and re.search(rf'(?m)^M2:named-pack-{selector} offset=\d+ generation=\d+$', log):
@@ -70,7 +71,7 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'coalesce':
         assert 'PACK-COALESCE-COLD-OK' in log
-    elif pack_case in ('coalesce-before', 'coalesce-after'):
+    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
     elif pack_case == 'shared-slice':
         assert 'PACK-SHARED-COLD-OK' in log

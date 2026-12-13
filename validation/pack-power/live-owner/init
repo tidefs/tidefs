@@ -31,7 +31,7 @@ attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
-        write:coalesce-before|write:coalesce-after)
+        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
     esac
@@ -51,7 +51,7 @@ write)
     if [ "$pack_case" != placement ]; then
         case "$pack_case" in
             coalesce*) write_coalescing;;
-            shared-slice) write_shared_slice;;
+            shared-*) write_shared_slice;;
             unbound) write_unbound;;
             seal-before-name) write_seal_before_name;;
             *) write_retirement;;
@@ -125,7 +125,8 @@ cold)
     elif [ "$pack_case" = coalesce ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         echo PACK-COALESCE-COLD-OK
-    elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ]; then
+    elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ] ||
+            [ "$pack_case" = shared-before ] || [ "$pack_case" = shared-after ]; then
         verify_coalesce_cut
     else
         prepare_retirement_oracle
