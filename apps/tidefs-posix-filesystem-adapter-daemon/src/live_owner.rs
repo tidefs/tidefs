@@ -1927,15 +1927,26 @@ fn snapshot_scrub(
     };
     // No second import, filesystem engine lock, or export admission. The
     // committed root stays pinned across turns even if its name disappears.
+    let mut resolved_volume = false;
     let begin = volume_scrub_turn(admin, shutdown, |runtime| {
-        runtime.begin_volume_snapshot_scrub(target)
+        let begin = runtime.begin_volume_snapshot_scrub(target);
+        // If admission failed, only name a volume scope when this same
+        // owner turn established the kind. An unresolved snapshot is not
+        // necessarily from a volume.
+        if begin.is_err() {
+            resolved_volume = matches!(
+                runtime.dataset_catalog().dataset_type(source),
+                Ok(DatasetType::Volume)
+            );
+        }
+        begin
     });
-    let result = match begin {
-        Ok(Some(scrub)) => finish_volume_scrub(admin, shutdown, scrub),
+    let (result, scope_known) = match begin {
+        Ok(Some(scrub)) => (finish_volume_scrub(admin, shutdown, scrub), true),
         Ok(None) => return mounted_filesystem_request(request, source, admin, completion, shutdown),
-        Err(error) => Err(error),
+        Err(error) => (Err(error), resolved_volume),
     };
-    report_volume_scrub(request, target, result)
+    report_volume_scrub(request, target, result, scope_known)
 }
 
 fn volume_scrub(
@@ -1952,7 +1963,7 @@ fn volume_scrub(
     };
     let result = volume_scrub_turn(admin, shutdown, |runtime| runtime.begin_volume_scrub(target))
         .and_then(|scrub| finish_volume_scrub(admin, shutdown, scrub));
-    report_volume_scrub(request, target, result)
+    report_volume_scrub(request, target, result, true)
 }
 
 fn finish_volume_scrub(
@@ -1972,13 +1983,20 @@ fn report_volume_scrub(
     request: &LivePoolAdminRequest,
     target: &str,
     result: Result<tidefs_pool_runtime::VolumeScrubReport, String>,
+    scope_known: bool,
 ) -> LivePoolAdminResponse {
+    let (scope, scope_text, kind) = if request.command == LivePoolAdminCommand::VolumeScrub {
+        ("committed-volume", "committed volume", "committed")
+    } else {
+        ("retained-volume-snapshot", "retained volume snapshot", "retained")
+    };
     let exit = i32::from(result.is_err());
     if request.output.wants_json() {
         let report = result.as_ref().ok();
         let output = json!({
             "pool": request.pool,
             "target": format!("{}/{}", request.pool, target),
+            "scope": scope_known.then_some(scope),
             "pass": exit == 0,
             "state_source": "live-owner",
             "repair_attempted": false,
@@ -1992,8 +2010,11 @@ fn report_volume_scrub(
         return LivePoolAdminResponse::command_report_machine_json(exit, output.to_string());
     }
     let (command, operation) = request.command.parts();
-    let subject = format!("{command} {operation}: {}/{target}", request.pool);
-    let kind = if request.command == LivePoolAdminCommand::VolumeScrub { "committed" } else { "retained" };
+    let mut subject = format!("{command} {operation}: {}/{target}", request.pool);
+    if scope_known {
+        use std::fmt::Write as _;
+        let _ = write!(subject, "\n  scope: {scope_text}");
+    }
     let text = match result {
         Ok(report) => format!("{subject}\n  pass: yes ({kind} volume generation {})\n  verified: {} map nodes, {} span leaves, {} payload references\n  repair: not attempted",
             report.volume_generation, report.map_nodes, report.span_leaves, report.payloads),

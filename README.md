@@ -668,9 +668,13 @@ On a single-copy Pool, both commands require a current placement receipt and
 verify the referenced object against the committed digest. On a two-copy local
 mirror, both copies must match. Readable bytes alone do not pass either check.
 Other volume layouts verify logical objects using the Pool's read policy, not
-every copy or shard. Neither command detaches volumes or
-attempts repairs. `pool scrub` still scans current mounted filesystem content;
-none of these checks scans the whole Pool.
+every copy or shard. Neither command detaches volumes or attempts repairs.
+The named-volume reports label the scope `committed-volume` or
+`retained-volume-snapshot` in JSON. If the owner cannot establish a snapshot's
+source kind, the failed report uses `scope: null` in JSON and omits the scope
+line in text. `pool scrub` reports `mounted-filesystem-content`: it checks
+current content of the Pool's mounted root filesystem, not other datasets.
+None of these commands scans the whole Pool.
 
 The offline local carrier implements one bounded Pool-destroy row for an exact
 exported Pool supplied with all member paths. Run

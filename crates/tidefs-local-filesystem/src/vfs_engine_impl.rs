@@ -3656,6 +3656,8 @@ impl SharedPoolDatasetOwner {
     }
 
     fn live_pool_scrub(&self, pool: &str, wants_json: bool) -> LivePoolAdminResponse {
+        const SCOPE: &str = "mounted-filesystem-content";
+        const SCOPE_TEXT: &str = "current mounted filesystem content (not the whole Pool)";
         let fs = self.borrow();
         let report = match fs.scrub_mounted_content() {
             Ok(report) => report,
@@ -3666,6 +3668,7 @@ impl SharedPoolDatasetOwner {
                         1,
                         json!({
                             "pool": pool,
+                            "scope": SCOPE,
                             "pass": false,
                             "state_source": "live-owner",
                             "owner_state": "mounted PoolDatasetOwner",
@@ -3684,7 +3687,7 @@ impl SharedPoolDatasetOwner {
                 return live_admin_report_text(
                     1,
                     format!(
-                        "pool scrub: {pool}\n  source:      live owner (mounted PoolDatasetOwner)\n  pass:        no\n  repair:      not attempted\n  scan error:  {message}"
+                        "pool scrub: {pool}\n  scope:       {SCOPE_TEXT}\n  source:      live owner (mounted PoolDatasetOwner)\n  pass:        no\n  repair:      not attempted\n  scan error:  {message}"
                     ),
                 );
             }
@@ -3699,6 +3702,7 @@ impl SharedPoolDatasetOwner {
                 .collect::<Vec<_>>();
             let output = json!({
                 "pool": pool,
+                "scope": SCOPE,
                 "pass": pass,
                 "state_source": "live-owner",
                 "owner_state": "mounted PoolDatasetOwner",
@@ -3719,7 +3723,7 @@ impl SharedPoolDatasetOwner {
         }
 
         let mut output = format!(
-            "pool scrub: {pool}\n  source:      live owner (mounted PoolDatasetOwner)\n  pass:        {}\n  repair:      not attempted\n  blocks:      scanned={} clean={} corrupt={} unreadable={} no-checksum={}\n  findings:    {}",
+            "pool scrub: {pool}\n  scope:       {SCOPE_TEXT}\n  source:      live owner (mounted PoolDatasetOwner)\n  pass:        {}\n  repair:      not attempted\n  blocks:      scanned={} clean={} corrupt={} unreadable={} no-checksum={}\n  findings:    {}",
             if pass { "yes" } else { "no" },
             report.blocks_scanned,
             report.blocks_clean,
@@ -10584,6 +10588,7 @@ mod tests {
         assert_eq!(clean["ok"], true, "clean scrub response: {clean}");
         let clean_report = &clean["json"];
         assert_eq!(clean_report["pass"], true);
+        assert_eq!(clean_report["scope"], "mounted-filesystem-content");
         assert_eq!(clean_report["state_source"], "live-owner");
         assert_eq!(clean_report["repair_attempted"], false);
         assert_eq!(clean_report["repair_writeback"], false);
@@ -10598,6 +10603,7 @@ mod tests {
         assert_eq!(failed["ok"], false, "corrupt scrub response: {failed}");
         let failed_report = &failed["json"];
         assert_eq!(failed_report["pass"], false);
+        assert_eq!(failed_report["scope"], "mounted-filesystem-content");
         assert_eq!(failed_report["state_source"], "live-owner");
         assert_eq!(failed_report["repair_attempted"], false);
         assert_eq!(failed_report["repair_writeback"], false);
@@ -10628,6 +10634,7 @@ mod tests {
         assert!(
             failed_human["text"].as_str().is_some_and(|text| {
                 text.contains("pool scrub: tank")
+                    && text.contains("scope:       current mounted filesystem content (not the whole Pool)")
                     && text.contains("pass:        no")
                     && text.contains("repair:      not attempted")
                     && text.contains("inode=")
