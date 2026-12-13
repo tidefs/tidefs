@@ -10267,10 +10267,20 @@ impl PoolDatasetOwner {
         self.finish_mounted_sync()
     }
 
-    /// Drain the joined root carrier without closing its shared Pool owner.
-    /// A clean underwidth owner can sync already selected state, but must
-    /// neither commit dirty state nor drain reclaim without the required width.
-    pub fn drain_joined_root_carrier(&mut self) -> Result<()> {
+    /// Close a joined root carrier without closing its shared Pool owner.
+    /// The caller must join the carrier before returning its inode credit.
+    pub fn close_joined_root_carrier(&mut self, read_only: bool) -> Result<()> {
+        self.release_all_locks_for_mount();
+        let result = if read_only { Ok(()) } else { self.drain_joined_root_carrier() };
+        // The root engine stays in the owner. Its derived inode records
+        // cannot hold this credit on behalf of the retired carrier.
+        self.filesystem.inode_cache.borrow_mut().clear();
+        result
+    }
+
+    // A clean underwidth owner can sync already selected state, but must
+    // neither commit dirty state nor drain reclaim without the required width.
+    fn drain_joined_root_carrier(&mut self) -> Result<()> {
         if self.store.pool().has_data_placement_width()? {
             return self.fsync_all();
         }
