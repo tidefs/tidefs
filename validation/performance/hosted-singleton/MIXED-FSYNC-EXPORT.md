@@ -56,17 +56,58 @@ through export completion added 2,919 member reads and 18 member syncs.
 Tracing changed absolute latency and did not identify the callers, so
 these are counts for diagnosis, not timing attribution to code paths.
 
-## Next check
+## Attribute the small reads
 
-Attribute the small repeated reads to specific `fsync` phases before
-choosing a change. Bound work by the changed file plus the exact
-publication witnesses, rather than total Pool inventory or elapsed
-transaction count. Keep fresh selector validation and the durability
-barriers until evidence identifies work that can be removed without
-changing recovery. Extra read workers would compete for the same queue
-without reducing issued work on a small machine. The same issue would
-amplify with a larger inventory. This test does not qualify online
-rebake, offline command downtime, xfstests, or power-loss recovery.
+Run the release CLI at `tidefs/tidefs@b3b915ae4` on the same ext4-backed
+guest. Seed a third file with 0, 32, or 128 distinct 128 KiB blocks
+before the measured writable import. Keep it unchanged and run eight
+of the same read, overwrite, and file-sync pairs. The application marks
+entry and exit of each `fsync` using the wall clock. Run `strace -ff -k
+-ttt -T -yy -s 0 -P MEMBER` on the writable remount owner; count calls
+against the exact member inside those eight intervals. Classify queue
+reads by the `reclaim_persistence::pending_queue` frame, not record size.
+All three read-only reopens verified the full payload, the final
+overwrite, and every byte of the guard file. These are counts, not
+latency comparisons: stack tracing perturbs the run.
+
+| Unchanged guard | All member reads in eight `fsync`s | Reclaim-queue reads | Queue reads, first → eighth `fsync` | Member `fdatasync` / `fsync` |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 MiB | 1343 | 909 | 48 → 178 | 33 / 1 |
+| 4 MiB | 1349 | 915 | 48 → 172 | 33 / 1 |
+| 16 MiB | 1307 | 873 | 48 → 166 | 33 / 1 |
+
+Queue reads include index and page loads and their receipt checks. In the
+zero-guard run, 602 of the 742 reads of 493 bytes came from this path.
+The other publication calls accounted for 240 reads in each run, outside
+the queue classifier. The increasing work in this fixture follows the
+queue accumulated across overwrites, not the added unchanged file data.
+The publishing path serializes the queue and strictly reads its selected
+pages before replacing the index. Adding read workers cannot remove
+that work or bound its growth.
+
+## Next design check
+
+Do not delete the page read in isolation. Current queue replacement
+refuses missing or damaged predecessor pages, including pages that the
+replacement would drop. Retain the old index when adding bounded new
+retirement debt rather than treating an in-memory queue as authority for
+replacing it. Bind the debt to the same selected root and exact old
+births. The drain must still validate a base page before replacing it or
+making any address reusable. If a carried page is damaged, the drain
+must stop; it must not repair or consume it implicitly. Decide explicitly
+whether the resulting delay in damage reporting is acceptable before
+changing the foreground path. Keep cold open and integrity checks strict.
+
+At a hard bound on retained debt, finish a funded drain or refuse new
+work before consuming protected space. An unbounded delta chain merely
+moves the scan to reopen, and repeated full validation still makes file
+sync pay for history. Test the same eight calls after short and long
+histories, with a retained snapshot, a damaged selected base page, and
+cuts before selection and during drain. Require bounded foreground work
+and bounded recovery, exact cold reopens, and no skipped debt. Then
+repeat the matched Linux workload with the same durability boundary.
+This evidence does not qualify online rebake, offline command downtime,
+xfstests, or power-loss recovery.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -75,3 +116,8 @@ rebake, offline command downtime, xfstests, or power-loss recovery.
 | Timing log | `ee68eab6e22654c4e1f5597e75825f96f4a6c5b54f897ca735368052fbb0f00a` |
 | Traced fixture | `e477cbc2da76af373f95989643f3594111bfb6773679b0f232f9f849931a0436` |
 | Traced log | `1299e17769481a075d8992dfe27d5272272cb68fdcbafe5372c14cbbc684db23` |
+| Stack-trace CLI | `99e87d07b0a268aab1b1b7daa1c7fb144489928f82fcb116f228bdfd0bb22c9a` |
+| Stack-trace fixture | `77b7a64b28fbcfb69640f84ef6abcfad5ae1d9980f03b73412114a1805ffca73` |
+| 0 MiB guard trace | `aec65135c617a0f81f9c05afcfb73258ec4e4f0335bc907bcfc38ea19f4760fb` |
+| 4 MiB guard trace | `380de1c21acaf3c30571896649994b04daafd75f60e662c62c0ee89f058c52a7` |
+| 16 MiB guard trace | `91713c727ebd34dfb9e424ed5725dccb08ddce6e499c6e35e0c7d51907ebe716` |

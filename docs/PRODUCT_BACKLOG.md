@@ -15455,9 +15455,13 @@ barriers and tens of thousands of member reads during the batch.
 [Identify those reads before changing the acknowledgment path](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md).
 The mounted performance gate is still closed.
 
-**Taken — snajpagent, locate repeated member reads in FUSE file sync.**
-Attribute them to commit phases, and repeat with more unrelated retained
-data. Do not change the selector, acknowledgment, or recovery contract.
+**Reclaim-queue preparation accounts for two-thirds of file-sync reads.**
+On `tidefs/tidefs@b3b915ae4`, stack traces found 873–915 reads under
+`pending_queue` in eight overwrites. The count grew as the overwrites
+added reclaim entries. Enlarging an unchanged guard file from zero to
+16 MiB did not increase the count. Keep the existing damage refusal;
+move toward a bounded retirement delta rather than a larger read pool.
+See the [stack counts and acceptance boundary](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#attribute-the-small-reads).
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
