@@ -496,6 +496,76 @@ control records explicitly. Compare against a full scan on transfer. Charge
 index maintenance on ordinary writes and measure handoff pauses. A coarse
 whole-member drain is the safe fallback when exact tracking cannot fit.
 
+### Reuse verification within one import
+
+**Proposal.** Keep the read-only access check. Avoid repeating a pure
+check of the same immutable input under the same import claim. Never
+reuse the decision to grant write access.
+
+At `1fcd0f3c5` the [mount daemon](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
+asks `PoolDatasetOwner` to probe `access.readonly` before activating
+writer labels. Both the [probe and the actual open](../../crates/tidefs-local-filesystem/src/lib.rs)
+build a [Pool runtime](../../crates/tidefs-pool-runtime/src/lib.rs).
+`PoolRuntime::open` loads typed roots and checks lineage, snapshots and
+clones. Writable open can also finish a selection or resume reclaim.
+The [interrupted import trace](../../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
+shows repeated reads on both members. It does not say which calls caused
+them. Count reads and CPU by phase before choosing what to retain.
+
+1. **Keep one claim.** The [import owner](../../crates/tidefs-pool-import/src/lib.rs)
+   must retain the exact admitted member handles and exclude other writers
+   from selection through recovery. No pathname reopen can establish that
+   continuity. Start with a complete local roster and an unambiguous
+   selection. Keep the existing separate recovery for pending removal,
+   repair, missing members and uncertain selection. Do not pass retained
+   results to a successor owner or across a site handoff.
+2. **Separate evidence from effects.** Let the store retain verified
+   immutable pages and the runtime retain their decoded facts, charged
+   once. Identify a check by the claim, member and topology, selected
+   receipt and root, object birth, expected digest, format, authentication
+   context and validation rule. A filesystem dataset check also needs the
+   dataset ID and any inherited property sources. A mirror check depends
+   on every required copy. FUSE and ublk supply no alternative check.
+3. **Run the actual open's checks in order.** The probe grants no replay,
+   repair, reclaim or label writes. Resolve access before activation and
+   recheck the selected dataset and effective access before service. Keep
+   fresh checks of mutable labels, selectors, liveness and every required
+   media readback, including `finish_canonical_root_open` in the
+   [store](../../crates/tidefs-local-object-store/src/pool/mod.rs). A
+   successful decode of retained bytes cannot prove that a device still
+   serves them. On changed authority stop admission. On a missing or
+   evicted fact run the ordinary check. Propagate its error.
+4. **Invalidate before effects.** Drop all checks that depend on a range
+   before submitting a write to it, including label activation. Include
+   indirect inputs such as a parent mapping. Unknown overlap drops all
+   affected evidence. A failed write is not evidence that the old bytes
+   survived. A lost claim or crash discards the entire in-memory set.
+
+Start with a bounded vector of decoded roots. For `n` checks with `e`
+dependencies, a full invalidation scan takes `O(n + e)` work. Index by
+member and interval only when measured scans cost more than maintaining
+the index. On small hosts reserve recovery scratch
+first and permit zero retention. On large pools prefer high-cost, frequently
+revisited checks per retained byte. Never pin a partition-sized image.
+If the dominant cost is the first scan, redesign the selected index or
+replay bound instead of enlarging the cache.
+
+[`MountedProbeReuse.v`](../../proofs/local-root/MountedProbeReuse.v) checks
+that a traversal whose next check depends on the previous answer returns
+the same result as fresh validation with no more *fresh-check* work. This
+assumes complete dependencies and invalidation, including loss of an input.
+`missed_peer_change` shows why a primary alone cannot justify a mirror hit.
+The proof excludes lookup, invalidation and memory costs. It neither proves
+the implementation meets those premises nor changes [removal authority](../../proofs/local-root/MountedRemovalAccess.v).
+
+Compare retention off and on with identical clean and interrupted inputs.
+Change a selector, replace one member at the same path, lose a peer, change
+an inherited access property and fail the second label write. Require the
+same refusal, recovery and first verified data as fresh validation. Reject
+the change if either mount misses readiness, if checks move into first I/O
+or export, or if the [matched workload](../../validation/sustained-mirror-zvol/README.md#file-and-volume-on-one-mirror)
+shows no repeatable end-to-end gain.
+
 ## Demonstrate an advantage
 
 The intended savings are fewer verified bytes per small read, fewer copied

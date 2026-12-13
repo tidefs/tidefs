@@ -814,8 +814,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.
-    **Taken — session six:** specify what the shared recovery path may
-    reuse across access checks. No change to writable authority or deadlines.
+    Instrument the read-only probe and writable open separately. If they
+    repeat expensive immutable checks, [reuse verification within one import](design/adaptive-storage.md#reuse-verification-within-one-import).
+    Bind the work to admitted member handles. Compare with retention off,
+    including a replaced member and a partial label activation. Never skip
+    current access, selector or media checks to meet the deadline.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
