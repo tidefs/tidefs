@@ -3670,11 +3670,17 @@ impl SharedPoolDatasetOwner {
         Ok(FileFlush::Captured(CapturedFileFlush { inode, dataset: self.dataset, mount, image, permit }))
     }
 
+    /// Keep ingress and the owner within one encoded leaf and one arena slot.
+    #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+    pub fn detached_ingress_size_eligible(size: usize) -> bool {
+        (4096..=(content_chunk_size() as usize).min(128 * 1024)).contains(&size)
+    }
+
     /// Transfer one fresh plain file body before the write enters the dirty overlay.
     #[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
     pub fn post_detached_ingress(&self, inode: InodeId, data: &[u8]) -> std::result::Result<Option<DetachedIngress>, Errno> {
         if self.attached || self.dataset != ROOT_DATASET_ID || cfg!(feature = "policy-observation")
-            || data.len() != 128 * 1024 || data.len() != content_chunk_size() as usize
+            || !Self::detached_ingress_size_eligible(data.len())
             || data.iter().all(|&b| b == 0)
         {
             return Ok(None);

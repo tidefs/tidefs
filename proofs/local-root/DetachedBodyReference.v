@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool Lia NArith.
 
 Record Frame := frame { member : nat; offset : nat; birth : nat; digest : nat }.
 Definition same expected actual :=
@@ -55,3 +55,25 @@ Qed.
 Print Assumptions interrupted_slot_stays_occupied_until_terminal.
 Print Assumptions discarded_slot_can_be_reused_only_if_not_referenced.
 Print Assumptions a_new_birth_cannot_satisfy_an_old_reference.
+
+(* The adapter and owner admit a fresh body only if the entire payload
+   fits the first chunk. Chunk encoding never expands that payload by
+   more than its header. The raw frame adds its own fixed overhead. *)
+Local Open Scope N_scope.
+
+Definition accepts_ingress_size (chunk payload : N) : bool :=
+  (4096 <=? payload) && (payload <=? chunk) && (payload <=? 131072).
+
+Theorem hosted_ingress_fits_one_leaf_and_slot chunk payload wire :
+  accepts_ingress_size chunk payload = true ->
+  wire <= payload + 44 ->
+  payload <= chunk /\ wire <= 131136 /\ wire + (96 + 16 + 112) <= 135168.
+Proof.
+  unfold accepts_ingress_size.
+  intros Accepted Wire.
+  repeat rewrite andb_true_iff in Accepted.
+  destruct Accepted as [[Floor Leaf] Ceiling].
+  apply N.leb_le in Leaf, Ceiling.
+  lia.
+Qed.
+Print Assumptions hosted_ingress_fits_one_leaf_and_slot.

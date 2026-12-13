@@ -4061,7 +4061,9 @@ impl FuseVfsAdapter {
     ) -> Option<ReplyWrite> {
         let Some(lane) = self.hosted_ingress.as_ref() else { return Some(reply); };
         let Some(abort) = req.abort_handle() else { return Some(reply); };
-        if offset != 0 || data.len() != 128 * 1024 || write_flags & !FUSE_WRITE_LOCKOWNER != 0 || self.writeback_cache_enabled {
+        if offset != 0 || write_flags & !FUSE_WRITE_LOCKOWNER != 0 || self.writeback_cache_enabled
+            || !tidefs_local_filesystem::SharedPoolDatasetOwner::detached_ingress_size_eligible(data.len())
+        {
             return Some(reply);
         }
         let owner = lane.owner.clone();
