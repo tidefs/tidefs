@@ -2379,7 +2379,7 @@ impl ObservedMemberNode {
 impl PreparedMemberNodeWalk {
     pub const MAX_PATH_LEVEL: u8 = 5;
     /// Interior slots for the mounted edit walk.
-    pub const MAX_PATH_INTERIOR: usize = 7;
+    pub const MAX_PATH_INTERIOR: usize = 8;
     pub const MAX_FLUSH_DESCENDANTS: usize = 8;
     pub const MAX_TWO_PATH_FLUSH_DESCENDANTS: usize = 2 * Self::MAX_PATH_LEVEL as usize;
     /// A clean standalone read can follow two disjoint interior paths.

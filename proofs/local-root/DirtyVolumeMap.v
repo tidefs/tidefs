@@ -1282,16 +1282,16 @@ Proof.
 Qed.
 
 (* A two-leaf edit shares the root. Standalone can observe both disjoint
-   interior paths. Mounted can observe the six-level 64 GiB split, but
+   interior paths. Mounted can observe the six-level 16 TiB split, but
    not the next split. Releasing the pin preserves no authority. *)
-Definition edit_walk_budget (standalone : bool) := if standalone then 10 else 7.
+Definition edit_walk_budget (standalone : bool) := if standalone then 10 else 8.
 
 Theorem standalone_edit_two_paths_fit depth split :
   split <= depth -> depth <= 5 -> depth + split <= edit_walk_budget true.
 Proof. simpl. lia. Qed.
 
 Theorem mounted_six_level_edit_split split :
-  (5 + split <=? edit_walk_budget false) = true <-> split <= 2.
+  (5 + split <=? edit_walk_budget false) = true <-> split <= 3.
 Proof. rewrite Nat.leb_le. simpl. lia. Qed.
 
 Theorem wider_edit_requires_current_path standalone used root branches leaves :
