@@ -3517,6 +3517,7 @@ dependencies = [
  "tidefs-commit_group",
  "tidefs-encryption",
  "tidefs-intent-log",
+ "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-pool-scan",
  "tidefs-types-pool-label-core",

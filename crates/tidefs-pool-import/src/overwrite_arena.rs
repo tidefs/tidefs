@@ -8,7 +8,10 @@ use super::{
     PoolImportStats,
 };
 use std::{fs::File, io::{Seek, SeekFrom}, os::unix::fs::FileExt, path::Path};
-use tidefs_canonical_frame::overwrite_arena::{Geometry, Identity};
+use tidefs_canonical_frame::{
+    overwrite_arena::{root::Root, Geometry, Identity, Selection}, FRAME_BYTES,
+};
+use tidefs_local_member::overwrite_selector::{self, Selector};
 use tidefs_pool_scan::{scan_open_labels_with_offsets, PoolAssembler, PoolConfig};
 use tidefs_types_pool_label_core::{
     features::{DEVICE_HEALTH_STATE, OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_V1, POOL_REDUNDANCY_POLICY}, DeviceClass, PoolRedundancyPolicy,
@@ -45,6 +48,24 @@ impl AdmittedMember {
     pub fn is_read_only(&self) -> bool { self.read_only }
 
     pub fn retain_member_io(&self) -> Result<File> { self.owner.retain_member_io() }
+
+    /// Verify the selected descriptor from its physical slot. Does not
+    /// read descendant trees or authorize serving a filesystem. The
+    /// runtime must verify the entire selected metadata closure first.
+    pub fn inspect_selected_root(&self, key: &[u8; 32]) -> Result<(Selection, Root)> {
+        let selector = Selector::new(self.member(), key, self.identity);
+        let mut root = None;
+        let selection = selector.recover(|choice| {
+            let offset = Geometry::page_offset(choice.root.slot)
+                .ok_or(overwrite_selector::Error::UnverifiedClosure)?;
+            let mut frame = [0; FRAME_BYTES];
+            self.member().read_exact_at(&mut frame, offset)?;
+            root = Some(Root::verify(self.identity, self.geometry, choice, &frame)
+                .map_err(|_| overwrite_selector::Error::UnverifiedClosure)?);
+            Ok(())
+        }).map_err(|error| refusal(format!("verify selected overwrite arena root: {error:?}")))?;
+        Ok((selection, root.expect("selector verified the winning root")))
+    }
 
     pub fn export(self) -> Result<()> { self.owner.export() }
 }

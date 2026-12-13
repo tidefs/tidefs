@@ -18,6 +18,7 @@ dataset mount readiness, and pool activation. Phase 3 of pool import/export.
 [dependencies]
 tidefs-auth = { workspace = true }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }
+tidefs-local-member = { path = "../tidefs-local-member" }
 tidefs-pool-scan = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 tidefs-types-pool-label-core = { workspace = true, features = ["serde"] }

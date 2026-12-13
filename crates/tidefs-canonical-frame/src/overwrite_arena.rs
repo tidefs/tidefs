@@ -5,6 +5,7 @@
 use crate::FRAME_BYTES;
 
 pub mod page;
+pub mod root;
 
 pub const ARENA_SLOTS: u64 = 16_384;
 /// The format owns these extents separately from labels and selector copies.
@@ -14,6 +15,7 @@ pub const GRAIN_BYTES: u64 = 128 << 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Geometry {
+    member_bytes: u64,
     grains: u64,
 }
 
@@ -24,10 +26,12 @@ impl Geometry {
         }
         let usable = member_bytes.checked_sub(backup_label_bytes)?.checked_sub(DATA_START)?;
         let grains = usable / GRAIN_BYTES;
-        (grains >= 2).then_some(Self { grains })
+        (grains >= 2).then_some(Self { member_bytes, grains })
     }
 
     pub const fn grains(self) -> u64 { self.grains }
+
+    pub const fn member_bytes(self) -> u64 { self.member_bytes }
 
     pub fn data_offset(self, grain: u64) -> Option<u64> {
         (grain < self.grains).then(|| DATA_START + grain * GRAIN_BYTES)
@@ -118,7 +122,7 @@ impl Choice {
         if self.root.slot >= ARENA_SLOTS || self.root.epoch == 0 || self.generation == 0
             || self.root.epoch > self.generation
             || (self.generation == 1) != (self.predecessor == [0; 32])
-            || (self.generation == 1 && self.root.sequence != 0)
+            || (self.generation == 1 && self.root.sequence == 0)
         {
             return Err(ChoiceError::InvalidFields);
         }

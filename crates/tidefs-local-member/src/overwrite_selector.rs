@@ -157,7 +157,7 @@ mod tests {
         member.set_len(SELECTOR_OFFSETS[WITNESS] + FRAME_BYTES as u64).unwrap();
         let first = Choice {
             generation: 1,
-            root: ArenaRef { slot: 1, epoch: 1, sequence: 0, digest: [4; 32] },
+            root: ArenaRef { slot: 1, epoch: 1, sequence: 7, digest: [4; 32] },
             predecessor: [0; 32],
         };
         let old = write_copy(&member, 0, first);
