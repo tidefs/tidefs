@@ -14578,6 +14578,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial packed key ranges for selected reclaim debt.**
+Keep the page cap and strict sync verification. Compare repeated mounted
+folds against the prefix-per-page trial before proposing retirement changes.
+
 **Idle debt turnover tripled mounted overwrite headroom, then hit the page cap.**
 The [singleton trial](design/foreground-storage-redesign.md#trial-idle-debt-turnover-on-a-mounted-singleton)
 completed 24 writes instead of eight. The next fold needed 91 or 92 pages
