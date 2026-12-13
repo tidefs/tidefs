@@ -3736,11 +3736,12 @@ Both images were unchanged, the exact list still reached the same owner,
 and after export it returned the original offline status. Canonical status
 and the retained-handle checks on exported members are unchanged.
 
-**Taken — snajpagent 1c37, exact supplied paths before live Pool integrity.**
-Check whether ordinary `pool integrity-check --devices` reports verification
-while ignoring an extra path. Refuse before calling the live owner, preserve
-valid live and exported checks, and leave the separate live export and
-canonical inspection paths alone.
+**Pool integrity checks refuse unused paths before contacting the owner.**
+A Linux mirror previously passed verification with an extra blank image in
+the device list. The check now refuses the extra path in either order without
+a verifier report. Named and exact-device requests still verify through the
+same live owner, and an exact list verifies after export. Refusals left the
+read-only mirror and blank image unchanged. Canonical verification is unchanged.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
