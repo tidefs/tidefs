@@ -5588,7 +5588,7 @@ impl PoolVolume {
             return Ok(None);
         }
         let Some(map) = self.root.map_root else { return Ok(None); };
-        let read = if standalone && len <= PAYLOAD_BLOCKS * BLOCK
+        let read = if len <= PAYLOAD_BLOCKS * BLOCK
             && !runtime.publication_requires_reopen() && pool.has_complete_raw_protection_mirror()
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {

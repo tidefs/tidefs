@@ -1031,6 +1031,18 @@ Proof.
   destruct (mirror_map_reuse_checks_every_descendant nodes left right N membership); assumption.
 Qed.
 
+(* Mounted admission keeps the flat-map and one-leaf limits. A peer
+   refusal discards the observation; a finished walk has dropped both pins. *)
+Definition mounted_mirror_read_ready flat one_leaf within_budget left_pin right_pin :=
+  flat && one_leaf && within_budget && negb (left_pin || right_pin).
+
+Theorem mounted_mirror_read_rejoins_only_flat_and_unpinned
+    flat one_leaf within_budget left_pin right_pin :
+  mounted_mirror_read_ready flat one_leaf within_budget left_pin right_pin = true ->
+  flat = true /\ one_leaf = true /\ within_budget = true /\
+  left_pin = false /\ right_pin = false.
+Proof. now destruct flat, one_leaf, within_budget, left_pin, right_pin. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}
