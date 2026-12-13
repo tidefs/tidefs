@@ -3044,11 +3044,12 @@ A wrong key, missing snapshot, wrong Pool name, and competing claim all refuse.
 The test observed no member writes on successful or refused queries. This
 reports committed snapshot properties; it does not scrub file data.
 
-**Taken — session e384, retained filesystem snapshot scrub on exported Pools.**
-Use the existing authenticated filesystem scrub under the exact read-only Pool
-claim, without mounting or repairing anything. In Linux QA, distinguish
-retained-only damage from a healthy same-named snapshot on another filesystem.
-Live scrub and offline volume snapshot scrub remain separate.
+**Exported Pools can scrub one retained filesystem snapshot without mounting.**
+On Linux, `snapshot scrub --devices` reported the same authenticated
+transactions as live scrub. After damage confined to the root filesystem’s
+retained snapshot, offline scrub refused it while the same-named snapshot on
+the child filesystem still passed. The member image and exported labels stayed
+unchanged. This mode does not repair or verify offline volume snapshots.
 
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the

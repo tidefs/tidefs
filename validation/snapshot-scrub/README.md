@@ -7,6 +7,11 @@ In disposable Linux with `/dev/fuse`, mount/unmount permissions, `findmnt`,
 python3 validation/snapshot-scrub/run.py "$installed_tidefsctl" "$private_scratch"
 ```
 
+Add `--offline` to also run `snapshot scrub --devices` on the exported member
+before and after the corruption. It requires the same authenticated transaction
+as the live report for healthy snapshots, refuses the damaged and missing
+snapshots, and verifies that the image and exported labels stay unchanged.
+
 The runner creates a new sparse file member; it accepts no existing device or
 Pool. It checks read-only root and named-filesystem snapshots, including two
 mounted filesystems with the same snapshot name. After clean export it flips
