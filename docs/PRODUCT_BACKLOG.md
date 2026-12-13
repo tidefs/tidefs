@@ -24645,6 +24645,10 @@ Direct and leased reads on a Linux loop member accepted a frame ending
 exactly at a reduced test bound and refused a one-byte header or frame
 overrun. Guarded replay and writes remain disabled.
 
+**Taken — snajpagent, replay a clear guarded Store read-only at the reduced end.**
+Exercise the bound raw Store, not Pool or native admission. Keep held
+guards, ambiguous stops, and writable opens fenced.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
