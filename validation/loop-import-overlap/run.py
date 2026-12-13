@@ -320,6 +320,46 @@ def test(row):
                                 '--devices', old, survivor).stdout
         assert not claim.exists(), claim
         print('LIVE-SNAPSHOT-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
+        mount('live-dataset-operations', (old, survivor))
+        held_inode, held = claim.stat().st_ino, claim.read_bytes()
+        get = ('filesystem', 'get', pool, 'access.atime', '--json')
+        named = json.loads(ctl(*get).stdout)
+        exact = json.loads(ctl(*get, '--devices', old, survivor).stdout)
+        assert named == exact and exact['value'] is True, (named, exact)
+        listing = ('volume', 'list', '--pool', pool, '--json')
+        assert json.loads(ctl(*listing).stdout)['items'] == []
+        accepted = []
+        for index, paths in enumerate(((first, second), (second, first))):
+            target = f'{pool}/overlap-{index}'
+            create = ('volume', 'create', target, '--size', '1MiB', '--json')
+            for args, surface in ((get, 'filesystem get'), (create, 'volume create')):
+                proc = sp.run([cli, *args, '--devices', *paths],
+                              env=env, text=True, capture_output=True, timeout=30)
+                report = json.loads(proc.stdout)
+                if proc.returncode == 0:
+                    accepted.append((surface, paths, report))
+                    continue
+                assert proc.returncode == 1 and not proc.stderr, proc
+                assert report['ok'] is False and report['command'] == surface, report
+                assert 'overlapping Pool member media ranges' in report['error'], report
+                assert all(p in report['error'] for p in paths), report
+        assert not accepted, ('live dataset operation accepted overlapping members', accepted)
+        assert owner.poll() is None and os.path.ismount(mnt)
+        assert claim.stat().st_ino == held_inode and claim.read_bytes() == held
+        assert path.read_bytes() == payload
+        assert digest(merged) == before
+        assert json.loads(ctl(*listing).stdout)['items'] == []
+        target = f'{pool}/overlap-0'
+        control = json.loads(ctl('volume', 'create', target, '--size', '1MiB', '--json',
+                                 '--devices', old, survivor).stdout)
+        assert control['ok'] is True and control['size'] == 2**20, control
+        export('--devices', old, survivor)
+        assert not claim.exists(), claim
+        capacity = json.loads(ctl('volume', 'get', target, 'space.capacity', '--json',
+                                  '--devices', old, survivor).stdout)
+        assert capacity['value'] == 2**20 and not claim.exists(), capacity
+        print('LIVE-DATASET-OPERATIONS-OVERLAP-REFUSED-UNCHANGED', flush=True)
         detach(survivor)
         detach(old)
 
@@ -395,8 +435,9 @@ def test(row):
         catalog = json.loads(ctl('dataset', 'list', '--pool', pool, '--json',
                                  '--devices', second, first).stdout)
         assert catalog['ok'] is True, catalog
-        assert [(r['name'], r['type'], r['mountpoint']) for r in catalog['items']] == [
+        assert sorted((r['name'], r['type'], r['mountpoint']) for r in catalog['items']) == [
             (pool, 'filesystem', None),
+            (target, 'volume', None),
             (pool + '/root@retained', 'snapshot', None),
         ], catalog
         assert not claim.exists() and digest(merged) == before_inspection

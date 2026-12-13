@@ -30,6 +30,12 @@ With a writable mount on the original members, `snapshot list` and `snapshot
 hold` refuse both orders of the overlapping paths. The owner, claim, hold
 count, and backing bytes stay unchanged. The disjoint roster can list and
 place a hold; after export it returns the committed hold count.
+
+A writable remount checks that `filesystem get` and `volume create` also
+refuse overlapping paths in either order. The claim, catalog, synced file,
+and overlapping input image stay unchanged. `filesystem get` works by name
+or on the exact roster, and `volume create` succeeds on that roster after
+both refusals.
 A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
