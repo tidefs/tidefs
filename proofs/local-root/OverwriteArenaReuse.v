@@ -89,3 +89,79 @@ Print Assumptions cold_may_recover_abandoned_work_only_outside_live_closure.
 Print Assumptions earlier_epoch_cannot_match_new_allocation.
 Print Assumptions unverified_winner_cannot_fall_back.
 Print Assumptions selecting_one_grant_preserves_retirement_limit.
+
+(* One lookup per typed dependency and at most one authenticated version
+   for that dependency in a selected closure. The caller must compute the
+   complete set of obligations and authenticate each successful lookup. *)
+Inductive dependency :=
+| Namespace | Inode | Logical | Range | Retirement | Retained | Payload
+| MutablePolicy | LegacyTail | IntentReplay.
+
+Definition first_scope d :=
+  match d with
+  | MutablePolicy | LegacyTail | IntentReplay => false
+  | _ => true
+  end.
+
+Definition admit_overwrite (required : list (dependency * nat)) :=
+  forallb (fun row => first_scope (fst row)) required.
+
+Definition required_selected (selected : dependency -> option nat)
+    (required : list (dependency * nat)) :=
+  forallb (fun '(d, version) =>
+    match selected d with
+    | Some actual => Nat.eqb actual version
+    | None => false
+    end) required.
+
+(* Even an empty list of changed records still owes every root kind and
+   the written payload in the recovery closure. *)
+Definition complete_overwrite (selected : dependency -> option nat) :=
+  forallb (fun d => match selected d with Some _ => true | None => false end)
+    [Namespace; Inode; Logical; Range; Retirement; Retained; Payload].
+
+Definition may_ack_overwrite (sealed read_back : bool)
+    (selected : dependency -> option nat) required :=
+  admit_overwrite required && sealed && read_back && complete_overwrite selected &&
+  required_selected selected required.
+
+Theorem excluded_dependency_refuses_before_grant required d v :
+  first_scope d = false -> In (d, v) required -> admit_overwrite required = false.
+Proof.
+  intros Excluded Present. destruct (admit_overwrite required) eqn:Admitted; auto.
+  unfold admit_overwrite in Admitted. apply forallb_forall with (x := (d, v)) in Admitted;
+    [simpl in Admitted; congruence | exact Present].
+Qed.
+
+Theorem acknowledged_overwrite_recovers_required_version selected required sealed read_back d v :
+  may_ack_overwrite sealed read_back selected required = true -> In (d, v) required ->
+  sealed = true /\ read_back = true /\ selected d = Some v.
+Proof.
+  unfold may_ack_overwrite. rewrite !andb_true_iff.
+  intros ((((_ & Sealed) & ReadBack) & _) & Covered) Present.
+  unfold required_selected in Covered.
+  apply forallb_forall with (x := (d, v)) in Covered; [|exact Present].
+  destruct (selected d) as [actual|]; simpl in Covered; try discriminate.
+  apply Nat.eqb_eq in Covered. subst actual. auto.
+Qed.
+
+Theorem selected_file_does_not_cover_a_missing_tail selected required sealed read_back :
+  (exists v, In (LegacyTail, v) required) ->
+  may_ack_overwrite sealed read_back selected required = false.
+Proof.
+  intros [v Present]. unfold may_ack_overwrite.
+  rewrite (excluded_dependency_refuses_before_grant required LegacyTail v eq_refl Present).
+  reflexivity.
+Qed.
+
+Theorem missing_selected_payload_cannot_ack selected required sealed read_back :
+  selected Payload = None -> may_ack_overwrite sealed read_back selected required = false.
+Proof.
+  intro Missing. unfold may_ack_overwrite, complete_overwrite. cbn. rewrite Missing.
+  repeat rewrite andb_false_r. reflexivity.
+Qed.
+
+Print Assumptions excluded_dependency_refuses_before_grant.
+Print Assumptions acknowledged_overwrite_recovers_required_version.
+Print Assumptions selected_file_does_not_cover_a_missing_tail.
+Print Assumptions missing_selected_payload_cannot_ack.

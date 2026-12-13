@@ -244,6 +244,51 @@ checkpoint consumes only the verified selected prefix and advances its cut
 in the same closure. Never treat newer durable body bytes or a timeout as a
 new writer epoch or as a replay prefix.
 
+#### Bind recovery dependencies before acknowledging an overwrite
+
+For the first disposable format, admit only whole-grain overwrites of
+initialized regular files. Keep namespace, ownership and mode, retained
+views, and dataset policy fixed after initialization. Refuse an overwrite
+that must change ownership or mode, including clearing a set-ID bit. The
+first format has no mutable quota table, orphan index, feature-flag side
+record, or intent log. Reject a filesystem or request that needs any of
+those facilities before taking a placement grant or accepting dirty bytes.
+A dataset with configured quotas or reservations is outside this scope;
+do not make it appear unlimited. Do not import legacy side records into
+this format or use them to interpret a selected root.
+
+The successor selects the changed inode, logical mapping, range and
+retirement paths together with the new payload. Keep exact authenticated
+references to unchanged state; checking policy does not add a tree walk
+to the required path and retirement checks. A ready completion does not
+prove that the successor was selected or that its full recovery state
+survived. Reply only after the selecting barrier and exact readback, once
+the owner has verified that the selected state covers the caller's dirty
+range and all its required records. Recovery starts from that selection,
+not from the live owner's plan. If a selected reference cannot be verified,
+report an integrity failure even if a predecessor or legacy side record
+is readable. Post-reply work may rebuild volatile indexes or release already
+eligible resources; it may not make any required record durable for the
+first time.
+
+If a later format adds mutable policy, select its exact authority (for
+example, a versioned catalog entry) in the same closure as changes that
+depend on it. If it adds intent acknowledgement, select the exact replay
+prefix and its credit under the rule above. Keep an inherited reference
+when its value has not changed; never add a per-overwrite rewrite or a
+second barrier for it. Quote the changed paths before granting admission;
+the 46-page overwrite budget does not fund these extensions. This avoids
+the second durability boundary observed in the [legacy quota cut](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#recover-after-owner-exit-before-the-quota-tail).
+On small members it avoids recurring policy writes. At high concurrency,
+independent body preparation need not serialize on policy metadata; the
+ordered publisher still checks the exact policy on which each grant relied.
+Neither property establishes a throughput win against a matched filesystem.
+
+[OverwriteArenaReuse.v](../../proofs/local-root/OverwriteArenaReuse.v)
+models refusal of excluded obligations and acceptance only from an exact
+selected set of required versions. It does not prove that the carrier
+enumerates the complete set or that the media honors the barrier.
+
 #### Reserve the full transaction before accepting dirty bytes
 
 The Pool owner binds one grant to a predecessor view, inode incarnation,
@@ -556,10 +601,12 @@ model the disk chooser, tree decoder, graph traversal or actual fence.
 | Cut or conflict | Required outcome |
 | --- | --- |
 | Before a grant or with one fewer metadata page, completion slot, or data grain than quoted | Refuse or park before accepting dirty bytes. Selected state and held peer grants do not change. |
+| An overwrite needs excluded policy or recovery work | Refuse before accepting bytes or placing a body. Leave the selected root, append or allocation frontier, and held grants unchanged. |
 | A provider holds A's range; independent B is ready | B can seal and publish; A and its dependent sync cannot acknowledge. Neither completion can spend the other grant. Repeat with a retained snapshot and with an unrelated read. |
 | Body written, or successor pages staged before the witness barrier | Normal selectors recover the predecessor. No recovery scan adopts the staged bytes. Old provider custody prevents reuse until terminal or fenced. |
 | Prepare sealed; one normal write torn or both normal writes incomplete | Apply the selector rule to the exact surviving choices. Verify the one selected closure. If neither normal survives, a valid witness may select the already sealed closure. No mixed generation is accepted. |
 | Acknowledged sync, then cold loss or corrupt selected dependency | Recover acknowledged bytes and births when intact. With selected damage, refuse that view at the applicable integrity boundary; do not return older acknowledged data. |
+| Cut after verified selection but before maintenance | Recover the exact selected file and required metadata without running a completion tail. A separately stored predecessor policy cannot stand in for a selected dependency. |
 | Cut while retiring; same address still pinned by a snapshot, selector or reader | A new grant cannot reuse the exact birth. After the last pin and a selected free transition, use the range under a new birth; stale completion cannot validate or release it. |
 | Owner exits while a worker still has member custody | No new owner can reissue the worker's range on timeout alone. A fenced takeover repeats the cold selection and rebuilds control space before admitting writes. |
 
