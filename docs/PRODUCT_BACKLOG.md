@@ -23917,6 +23917,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, show who gets payload credit under pressure.**
+Distinguish a first refused refill, a repeat that cannot get credit and
+a successful sibling exchange in Pool and active dataset status. Check
+whole files, read windows and scan bypasses on the mounted owner.
+
 **Local file release checks for links before scanning other handles.**
 With [8,192 unrelated readers](../validation/mounted-ram-admission/README.md#close-beside-8192-unrelated-readers),
 median owner CPU fell from 140 to 80 ms per 512 reopens. TideFS reached
