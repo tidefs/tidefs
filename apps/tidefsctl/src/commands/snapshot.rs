@@ -2312,7 +2312,7 @@ fn change_snapshot_hold(
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_hold(pool, devices, operation, live_args, mutate)
+        change_exported_snapshot_root(pool, devices, operation, live_args, mutate)
     } else {
         let mut fs = open_filesystem_with_live_args(
             backing_dir,
@@ -2328,13 +2328,13 @@ fn change_snapshot_hold(
     println!("{info} {reply}");
 }
 
-fn change_exported_snapshot_hold(
+fn change_exported_snapshot_root<T>(
     pool: &str,
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
-    change: impl FnOnce(&mut LocalFileSystem) -> Result<HoldInfo, String>,
-) -> Result<HoldInfo, String> {
+    change: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
+) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_args(
         "snapshot",
@@ -2528,34 +2528,43 @@ fn handle_prune(args: SnapshotPruneArgs) {
             process::exit(1);
         }
     };
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        args.pool.as_deref(),
-        args.devices.as_deref(),
-        "prune",
-        RecoveryPolicy::default(),
-        super::live_owner::live_admin_args([
-            (
-                "keep_latest",
-                super::live_owner::live_admin_optional_u64(
-                    args.keep_latest.map(|value| value as u64),
-                ),
-            ),
-            (
-                "max_age_generations",
-                super::live_owner::live_admin_optional_u64(args.max_age_generations),
-            ),
-        ]),
-    );
+    let live_args = super::live_owner::live_admin_args([
+        (
+            "keep_latest",
+            super::live_owner::live_admin_optional_u64(args.keep_latest.map(|value| value as u64)),
+        ),
+        (
+            "max_age_generations",
+            super::live_owner::live_admin_optional_u64(args.max_age_generations),
+        ),
+    ]);
+    let prune = |fs: &mut LocalFileSystem| {
+        fs.prune_snapshots(policy)
+            .map_err(|error| format!("failed to prune snapshots: {error}"))
+    };
+    let report = if let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) {
+        let pool = args.pool.as_deref().expect("explicit devices require a Pool name");
+        change_exported_snapshot_root(pool, devices, "prune", live_args, prune)
+    } else {
+        let mut fs = open_filesystem_with_live_args(
+            args.backing_dir.as_ref(),
+            args.pool.as_deref(),
+            None,
+            "prune",
+            RecoveryPolicy::default(),
+            live_args,
+        );
+        prune(&mut fs)
+    };
 
-    match fs.prune_snapshots(policy) {
+    match report {
         Ok(report) => {
             for line in retention_report_lines(&report) {
                 println!("{line}");
             }
         }
         Err(err) => {
-            eprintln!("tidefsctl snapshot prune: failed to prune snapshots: {err}");
+            eprintln!("tidefsctl snapshot prune: {err}");
             process::exit(1);
         }
     }
