@@ -10225,6 +10225,15 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     encode_device_layout_v1(&displaced, &mut noncanonical);
     write_label(label.clone(), &noncanonical);
     refuse("DeviceLayoutV1 record does not match layout policy");
+    let mut outside_system = label.clone();
+    let decoded = decode_device_layout_v1(&layout).unwrap();
+    outside_system.system_area_pointer = decoded.system_area_offset + decoded.system_area_len;
+    write_label(outside_system.clone(), &layout);
+    refuse("committed-root extent lies outside DeviceLayoutV1 system area");
+    let mut overflowing_root = label.clone();
+    overflowing_root.system_area_pointer = u64::MAX;
+    write_label(overflowing_root, &layout);
+    refuse("committed-root extent overflows");
     write_label(label.clone(), &layout);
     // Leave the valid primary intact on the copy, but remove backing bytes.
     let full_size = file.metadata().unwrap().len();
@@ -10244,6 +10253,8 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     file.set_len(full_size).unwrap();
     write_label(label.clone(), &noncanonical);
     refuse("DeviceLayoutV1 record does not match layout policy");
+    write_label(outside_system, &layout);
+    refuse("committed-root extent lies outside DeviceLayoutV1 system area");
     write_label(label, &mismatched);
     refuse("DeviceLayoutV1 device size mismatch");
     write_label(encrypted, &layout);
