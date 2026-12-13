@@ -44,6 +44,7 @@ enum SessionWork {
     Receive,
     ReceiveWithCompletionReady,
     Collect,
+    CompletionLost,
 }
 
 struct DispatchDemand<'a>(&'a AtomicBool);
@@ -353,10 +354,7 @@ impl<FS: Filesystem> Session<FS> {
                 return Ok(SessionWork::Receive);
             }
             if fds[1].revents & terminal != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "FUSE completion source closed",
-                ));
+                return Ok(SessionWork::CompletionLost);
             }
             match (fds[0].revents & libc::POLLIN != 0, fds[1].revents & libc::POLLIN != 0) {
                 (true, true) if prefer_completion => return Ok(SessionWork::Collect),
@@ -383,22 +381,35 @@ impl<FS: Filesystem> Session<FS> {
         );
         #[cfg(target_os = "linux")]
         let mut prefer_completion = false;
+        #[cfg(target_os = "linux")]
+        let mut poll_completion = true;
         loop {
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.as_fd())?;
             }
             #[cfg(target_os = "linux")]
-            match self.wait_for_session_work(prefer_completion)? {
-                SessionWork::Receive => prefer_completion = false,
-                // A request may withdraw or replace its completion source.
-                // Poll again after the callback instead of using stale readiness.
-                SessionWork::ReceiveWithCompletionReady => prefer_completion = true,
-                SessionWork::Collect => {
-                    prefer_completion = false;
-                    let _demand = demand.as_deref().map(DispatchDemand::enter);
-                    self.dispatch.filesystem.collect_completions()?;
-                    continue;
+            if poll_completion {
+                let work = self.wait_for_session_work(prefer_completion)?;
+                match work {
+                    SessionWork::Receive => prefer_completion = false,
+                    // A request may withdraw or replace its completion source.
+                    // Poll again after the callback instead of using stale readiness.
+                    SessionWork::ReceiveWithCompletionReady => prefer_completion = true,
+                    SessionWork::Collect | SessionWork::CompletionLost => {
+                        let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        prefer_completion = false;
+                        let result = if matches!(work, SessionWork::CompletionLost) {
+                            Err(io::Error::new(io::ErrorKind::BrokenPipe, "FUSE completion source closed"))
+                        } else {
+                            self.dispatch.filesystem.collect_completions()
+                        };
+                        if let Err(error) = result {
+                            poll_completion = false;
+                            self.dispatch.filesystem.completion_source_lost(error);
+                        }
+                        continue;
+                    }
                 }
             }
             // Read the next request from the given channel to kernel driver

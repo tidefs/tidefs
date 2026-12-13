@@ -418,12 +418,19 @@ pub trait Filesystem {
 
     /// Consume the readiness indication and collect a bounded set of results.
     /// Called only by the native Linux receive loop, on the dispatch thread.
-    /// Do not wait for a worker or for a future kernel request here. A terminal
-    /// descriptor error instead exits the session and calls `destroy`.
+    /// Do not wait for a worker or for a future kernel request here. Errors
+    /// disable completion polling and call `completion_source_lost`.
     #[cfg(target_os = "linux")]
     fn collect_completions(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+
+    /// Handle terminal loss of the completion source on the dispatch thread.
+    /// A filesystem that supplies a completion descriptor must settle or
+    /// fence its deferred work here. The session stops polling that source
+    /// but keeps receiving requests, including close and release.
+    #[cfg(target_os = "linux")]
+    fn completion_source_lost(&mut self, _error: std::io::Error) {}
 
     /// Initialize filesystem.
     /// Called before any other filesystem method.
