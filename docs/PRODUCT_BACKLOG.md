@@ -10206,6 +10206,11 @@ manifest SHA-256 `8c8853f2de73c60822b5e6a2853d545f57452bd76d2405e8aa1df275c364af
 and `29bdd65751a7946f2f5c4fd6a409681624525fe0ffc28fcd29866aac4cfbb00e`.
 These are ordinary VM cases, not clustered fencing or physical power loss.
 
+**Taken — session b851, include the frame peer in filtered Nix workspace sources.**
+Check the locked build after the new Cargo workspace member. If the filter
+omits the peer, restore the source to the package inputs and verify a clean
+signed offline install. This is a package repair, not hardware acceptance.
+
 **The signed `921ccfd9df` package passes the expanded M2 VM replay.**
 An offline reinstall into an empty store used the same QA-signed manifest,
 CLI and Linux 7.3.8 kernel as the M3–M5 runs below. All seven recovery
