@@ -10825,6 +10825,14 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
         let error = report["error"].as_str().unwrap();
         assert!(error.contains("ambiguous live-owner identity"), "{report}");
         assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
+        assert_eq!(report["kind"], "ambiguous_live_owner", "ambiguity lacks its own diagnostic: {report}");
+        assert_eq!(report["source:status"], "source:ambiguous-live-owner", "{report}");
+        let mut candidates = [&first_uuid, &second_uuid];
+        candidates.sort_unstable();
+        assert_eq!(report["candidate_pool_uuids"], serde_json::json!(candidates));
+        assert!(report.get("pool_uuid").is_none() && report.get("pid").is_none(), "{report}");
+        let recovery = report["recovery"].as_str().unwrap();
+        assert!(recovery.contains("only one live Pool") && !recovery.contains("restart"), "{report}");
         assert_eq!(claims(), held);
     }
     for (pool, uuid) in [(&first, &first_uuid), (&second, &second_uuid)] {
@@ -10838,6 +10846,7 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("ambiguous live-owner identity"), "{output:?}");
         assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{output:?}");
+        assert!(error.contains("--devices") && !error.contains("no reachable live owner"), "{output:?}");
         assert_eq!(claims(), held);
     }
     for (operation, args) in [
@@ -10915,6 +10924,12 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     let error = report["error"].as_str().unwrap();
     assert!(error.contains("ambiguous live-owner identity"), "{report}");
     assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
+
+    let unavailable = ctl().args(["pool", "status", &second.name, "--json"]).output().unwrap();
+    assert_eq!(unavailable.status.code(), Some(1), "{unavailable:?}");
+    let unavailable: Value = serde_json::from_slice(&unavailable.stdout).unwrap();
+    assert_eq!(unavailable["source:status"], "source:unsupported-or-offline", "{unavailable}");
+    assert!(unavailable.get("candidate_pool_uuids").is_none(), "{unavailable}");
 
     // Both owners have been exported before reporting a regressed receipt.
     assert_eq!(ambiguous_import.status.code(), Some(1), "{ambiguous_import:?}");
