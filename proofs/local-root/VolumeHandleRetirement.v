@@ -645,9 +645,9 @@ Redirect "named-pack-slice-fits" Eval vm_compute in
   "retained.len() <= capacity - bytes.len()"%string.
 Print Assumptions pack_output_charge_respects_capacity.
 
-(* The oversized-leaf path takes at most four rows before charging the
-   output. Admission may stop earlier. The backend still authenticates all
-   chosen source bindings and checks the actual output charge separately. *)
+(* The coalescer takes at most four rows before charging the output.
+   Admission may stop earlier. The backend still authenticates all chosen
+   source bindings and checks the actual output charge separately. *)
 Fixpoint pack_source_prefix (capacity : nat) (rows : list nat) :=
   match rows with
   | nil => nil
@@ -671,6 +671,26 @@ Proof.
   cbn zeta. pose proof (charged_pack_prefix_bound (firstn 4 rows) capacity).
   rewrite length_firstn in H. pose proof (Nat.le_min_l 4 (List.length rows)). lia.
 Qed.
+
+Lemma fitting_pack_prefix_keeps_all rows capacity :
+  fold_right Nat.add 0 rows <= capacity ->
+  pack_source_prefix capacity rows = rows.
+Proof.
+  revert capacity. induction rows as [|cost rest IH]; intros capacity fits; cbn in *; [reflexivity|].
+  destruct (cost <=? capacity) eqn:fit.
+  - rewrite IH; [reflexivity|lia].
+  - apply Nat.leb_gt in fit. lia.
+Qed.
+
+Theorem coalescing_keeps_all_fitting_sources rows capacity :
+  List.length rows <= 4 -> fold_right Nat.add 0 rows <= capacity ->
+  pack_source_prefix capacity (firstn 4 rows) = rows.
+Proof.
+  intros count fits. rewrite firstn_all2 by exact count.
+  now apply fitting_pack_prefix_keeps_all.
+Qed.
+
+Print Assumptions coalescing_keeps_all_fitting_sources.
 
 Definition retarget_pack_span {Key : Type} packed chosen (key new_key : Key) :=
   if packed && chosen then new_key else key.

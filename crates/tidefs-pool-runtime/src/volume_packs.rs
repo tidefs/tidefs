@@ -5,15 +5,10 @@ use super::*;
 
 const COALESCING_SOURCE_LIMIT: usize = include!("named_pack_source_limit.inc");
 
-// Rank an overfull leaf by the actual distinct slices it would copy. This
-// only nominates bounded sources; the owner still authenticates their bytes
-// and applies the ordinary append bound before any namespace change.
+// Charge distinct retained slices against the output limit even when
+// all source packs would fit the read budget. This only nominates sources;
+// the owner still authenticates their bytes and bounds each actual append.
 fn bounded_pack_sources(spans: &[volume_ranges::Span]) -> BTreeSet<ObjectKey> {
-    let candidates: BTreeSet<_> = spans.iter().filter(|span| span.pack_page.is_some())
-        .map(|span| span.reference.object_key).collect();
-    if candidates.len() <= COALESCING_SOURCE_LIMIT {
-        return candidates;
-    }
     let slices: BTreeSet<_> = spans.iter().filter_map(|span| {
         let first = u32::from(span.pack_page?) + u32::from(span.offset);
         Some((span.reference.object_key, first, span.count))
