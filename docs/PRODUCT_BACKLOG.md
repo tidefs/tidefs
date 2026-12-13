@@ -6892,6 +6892,15 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
+**Taken — session b851, M3 native removal of an empty directory.**
+After the raw rollover fix, unchanged `generic/001` completes all five
+iterations. Cleanup then fails at `unlinkat(AT_REMOVEDIR)` with `EPERM`.
+Implement the ordinary named native VFS `rmdir` path for an empty child,
+with exact prepared replay, link and timestamp updates, and open-directory
+lifetime tested on Linux 7.3.8. Refuse nonempty removal without publishing.
+This does not cover directory rename, snapshots or FUSE changes. Rerun the
+unmodified row; do not treat a correctness pass as performance parity.
+
 **M3 native named filesystems recover raw admission credit.**
 After the first four `generic/001` iterations, create and regular unlink
 used to fail with `ENOSPC`. The retained 2 GiB image still had 4,541,417
