@@ -26286,6 +26286,13 @@ not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered guest block on the installed host-handoff package
 
+**Taken — session b851, clustered guest block on the signed M2–M4 package.**
+Use the unchanged `tidefs/tidefs@67e854024` install and separate voter
+kernels. Stop the elected voter after its durable write reply reaches the
+relay; check the receipt lookup, cold host ublk handback, and fresh guest
+read. Separately check write refusal on a minority. This does not take
+over clustered FUSE or the board path.
+
 Installed `598684abd0773b4a650c16e15181009df7646042` passed both rows in
 `validation/guest-block/cluster-nodes.py`. The ARM64 Linux guest used
 vhost-user-blk. Three separate Linux 7.0.0 voter VMs held the volume.
