@@ -3014,12 +3014,16 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent 841f, offline volume destroy admission.** Resolve the
-volume on the retained read-only roster before activating a writer. Keep
-the same members and exact Pool claim through logical destroy, reclaim
-publication, and export. Check no member writes on missing and wrong-kind
-targets, and verify a valid destroy on reopen. Filesystem destroy, resize,
-and live-owner behavior are outside this slice.
+**Offline volume destroy checks the target before opening a writer.** With
+explicit devices, `volume destroy` resolves the volume on the retained
+read-only roster, then rechecks its identity after writable recovery. The
+same members stay under the Pool import claim through destroy, reclaim,
+and export. The Linux singleton regression verified unchanged member
+bytes and modification time for missing and wrong-kind targets, even
+with `--force`, and for a competing claim. After a successful destroy,
+a cold catalog read found the surviving volume and filesystem but not
+the destroyed volume. Live routing, filesystem destroy, and resize are
+unchanged by this slice.
 
 **Offline dataset creation checks the catalog before writing.** The previous
 `filesystem create --devices` wrote to a member even when the parent was
