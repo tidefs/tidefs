@@ -1089,11 +1089,12 @@ evidence that it used combined file preparation.
      payload or receipt due there. Exercise both carriers. The last
      reserved receipt number must work. Refuse the next batch before
      append, restore the byte and retry. Verify every debit and the
-     older grant through reopen. Compare the remainder index with a
-     full scan under both frequent queries and frequent debits.
-     **Taken — session six:** measure build, update and query costs for
-     this index against a scan. Specify when to switch under repeated
-     receipt charges in the placement contract. No Runtime changes.
+     older grant through reopen. [Choose the capacity view](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#when-to-index-mirror-capacity)
+     by measured query rate, update cost and lifetime. At fixed roster
+     size, reverse the query rate and introduce partial debits. Invalidate
+     during a common receipt charge and compare every answer with a fresh
+     scan. Keep the scan unless mixed FUSE and ublk wait improves after
+     charging conversion, memory and full drain.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root

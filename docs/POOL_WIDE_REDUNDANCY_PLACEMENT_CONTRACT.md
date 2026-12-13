@@ -1182,13 +1182,10 @@ T = Q - D × floor(C / P) - count of remainders strictly below (C mod P)
 L = floor((max B - C) / P)
 ```
 
-Each disk below the threshold loses one more slot. Store subtree counts
-in a balanced tree keyed by remainder and disk ID, with budget extrema.
-Space is `O(D)`. A changed balance or a query for a different `C` takes
-`O(log D)` work. Check members outside this set separately. The shortcut
-does not remove any required remote writes. Compare against a scan on
-the same revision before switching. Drop the index on a price or roster
-change, a missed debit, or when updates cost more than the scans saved.
+Each disk below the threshold loses one more slot. Check members outside
+this set separately. The shortcut does not remove any required remote
+writes. Use the [query and update mix](#when-to-index-mirror-capacity)
+to decide whether to maintain these counts.
 
 [`ByteQuote.exact`, `smaller` and `pair_quote`](../proofs/local-root/TargetBatch.v)
 check the byte test, prefix search and remainder calculation. Independent
@@ -1199,6 +1196,58 @@ exceeded one or three reserved generations. The fourth had zero or one
 byte. Ignoring that member admitted 10,307 impossible batches. Omitting
 the remainder count admitted 14,497. These are model prices, not measured
 encoder costs.
+
+#### When to index mirror capacity
+
+**Do not rewrite every entry for a common receipt charge.** Starting at
+one verified ledger revision, keep an offset `A` for bytes since debited
+equally from every member of this class. Update the stored budgets `B`
+for individual debits only. The current balance is `B - A`. In the
+[byte test](#price-the-batch-before-counting-slots), substitute `A + C`
+for `C`, including in the minimum check. Never apply the offset twice.
+If the charge reaches only some members, update those balances separately.
+These are disposable views of the Pool ledger, not grants.
+
+A debit of `k × P` on one disk reduces `Q` by `k` and leaves its remainder
+unchanged. For mostly whole parts, try a sorted array of remainders with
+a separate tree of budget minima and maxima. Search and whole-part updates
+cost `O(log D)`. Moving a changed remainder can cost `O(D)`. If that
+happens often, compare a scan with a balanced tree keyed by remainder and
+disk ID, storing subtree counts and budget extrema. The tree keeps both
+operations `O(log D)`. Either index needs `O(D)` extra space per class.
+
+Start with the scan. Use the [shared payback rule](design/adaptive-storage.md#control-the-total-cost-not-one-counter)
+over the expected lifetime of this view. Count builds, updates, bytes
+moved, queries and retirement. Compare answers on the same ledger revision
+before switching. On a missing update, price or roster change, or impending
+overflow, discard the view and scan authoritative balances. Restart at
+`A = 0` only after taking a fresh view. Never resume from an old offset.
+
+**Cost comparison, not a carrier result.** A standalone Rust replay on one
+Linux x86-64 vCPU compared a scan with the sorted array. Both used the same
+offset and the same synthetic budgets (4–8 GiB per disk). Each step
+debited two distinct disks by 16,652 bytes each and all disks by 569
+bytes each. A query priced 1–4,096 more such receipts per disk. Each
+sample averaged elapsed time per window, including construction, updates,
+queries and teardown. The table shows medians. Extra bytes count only
+the arrays: one 16-bit remainder per disk and `2D` pairs of 64-bit extrema.
+
+| Disks | Steps | Steps per query | Scan (µs) | Array (µs) | Extra bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 4,096 | 1 | 74 | 198 | 102 |
+| 256 | 4,096 | 1 | 3,968 | 448 | 8,704 |
+| 256 | 4,096 | 64 | 75 | 270 | 8,704 |
+| 4,096 | 64 | 64 | 11 | 97 | 139,264 |
+| 4,096 | 4,096 | 64 | 649 | 395 | 139,264 |
+
+The faster method won all 12 alternating paired samples in each row.
+Replacing every fourth pair of payload debits with 4,364-byte parts made
+the last comparison inconclusive: the scan won at the median but not in
+every pair. Across five roster sizes and both debit patterns, 42,280
+probes agreed with direct subtraction on each disk, including minimum
+balance boundaries and rebuilds. The replay did not measure the balanced
+tree, owner contention, extent allocation or I/O. Do not use these sizes
+as promotion thresholds.
 
 ### Plan equal units across nodes and sites
 
