@@ -81,6 +81,22 @@ Qed.
 Theorem fresh_request_rechecks_header pin pack : skip_header None pin pack = false.
 Proof. reflexivity. Qed.
 
+(* Opening the expected name against a different inode rules out only
+   that exact receipt through this request. A fresh request tries again. *)
+Definition remember_wrong_inode (key : nat * nat) (same_inode : bool) :=
+  if same_inode then None else Some key.
+
+Theorem skip_only_same_wrong_inode key same_inode pin pack :
+  skip_header (remember_wrong_inode key same_inode) pin pack = true <->
+  key = (pin, pack) /\ same_inode = false.
+Proof.
+  destruct key as [p id], same_inode; simpl; [intuition discriminate|].
+  rewrite andb_true_iff, !Nat.eqb_eq. split.
+  - intros [-> ->]. auto.
+  - intros [H _]. now inversion H.
+Qed.
+Print Assumptions skip_only_same_wrong_inode.
+
 (* An absent name rules out opening any frame from the same receipt for
    this request. A failed transfer still says nothing about another frame. *)
 Inductive pack_open_result := NameMissing | OtherOpenFailure | Opened.

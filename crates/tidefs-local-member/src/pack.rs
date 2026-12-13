@@ -190,7 +190,7 @@ fn linked_readback_error(error: Error) -> Error {
 pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
     opened: Option<CheckedPack<'a>>,
-    rejected_header: Option<(PackId, &'a PackPin)>,
+    rejected_pack: Option<(PackId, &'a PackPin)>,
     missing_pack: Option<(PackId, &'a PackPin)>,
     span: Vec<u8>,
     span_start: u32,
@@ -208,14 +208,14 @@ impl<'a> PackRead<'a> {
         // A failed exact header transfer leaves no verified header for any
         // frame in this pack. Neither a wide read nor a body read can set it.
         file.read_exact_at(bytes, 0).inspect_err(|_| {
-            self.rejected_header = Some((p.id, p.pin.as_ref()));
+            self.rejected_pack = Some((p.id, p.pin.as_ref()));
         })?;
         Ok(())
     }
 
     fn check_header(&mut self, p: &'a PackedFrame, bytes: &[u8], len: u64) -> Result<u32, Error> {
         PackDirectory::check_header(bytes, len, p.id).inspect_err(|_| {
-            self.rejected_header = Some((p.id, p.pin.as_ref()));
+            self.rejected_pack = Some((p.id, p.pin.as_ref()));
         })
     }
 
@@ -230,7 +230,7 @@ impl<'a> PackRead<'a> {
             .as_ref()
             .is_none_or(|o| !std::ptr::eq(o.pin, Arc::as_ref(&p.pin)) || o.id != p.id)
         {
-            if self.rejected_header.is_some_and(|(id, pin)| {
+            if self.rejected_pack.is_some_and(|(id, pin)| {
                 id == p.id && std::ptr::eq(pin, p.pin.as_ref())
             }) {
                 return Err(Error::InvalidPack);
@@ -242,7 +242,11 @@ impl<'a> PackRead<'a> {
             }
             self.opened = None;
             self.span.clear();
-            let (file, len) = self.dir.open_pinned(p.id, &p.pin).inspect_err(|error| {
+            let (file, len) = self.dir.open_pinned(p.id, &p.pin, || {
+                // The name resolved to a different inode. No frame in
+                // this request can use that observation as a pack receipt.
+                self.rejected_pack = Some((p.id, p.pin.as_ref()));
+            }).inspect_err(|error| {
                 // A missing name affects the whole receipt, unlike a failed
                 // frame read. Discard this hint with the request.
                 if matches!(error, Error::Io(e) if e.raw_os_error() == Some(libc::ENOENT)) {
@@ -657,7 +661,7 @@ impl PackDirectory {
         remote.mirror(first.id, &expected, check)?;
         Ok(len as u64)
     }
-    fn open_pinned(&self, id: PackId, pin: &PackPin) -> Result<(File, u64), Error> {
+    fn open_pinned(&self, id: PackId, pin: &PackPin, wrong_inode: impl FnOnce()) -> Result<(File, u64), Error> {
         if !self.owns_pin(pin) {
             return Err(Error::WriterFenced);
         }
@@ -667,12 +671,13 @@ impl PackDirectory {
             return Err(Error::NotRegularFile);
         }
         if !pin.same_inode(&meta) {
+            wrong_inode();
             return Err(Error::InvalidPack);
         }
         Ok((f, meta.len()))
     }
     fn checked(&self, id: PackId, pin: &PackPin) -> Result<(File, u32), Error> {
-        let (f, len) = self.open_pinned(id, pin)?;
+        let (f, len) = self.open_pinned(id, pin, || {})?;
         let mut h = [0; FRAME_BYTES];
         f.read_exact_at(&mut h, 0)?;
         Ok((f, Self::check_header(&h, len, id)?))
@@ -717,7 +722,7 @@ impl PackDirectory {
         PackRead {
             dir: self,
             opened: None,
-            rejected_header: None,
+            rejected_pack: None,
             missing_pack: None,
             span: Vec::new(),
             span_start: 0,
