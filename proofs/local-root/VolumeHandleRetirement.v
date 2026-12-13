@@ -455,3 +455,44 @@ Redirect "named-pack-instance" Eval vm_compute in
   "matches!(action, NamedPackAction::Status) || instance == Some(self.instance())"%string.
 Print Assumptions pack_mutation_requires_this_instance.
 Print Assumptions pack_status_allows_observation_without_instance.
+
+(* On the settled raw singleton the fresh selector/receipt check must
+   exclude any cold root other than the exact graph being scanned. A
+   different root or a live reference permits no namespace mutation. *)
+Definition pack_retirement_allowed (selected scanned : nat) (reachable : bool) :=
+  Nat.eqb selected scanned && negb reachable.
+
+Theorem pack_retirement_requires_exact_unreachable_graph selected scanned reachable :
+  pack_retirement_allowed selected scanned reachable = true ->
+  selected = scanned /\ reachable = false.
+Proof.
+  unfold pack_retirement_allowed. rewrite andb_true_iff, Nat.eqb_eq, negb_true_iff.
+  exact (fun h => h).
+Qed.
+
+(* Stable observations at the directory barriers, not a model of ext4
+   bookkeeping. An interrupted or unacknowledged removal may replay its
+   last unlink. Once custody is absent, a staging alias cannot reappear. *)
+Inductive pack_name_cut := BeforeAliasSync | AfterAliasSync | AfterCustodySync.
+
+Definition recover_pack_names (cut : pack_name_cut) (last_unlink_persisted : bool) :=
+  match cut with
+  | BeforeAliasSync => (negb last_unlink_persisted, true)
+  | AfterAliasSync => (false, negb last_unlink_persisted)
+  | AfterCustodySync => (false, false)
+  end.
+
+Theorem no_staging_alias_without_custody cut persisted :
+  snd (recover_pack_names cut persisted) = false ->
+  fst (recover_pack_names cut persisted) = false.
+Proof. destruct cut; cbn; congruence. Qed.
+
+Theorem durable_pack_retirement_releases_both_names persisted :
+  recover_pack_names AfterCustodySync persisted = (false, false).
+Proof. reflexivity. Qed.
+
+Redirect "named-pack-retire-root" Eval vm_compute in
+  "receipt.payload_digest == current_digest"%string.
+Print Assumptions pack_retirement_requires_exact_unreachable_graph.
+Print Assumptions no_staging_alias_without_custody.
+Print Assumptions durable_pack_retirement_releases_both_names.

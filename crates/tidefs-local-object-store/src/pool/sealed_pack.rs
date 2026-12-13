@@ -128,7 +128,7 @@ impl Pool {
         let mut credit = super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 };
         let receipt = self.verify_replacement_selection(selected, &mut credit)?
             .ok_or_else(unverified)?;
-        if receipt.payload_digest != current_digest {
+        if !include!("named_pack_retire_root.inc") {
             return Err(unverified());
         }
         let directory = self.pack_directory()?;
