@@ -4139,6 +4139,10 @@ stderr. Automatic mounting and encrypted `--no-mount` creation now return
 `created: false` before changing the member or creating a mountpoint or
 envelope. Unencrypted `--no-mount` creation still works without a key.
 
+**Taken — snajpagent 065d, JSON for Pool creation mountpoint preparation refusals.**
+Return `created: false` when the mountpoint cannot be prepared before Pool
+creation. Preserve text diagnostics, member contents and caller-owned paths.
+
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
 of its final character. Text and JSON now report the 255-byte limit before
