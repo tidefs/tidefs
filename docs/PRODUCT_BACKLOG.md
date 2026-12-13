@@ -16047,6 +16047,10 @@ intent fold leaves the predecessor, prior inode version, schedule, and
 durable intent intact; a subsequent file sync commits the exact bytes.
 The parked FUSE trial does not yet use this preparation boundary.
 
+**Taken — snajpagent, park at the real combined checkpoint page check.**
+Use the mounted commit's signed successor and completion in the private
+FUSE trial; retain the staged claim and keep production synchronous.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
