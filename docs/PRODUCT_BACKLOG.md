@@ -3192,6 +3192,10 @@ same Pool claim and export cleanly. After deleting the original snapshot, a
 fresh read confirmed the promoted volume's capacity and the deleted clone's
 absence. Clone creation and live routing retain their existing behavior.
 
+**Taken — session e384, offline volume clone recovery handoff.** Reuse the
+ordinary snapshot claim handoff for clone mutations. Verify a selector fault
+leaves the labels for recovery and drops the stopped command's import claim.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
