@@ -13904,6 +13904,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, measure mounted reclaim drain at the debt bound.**
+Give the existing drain bounded turns between sustained overwrites.
+Measure selected pages, retired work and exact recovery. Do not weaken
+foreground verification or change the queue format.
+
 **Two reclaim pages did not cover one ordinary selecting sync.**
 The [mounted ticket trial](../validation/mounted-successor-ingress/README.md#measure-the-reclaim-read-ticket-on-ordinary-fuse)
 measured 5–32 selected pages in a short workload and up to 254 during
