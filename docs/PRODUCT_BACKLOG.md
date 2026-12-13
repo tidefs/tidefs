@@ -2822,11 +2822,13 @@ pruning removes the eligible snapshot and cleanly exports the Pool. A fresh
 read-only mount returns the exact live, newest, and held snapshot bytes.
 Scheduled pruning and bookmark changes are unchanged.
 
-**Taken — snajpagent deeb, offline dataset rename.** Admit the source
-under the read-only roster and keep the same exact import claim and handles
-through rename and export. Verify that a missing or wrong-kind source refuses
-before any member writes. Filesystem and volume rename are in scope; resize,
-destruction, and live-owner mutation are not.
+**Offline dataset rename checks the source before writer activation.** The
+old CLI issued two member writes even though a missing volume made rename
+fail. Linux syscall tracing now shows no member writes on missing and
+wrong-kind sources. Valid filesystem and volume renames use the exact member
+roster throughout, recheck source identity after writable recovery, and
+remain visible on cold listing. A competing claim still refuses without
+changing the member. Resize, destruction, and live rename are unchanged.
 
 **Taken — snajpagent 326b, offline volume resize source admission.**
 For `volume resize --devices`, refuse a missing or wrong-kind target before
