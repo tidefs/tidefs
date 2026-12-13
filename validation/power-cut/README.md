@@ -314,6 +314,53 @@ during replacement, physical power loss or a new publisher. CLI SHA-256:
 Console and result manifest SHA-256:
 `09cee1102c1e0ed08b80687df6fc1716c6fc10c761c8e30515a8ad42b4fc1fa0`.
 
+### One missing member and one erased selector after mixed syncs
+
+**Both intact controls and all four damaged survivors passed.** The
+installed default Nix CLI from `0c2830283efd52e0237658fe47d61e8f50f6d1a7`
+ran the [concurrent write boot](#cut-before-readback-with-two-writers-on-one-mirror)
+on two fresh 16 MiB members. Linux `7.0.0-44-generic` ran under QEMU
+8.2.2 with KVM, two vCPUs, 1 GiB RAM and `cache=none`. The consumer
+reported 12,289 volume and 1,536 file syncs, with file progress during
+1,009 volume overwrites. The host sent `SIGKILL` 201,290 ns after
+reading the marker, before final readback or close.
+
+A private recovery harness used six copies of **one cut**, not six
+independent write runs. On each original member both normal selectors
+and the witness matched byte for byte: generation 14,321, receipt
+sequence 201,667. For each member, keep one copy intact. With the guest
+off, zero 80 bytes at offset 282,624 on a second copy and 80 bytes at
+offset 286,720 on a third. These are the [normal receipt slots](../../crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs)
+on this build. Never attach the original mate. Each case takes three boots:
+
+1. Import the survivor with `--read-only --rebuild-only`. Status showed
+   one present and one missing member, `ReadOnly` and `Degraded`. Both
+   the live FUSE file and the extracted snapshot matched their expected
+   4 KiB patterns. A create failed with `EROFS`. After export the entire
+   survivor image had the same SHA-256 as before this boot.
+2. Repeat those checks. Rebuild the missing GUID onto a blank 16 MiB
+   member. Each rebuild reported 2,542 objects rebuilt, 2,542 verified
+   receipts and zero failures. Status showed the Pool `Online` with both
+   members present and the new GUID at the replacement path. The file checks
+   and write refusal still passed before export.
+3. Use the original `mixed-sustained-cold:concurrent` boot on the rebuilt
+   pair. It verified the live file, saved file, all 256 pages of both the
+   live volume and clone, then the 32 saved pages and hole at page 48
+   after rollback. Both exports completed.
+
+Only the rebuilt pair served ublk. This tests the current publisher
+after acknowledgement, not a prepare-only cut, loss of both selectors,
+or a [new decision format](../../docs/design/transaction-writeback.md#what-must-survive-the-last-sync).
+It does not resolve the [64 MiB refusal](#volume-overwrite-refused-before-the-cut-on-64-mib-members).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `129974bb2b16dbd9bd5aca571f0c064accffae063e15467f67f0be7030c23f28` |
+| Write and cut console | `bd7a5f21b8f87a357e68d2799a0d48709baef9c0b2ca65ff7d3fc029129ea9f6` |
+| Cut member A | `02a347c13c2785ef12bf6b5cf32cb87b1c74bc718bdd635bcc94ede9cd1c0b0e` |
+| Cut member B | `bdd01c1581c7561ee696c22f32fd290dbf3c048e58304017a57293f9c7111e8b` |
+| Console list (`export LC_ALL=C; sha256sum cut.console control/*/*.console erase/*/*.console` piped to `sha256sum`) | `5704a8c90f92940e4a9d08499bb139588e803c6d8d86a51ce4ed3bd0e6042db0` |
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,

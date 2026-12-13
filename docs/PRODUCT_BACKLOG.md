@@ -601,10 +601,12 @@ evidence that it used combined file preparation.
     the proposed fault budget. A witness written during prepare does not
     add a third difference. Reject a faster layout if any required route
     sees identical evidence at both cuts.
-    **Taken — session six:** test the installed `0c2830283` mirror after
-    acknowledgement with either member missing and one normal receipt
-    selector erased on the survivor. Compare intact controls through
-    rebuild and reopen. Scope: `validation/power-cut` survivor evidence.
+    On the installed `0c2830283` build, [both intact survivors and four
+    single-selector erasures](../validation/power-cut/README.md#one-missing-member-and-one-erased-selector-after-mixed-syncs)
+    recovered from one acknowledged mixed cut. All six rebuilds verified
+    2,542 receipts each. Cold checks passed on both carriers, including
+    the saved file, clone and volume rollback. This covers the current
+    publisher after success. The isolated pre-selection cut remains open.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
