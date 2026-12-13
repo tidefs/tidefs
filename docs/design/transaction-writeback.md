@@ -579,6 +579,42 @@ restart budgets, not by the number of datasets. Keep the existing publisher
 if the trial cannot fund those checks and still win through drain and replay.
 Do not extend this local rule to a mirror or a remote quorum.
 
+### Fold at most two acknowledged mounted overwrites together
+
+The rolling singleton experiment uses one barrier but still writes two
+8 KiB copies and a full prepared root and dependencies on each 4 KiB
+FLUSH. Its mounted paired trials reached about 54% of OpenZFS throughput
+in both profiles. Shortening a read or overlapping selector calls does
+not change those recurring bytes. Do not remove either barrier from the
+ordinary selector or assume two callers are ready at the same time.
+
+Try using the two banks as the replay authority without issuing an
+ordinary append on each reply. A warm owner may use only the exact pending
+chain it verified on that same selected member. It cannot grant an
+ordinary Pool edit while any reply depends on the chain. Start with one
+volume, one complete 4 KiB overwrite of allocated data, no competing
+publisher, and a chain of at most two. Admission must hold the full
+ordinary selecting work for those edits and the independently funded cold
+path before writing either copy. A fixed pair alone cannot make arbitrary
+new namespace, topology, or feature operations durable. Settle the chain
+before the third edit or an operation that needs ordinary authority.
+Only reuse a bank when the exact coverage in the selected root permits it.
+
+The fold must apply the verified writes in order, even to the same block.
+It must select a root that covers the complete chain, not install a
+second recovery source or treat unselected appends as votes. If the owner
+exits after a reply and before any canonical append, read-only import must
+read the whole exact volume without modifying the member. Writable import
+and a second cut during fold must preserve the same bytes and existing
+filesystem guard. Neither selected damage nor an I/O failure may justify
+an older acknowledged view or issue new ordinary work on the old owner.
+After verification, compare 192 single-client direct writes and `fsync`s
+in both mounted profiles with matched OpenZFS. Include all fold, retirement,
+and clean-drain work and an unchanged pressured capacity control. Keep the
+prototype private unless the whole path meets the gate. Native, offline and
+userspace consumers would all need the same cold interpretation before
+changing the unreleased format.
+
 ### Make one mirrored overwrite durable without a root per sync
 
 **Proposal, not a measured improvement.** The serial [mirror comparison](../../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases)

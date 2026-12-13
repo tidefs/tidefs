@@ -34233,6 +34233,17 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
+**Taken — session three, batch canonical folds on the shared named singleton.**
+Test a bounded pair-only acknowledgement on the ordinary FUSE-owned ublk
+carrier, using the existing experimental exact inline records and checked
+owner custody. Retain the current raw selector for canonical root folding;
+no change to the direct overwrite arena, mirror, or native writer. Before
+accepting an edit, fund the full fold and its cold retry without assuming
+space returned by the edit. Check overlapping edits, a cut before the fold,
+a later operation forcing the fold, and selected damage without rollback.
+Measure whole-volume readback and p95 against OpenZFS, charging retirement
+and the final drain. Do not ship the experimental authority unless it passes.
+
 **Taken — session three, smaller self-contained shared-owner overwrite.**
 Compare the existing paired intent control with a three-sector inline
 record that can verify and reconstruct the exact update after one missing
