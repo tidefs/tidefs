@@ -3146,6 +3146,12 @@ In Linux QA, an injected hold selector failure left both members `ACTIVE`,
 removed the claim, and preserved the snapshot and file bytes on cold reopen.
 Read-only preflights, no-op prune, and live routing are unchanged.
 
+**Taken — session e384, failed final offline snapshot export.** If the
+synchronous snapshot command has stopped member I/O and final label export
+fails, release its exact ordinary claim without reporting a clean export.
+Test a mirror export-label write failure; do not change mounted or persistent
+carrier export custody.
+
 **Offline bookmark edits check operands before opening a writer.** With
 explicit members, `snapshot bookmark create` and `delete` validate the
 authenticated read-only root under the import claim. Linux mirror checks
