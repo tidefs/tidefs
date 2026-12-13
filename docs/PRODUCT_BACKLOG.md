@@ -38532,10 +38532,13 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
-**Taken — keep one owner acquisition for a fully packed first singleton FLUSH pair (snajpagent).**
-After the existing handoff, avoid an unlock/relock when both sides already
-encoded their empty-map successors. Check one selection, fenced selector
-failure, exact reopen and the populated singleton read hold.
+**A fully packed first singleton FLUSH pair keeps the Pool lock through selection.**
+On Linux, both requests packed during a held member sync. The baseline
+dropped and reacquired the lock after admission; the candidate kept it.
+The pair published one generation and all three volumes reopened exactly.
+Selector failure returned `EIO` to both requests, fenced retries, and
+preserved both empty predecessors. A populated singleton still released
+the lock for its held map read; the packed mirror path was unchanged.
 
 **The first singleton FLUSH follower packs before owner admission.**
 On Linux, follower packing overlapped a held member sync; the baseline

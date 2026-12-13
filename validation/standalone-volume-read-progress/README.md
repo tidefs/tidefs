@@ -686,6 +686,12 @@ Both requests must reach the ready slot. Add `--require-overlap` for the
 build that packs the follower early; omit it on the baseline. The same
 check works with `--flush-pair fault`.
 
+To check the lock after both requests finish packing, build with
+`packed-pair-owner` and run `--flush-pair success --first-flush-pair
+--packed-pair-owner keep`. Use `relock` on the baseline. Repeat with
+`--flush-pair fault`: both requests must return `EIO`, and retries must
+stay fenced. Both empty predecessors must reopen exactly.
+
 For a populated mirror, build with `flush-pack` rather than `flush-semantic`
 and run `--flush-pair success --pair-mirror --encode-during-sync`. Add
 `--require-overlap` for the candidate. Repeat with `--flush-pair fault` to
