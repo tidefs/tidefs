@@ -83,3 +83,38 @@ Proof. split; assumption. Qed.
 
 Print Assumptions outstanding_read_excludes_slot.
 Print Assumptions terminal_read_drops_only_its_pin.
+
+(* The provider moves bytes to a held position. None of its events,
+   including a terminal result, chooses the canonical root. *)
+Inductive write_custody := Posted | Terminal | Verified.
+Definition provider_finished custody (terminal : bool) :=
+  match custody, terminal with Posted, true => Terminal | _, _ => custody end.
+Definition check_write custody (sync_ok exact_frame : bool) :=
+  match custody, sync_ok && exact_frame with Terminal, true => Verified | _, _ => custody end.
+Definition publish_write (old next : root) custody (current exact_binding selected : bool) :=
+  match custody, current && exact_binding && selected with
+  | Verified, true => next
+  | _, _ => old
+  end.
+
+Theorem unjoined_write_cannot_select old next current binding selected :
+  publish_write old next (check_write Posted true true) current binding selected = old.
+Proof. reflexivity. Qed.
+
+Theorem provider_completion_alone_cannot_select old next current binding selected :
+  publish_write old next (provider_finished Posted true) current binding selected = old.
+Proof. reflexivity. Qed.
+
+Theorem wrong_binding_cannot_select old next custody current selected :
+  publish_write old next custody current false selected = old.
+Proof. destruct custody, current; reflexivity. Qed.
+
+Theorem verified_exact_write_can_select old next :
+  publish_write old next (check_write (provider_finished Posted true) true true)
+    true true true = next.
+Proof. reflexivity. Qed.
+
+Print Assumptions unjoined_write_cannot_select.
+Print Assumptions provider_completion_alone_cannot_select.
+Print Assumptions wrong_binding_cannot_select.
+Print Assumptions verified_exact_write_can_select.
