@@ -318,6 +318,9 @@ impl ReclaimMount {
                     interrupted.try_send(()).map_err(io::Error::other)?;
                 }
             }
+            if let Some(successor) = &mut self.successor {
+                successor.advance(&self.fs, &self.handles);
+            }
             let mut fds = [
                 PollFd::new(&fuse, PollFlags::POLLIN),
                 PollFd::new(&self.wake, PollFlags::POLLIN),
@@ -350,7 +353,7 @@ impl ReclaimMount {
                 }
                 let selected = self.collect()?;
                 if let Some(successor) = &mut self.successor {
-                    successor.settle(&self.fs, &self.handles, selected);
+                    successor.first_settled(selected);
                 }
                 for cleanup in std::mem::take(&mut self.cleanup) {
                     let kind = cleanup.kind();
@@ -359,6 +362,9 @@ impl ReclaimMount {
                         .send((true, kind))
                         .map_err(io::Error::other)?;
                 }
+            }
+            if let Some(successor) = &mut self.successor {
+                successor.advance(&self.fs, &self.handles);
             }
             if request_ready {
                 return Ok(());

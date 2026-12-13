@@ -15,7 +15,7 @@ struct WriteTicket {
     abort: AbortHandle,
     reply: ReplyWrite,
     bytes: Vec<u8>,
-    prepared: Option<blake3::Hash>,
+    prepared: bool,
 }
 
 pub(super) struct Ingress {
@@ -25,6 +25,7 @@ pub(super) struct Ingress {
     record: InodeRecord,
     page: u64,
     used: bool,
+    first_selected: bool,
     pending: Option<WriteTicket>,
 }
 
@@ -43,7 +44,7 @@ impl Ingress {
             abort: req.abort_handle().expect("test receiver tracks write interrupts"),
             reply,
             bytes: bytes.to_vec(),
-            prepared: None,
+            prepared: false,
         };
         match self.socket.send(&ticket.bytes) {
             Ok(SIZE) => self.pending = Some(ticket),
@@ -54,21 +55,39 @@ impl Ingress {
     pub(super) fn receive(&mut self) -> io::Result<()> {
         let mut response = [0; 33];
         let len = self.socket.recv(&mut response)?;
-        let ticket = self.pending.as_mut().expect("one leased request owns this socket");
-        if len != 32 || ticket.prepared.is_some() || response[..32] != *blake3::hash(&ticket.bytes).as_bytes() {
-            return Err(io::Error::other("foreign or invalid write preparation"));
+        let Some(ticket) = &mut self.pending else { return Ok(()); };
+        if ticket.prepared {
+            return Ok(());
         }
-        ticket.prepared = Some(blake3::Hash::from_bytes(response[..32].try_into().unwrap()));
+        if len != 32 || response[..32] != *blake3::hash(&ticket.bytes).as_bytes() {
+            self.pending.take().unwrap().reply.error(libc::EIO);
+            return Ok(());
+        }
+        ticket.prepared = true;
         std::fs::write(self.area.join("prepared"), b"whole request checked by owner")
     }
 
-    pub(super) fn settle(&mut self, owner: &SharedPoolDatasetOwner, handles: &BTreeMap<u64, u64>, selected: bool) {
-        let Some(ticket) = self.pending.take() else { return; };
-        if ticket.abort.is_aborted() {
-            return ticket.reply.error(libc::EINTR);
+    pub(super) fn first_settled(&mut self, selected: bool) {
+        self.first_selected = selected;
+        if !selected {
+            if let Some(ticket) = self.pending.take() {
+                let error = if ticket.abort.is_aborted() { libc::EINTR } else { libc::EIO };
+                ticket.reply.error(error);
+            }
         }
-        if !selected || ticket.prepared.is_none() || handles.get(&ticket.fh) != Some(&LATER) {
-            return ticket.reply.error(libc::EIO);
+    }
+
+    pub(super) fn advance(&mut self, owner: &SharedPoolDatasetOwner, handles: &BTreeMap<u64, u64>) {
+        let Some(ticket) = &self.pending else { return; };
+        if ticket.abort.is_aborted() {
+            return self.pending.take().unwrap().reply.error(libc::EINTR);
+        }
+        if !self.first_selected || !ticket.prepared {
+            return;
+        }
+        let ticket = self.pending.take().unwrap();
+        if handles.get(&ticket.fh) != Some(&LATER) {
+            return ticket.reply.error(libc::ESTALE);
         }
         let current = owner.borrow().inode(self.inode).unwrap();
         if current.data_version != self.record.data_version || current.size != self.record.size
@@ -157,7 +176,7 @@ fn mounted_successor_cut_owner() {
         handles: BTreeMap::new(), lookups: BTreeMap::new(), cleanup: Vec::new(),
         cleanup_events, refused_truncate,
         successor: Some(Ingress { inode: later_inode, socket, area: area.clone(),
-            record: later, page, used: false, pending: None }),
+            record: later, page, used: false, first_selected: false, pending: None }),
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
     let session = thread::spawn(move || session.run_with_test_receive_gate(ReclaimMount::wait));
@@ -174,7 +193,12 @@ fn mounted_successor_cut_owner() {
         done_b.send(()).unwrap();
         b
     });
-    wait_for(&area, "prepared");
+    let worker_hold = std::env::var_os("TIDEFS_INGRESS_HOLD").map(PathBuf::from);
+    if let Some(hold) = &worker_hold {
+        wait_for(hold, "worker-held");
+    } else {
+        wait_for(&area, "prepared");
+    }
     {
         let owner = fs.borrow();
         assert_eq!(owner.store.pool().raw_canonical_selection(), Some(before));
@@ -188,13 +212,25 @@ fn mounted_successor_cut_owner() {
     std::fs::write(area.join("held-verified"), b"no new placement, selection or reply").unwrap();
     wait_for(&area, "release");
     a_reply.recv_timeout(WAIT).unwrap().unwrap();
-    b_reply.recv_timeout(WAIT).unwrap();
     selection.recv_timeout(WAIT).unwrap().unwrap();
+    let first = fs.borrow().store.pool().raw_canonical_selection().unwrap();
+    assert_ne!(first, before);
+    if let Some(hold) = &worker_hold {
+        assert!(!hold.join("release-worker").exists() && !area.join("prepared").exists());
+        assert!(matches!(b_reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        {
+            let owner = fs.borrow();
+            assert!(!owner.has_buffered_file_state(later_inode));
+            assert_eq!(owner.inode(later_inode).unwrap().size, 0);
+        }
+        std::fs::write(area.join("first-only"), b"A fsync returned while B waits for worker").unwrap();
+    }
+    b_reply.recv_timeout(WAIT).unwrap();
     save_a.join().unwrap();
     let b = write_b.join().unwrap();
     {
         let owner = fs.borrow();
-        assert_ne!(owner.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(owner.store.pool().raw_canonical_selection(), Some(first));
         assert!(owner.has_buffered_file_state(later_inode));
     }
     std::fs::write(area.join("first-acked"), b"A fsync and B write").unwrap();
@@ -211,13 +247,15 @@ fn mounted_successor_cut_owner() {
 fn mounted_successor_cut_reopen() {
     let area = PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
     let devices = [area.join("member.img")];
-    let mut import = pool_import_owned_for_filesystem_mount(&devices, &area.join("locks"), true).unwrap();
-    let mut fs = open(&area, &mut import, RecoveryPolicy::ReadOnly);
+    let writable = std::env::var_os("TIDEFS_INGRESS_WRITABLE").is_some();
+    let policy = if writable { RecoveryPolicy::default() } else { RecoveryPolicy::ReadOnly };
+    let mut import = pool_import_owned_for_filesystem_mount(&devices, &area.join("locks"), !writable).unwrap();
+    let mut fs = open(&area, &mut import, policy);
     let mode = std::env::var("TIDEFS_INGRESS_CUT").unwrap();
     assert_eq!(fs.read_file("/sync").unwrap(), if mode == "held-verified" { OLD } else { NEW });
     assert_eq!(fs.read_file("/later").unwrap(), if mode == "both-acked" { later_bytes() } else { vec![] });
     assert_eq!(fs.read_file("/guard").unwrap(), GUARD);
-    eprintln!("{mode}: exact A/B/guard on cold read-only owner");
+    eprintln!("{mode}: exact A/B/guard on cold {} owner", if writable { "writable" } else { "read-only" });
     fs.close_selected_filesystem(false).unwrap();
     drop(fs);
     import.export().unwrap();
@@ -234,6 +272,10 @@ fn mounted_successor_cut_worker() {
     loop {
         let (len, from) = socket.recv_from(&mut request).unwrap();
         assert_eq!(len, SIZE);
+        if let Some(hold) = std::env::var_os("TIDEFS_INGRESS_HOLD").map(PathBuf::from) {
+            std::fs::write(hold.join("worker-held"), b"whole request received, completion held").unwrap();
+            wait_for(&hold, "release-worker");
+        }
         let digest = blake3::hash(&request[..len]);
         let from = from.as_pathname().unwrap();
         assert_eq!(socket.send_to(digest.as_bytes(), from).unwrap(), 32);
