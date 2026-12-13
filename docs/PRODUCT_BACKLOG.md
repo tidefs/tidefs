@@ -39567,7 +39567,13 @@ In both failures, the same descriptor served the original bytes and
 accepted a different write after the pair committed a new term. No
 remount or retry of the failed write was needed for that recovery.
 
-**Open — first clustered FUSE write during a slow election.** The
+**Taken — session 6952, first clustered FUSE write during a slow election.**
+Use the existing observation budget to cover a late majority. Check a
+controlled outage and real leader loss in `validation/clustered-filesystem`.
+Scope: filesystem holder queue, protocol and mount proof. Keep the deadline
+and number of probes. No changes to voter timers or mutation retries.
+
+The
 [election trace](../validation/clustered-filesystem/README.md#time-from-leader-loss-to-commit)
 shows why a write can fail before the surviving pair commits. Both
 voters can start elections in the same term and vote for themselves.
