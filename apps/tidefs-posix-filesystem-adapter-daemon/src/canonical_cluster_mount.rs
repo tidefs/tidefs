@@ -32,7 +32,8 @@ struct Adapter<'q, 'h> {
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
-    directories: BTreeMap<u64, Arc<DirectoryEntries>>,
+    // None is a live sync-only handle. It never acquires a capture.
+    directories: BTreeMap<u64, Option<Arc<DirectoryEntries>>>,
     last: u64,
     atomic_trunc: bool,
 }
@@ -41,10 +42,15 @@ struct Adapter<'q, 'h> {
 // observation, including names, order and inode numbers. At most 64 handles
 // participate, and no capture outlives its last handle.
 fn share_directory(
-    directories: &BTreeMap<u64, Arc<DirectoryEntries>>,
+    directories: &BTreeMap<u64, Option<Arc<DirectoryEntries>>>,
     rows: DirectoryEntries,
 ) -> Arc<DirectoryEntries> {
-    match directories.values().rev().find(|prior| prior.as_ref() == &rows) {
+    match directories
+        .values()
+        .rev()
+        .flatten()
+        .find(|prior| prior.as_ref() == &rows)
+    {
         Some(prior) => Arc::clone(prior),
         None => Arc::new(rows),
     }
@@ -163,12 +169,17 @@ impl Filesystem for Adapter<'_, '_> {
     }
     fn getattr(&mut self, _: &Request<'_>, node: u64, reply: ReplyAttr) {
         let attr = if node == ROOT {
-            self.barrier().map(|_| {
-                super::canonical_mount::file_attr(
-                    ROOT,
-                    PosixAttrs::canonical_root(self.owner, true),
-                )
-            })
+            // Linux checks root permissions before OPENDIR. Only the fixed
+            // mount attributes are available on the way to a recovery sync.
+            if !self.queue.pending() {
+                if let Err(e) = self.barrier() {
+                    return reply.error(e);
+                }
+            }
+            Ok(super::canonical_mount::file_attr(
+                ROOT,
+                PosixAttrs::canonical_root(self.owner, true),
+            ))
         } else {
             self.read_file(node, 0, 0).map(|(f, _)| self.file_attr(f))
         };
@@ -434,15 +445,20 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(fh) = self.last.checked_add(1) else {
             return reply.error(libc::EMFILE);
         };
-        match self.confirmed(Observe::Directory) {
-            Ok(FilesystemResult::Directory(rows)) => {
-                self.last = fh;
-                if reply.try_opened(fh, 0).is_ok() {
-                    let rows = share_directory(&self.directories, rows);
-                    self.directories.insert(fh, rows);
-                }
+        let rows = if self.queue.pending() {
+            // A failed O_TRUNC can leave no descriptor to fsync. Opening
+            // the root must neither retry the edit nor offer any names.
+            None
+        } else {
+            match self.confirmed(Observe::Directory) {
+                Ok(FilesystemResult::Directory(rows)) => Some(rows),
+                _ => return reply.error(libc::EIO),
             }
-            _ => reply.error(libc::EIO),
+        };
+        self.last = fh;
+        if reply.try_opened(fh, 0).is_ok() {
+            let capture = rows.map(|rows| share_directory(&self.directories, rows));
+            self.directories.insert(fh, capture);
         }
     }
     fn readdir(&mut self, _: &Request<'_>, node: u64, fh: u64, offset: i64, reply: ReplyDirectory) {
@@ -454,7 +470,10 @@ impl Filesystem for Adapter<'_, '_> {
         if let Err(e) = self.barrier() {
             return reply.error(e);
         }
-        super::canonical_mount::directory_page(&self.directories[&fh], offset, reply);
+        match &self.directories[&fh] {
+            Some(rows) => super::canonical_mount::directory_page(rows, offset, reply),
+            None => reply.error(libc::EIO),
+        }
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
         if node != ROOT || self.directories.remove(&fh).is_none() {
@@ -557,10 +576,13 @@ mod tests {
         let mut handles = BTreeMap::new();
         for id in 0..64 {
             let rows = share_directory(&handles, entries(b'a', 2));
-            handles.insert(id, rows);
+            handles.insert(id, Some(rows));
         }
-        let first = &handles[&0];
-        assert!(handles.values().all(|other| Arc::ptr_eq(first, other)));
+        let first = handles[&0].as_ref().unwrap();
+        assert!(handles
+            .values()
+            .flatten()
+            .all(|other| Arc::ptr_eq(first, other)));
         let renamed = share_directory(&handles, entries(b'b', 2));
         let replaced = share_directory(&handles, entries(b'a', 3));
         assert!(!Arc::ptr_eq(first, &renamed));

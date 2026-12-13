@@ -111,7 +111,7 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
-    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon'),
+    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen'),
                    help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
@@ -161,6 +161,9 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    reopen = args.reply_cut == 'reopen'
+    if reopen and not args.truncate_open:
+        p.error('--reply-cut reopen requires --truncate-open')
     if args.truncate_open:
         if not args.mounted or not args.reply_cut or args.mount_refused or args.interrupt_waiter:
             p.error('--truncate-open needs --mounted and --reply-cut')
@@ -659,6 +662,32 @@ def main():
             require(exc.errno == err, f'{failure}: {exc}')
         else:
             raise RuntimeError(failure)
+
+    def recover_truncating_open(mount):
+        with ExitStack() as recovery:
+            def open_root():
+                fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                recovery.callback(os.close, fd)
+                return fd
+
+            sync_fd = open_root()
+            for _ in range(63):
+                open_root()
+            fail_with(errno.EMFILE, open_root, 'sync handles escaped the directory limit')
+            fail_with(errno.EIO, lambda: os.listdir(sync_fd), 'sync handle exposed a capture')
+            fail_with(errno.EIO, lambda: os.stat(mount / 'source'), 'open resolved the edit')
+            # Restart from the committed journals. Neither opening a handle
+            # nor restoring a majority can stand in for explicit sync.
+            stop()
+            start('sync-rejoin', 1)
+            wait_for(lambda: reported(1, 'holder service on'), 'lone voter did not restart')
+            fail_with(errno.EIO, lambda: os.fsync(sync_fd), 'minority confirmed recovery')
+            for s in (2, 3):
+                start('sync-rejoin', s)
+            wait_for(lambda: ready(0), 'no majority for recovery sync')
+            fail_with(errno.EIO, lambda: os.stat(mount / 'source'), 'rejoin resolved the edit')
+            os.fsync(sync_fd)
+            fail_with(errno.EIO, lambda: os.listdir(sync_fd), 'recovered handle gained a capture')
 
     def interrupted_call(step, seconds, action):
         # The relay never interrupts the edit route. Each sweep can
@@ -1428,7 +1457,7 @@ def main():
         rename = not (args.overwrite or args.resize)
         renamed = sorted([*guards, 'destination']) if rename else initial
         captured = None
-        if rename or args.truncate_open:
+        if rename or (args.truncate_open and not reopen):
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
@@ -1476,7 +1505,8 @@ def main():
             expected = b'' if args.truncate_open else DATA + bytes(33)
         writable = not rename or args.rename_preflight
         mode = 'r+b' if writable else 'rb'
-        with (mount / 'source').open(mode, buffering=0) as opened:
+        with ExitStack() as files:
+            opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.measure_read:
@@ -1542,29 +1572,35 @@ def main():
                     os.rename(mount / 'source', mount / 'destination')
 
             if args.reply_cut:
+                if reopen:
+                    opened.close()  # No descriptor survives the failed open.
                 previous = max(boundary(i)['committed']['index'] for i in SLOTS)
                 cutting.set()
                 fail_with(errno.EIO, mutate, 'a dropped mutation reply reached FUSE')
                 cutting.clear()
                 # The holder is still pending. Observe neither local bytes
                 # nor a fresh mutation, even though its network is restored.
-                fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
-                          'pending holder served an existing FD')
+                if not reopen:
+                    fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
+                              'pending holder served an existing FD')
                 if args.truncate_open:
-                    # No new descriptor came back from the failed open. Check
-                    # whether either ordinary recovery handle can be acquired.
+                    fail_with(errno.EIO, lambda: os.listdir(mount), 'pending open returned names')
                     fail_with(errno.EIO, lambda: os.close(os.open(mount / 'source', os.O_RDONLY)),
                               'pending truncate admitted a new file handle')
-                    fail_with(errno.EIO, lambda: os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY)),
-                              'pending truncate admitted a new directory handle')
                 if args.overwrite:
                     fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(DATA)),
                               'same-length truncate bypassed a pending overwrite')
-                fail_with(errno.EIO,
-                          (lambda: os.pwrite(opened.fileno(), b'OTHER!', 7)) if args.overwrite
-                          else (lambda: os.ftruncate(opened.fileno(), len(expected) + 1)) if args.resize
-                          else (lambda: os.rename(mount / 'source', mount / 'other')),
-                          'pending holder admitted different operands')
+                def other_mutation():
+                    if reopen:
+                        os.truncate(mount / 'source', 1)
+                    elif args.overwrite:
+                        os.pwrite(opened.fileno(), b'OTHER!', 7)
+                    elif args.resize:
+                        os.ftruncate(opened.fileno(), len(expected) + 1)
+                    else:
+                        os.rename(mount / 'source', mount / 'other')
+
+                fail_with(errno.EIO, other_mutation, 'pending holder admitted different operands')
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
                          'the dropped mutation did not commit exactly one log entry')
                 if args.truncate_open:
@@ -1605,7 +1641,12 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-                if args.reply_cut == 'syncfs':
+                if reopen:
+                    via = 'fresh directory fsync'
+                    recover_truncating_open(mount)
+                    require(os.listdir(mount) == initial, 'normal open did not resume after recovery')
+                    opened = files.enter_context((mount / 'source').open(mode, buffering=0))
+                elif args.reply_cut == 'syncfs':
                     via = 'syncfs'
                     syncfs(opened.fileno())
                 else:
@@ -1615,7 +1656,9 @@ def main():
                 # pending holder before any other operation can resolve it.
                 require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
                         f'{via} did not restore the pending descriptor')
-                require(all(boundary(i)['committed']['index'] == previous + 1
+                # Restarting all voters may add a new term, but not a new edit.
+                require(all((committed_edits(journal(i), 1) == edits if reopen
+                             else boundary(i)['committed']['index'] == previous + 1)
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
                 if args.resize:
@@ -1842,7 +1885,9 @@ def main():
         if first_error is not None and not args.sync_minority:
             print(f'cold readback and committed handback recovered; first {step} still failed', flush=True)
             raise first_error
-        print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
+        operation = 'resize' if args.resize else 'overwrite' if args.overwrite else 'rename'
+        handle = 'fresh sync handle' if reopen else 'retained FD'
+        print(f'cluster FUSE {operation}, {handle}, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
         while extra_directories:
             os.close(extra_directories.pop())

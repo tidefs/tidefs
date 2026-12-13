@@ -111,6 +111,50 @@ Proof.
   - rewrite andb_false_r. discriminate.
 Qed.
 
+(* The attachment fixes the root permissions and identity. They contain
+   no selected-view data. A pending open can reach fsyncdir, but cannot
+   obtain a capture. Closing it does not change the queue. *)
+Definition root_attr (fixed : nat) s (barrier : bool) :=
+  match s with
+  | Pending => Some fixed
+  | Idle => if barrier then Some fixed else None
+  | Closed => None
+  end.
+Inductive root_handle := SyncOnly | Captured (rows : list nat).
+Definition open_root s (admitted majority : bool) rows :=
+  if admitted then
+    match s with
+    | Pending => Some SyncOnly
+    | Idle => if majority then Some (Captured rows) else None
+    | Closed => None
+    end
+  else None.
+Definition root_page h s majority :=
+  match h with
+  | SyncOnly => None
+  | Captured rows => directory_rows s majority rows
+  end.
+
+Theorem pending_open_never_serves fixed admitted barrier rows h later majority :
+  open_root Pending admitted barrier rows = Some h ->
+  root_attr fixed Pending barrier = Some fixed /\ admitted = true /\
+  h = SyncOnly /\ root_page h later majority = None.
+Proof. destruct admitted; simpl; [intros [= <-]; auto | discriminate]. Qed.
+
+Theorem root_page_needs_two_admissions s admitted first rows h later majority reply :
+  open_root s admitted first rows = Some h -> root_page h later majority = Some reply ->
+  s = Idle /\ admitted = true /\ first = true /\ later = Idle /\
+  majority = true /\ reply = rows.
+Proof.
+  destruct admitted, s, first; simpl; try discriminate; intros [= <-];
+    simpl; try discriminate; intro H; apply directory_reply_is_captured in H; intuition.
+Qed.
+
+Theorem recovery_sync_exact live exact retry majority :
+  directory_sync live Pending exact retry majority = true <->
+  live = true /\ exact = true /\ retry = true /\ majority = true.
+Proof. destruct live, exact, retry, majority; simpl; intuition discriminate. Qed.
+
 (* Only a read-only observation can cross an election. An interrupted sweep
    is not a partial confirmation. Its pair of closed routes permits waiting
    but supplies no votes or edit decision to a later sweep. *)

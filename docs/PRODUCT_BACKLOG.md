@@ -41082,18 +41082,13 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
-**Taken — session 6952, clustered FUSE recovery without a retained descriptor.**
-After a lost edit reply, provide a path to explicit sync without using a
-previously open file or directory. Keep observations and grant return
-blocked while pending. Scope: `canonical_cluster_mount.rs`, clustered
-mount design and proof, and `validation/clustered-filesystem`.
-
-**Clustered FUSE lost `O_TRUNC` reply.** The [mounted test](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply)
-returned `EIO` from `open` after all voters committed one resize. Syncing
-a retained directory recovered the empty file. Abandoning the operation
-kept the next writer blocked across restart. **Open:** while the result
-is pending, ordinary file and directory opens also fail. Callers without
-a usable descriptor need a way to resolve the exact edit.
+**Clustered FUSE lost `O_TRUNC` reply.** A caller without a retained
+descriptor can now [open the mount root for sync](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply).
+The handle never lists names. In the mounted test, `fsync` failed with
+one voter, then recovered the single committed resize when the quorum
+returned. A replacement holder read the empty file. Abandoning the
+operation kept the next writer blocked across restart. Recovery still
+requires the original holder to be running with the mount attached.
 
 **Clustered FUSE size changes.** At shutdown, `filesystem-mount` now
 [reports why writes stayed blocked](../openspec/changes/design-verified-tidefs/cluster-protocol.md#report-a-size-fence-at-unmount).

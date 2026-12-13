@@ -156,23 +156,35 @@ return the grant. The size warning is separate from the first write error.
   the first write error without a stale-size warning.
 
 <a id="lose-the-truncating-open-reply"></a>
-**Lose the truncating open reply.** Run `--mounted --truncate-open
---reply-cut retry`. The voters commit one resize to zero, but the relay
-discards the reply. `open(O_WRONLY | O_TRUNC)` returns `EIO` and no new
-descriptor. The fixture checks that a retained read and new file and
-directory opens all fail while the result is pending.
+**Lose the truncating open reply.** If `open` with `O_TRUNC` returns
+`EIO`, the voters may already have truncated the file. Keep the original
+holder and mount running. If you have no open descriptor, open the mount
+root with `O_RDONLY | O_DIRECTORY` and call `fsync` on that descriptor.
+Only sync retries the pending edit. If sync fails, restore quorum and
+retry sync. After success, close the descriptor and reopen to check the
+result. A successful sync does not tell you whether the edit succeeded.
+If Linux missed a size change, remount before writing again.
 
-The fixture calls `fsync` on a directory opened before the failure. A
-one-byte read on the original file descriptor must then return EOF.
-The mount still blocks writes. All three voters must recover the same
-single resize after restart, and a second holder must find the same
-inode with length zero.
+While the edit is pending, the mount exposes only its fixed root
+attributes and a sync-only directory handle. Neither proves quorum.
+The handle counts toward the 64-directory limit and never lists names,
+even after recovery. Reopen for listing.
 
-Use `--reply-cut abandon` instead to unmount without resolving the edit.
-The next writer must remain blocked after restart. With `--reply-cut
-syncfs` on Linux `7.4.0-070400rc6-generic`, the kernel forwarded the
-mount-wide sync on a retained descriptor. It succeeded with a majority
-and returned `EIO` with one voter.
+Use `--mounted --truncate-open` with one of these reply cuts:
+
+- `--reply-cut reopen`: Close all descriptors before the failed open.
+  The old CLI at `tidefs/tidefs@8d1184f83` failed to open the root. The
+  new mount admitted 64 sync handles and refused the next with `EMFILE`.
+  After restarting one voter, `fsync` returned `EIO`. The same handle
+  succeeded after the other two voters restarted. The three journals
+  agreed on one resize, and the next holder found the same empty inode.
+  This passed on Linux 6.8 and 7.4-rc6 with three voter processes.
+- `--reply-cut retry`: Sync a directory opened before the failure. A
+  one-byte read on the retained file descriptor must return EOF.
+- `--reply-cut abandon`: Unmount without resolving the edit. The next
+  writer must remain blocked after restart.
+- `--reply-cut syncfs`: Use a retained descriptor on a kernel that
+  forwards mount-wide sync to FUSE.
 
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
 serial six-byte overwrites followed by `fsync`. It excludes eight warmup

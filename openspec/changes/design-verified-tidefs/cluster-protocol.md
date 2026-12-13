@@ -283,6 +283,39 @@ ownership. Reject the change if the mounted journal cuts disagree with
 the recorded step, a later error masks it, or reporting changes errno,
 exact retry, grant return or the exit status.
 
+### Recover an edit without a surviving descriptor
+
+At `tidefs/tidefs@e957e19b5`, losing the committed reply to `open` with
+`O_TRUNC` left no new descriptor. The writer could resolve the request
+by syncing an existing file or directory. With neither, even opening the
+mount root failed. The Linux 7.4-rc6 trace showed `GETATTR` failing before
+`OPENDIR`. Retrying the edit during that attribute check could submit an
+edit on behalf of an unrelated lookup. Unmount must not do that either.
+
+While the queue is pending, let Linux get **only the fixed mount-root
+attributes** and open the root for sync. These permissions, owner, size,
+link count and timestamps come from the attachment, not the selected
+member. This exception depends on that distinction: do not extend it to
+mutable attributes. Keep default permission checks and the zero TTL.
+Neither `stat` on the mount root nor a successful directory open proves
+that any voter is available.
+
+The handle has no directory capture. It can never return names, even
+when another caller has resolved the edit. Reopen for listing. File
+opens, file reads, and directory pages on existing handles still fail
+while pending. Only explicit sync uses the existing exact retry and
+fresh barrier. The caller must still check the outcome and remount if
+the kernel may have missed a size change. Closing the handle does not
+settle anything. No recovery is possible this way after the holder exits.
+
+Use the existing limits of 64 directories and 4,096 total handles; a full
+table requires closing a handle first. No additional RPC, row storage,
+worker or on-disk change is needed. A healthy directory open still takes
+a fresh capture. Compare with the retained-directory case on a real
+three-voter mount. Reject if a fresh handle cannot recover the same
+edit, a minority can confirm sync, a page leaks, opening or closing a
+handle retries the edit, or a duplicate log entry or publication appears.
+
 ### Report a size fence at unmount
 
 A successful `fsync` can settle a resize without repairing the file size
