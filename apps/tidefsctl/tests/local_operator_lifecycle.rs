@@ -2201,7 +2201,7 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
         let (output, writes_member) = run(force, true);
         assert_eq!(output.status.code(), Some(1), "unused path; force={force}; label write={writes_member}: {output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("every supplied device to be an admitted Pool member"), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("every supplied device must be a selected Pool member"), "{output:?}");
         assert!(!writes_member);
         assert_eq!(digest(), before);
     }
@@ -2209,6 +2209,56 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
     success(output);
     assert!(rewrote_labels);
     assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_export_refuses_unused_paths_without_stopping_the_owner() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-exact-export");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let blank_digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&blank).unwrap()).unwrap().finalize()
+    };
+    let before = blank_digest();
+    let status = || json(ctl().args(["pool", "status", &pool.name]));
+    let owner = status();
+    let claim = Path::new("/run/tidefs/import")
+        .join(owner["pool_uuid"].as_str().unwrap().replace('-', ""));
+    let held = fs::read(&claim).unwrap();
+    let payload = pool.mount.join("payload");
+    let data = b"synced file survives rejected explicit export";
+    fs::write(&payload, data).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    for (force, paths) in [(true, [&blank, &pool.member]), (false, [&pool.member, &blank])] {
+        let mut cmd = ctl();
+        cmd.args(["pool", "export", &pool.name]);
+        if force {
+            cmd.arg("--force");
+        }
+        let output = cmd.arg("--devices").args(paths).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("every supplied device must be a selected Pool member"), "{output:?}");
+        let current = status();
+        assert_eq!(current["pid"], owner["pid"]);
+        assert_eq!(current["mountpoint"], owner["mountpoint"]);
+        assert_eq!(fs::read(&claim).unwrap(), held);
+        assert_eq!(fs::read(&payload).unwrap(), data);
+        assert_eq!(blank_digest(), before);
+    }
+    success(ctl().args(["pool", "export", &pool.name, "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert!(!payload.exists());
+    assert!(!claim.exists());
+    json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+        .arg("--mountpoint").arg(&pool.mount));
+    assert_eq!(fs::read(&payload).unwrap(), data);
+    pool.export();
 }
 
 #[test]
