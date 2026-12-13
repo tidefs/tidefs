@@ -9815,36 +9815,53 @@ mod tests {
 
     #[test]
     fn live_dataset_create_publishes_named_volume_catalog_and_root_together() {
-        let (engine, _td) = temp_fs();
+        let (engine, td) = temp_fs();
+        let check_volume = |fs: &PoolDatasetOwner, name: &str| {
+            let id = fs.dataset_catalog().lookup(name).expect("cataloged named volume");
+            let reference = *fs.store.dataset_root(id).expect("typed volume root");
+            assert_eq!(reference.dataset_id, id);
+            assert_eq!(reference.kind, tidefs_pool_runtime::DatasetRootKind::Volume);
+            let volume = fs.store.open_volume(name).expect("open named volume");
+            assert_eq!(volume.dataset_id(), id);
+            assert_eq!(volume.geometry().capacity_bytes, 8192);
+            assert_eq!(volume.geometry().block_size_bytes, 4096);
+            reference
+        };
 
-        let created = live_dataset_admin(
-            &engine,
-            "create",
-            json!({
-                "name": "volume0",
-                "parent": "root",
-                "type": "volume",
-                "size": 8192,
-                "sync": "local",
-            }),
-        );
-        assert_eq!(created["ok"], true, "create response: {created}");
-        assert!(created["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("size=8192") && text.contains("block_size=4096")));
+        let live_roots = [("volume0", false), ("volume_json", true)].map(|(name, wants_json)| {
+            let created = live_admin(
+                &engine,
+                "dataset",
+                "create",
+                json!({
+                    "name": name,
+                    "parent": "root",
+                    "type": "volume",
+                    "size": 8192,
+                    "sync": "local",
+                }),
+                wants_json,
+            );
+            assert_eq!(created["ok"], true, "create response: {created}");
+            let reference = check_volume(&engine.fs.borrow(), name);
+            if wants_json {
+                assert_eq!(created["json"]["id"], reference.dataset_id.to_string());
+                assert_eq!(created["json"]["size"], 8192);
+                assert_eq!(created["json"]["block_size"], 4096);
+            } else {
+                assert!(created["text"].as_str().is_some_and(|text| {
+                    text.contains("size=8 KiB  block_size=4 KiB")
+                }), "human create response: {created}");
+            }
+            (name, reference)
+        });
+        assert_ne!(live_roots[0].1.dataset_id, live_roots[1].1.dataset_id);
+        drop(engine);
 
-        let fs = engine.fs.borrow();
-        let id = fs
-            .dataset_catalog()
-            .lookup("volume0")
-            .expect("cataloged named volume");
-        let reference = fs.store.dataset_root(id).expect("typed volume root");
-        assert_eq!(reference.dataset_id, id);
-        assert_eq!(reference.kind, tidefs_pool_runtime::DatasetRootKind::Volume);
-        let volume = fs.store.open_volume("volume0").expect("open named volume");
-        assert_eq!(volume.dataset_id(), id);
-        assert_eq!(volume.geometry().capacity_bytes, 8192);
-        assert_eq!(volume.geometry().block_size_bytes, 4096);
+        let reopened = PoolDatasetOwner::open(td.path()).expect("reopen after volume create");
+        for (name, reference) in live_roots {
+            assert_eq!(check_volume(&reopened, name), reference);
+        }
     }
 
     #[test]
