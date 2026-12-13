@@ -897,6 +897,85 @@ fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
 
 #[test]
 #[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
+fn offline_dataset_create_admits_before_any_member_write() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "create-claim");
+    let member = pool.member.clone();
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let name = pool.name.clone();
+    let select = |leaf| format!("{name}/{leaf}");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let member_fd = format!("<{}>", member.display());
+    let claim_path = format!("\"{}\"", claim.display());
+    let trace_path = work.path().join("create.trace");
+    let run = |kind, leaf, key: Option<&str>| {
+        let mut cmd = Command::new("strace");
+        cmd.args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
+            .arg(&trace_path).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args([kind, "create", &select(leaf), "--json"]);
+        if kind == "volume" {
+            cmd.args(["--size", "1MiB"]);
+        } else {
+            cmd.arg("--no-mount");
+        }
+        if let Some(key) = key {
+            cmd.env(KEY, key);
+        } else {
+            cmd.env_remove(KEY);
+        }
+        let result = cmd.arg("--devices").arg(&member).output().unwrap();
+        (result, fs::read_to_string(&trace_path).unwrap())
+    };
+    let mut before = blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+    let key = "42".repeat(32);
+    let refuse = |kind, leaf, key, reason: &str, before| {
+        let (output, trace) = run(kind, leaf, key);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(!trace.contains(&member_fd), "refusal wrote a member: {kind} {leaf}");
+        assert!(!claim.exists());
+        assert_eq!(blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize(), before);
+    };
+    for kind in ["filesystem", "volume"] {
+        refuse(kind, "missing/child", Some(&key), "parent object", before);
+    }
+    refuse("filesystem", "key-required", None, "root authentication key is required", before);
+    for (kind, leaf, key) in [("volume", "disk", None), ("filesystem", "files", Some(key.as_str()))] {
+        let (output, trace) = run(kind, leaf, key);
+        let report: Value = serde_json::from_slice(&success(output)).unwrap();
+        assert_eq!(report["name"], leaf, "{report}");
+        assert_eq!(report["type"], kind, "{report}");
+        let mut held = false;
+        let mut wrote = false;
+        for row in trace.lines() {
+            if row.contains(&claim_path) && row.ends_with("= 0") {
+                held = row.contains("rename");
+            }
+            if row.contains(&member_fd) {
+                assert!(held, "member write outside import claim: {row}");
+                wrote = true;
+            }
+        }
+        assert!(wrote && !held && !claim.exists());
+        before = blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+        refuse(kind, leaf, key, "already exists", before);
+    }
+
+    let status = json(ctl().args(["pool", "status", &name, "--devices"]).arg(&member));
+    assert_eq!(status["state"], "EXPORTED");
+    let prop = json(ctl().args(["volume", "get", &select("disk"), "space.capacity", "--devices"]).arg(&member));
+    assert_eq!(prop["value"], 1 << 20, "{prop}");
+    pool.mount_dataset_again(Some("files"), &["--read-only"], &[]);
+    assert!(fs::read_dir(&pool.mount).unwrap().next().is_none());
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "destroy-claim");
