@@ -9,6 +9,10 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
+if [ -f /mixed-rename-sync-first ]; then
+    M2_RENAME_SYNC_FIRST=$($bb cat /mixed-rename-sync-first)
+    export M2_RENAME_SYNC_FIRST
+fi
 case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-loss-to-ublk|owner-loss-cold|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
@@ -619,7 +623,7 @@ elif [ "$pressure_seed" = yes ]; then
         for i in $($bb seq 0 11); do tidefsctl filesystem create "$pool/destroy$i" --no-mount; done
         tidefsctl filesystem create "$pool/destroy-control" --no-mount
         tidefsctl filesystem destroy "$pool/destroy-control"
-    elif [ "$mode" = pressure-hold-create ]; then
+    elif [ "$mode" = pressure-hold-create ] || [ -n "${M2_RENAME_SYNC_FIRST:-}" ]; then
         tidefsctl filesystem create "$pool/new-control" --no-mount
     elif [ "$mode" = pressure-hold-snapshot ] || [ "$mode" = pressure-hold-volume ] || [ "$mode" = pressure-hold-clone ] || [ "$mode" = pressure-hold-resize ]; then
         tidefsctl snapshot create "$pool/spare@kept"

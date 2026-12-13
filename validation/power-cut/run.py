@@ -95,6 +95,8 @@ def stage(opts, dst):
                 (out / 'sustained-pinned').touch()
             if opts.mixed_resize_pressure or opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
+            if opts.mixed_rename_sync_first:
+                (out / 'mixed-rename-sync-first').write_text(opts.mixed_rename_sync_first)
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
@@ -1288,6 +1290,8 @@ def main():
     p.add_argument('ublk', nargs='?', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
                    help="matching ublk module file, or 'builtin' for a kernel with BLK_DEV_UBLK=y")
     p.add_argument('artifacts', type=lambda s: Path(s).resolve())
+    p.add_argument('--mixed-rename-sync-first', choices=('fuse', 'ublk'),
+                   help='hold both writes across rename pressure and sync this descriptor first')
     p.add_argument('--mixed-pressure-mirror', action='store_true',
                    help='run snapshot or named volume administration pressure against a two-member raw mirror')
     modes = p.add_mutually_exclusive_group()
@@ -1532,6 +1536,8 @@ def main():
         p.error('--standalone-export requires --ordinary-ublk-fence')
     if not opts.mixed_mirror and (opts.mixed_receipt or opts.mixed_erasure):
         p.error('mixed receipt and erasure options require --mixed-mirror')
+    if opts.mixed_rename_sync_first and opts.mixed_hold_pressure != 'catalog':
+        p.error('--mixed-rename-sync-first requires --mixed-hold-pressure catalog')
     if opts.mixed_pressure_mirror and opts.mixed_hold_pressure not in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'filesystem-snapshot', 'snapshot', 'volume', 'clone', 'resize'):
         p.error('--mixed-pressure-mirror requires --mixed-hold-pressure catalog, property, destroy, volume-destroy, create, filesystem-snapshot, snapshot, volume, clone, or resize')
     if opts.mixed_hold_pressure == 'resize' and not opts.mixed_pressure_mirror:
@@ -1924,6 +1930,7 @@ def main():
         members = (dst / 'mirror-b.raw',) if opts.mixed_pressure_mirror else ()
         roster = 'M2:mixed-layout replicated=2 2' if members else 'M2:mixed-layout single 1'
         resize, held = opts.mixed_resize_pressure, opts.mixed_hold_pressure
+        first = opts.mixed_rename_sync_first
         provision = 'M2:mixed-provision-refused-without-writes volume '
         markers = ('M2:mixed-resize-detach-acked', provision,
                    'M2:mixed-resize-refused-without-writes') if resize else ()
@@ -1931,6 +1938,10 @@ def main():
             carrier = 'ublk' if held in ('ublk', 'filesystem-snapshot') else 'fuse'
             markers = ('M2:mixed-held-write-accepted', f'M2:mixed-held-write-synced {carrier} ')
             if held == 'catalog':
+                if first:
+                    markers = ('M2:mixed-both-writes-accepted', f'M2:mixed-both-synced {first} ',
+                               f'M2:mixed-first-synced {first}', f'M2:mixed-both-exact {first}',
+                               'M2:mixed-create-refused-without-writes ')
                 markers += ('M2:mixed-catalog-refused-without-writes ',)
             elif held == 'property':
                 markers += ('M2:mixed-property-refused-without-writes ',)
@@ -1958,7 +1969,11 @@ def main():
         exact = next(line for line in seen if line.startswith('M2:mixed-pressure-exact '))
         _, volumes, files = exact.split()
         v, f = int(volumes), int(files)
-        if held:
+        if first:
+            boundary = next(line.split() for line in seen if line.startswith(markers[1]))
+            enough = (boundary[2:] == [volumes, files]
+                      and (v, f) == ((480, 16) if members else (1648, 68)))
+        elif held:
             synced = next(line.split() for line in seen if line.startswith(markers[1]))
             sibling, warm, limit = (f, 68, 512) if held == 'ublk' else (v, 544, 4096)
             enough = (synced[2:4] == [volumes, files]
@@ -1996,9 +2011,19 @@ def main():
             cmdline += f' tidefs_catalog=resize-single-{count}'
             markers += (f'M2:mixed-catalog-cold-exact resize-single-{count}',)
         elif held == 'catalog':
-            name = next(line.split()[1] for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
-            if name not in ('spare', 'spare2') or synced[4:] != ['write-refused']:
-                raise RuntimeError(f'invalid catalog pressure boundary: {name}, {synced}')
+            _, name, count = next(line.split() for line in seen if line.startswith('M2:mixed-catalog-refused-without-writes '))
+            if name != ('spare2' if int(count) % 2 else 'spare') or not (0 <= int(count) < 1024):
+                raise RuntimeError(f'invalid catalog pressure boundary: {name}, {count}')
+            if first:
+                if int(count) == 0:
+                    raise RuntimeError('no growing rename with both writes held')
+                created = int(next(line.split()[1] for line in seen if line.startswith('M2:mixed-create-refused-without-writes ')))
+                if not 0 < created < 256:
+                    raise RuntimeError(f'invalid held catalog creation count: {created}')
+                name = f'both-{name}-{created}'
+                markers += (f'M2:mixed-both-exact {first}',)
+            elif synced[4:] != ['write-refused']:
+                raise RuntimeError(f'expected sibling write refusal, saw {synced}')
             cmdline += f' tidefs_catalog={name}'
             markers += (f'M2:mixed-catalog-cold-exact {name}',)
         elif held == 'property':

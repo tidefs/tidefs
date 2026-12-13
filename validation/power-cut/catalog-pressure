@@ -282,6 +282,11 @@ rename)
         if [ "$rc" = 0 ]; then
             from=$to
             i=$((i + 1))
+            # Repeated renames alone can recycle all their own space. Keep
+            # new filesystems live, then try the smaller rename again.
+            if [ "$i" = 1 ] && [ -n "${M2_RENAME_SYNC_FIRST:-}" ]; then
+                "$0" create
+            fi
             continue
         fi
         after=$(member_sectors)
@@ -328,6 +333,11 @@ property)
     ;;
 verify)
     case "$2" in
+    both-*)
+        selected=${2#both-}
+        verify "${selected%-*}"
+        verify_filesystems "${selected##*-}"
+        ;;
     property-2|property-3) verify_worker_property "${2#property-}";;
     snap-*) verify_snapshots "${2#snap-}";;
     fs-snap-*)

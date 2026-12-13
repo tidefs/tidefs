@@ -104,7 +104,7 @@ static void span_range(int fd, int seed) {
     printf("M2:volume-fragment-read-ops-per-sec %.1f\n", samples / t);
 }
 
-static void verify_pressure(int fd, int volume, unsigned done, int held) {
+static void verify_pressure(int fd, int volume, unsigned done, unsigned held_key) {
     const int pages = volume ? VOLUME_PAGES : FILE_PAGES;
     for (int p = 0; p < pages; ++p) {
         unsigned key = 0;
@@ -116,7 +116,7 @@ static void verify_pressure(int fd, int volume, unsigned done, int held) {
             unsigned first = (unsigned)p - 16;
             if (done > first) key = 1000 + first + ((done - 1 - first) / 32) * 32;
         }
-        if (held && p == (volume ? 300 : 5)) key = 37251;
+        if (held_key && p == (volume ? 300 : 5)) key = held_key;
         fill(key);
         if (pread(fd, got, PAGE, (off_t)p * PAGE) != PAGE) fail("read pressure prefix");
         if (memcmp(expected, got, PAGE)) {
@@ -141,7 +141,7 @@ static const char *pressure_op(int fd, unsigned done) {
 
 /* Keep one accepted write out of the selected root while its sibling syncs. */
 static void hold_during_sibling_pressure(int f, int v, int hold_volume,
-                                        unsigned *volumes, unsigned *files, int catalog) {
+                                        unsigned *volumes, unsigned *files, int catalog, const char *first) {
     const char *action = catalog ? getenv("M2_CATALOG_ACTION") : NULL;
     if (catalog && !action) fail("missing catalog pressure action");
     const int fs_snapshot = action && !strcmp(action, "filesystem-snapshot");
@@ -160,6 +160,25 @@ static void hold_during_sibling_pressure(int f, int v, int hold_volume,
             if (pressure_op(f, *files)) fail("pressure before held write");
             ++*files;
         }
+    }
+    if (first) {
+        // Both descriptors stay open with distinct unsynced writes. Only
+        // catalog work may consume space before the first barrier.
+        const unsigned prefill = mirror_catalog ? 480 : 1648;
+        while (*volumes < prefill) {
+            if (pressure_op(v, *volumes)) fail("pressure before holding both writes");
+            ++*volumes;
+        }
+        put(f, 5, 37251);
+        put(v, 300, 37252);
+        puts("M2:mixed-both-writes-accepted"); fflush(stdout);
+        if (system("/catalog-pressure rename") != 0) fail("catalog with both writes held");
+        const int file_first = !strcmp(first, "fuse");
+        barrier(file_first ? f : v);
+        printf("M2:mixed-first-synced %s\n", first); fflush(stdout);
+        barrier(file_first ? v : f);
+        printf("M2:mixed-both-synced %s %u %u\n", first, *volumes, *files);
+        return;
     }
     // Approach the boundary with volume commits before holding a write on
     // this same descriptor. Snapshot attempts, not thousands of FUSE fsyncs,
@@ -220,8 +239,10 @@ static int mixed_pressure(int writing, const char *prefix, int held, int catalog
     if (ioctl(v, BLKGETSIZE64, &len) || len != (uint64_t)VOLUME_PAGES*PAGE) fail("pressure volume geometry");
     if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("pressure file geometry");
     unsigned volumes = 0, files = 0;
+    const char *first = getenv("M2_RENAME_SYNC_FIRST");
+    if (first && strcmp(first, "fuse") && strcmp(first, "ublk")) return 2;
     if (writing && held >= 0) {
-        hold_during_sibling_pressure(f, v, held, &volumes, &files, catalog);
+        hold_during_sibling_pressure(f, v, held, &volumes, &files, catalog, first);
     } else if (writing) {
         const char *stopped = NULL;
         int file = 0;
@@ -247,8 +268,9 @@ static int mixed_pressure(int writing, const char *prefix, int held, int catalog
         if (sscanf(prefix, "%u:%u%c", &volumes, &files, &tail) != 2 || volumes > 4096 || files > (held >= 0 ? 512 : volumes / 8))
             return 2;
     }
-    verify_pressure(f, 0, files, held == 0);
-    verify_pressure(v, 1, volumes, held == 1);
+    verify_pressure(f, 0, files, first || held == 0 ? 37251 : 0);
+    verify_pressure(v, 1, volumes, first ? 37252 : held == 1 ? 37251 : 0);
+    if (first) printf("M2:mixed-both-exact %s\n", first);
     printf("M2:mixed-pressure-exact %u %u\n", volumes, files);
     if (close(v) || close(f)) fail("close pressure consumers");
     return 0;

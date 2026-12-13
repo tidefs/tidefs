@@ -8359,6 +8359,47 @@ fn raw_rename_reprices_buffered_file_and_volume_together() {
 }
 
 #[test]
+fn staged_file_keeps_its_checkpoint_until_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("member.img");
+    fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+    let open = || LocalFileSystem::open_with_block_devices(
+        dir.path().join("meta"), std::slice::from_ref(&image), options(),
+        RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    fs.set_auto_commit(false).unwrap();
+    let inode = fs.create_file("/file", 0o644).unwrap().inode_id;
+    fs.fsync_all().unwrap();
+    fs.create_volume_dataset(
+        "spare", DatasetId::from_bytes([0x41; 16]), 1 << 20,
+        Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+    ).unwrap();
+    let held = |fs: &LocalFileSystem| {
+        fs.store.pool().raw_data_append_credit().unwrap().unwrap()
+            - fs.store.physical_capacity().unwrap().available_bytes
+    };
+    let generation = fs.store.generation();
+    fs.write_file("/file", 0, &[0x35; 4096]).unwrap();
+    let dirty = held(&fs);
+    fs.flush_write_buffer(inode).unwrap();
+    assert_eq!(fs.store.generation(), generation);
+    let staged = held(&fs);
+    assert!(staged >= fs.store.canonical_root_append_cost() && staged < dirty,
+        "staging returned the checkpoint: dirty={dirty}, staged={staged}");
+    fs.rename_pool_dataset("spare", "spare2").unwrap();
+    assert_eq!(held(&fs), staged + 1);
+    fs.fsync_all().unwrap();
+    assert_eq!(held(&fs), 0);
+    drop(fs);
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    assert!(fs.dataset_catalog().contains("spare2"));
+    assert_eq!(fs.read_file("/file").unwrap(), vec![0x35; 4096]);
+}
+
+#[test]
 fn raw_filesystem_snapshot_refusal_preserves_admitted_volume_write() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("member.img");
