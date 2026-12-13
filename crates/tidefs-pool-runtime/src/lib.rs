@@ -4991,10 +4991,11 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<Option<Vec<u8>>> {
-        use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
+        use volume_ranges::BLOCK;
+        const MAX_STAGED_READ_BYTES: usize = 128 * 1024;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         let within = offset % VOLUME_CHUNK_SIZE;
-        if self.export_pin.is_none() || len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
+        if self.export_pin.is_none() || len == 0 || len > MAX_STAGED_READ_BYTES {
             return Ok(None);
         }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
@@ -11291,6 +11292,15 @@ mod tests {
                    [[2; BLOCK], [0; BLOCK]].concat());
         assert!(volume.read_pending_export_blocks(boundary - 2, 3).unwrap().is_none());
         assert!(volume.read_pending_export_blocks(boundary - 1, 3).unwrap().is_none());
+
+        let blocks = 32;
+        let first = boundary - 16;
+        volume.write_blocks(&pool, first, &vec![7; BLOCK * 16]).unwrap();
+        volume.write_blocks(&pool, boundary, &vec![8; BLOCK * 17]).unwrap();
+        volume.zero_blocks(&pool, boundary, 1).unwrap();
+        assert_eq!(volume.read_pending_export_blocks(first, blocks).unwrap().unwrap(),
+                   volume.read_blocks(&pool, first, blocks).unwrap());
+        assert!(volume.read_pending_export_blocks(first, blocks + 1).unwrap().is_none());
     }
 
     #[test]

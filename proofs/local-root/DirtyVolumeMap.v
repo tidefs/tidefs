@@ -783,3 +783,19 @@ Definition pair_select_admitted (both_packed live : bool) :=
 Theorem one_owner_for_packed_pair_preserves_live_check packed live :
   pair_select_admitted packed live = live.
 Proof. now destruct packed. Qed.
+
+(* When every requested block has an admitted edit, the old image is
+   irrelevant. A zero is an edit just like a nonzero replacement. *)
+Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=
+  forallb (fun block => match edit block with Some _ => true | None => false end) blocks.
+
+Theorem staged_read_ignores_predecessor {Block : Type}
+    (left right : nat -> Block) (edit : nat -> option Block) blocks :
+  fully_staged edit blocks = true ->
+  map (fun b => match edit b with Some v => v | None => left b end) blocks =
+  map (fun b => match edit b with Some v => v | None => right b end) blocks.
+Proof.
+  induction blocks as [|block rest IH]; [reflexivity|].
+  simpl. destruct (edit block); [|discriminate].
+  intro H. now rewrite (IH H).
+Qed.
