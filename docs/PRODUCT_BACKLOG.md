@@ -25781,9 +25781,10 @@ refuse before contacting either owner. The two inventories and live files stay
 unchanged. With only one owner left, rollback restores that Pool's saved bytes
 and destroy removes only its snapshot.
 
-**Taken — session e384, unique live owner for name-only snapshot prune.**
-Do not prune either Pool when two reachable owners share the requested name.
-Keep explicit-member and scheduled prune behavior unchanged.
+**Taken — session e384, manual snapshot prune on the live FUSE root.**
+The advertised live route currently refuses the command as unsupported.
+Wire manual retention through the live root owner, require a unique Pool for
+name-only requests, and preserve holds, offline pruning, and scheduled refusal.
 
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
