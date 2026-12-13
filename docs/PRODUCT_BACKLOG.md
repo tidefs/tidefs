@@ -8952,14 +8952,30 @@ Guest b851 `m3-signed-native-rename-locality-repeat.2XcDxD` evidence:
 
 The first run also tried 128 unrelated files. FUSE seeded and exported
 successfully, but `pool import --owner kernel --range-writes` returned
-`EOPNOTSUPP` before the native mount. No rename timing or root cause is
-established at that size. Guest b851 `m3-signed-native-rename-locality.rmZ1qo`:
+`EOPNOTSUPP` before the native mount. No rename timing is established at that size. The next check isolates
+the Pool import refusal. Guest b851 `m3-signed-native-rename-locality.rmZ1qo`:
 `7a92cbbd43db2bf4b14bbf0817ceaaefbb36c07abbfc664dceee97ea8d3e1afc`.
 
-**Taken — session b851, diagnose the native import refusal after a FUSE seed.**
-Repeat the signed 128-file handoff without changing selectors. Capture
-kernel diagnostics and compare read-only native, writable native and cold
-FUSE admission on copies of the same exported member.
+**Taken — session b851, native admission of FUSE-exported raw spans.**
+The signed `tidefs/tidefs@149c5fa8f` 128-file seed selects a serial replay
+span at generation 2, with both span selectors settled and no inventory.
+Both native Pool imports (read-only and range-writes) return `EOPNOTSUPP`
+before mounting. The kernel reports `selected raw span needs serial
+recovery` in `kmod/src/ordinary/checkpoint.rs`. On an exact clone, cold FUSE
+opens the same selected state and reads the original inode, both parent
+sentinels, and all 128 unrelated files. Each arm checked the same full
+member SHA-256 before and after the attempt. The refusal is independent of
+the filesystem manifest edit: it occurs at Pool import before native
+namespace verification. It blocks the local cross-carrier handoff.
+
+Guest b851 `m3-signed-fuse-seed-native-admission.hD68ur` evidence:
+`2f4008ae60735f156e2553f223b032b4dfea8db513d70b19e8af1fd71af37dbc`.
+The retained `seed-128.raw.zst` decompresses to the exact 2 GiB member with
+SHA-256 `277ca4296704c5cb98fb0a0ae1a18fdcdc62f2c1171a1b273be8497efa627eda`.
+Use this member as the before control. Derive a bounded shared replay or
+inventory handoff before changing native admission. Keep checks for exact
+selection, historical receipt births and non-overlapping staging; do not
+admit a writer by treating a serial checkpoint as an empty inventory.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
