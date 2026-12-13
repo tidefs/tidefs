@@ -36,8 +36,31 @@ pub fn enable(file: &File) -> io::Result<()> {
 /// Inspect the opened inode, not the current contents of a directory entry.
 pub fn enforced(file: &File) -> io::Result<bool> {
     let st = statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS)?;
-    Ok(st.stx_attributes_mask.contains(StatxAttributes::VERITY)
-        && st.stx_attributes.contains(StatxAttributes::VERITY))
+    if !st.stx_attributes.contains(StatxAttributes::VERITY) {
+        return Ok(false);
+    }
+    if st.stx_attributes_mask.contains(StatxAttributes::VERITY) {
+        return Ok(true);
+    }
+
+    // Btrfs can mark a sealed inode without advertising the attribute in
+    // the mask. Ask the same inode for its fs-verity digest rather than
+    // trusting an unadvertised bit. The caller still verifies exact bytes.
+    #[repr(C)]
+    struct Digest {
+        algorithm: u16,
+        size: u16,
+        digest: [u8; 64],
+    }
+    const MEASURE: ioctl::Opcode = opcode::read_write::<[u16; 2]>(b'f', 134);
+    let mut args = Digest { algorithm: 0, size: 64, digest: [0; 64] };
+    // SAFETY: the opcode encodes the four-byte flexible-array header.
+    // The ioctl copies at most `size` bytes into its 64-byte trailing array.
+    match unsafe { ioctl::ioctl(file, ioctl::Updater::<MEASURE, _>::new(&mut args)) } {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::NODATA) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Fold a quiesced native replayable block writer. The descriptor must be
