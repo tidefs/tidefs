@@ -17,6 +17,7 @@ case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|su
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
     sustained-write:concurrent|sustained-cold:concurrent) :;;
+    sustained-write:concurrent-refusal|sustained-cold:concurrent-refusal) :;;
     sustained-write:clean|sustained-cold:clean) :;;
     sustained-*) exit 2;;
     *:file-first|*:volume-first) :;;
@@ -310,7 +311,18 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         m2-consumer sustained-churn "$source" "$clone" clean >/sync-times
         if [ -f /mounted-write-offsets ]; then /mounted-write-trace stop; fi
     else
-        m2-consumer sustained-live "$source" "$clone" "$order"
+        if [ "$order" = concurrent-refusal ]; then
+            prefix=
+            for arg in $($bb cat /proc/cmdline); do
+                case "$arg" in
+                    tidefs_refused_prefix=*) [ -z "$prefix" ]; prefix=${arg#*=};;
+                esac
+            done
+            m2-consumer sustained-refused-live "$source" "$clone" "$prefix"
+            echo M2:mixed-refused-prefix-exact
+        else
+            m2-consumer sustained-live "$source" "$clone" "$order"
+        fi
         if [ "$order" = clean ]; then echo "M2:mixed-import-start $imported"; fi
         tidefsctl snapshot extract "$pool@saved" data -o /saved-file
         m2-consumer sustained-saved-file /saved-file
@@ -331,7 +343,15 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"
     cold_phase=after-rollback
     mount_owner "$@"; attach v
-    m2-consumer sustained-rolled-back "$disk"
+    if [ "$order" = concurrent-refusal ]; then
+        source=$disk; original_client=$client
+        attach clone
+        m2-consumer sustained-refused-restored "$source" "$disk" "$prefix"
+        detach
+        client=$original_client; disk=$source; id=${disk#/dev/ublkb}
+    else
+        m2-consumer sustained-rolled-back "$disk"
+    fi
     detach
     tidefsctl pool export "$pool"
     wait "$owner"

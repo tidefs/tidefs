@@ -318,13 +318,16 @@ struct stream {
     unsigned count;
 };
 
-static void churn_put(int fd, unsigned char *data, int page, unsigned key, struct stream *s) {
+static int churn_put(int fd, unsigned char *data, int page, unsigned key, struct stream *s,
+                     int allow_refusal) {
     fill_page(data, key);
     uint64_t start = s->samples ? now_ns() : 0;
-    if (pwrite(fd, data, PAGE, (off_t)page * PAGE) != PAGE) fail("churn pwrite");
+    ssize_t written = pwrite(fd, data, PAGE, (off_t)page * PAGE);
+    if (written == -1 && errno == ENOSPC && allow_refusal) return 1;
+    if (written != PAGE) fail("churn pwrite");
     uint64_t sync = s->write_timings ? now_ns() : 0;
     barrier(fd);
-    if (!s->samples) return;
+    if (!s->samples) return 0;
     uint64_t end = now_ns();
     if (s->write_timings)
         s->write_timings[s->count] = (struct write_timing){start, sync, end};
@@ -332,6 +335,7 @@ static void churn_put(int fd, unsigned char *data, int page, unsigned key, struc
     if (end - s->last > s->max_gap) s->max_gap = end - s->last;
     s->last = end;
     s->samples[s->count++] = end - start;
+    return 0;
 }
 
 static int compare_ns(const void *a, const void *b) {
@@ -383,13 +387,20 @@ struct file_churn {
     unsigned count;
     atomic_uint synced;
     struct stream timing;
+    int allow_refusal, refused;
+    atomic_int stop;
 };
 
 static void *churn_file(void *arg) {
     struct file_churn *file = arg;
     unsigned char data[PAGE] __attribute__((aligned(PAGE)));
     for (unsigned i = 0; i < file->count; ++i) {
-        churn_put(file->fd, data, 0, 0x20000 + i, &file->timing);
+        if (file->allow_refusal && atomic_load(&file->stop)) break;
+        if (churn_put(file->fd, data, 0, 0x20000 + i, &file->timing, file->allow_refusal)) {
+            file->refused = 1;
+            atomic_store(&file->stop, 1);
+            break;
+        }
         atomic_store(&file->synced, i + 1);
     }
     return NULL;
@@ -409,6 +420,32 @@ static int sustained(int argc, char **argv) {
         sustained_check_saved_disk(sustained_open(argv[2], O_RDONLY | O_DIRECT));
         return 0;
     }
+    if (argc == 5 && (!strcmp(verb, "refused-live") || !strcmp(verb, "refused-restored"))) {
+        unsigned writes, files;
+        char trailing;
+        if (sscanf(argv[4], "%4u:%4u%c", &writes, &files, &trailing) != 2 ||
+            !writes || writes >= 8192 || !files || files > 1536) return 2;
+        int restored = !strcmp(verb, "refused-restored");
+        int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
+        int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDONLY);
+        struct stat st;
+        if (fstat(f, &st)) fail("stat recovered file");
+        if (st.st_size != PAGE) return 1;
+        for (int i = 0; i < 2; ++i) {
+            uint64_t len;
+            if (ioctl(i ? clone : v, BLKGETSIZE64, &len)) fail("get recovered volume size");
+            if (len != 1 << 20) return 1;
+        }
+        sustained_check(f, 0, 0x20000 + files - 1);
+        for (unsigned p = 0; p < (1 << 20) / PAGE; ++p) {
+            unsigned saved = p < 32 ? 100 + p : 0;
+            unsigned live = p < 32 && p < writes ? 0x10000 + p + (writes - 1 - p) / 32 * 32 : saved;
+            sustained_check(v, p, restored ? saved : live);
+            sustained_check(clone, p, saved);
+        }
+        return 0;
+    }
     if (argc == 3 && !strcmp(verb, "seed")) {
         int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
         int f = sustained_open("/mnt/data", O_RDWR | O_CREAT | O_EXCL);
@@ -426,7 +463,8 @@ static int sustained(int argc, char **argv) {
     }
     if (argc != 5) return 2;
     const int clean = !strcmp(argv[4], "clean");
-    const int concurrent = clean || !strcmp(argv[4], "concurrent");
+    const int refusal = !strcmp(argv[4], "concurrent-refusal");
+    const int concurrent = clean || refusal || !strcmp(argv[4], "concurrent");
     if (!concurrent && strcmp(argv[4], "long") && strcmp(argv[4], "short")) return 2;
     enum { SHORT_WRITES = 12288 };
     const unsigned count = !strcmp(argv[4], "long") ? 65536 : SHORT_WRITES;
@@ -437,7 +475,7 @@ static int sustained(int argc, char **argv) {
         const int pinned = access("/sustained-pinned", F_OK) == 0;
         const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
-        struct file_churn file = { .fd = f, .count = count / 8, .synced = 0 };
+        struct file_churn file = { .fd = f, .count = count / 8, .allow_refusal = refusal };
         struct stream volume = {0};
         uint64_t start = 0;
         pthread_t writer;
@@ -455,14 +493,26 @@ static int sustained(int argc, char **argv) {
             int rc = pthread_create(&writer, NULL, churn_file, &file);
             if (rc) { errno = rc; fail("start file writer"); }
         }
+        unsigned writes = 0;
+        int volume_refused = 0;
         for (unsigned i = 0; i < count; ++i) {
+            if (refusal && atomic_load(&file.stop)) break;
             unsigned before = concurrent ? atomic_load(&file.synced) : 0;
-            churn_put(v, expected, i % 32, 0x10000 + i, &volume);
+            if (churn_put(v, expected, i % 32, 0x10000 + i, &volume, refusal)) {
+                volume_refused = 1;
+                atomic_store(&file.stop, 1);
+                break;
+            }
+            ++writes;
             if (concurrent) {
                 if (atomic_load(&file.synced) > before) ++overlap;
             } else if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
             if (i + 1 == 8192) {
-                churn_put(v, expected, 48, 0x3ffff, &volume);
+                if (refusal) {
+                    fputs("no early overwrite refusal before the allocation boundary\n", stderr);
+                    return 1;
+                }
+                churn_put(v, expected, 48, 0x3ffff, &volume, 0);
                 sustained_check(v, 48, 0x3ffff);
                 sustained_check(clone, 48, 0);
                 if (pinned) {
@@ -479,6 +529,14 @@ static int sustained(int argc, char **argv) {
         if (concurrent) {
             int rc = pthread_join(writer, NULL);
             if (rc) { errno = rc; fail("join file writer"); }
+            if (refusal) {
+                unsigned files = atomic_load(&file.synced);
+                if ((!volume_refused && !file.refused) || !overlap || !writes || !files) return 1;
+                printf("M2:mixed-overwrite-refused %u %u %d %d\n",
+                       writes, files, volume_refused, file.refused);
+                if (fflush(stdout)) fail("announce acknowledged prefix");
+                for (;;) pause();
+            }
             if (!overlap) {
                 fputs("no file sync observed during a volume overwrite\n", stderr);
                 return 1;

@@ -215,12 +215,13 @@ The guest exited 1 without the joint acknowledgement. Neither member
 had been removed or damaged. The last visible completed FLUSH had audit
 sequence 875. That sequence is not an application write count.
 
-To reproduce, use the concurrent mirror write boot above, but allocate
-each new raw image with `posix_fallocate(fd, 0, 64 << 20)` instead of
-truncating to 16 MiB. Keep the 1 MiB volume, clone, snapshots and both
-sync streams unchanged. This run used Linux `7.0.0-44-generic`, QEMU
-8.2.2, KVM, two vCPUs, 1 GiB RAM and `cache=none`. The outer VM still
-had 30 GiB free. That does not establish available space inside the Pool.
+To repeat the same geometry, add `--mixed-sustained-mirror-64m` to the
+concurrent mirror command above. It preallocates each new raw image
+instead of sparsely truncating it to 16 MiB. The 1 MiB volume, clone,
+snapshots and both sync streams are unchanged. The original run used Linux
+`7.0.0-44-generic`, QEMU 8.2.2, KVM, two vCPUs, 1 GiB RAM and `cache=none`.
+The outer VM still had 30 GiB free. That does not establish available
+space inside the Pool.
 Keep this failure separate from the [clean runs on 256 MiB partitions](../sustained-mirror-zvol/README.md#three-matched-mixed-trials-on-0c2830283).
 
 | Evidence | SHA-256 |
@@ -230,8 +231,41 @@ Keep this failure separate from the [clean runs on 256 MiB partitions](../sustai
 
 #### Cold reopen after a refused file or volume overwrite
 
-**Both runs recovered the last synced bytes. Neither finished the
-workload.** Two fresh 64 MiB pairs used the [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --mixed-sustained concurrent-refusal --mixed-sustained-mirror --mixed-sustained-mirror-64m
+```
+
+Use this separate profile to test recovery after an early overwrite
+refusal. It accepts only `ENOSPC` from `pwrite` before the extra allocation,
+not a short write or a failed sync. Both writers finish any in-flight call
+before reporting the exact acknowledged counts and which carrier refused.
+After the guest cut, a new boot must verify both live prefixes, the saved
+file and the clone, then export, roll back and verify the restored volume,
+clone and live file before the final export. This does not pass the full
+concurrent workload, which still requires both writers to finish.
+
+On the `ae0f63423` release-mode `tidefsctl` built from source with
+`block-volume`, the full workload again stopped at `pwrite` with
+`ENOSPC` and did not reach the crash marker. A fresh diagnostic pair
+refused a volume overwrite after 946 volume and 1,055 file syncs. Both
+copies of the inventory selector on each member agreed at epoch 8.
+The host killed QEMU with the data descriptors still open. The next
+guest verified the live prefixes, saved file and clone and exported
+the Pool. Offline rollback still returned `ENOSPC`, so the diagnostic
+did not reach its post-rollback check. This was guest loss with
+`cache=none`, not physical power loss or a packaged-build result.
+
+| `ae0f63423` evidence | SHA-256 |
+| --- | --- |
+| Release-mode CLI | `8d5840fa8796c4c749b0772180516616d2ad6f4fec5405a51cedd505f7622250` |
+| Full concurrent write console | `6ecbebc59b581aea2e1688f01ba8bf769d039f0f478faa14e5ca65624ca7290b` |
+| Diagnostic cut console | `970603f76016ba22ebec6d7488be7178b000de347d0f4dea51a53710baf3e10d` |
+| Diagnostic cold console | `00583ac8d7c7d54f979f44e9567c3f082e67d55c5709d88a22916e4801cfbc23` |
+
+**Earlier runs on `0c2830283`: both recovered their last synced bytes;
+neither finished the workload.** Two fresh 64 MiB pairs used the
+[same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).
 A private diagnostic changed the consumer, not TideFS. In one run the
 file writer got `ENOSPC`. In the other the block writer got it, and
 volume rollback also ran out of space after a successful export.

@@ -862,11 +862,15 @@ def mixed_sustained(opts):
     disk, *peers = (opts.artifacts / name for name in names)
     for member in (disk, *peers):
         with member.open('xb') as image:
-            image.truncate(16 << 20)
+            if opts.mixed_sustained_mirror_64m:
+                os.posix_fallocate(image.fileno(), 0, 64 << 20)
+            else:
+                image.truncate(16 << 20)
     profile = opts.mixed_sustained
     marker = {'long': 'M2:mixed-sustained-ack 65536 8192',
               'short': 'M2:mixed-sustained-ack 12288 1536',
-              'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap='}.get(profile)
+              'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap=',
+              'concurrent-refusal': 'M2:mixed-overwrite-refused '}.get(profile)
     pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
     scrub = ('M2:mixed-release-scrub-exact',)
     hold_to_cut = opts.mixed_sustained_pinned == 'cut'
@@ -882,8 +886,20 @@ def mixed_sustained(opts):
     for member in (disk, *peers):
         epoch, _ = verify_inventory_selectors(member)
         print(f'M2:mixed-sustained-selector {epoch}', flush=True)
+    cold_args = ''
+    expected = ('M2:mixed-sustained-cold-exact',)
+    if profile == 'concurrent-refusal':
+        refusal = next(line[len(marker):] for line in seen if line.startswith(marker))
+        match = re.fullmatch(r'([1-9][0-9]*) ([1-9][0-9]*) ([01]) ([01])', refusal)
+        if not match:
+            raise RuntimeError(f'invalid refused overwrite marker: {refusal!r}')
+        volume, files, volume_refused, file_refused = map(int, match.groups())
+        if not (volume < 8192 and files <= 1536 and (volume_refused or file_refused)):
+            raise RuntimeError(f'invalid acknowledged overwrite prefix: {refusal!r}')
+        cold_args = f'tidefs_refused_prefix={volume}:{files}'
+        expected = ('M2:mixed-refused-prefix-exact', *expected)
     cold = boot(opts, f'mixed-sustained-cold:{profile}', disk, members=peers,
-                expect=('M2:mixed-sustained-cold-exact',))
+                expect=expected, extra_cmdline=cold_args)
     if profile == 'clean':
         report_mixed_sync(seen, cold)
 
@@ -1385,6 +1401,8 @@ def main():
                    help='with --mixed-release-reuse, cut before selection and after one selector')
     p.add_argument('--mixed-sustained-mirror', action='store_true',
                    help='run the mixed sustained gate on two direct raw members')
+    p.add_argument('--mixed-sustained-mirror-64m', action='store_true',
+                   help='preallocate both 64 MiB members for the concurrent mirror cut')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
                    help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
@@ -1434,7 +1452,7 @@ def main():
                        help='drain a deferred volume release with FUSE and ublk held open')
     modes.add_argument('--mixed-release-reuse', action='store_true',
                        help='prove physical reuse after deferred release against a retained victim')
-    modes.add_argument('--mixed-sustained', choices=('short', 'long', 'concurrent', 'clean'),
+    modes.add_argument('--mixed-sustained', choices=('short', 'long', 'concurrent', 'concurrent-refusal', 'clean'),
                        help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
                        help='bound mounted disk slot use across repeated owner losses')
@@ -1556,6 +1574,11 @@ def main():
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
         p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
+    concurrent = ('concurrent', 'concurrent-refusal')
+    if opts.mixed_sustained_mirror_64m and (not opts.mixed_sustained_mirror or opts.mixed_sustained not in concurrent):
+        p.error('--mixed-sustained-mirror-64m requires a concurrent mixed sustained mirror')
+    if opts.mixed_sustained == 'concurrent-refusal' and not opts.mixed_sustained_mirror_64m:
+        p.error('--mixed-sustained concurrent-refusal requires --mixed-sustained-mirror-64m')
     if opts.mixed_sustained in ('concurrent', 'clean') and not opts.mixed_sustained_mirror:
         p.error(f'--mixed-sustained {opts.mixed_sustained} requires --mixed-sustained-mirror')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
