@@ -11,7 +11,7 @@
 
 pub mod filesystem_reclaim_index;
 mod reclaim_fold;
-pub use reclaim_fold::PreparedReclaimFold;
+pub use reclaim_fold::{PreparedReclaimFold, ReclaimFoldPageCredit};
 mod pending_payload;
 pub use pending_payload::{PayloadClaim, StagedFileCheckpoint};
 use pending_payload::PendingPayload;
@@ -2106,6 +2106,14 @@ impl PoolRuntime {
     /// Local filesystem code verifies every referenced row before entering
     /// this operation, holding the same owner across both steps.
     pub fn select_verified_flat_reclaim_base(&mut self, generation: u64, base: [u8; 32]) -> Result<bool> {
+        self.select_verified_reclaim_base(generation, base, false)
+    }
+
+    pub fn select_verified_routed_reclaim_base(&mut self, generation: u64, base: [u8; 32]) -> Result<bool> {
+        self.select_verified_reclaim_base(generation, base, true)
+    }
+
+    fn select_verified_reclaim_base(&mut self, generation: u64, base: [u8; 32], routed: bool) -> Result<bool> {
         self.ensure_publishable()?;
         let id = ROOT_DATASET_ID;
         if self.pool.is_read_only() || !self.can_protect_ordinary_root()
@@ -2120,13 +2128,23 @@ impl PoolRuntime {
         {
             return Ok(false);
         }
-        let envelope = filesystem_reclaim_index::empty_debt_index(base);
+        let mut dependencies = Vec::new();
+        let selected_base = if routed {
+            let (_, flat) = self.filesystem_reclaim_base(id, base)?;
+            let index = self.route_verified_flat_base(&flat)?;
+            let digest = *blake3::hash(&index).as_bytes();
+            dependencies.push((filesystem_reclaim_index_key(id, &digest), index));
+            digest
+        } else {
+            base
+        };
+        let envelope = filesystem_reclaim_index::empty_debt_index(selected_base);
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         next.reclaim_debt_format = true;
         let mut entries = Vec::with_capacity(1);
         append_reclaim_update(&mut next, FilesystemReclaimQueueUpdate {
-            dataset_id: id, index: &envelope, pages: &[],
+            dataset_id: id, index: &envelope, pages: &dependencies,
         }, &mut entries)?;
         self.validate_root_publication(&next)?;
         let held = self.held_administrative_payload_bytes()?;

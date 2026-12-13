@@ -47,6 +47,45 @@ pub fn rows(bytes: &[u8]) -> Result<impl Iterator<Item = (usize, &[u8; 32])>> {
     Ok(rows)
 }
 
+pub const ROUTED_MAGIC: &[u8; 8] = b"VLFSRQB2";
+
+pub struct BasePage<'a> {
+    pub prefix: Option<u8>,
+    pub count: usize,
+    pub digest: &'a [u8; 32],
+}
+
+/// The selected object authenticates every route. The reader of a page
+/// must still verify that all decoded keys belong to that route.
+pub fn base_pages(bytes: &[u8]) -> Result<Vec<BasePage<'_>>> {
+    if let Some(body) = bytes.strip_prefix(ROUTED_MAGIC) {
+        let width = ROW_BYTES + 1;
+        let invalid = PoolRuntimeError::CorruptRoot("invalid routed reclaim base");
+        if body.len() % width != 0 || body.len() / width > MAX_DEBT_BASE_PAGES {
+            return Err(invalid);
+        }
+        let mut pages = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut previous = None;
+        for row in body.chunks_exact(width) {
+            let prefix = row[0];
+            let count = u16::from_le_bytes([row[1], row[2]]) as usize;
+            let digest: &[u8; 32] = row[3..].try_into().expect("fixed routed page reference width");
+            if previous.is_some_and(|p| p > prefix) || !(1..=MAX_PAGE_ENTRIES).contains(&count) || !seen.insert(digest) {
+                return Err(invalid);
+            }
+            previous = Some(prefix);
+            pages.push(BasePage { prefix: Some(prefix), count, digest });
+        }
+        return Ok(pages);
+    }
+    let rows = rows(bytes)?;
+    if rows.size_hint().0 > MAX_DEBT_BASE_PAGES {
+        return Err(PoolRuntimeError::CorruptRoot("selected reclaim base exceeds its page bound"));
+    }
+    Ok(rows.map(|(count, digest)| BasePage { prefix: None, count, digest }).collect())
+}
+
 /// Experimental selected envelope. The canonical root names this object in
 /// the same slot as a flat index; the two layouts are mutually exclusive.
 pub const DEBT_MAGIC: &[u8; 8] = b"VLFSRQD2";

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Private fold for the bounded, prefix-paged reclaim base. The legacy
-//! index has no routing table, so planning verifies all pages but only
-//! encodes changed prefixes. Cold recovery still verifies inherited pages.
+//! Private fold for the bounded, prefix-paged reclaim base. A routed
+//! index permits charging touched pages before reading them.
 
 use super::filesystem_reclaim_index::{
-    self as index, MAGIC, MAX_DEBT_BASE_PAGES, MAX_PAGE_ENTRIES, debt_batch_key, debt_index, page_key,
+    self as index, MAGIC, MAX_DEBT_BASE_PAGES, MAX_PAGE_ENTRIES, ROUTED_MAGIC, debt_batch_key, debt_index, page_key,
 };
 use super::{
     DeviceIoClass, ObjectKey, PendingPayload, PoolRuntime, PoolRuntimeError, ROOT_DATASET_ID, Result,
@@ -14,6 +13,14 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use tidefs_types_reclaim_queue_core::{ObjectKey as RowKey, ReclaimQueueEntry as Row};
 
 const WIDTH: usize = Row::ENCODED_SIZE;
+
+/// Logical base-page work only. This does not price envelope, batch, or
+/// index reads, member framing, or placement receipts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReclaimFoldPageCredit {
+    pub reads: usize,
+    pub payload_bytes: usize,
+}
 
 pub struct PreparedReclaimFold {
     owner: Arc<PendingPayload>,
@@ -32,7 +39,7 @@ fn decode_rows(bytes: &[u8]) -> impl Iterator<Item = Result<Row>> + '_ {
 }
 
 impl PoolRuntime {
-    pub fn prepare_reclaim_fold(&self, generation: u64, predecessor: [u8; 32]) -> Result<Option<PreparedReclaimFold>> {
+    pub fn prepare_reclaim_fold(&self, generation: u64, predecessor: [u8; 32], credit: &mut ReclaimFoldPageCredit) -> Result<Option<PreparedReclaimFold>> {
         let Some(birth) = self.frozen_debt_birth else { return Ok(None); };
         let Some(envelope) = self.verified_reclaim_predecessor(generation, predecessor)? else { return Ok(None); };
         let debt = debt_index(&envelope)?;
@@ -43,21 +50,30 @@ impl PoolRuntime {
             touched.entry(row?.object_key.0[0]).or_default();
         }
         let (_, base) = self.filesystem_reclaim_base(ROOT_DATASET_ID, *debt.base)?;
-        let refs = index::rows(&base)?;
-        if index::rows(&base)?.count() > MAX_DEBT_BASE_PAGES { return Ok(None); }
+        let refs = index::base_pages(&base)?;
+        let routed = base.starts_with(ROUTED_MAGIC);
+        let mut cost = ReclaimFoldPageCredit { reads: 0, payload_bytes: 0 };
+        for page in &refs {
+            if page.prefix.is_none_or(|prefix| touched.contains_key(&prefix)) {
+                cost.reads += 1;
+                cost.payload_bytes += page.count * WIDTH;
+            }
+        }
+        if cost.reads > credit.reads || cost.payload_bytes > credit.payload_bytes { return Ok(None); }
+        credit.reads -= cost.reads;
+        credit.payload_bytes -= cost.payload_bytes;
         let mut inherited = BTreeMap::<u8, Vec<(usize, [u8; 32])>>::new();
         let mut known = BTreeSet::new();
         let mut last = None;
-        for (count, digest) in refs {
-            let page = self.read_fold_object(page_key(ROOT_DATASET_ID, digest), count, digest)?;
-            let prefix = page[0];
+        for index::BasePage { prefix, count, digest } in refs {
             if !known.insert(*digest) { return Err(corrupt("duplicate reclaim fold page")); }
-            for row in decode_rows(&page) {
-                let row = row?;
-                if row.object_key.0[0] != prefix || last.is_some_and(|key| key >= row.object_key) {
-                    return Err(corrupt("reclaim fold base is not ordered within its prefixes"));
-                }
-                last = Some(row.object_key);
+            if let Some(p) = prefix.filter(|prefix| !touched.contains_key(prefix)) {
+                inherited.entry(p).or_default().push((count, *digest));
+                continue;
+            }
+            let page = self.read_fold_object(page_key(ROOT_DATASET_ID, digest), count, digest)?;
+            let prefix = prefix.unwrap_or(page[0]);
+            for row in checked_rows(&page, prefix, &mut last)? {
                 if let Some(bucket) = touched.get_mut(&prefix) { bucket.insert(row.object_key, row); }
             }
             if !touched.contains_key(&prefix) { inherited.entry(prefix).or_default().push((count, *digest)); }
@@ -66,7 +82,7 @@ impl PoolRuntime {
             let row = row?;
             touched.get_mut(&row.object_key.0[0]).expect("frozen routes collected").insert(row.object_key, row);
         }
-        let mut next = MAGIC.to_vec();
+        let mut next = if routed { ROUTED_MAGIC } else { MAGIC }.to_vec();
         let mut pages = Vec::new();
         for prefix in 0..=u8::MAX {
             if let Some(bucket) = touched.remove(&prefix) {
@@ -74,14 +90,15 @@ impl PoolRuntime {
                 for chunk in rows.chunks(MAX_PAGE_ENTRIES) {
                     let page = chunk.iter().flat_map(|row| row.encode()).collect::<Vec<u8>>();
                     let digest = *blake3::hash(&page).as_bytes();
-                    write_reference(&mut next, chunk.len(), &digest);
+                    write_reference(&mut next, routed.then_some(prefix), chunk.len(), &digest);
                     if !known.contains(&digest) { pages.push((page_key(ROOT_DATASET_ID, &digest), page)); }
                 }
             } else if let Some(refs) = inherited.remove(&prefix) {
-                for (count, digest) in refs { write_reference(&mut next, count, &digest); }
+                for (count, digest) in refs { write_reference(&mut next, routed.then_some(prefix), count, &digest); }
             }
         }
-        if index::rows(&next)?.count() > MAX_DEBT_BASE_PAGES { return Ok(None); }
+        let width = if routed { 35 } else { 34 };
+        if (next.len() - MAGIC.len()) / width > MAX_DEBT_BASE_PAGES { return Ok(None); }
         Ok(Some(PreparedReclaimFold { owner: Arc::clone(&self.pending_payload), birth, base: *debt.base,
             frozen: (count, *frozen), index: next, pages }))
     }
@@ -107,6 +124,19 @@ impl PoolRuntime {
         Ok(true)
     }
 
+    pub(super) fn route_verified_flat_base(&self, flat: &[u8]) -> Result<Vec<u8>> {
+        let mut index = ROUTED_MAGIC.to_vec();
+        let mut last = None;
+        let refs = index::base_pages(flat)?;
+        for index::BasePage { prefix, count, digest } in refs {
+            if prefix.is_some() { return Err(corrupt("expected flat reclaim base")); }
+            let page = self.read_fold_object(page_key(ROOT_DATASET_ID, digest), count, digest)?;
+            checked_rows(&page, page[0], &mut last)?;
+            write_reference(&mut index, Some(page[0]), count, digest);
+        }
+        Ok(index)
+    }
+
     fn read_fold_batch(&self, count: usize, digest: &[u8; 32]) -> Result<Vec<u8>> {
         self.read_fold_object(debt_batch_key(ROOT_DATASET_ID, digest), count, digest)
     }
@@ -121,7 +151,21 @@ impl PoolRuntime {
     }
 }
 
-fn write_reference(index: &mut Vec<u8>, count: usize, digest: &[u8; 32]) {
+fn checked_rows(page: &[u8], prefix: u8, last: &mut Option<RowKey>) -> Result<Vec<Row>> {
+    let mut verified = Vec::with_capacity(page.len() / WIDTH);
+    for row in decode_rows(page) {
+        let row = row?;
+        if row.object_key.0[0] != prefix || last.is_some_and(|key| key >= row.object_key) {
+            return Err(corrupt("reclaim fold base is not ordered within its prefixes"));
+        }
+        *last = Some(row.object_key);
+        verified.push(row);
+    }
+    Ok(verified)
+}
+
+fn write_reference(index: &mut Vec<u8>, prefix: Option<u8>, count: usize, digest: &[u8; 32]) {
+    index.extend(prefix);
     index.extend_from_slice(&(count as u16).to_le_bytes());
     index.extend_from_slice(digest);
 }

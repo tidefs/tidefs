@@ -386,8 +386,14 @@ impl DatasetRetirementGraph {
             } else {
                 index.as_slice()
             };
-            for (_, digest) in filesystem_reclaim_index::rows(flat)? {
-                self.nominate(filesystem_reclaim_index::page_key(id, digest))?;
+            if index.starts_with(filesystem_reclaim_index::DEBT_MAGIC) {
+                for page in filesystem_reclaim_index::base_pages(flat)? {
+                    self.nominate(filesystem_reclaim_index::page_key(id, page.digest))?;
+                }
+            } else {
+                for (_, digest) in filesystem_reclaim_index::rows(flat)? {
+                    self.nominate(filesystem_reclaim_index::page_key(id, digest))?;
+                }
             }
         }
         for r in root.dataset_roots.values().copied() {
