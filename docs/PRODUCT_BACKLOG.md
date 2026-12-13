@@ -4468,6 +4468,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, unique live owner for name-only dataset rename.**
+Route filesystem and volume rename through the same unique-owner check as
+other dataset operations. Verify that neither same-name Pool is modified
+when a name-only rename is ambiguous. Explicit-device routing is separate.
+
 **Name-only dataset commands require a unique live Pool owner.** On Linux,
 `dataset list` previously chose one of two reachable Pools with the same name.
 Scoped list, property reads, create, resize and destroy now refuse with a
