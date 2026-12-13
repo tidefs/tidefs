@@ -516,11 +516,13 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
-- **Pool roster admission:** **Taken — snajpagent 1c37, writable import.**
-  Reject ambiguous replay keys across the durable local roster before writable
-  mounted or standalone Pool import can change a member. Verify both orders,
-  exact read-only identity where admissible, and a valid control. Creation,
-  add, and replacement are outside this claim.
+- **Pool roster admission:** writable mounted and standalone Pool admission
+  reject duplicate placement replay keys across the durable roster before label
+  activation or writable recovery. The [Linux import regression](../apps/tidefsctl/tests/pool_import_roster.rs)
+  checked unchanged members in both input orders on a one-copy Pool, opened a
+  distinct-key control, and verified that read-only access rejected a wrong GUID
+  suffix. The mounted check ran through `tidefsctl pool import`; the standalone
+  check reached its Pool-admission boundary, not a Linux ublk queue.
   **Ordinary Pool creation:** reserve every labelled member's replay key
   before assigning any new GUID. A blank member gets up to eight draws;
   exhaustion or a conflict between retained labels refuses before media
@@ -538,13 +540,11 @@ evidence that it used combined file preparation.
   on Linux 6.8.0-155 with the Cargo build at `3ad7d9cdf`: retry kept the saved
   GUID, recovered exact live and snapshot data, and mounted a writable successor.
   These checks do not qualify physical power loss, performance, or device add.
-  Extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
-  to writable import and device add before mutation. Use
-  two different device GUIDs with equal first eight bytes. Try a one-copy
-  write with only one affordable tail, then reverse candidate order. Require
-  refusal before any member changes. Repeat with a missing member and a
-  replacement. Check strict read-only access by full GUID, rejection of a
-  wrong suffix, and ordinary file sync and volume FLUSH on a valid roster.
+  **Remaining:** extend the [replay identity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
+  to device add before candidate initialization. The existing Store helper
+  has no operator carrier. When device add is exposed, verify refusal on two
+  full GUIDs with equal keys before either member changes. Exercise ordinary
+  file sync and ublk FLUSH on a valid roster after add and cold reopen.
 - **A mounted owner now recovers the same interrupted reservation as ublk.**
   The access probe and service use the members verified at import. Only a
   complete mirror with the same selected root and a proven marker-only
