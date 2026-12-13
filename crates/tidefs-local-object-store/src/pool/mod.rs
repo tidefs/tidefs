@@ -28180,6 +28180,25 @@ mod tests {
     }
 
     #[test]
+    fn detached_mirror_metadata_refuses_a_bad_peer_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        }, &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"one mirrored metadata object");
+        let bytes = [0x42; 4096];
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &bytes).unwrap();
+        let (_, plan) = pool.prepare_current_mirror_metadata(key).unwrap().unwrap();
+        assert_eq!(plan.read().unwrap(), bytes);
+        pool.devices[1].put_pool_internal(key, &[0x53; 4096]).unwrap();
+        pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &receipt.encode().unwrap()).unwrap();
+        let (_, plan) = pool.prepare_current_mirror_metadata(key).unwrap().unwrap();
+        assert!(plan.read().is_none());
+        assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
+    }
+
+    #[test]
     fn detached_mirror_map_rechecks_both_descendant_births() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
