@@ -31028,6 +31028,18 @@ Evidence SHA-256 (refill / prepared witness cut):
 `eaf30104958e7c6778239d20120ffd8d3e41afb7c4bdec3d85284411ebbfeccd` /
 `4defe72e3379b895d3dcee865ae8c68cd5187c6d8e7b257a4172b9add457f941`.
 
+**The mapped prototype misses the equal-durability write baseline.** On
+the same CLI, the four alternating Linux loop trials per profile each ran
+192 direct 4 KiB overwrites with an `fsync` after every write. Both arms
+reopened with the same exact 8 MiB image. Median throughput and p95 were
+486 IOPS and 2.36 ms versus 1,306 IOPS and 0.84 ms on OpenZFS for Strict;
+555 IOPS and 1.93 ms versus 1,613 IOPS and 0.70 ms for Writeback. The loop
+counters reported 32 KiB and three flushes per TideFS overwrite versus
+8 KiB and one flush on OpenZFS. This is a separate short write comparison,
+not the saturated refill run or a physical power-loss check.
+Evidence SHA-256:
+`74f15ee3efb88058ccde50f65da06abe160211c166b4e0aefe7246a763338c6e`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
