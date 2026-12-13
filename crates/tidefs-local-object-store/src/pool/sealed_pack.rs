@@ -143,7 +143,10 @@ impl Pool {
             self.sync_data()?;
         }
         let selected = self.raw_canonical_selection_from(project).ok_or_else(unverified)?;
-        let mut credit = super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 };
+        // Price the entire selector, receipt, root and generation readback.
+        // Retirement does not stage a fast replacement; its existing framed
+        // read budget is the limit, not the replacement path's root size.
+        let mut credit = include!("named_pack_retire_credit.inc");
         let receipt = self.verify_raw_canonical_selection_frames(selected, &mut credit)?
             .ok_or_else(unverified)?;
         if !include!("named_pack_retire_root.inc") {

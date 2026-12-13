@@ -11746,6 +11746,7 @@ impl Pool {
     /// selector and consecutive indexed births. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
         self.raw_canonical_selection_from(LocalObjectStore::raw_replacement_predecessor_locations)
+            .filter(|selected| selected.records.payload.payload_len <= 64 * 1024)
     }
 
     fn raw_canonical_selection_from(
@@ -11762,7 +11763,7 @@ impl Pool {
         }
         let store = self.raw_primary_store();
         let (payload, receipt) = locations(store, key)?;
-        if payload.payload_len > 64 * 1024 || receipt.payload_len > 4096 {
+        if receipt.payload_len > 4096 {
             return None;
         }
         Some(RawCanonicalSelection {

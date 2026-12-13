@@ -518,6 +518,22 @@ Print Assumptions pack_retirement_requires_exact_unreachable_graph.
 Print Assumptions no_staging_alias_without_custody.
 Print Assumptions durable_pack_retirement_releases_both_names.
 
+(* Retirement pays for a fresh selector and its receipt, root and generation
+   frames before I/O. Bound the total framed quote, not the root length used
+   to admit the separate fast replacement operation. A fitting quote does
+   not authenticate anything by itself. *)
+Definition pack_retirement_read_fits reads framed_bytes :=
+  (reads <=? 8) && (framed_bytes <=? 128 * 1024).
+
+Theorem pack_retirement_read_fits_exact reads framed_bytes :
+  pack_retirement_read_fits reads framed_bytes = true <->
+  reads <= 8 /\ framed_bytes <= 128 * 1024.
+Proof. unfold pack_retirement_read_fits. now rewrite andb_true_iff, !Nat.leb_le. Qed.
+
+Redirect "named-pack-retire-credit" Eval vm_compute in
+  "super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 }"%string.
+Print Assumptions pack_retirement_read_fits_exact.
+
 (* A staging-only file never supplied selected custody. The caller has
    checked the exact retained graph under the locked owner. A successful
    unlink must also have one authenticated, sealed local name. This models
