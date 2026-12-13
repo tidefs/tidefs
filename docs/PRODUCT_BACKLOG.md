@@ -2905,11 +2905,12 @@ salt, leave member bytes and modification time unchanged, and create no host
 keystore. Explicit devices can still identify a live owner. Pool creation
 envelopes, key rotation, and the live seal implementation are unchanged.
 
-**Taken — snajpagent 1c37, explicit-device Pool key rotation.** Check
-whether `pool rotate-key` can acknowledge a rewrap in a detached host
-keystore. Refuse unsupported offline rotation without changing members or old
-host state. Preserve live-owner dispatch and leave encrypted Pool creation
-and the live rotation implementation separate.
+**Pool key rotation requires a live Pool owner.** The previous
+`pool rotate-key --devices` could report success after rewrapping a detached
+host key without changing the selected member. On Linux, the command now
+refuses without a live owner, leaves the old host key and member unchanged,
+and does not create an absent host keystore. Live dispatch and encrypted Pool
+creation are unchanged.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
