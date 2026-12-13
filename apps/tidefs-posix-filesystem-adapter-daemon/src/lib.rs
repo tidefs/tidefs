@@ -2160,6 +2160,7 @@ fn prepare_mount(
     {
         let owner = import_owner.as_deref().ok_or("host file read needs an exact import record")?;
         let fence = owner.retain_member_io().map_err(|error| format!("retain host read import record: {error}"))?;
+        if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_TRACE").is_some() { eprintln!("hosted-read configured"); }
         adapter = adapter.with_hosted_file_read(shared_pool_owner.clone(), directory.into(), fence);
     }
     Ok(PreparedMount {
