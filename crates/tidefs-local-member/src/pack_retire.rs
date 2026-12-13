@@ -14,6 +14,9 @@ pub(super) struct Candidate {
     file: File,
     bytes: u64,
     unlinked: bool,
+    // Drop after `file`. Moving this candidate to retirement does not
+    // return custody credit, including when a directory sync is uncertain.
+    _charge: Option<custody::Charge>,
 }
 #[derive(Debug, Default)]
 pub(super) struct Pending(Mutex<VecDeque<Candidate>>);
@@ -64,6 +67,7 @@ pub enum Retirement {
 impl PackDirectory {
     pub(super) fn pin(
         &self, id: PackId, file: File, bytes: u64, identity: (u64, u64),
+        charge: Option<custody::Charge>,
     ) -> Arc<PackPin> {
         Arc::new(PackPin {
             candidate: Some(Candidate {
@@ -71,6 +75,7 @@ impl PackDirectory {
                 file,
                 bytes,
                 unlinked: false,
+                _charge: charge,
             }),
             identity,
             queue: Arc::downgrade(&self.pending),
