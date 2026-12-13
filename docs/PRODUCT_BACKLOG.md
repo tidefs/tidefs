@@ -2443,10 +2443,6 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent bb61, local mirror repair instructions.** Connect the
-documented mounted-root scrub and repair commands, the check after recovery,
-and the covered refusal cases. This does not take runtime or release work.
-
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.

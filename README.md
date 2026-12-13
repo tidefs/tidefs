@@ -700,12 +700,30 @@ with `tidefsctl pool import` to use the restored filesystem. `snapshot receive`
 does not restore streams into a Pool. Rollback uses a snapshot already retained
 on the selected Pool; it is not a way to import a stream.
 
-To repair a damaged copy in a mounted local mirror, keep the writable root
-mounted and close other filesystem mounts and block attachments. Run
-`tidefsctl pool scrub POOL` to inspect findings without repairing them, then
-`tidefsctl pool repair POOL` to request repair. The owner checks that exactly
-one replica is damaged and that it can verify a clean source before writing.
-A read-only import cannot repair.
+To repair a damaged copy of a root filesystem block on a local two-member
+mirror, use the mounted Pool owner:
+
+1. Run `tidefsctl pool scrub POOL` to inspect the damage without repairing it.
+   A clean result covers only the mounted root's current content. It does
+   not check other filesystems, volumes, or snapshots. `pool status` can
+   report both members online even when scrub finds damage.
+2. If scrub reports one finding, stop writes, sync pending changes, and close
+   other filesystem mounts and block attachments. Keep the root mounted
+   writable, then run `tidefsctl pool repair POOL`. The owner checks the
+   finding again and requires one damaged copy and a verified clean source.
+   It refuses a clean scan (`no-repair-needed`), multiple findings, or a
+   read-only owner.
+3. After repair completes, export and reimport the Pool. Read the affected
+   file, compare it with a known good copy if available, and repeat
+   `tidefsctl pool scrub POOL`. For an affected root snapshot, also run
+   `tidefsctl snapshot scrub POOL@SNAPSHOT` to verify its retained data.
+
+If the owner stops during repair, do not edit the members or assume the
+repair completed. An unfinished repair can make read-only import refuse.
+Reopen with the same members and root authentication key on the normal
+writable import path. If recovery succeeds, verify the reopened file and
+scrub results as above. See the [installed mirror repair and recovery
+checks](validation/mounted-repair-workers/README.md#installed-repair-ce796359).
 
 The current source also implements one bounded pilot lifecycle operation:
 `tidefsctl device remove` can route to the reachable mounted local owner of a
