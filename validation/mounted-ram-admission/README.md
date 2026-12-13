@@ -1602,6 +1602,44 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Reread after overwrites
+
+After 1,024 overwrites, the owner spent less time per cache probe in
+both build orders. The application took longer in both. The owner checks
+the newest overlapping write first. A whole-inode check can stop at the
+last write, but a disjoint range can still require the entire list.
+
+Use `--replacement read-fences` with the release CLI at
+`tidefs/tidefs@8a4540203` and the new build. Reverse the order on run 2.
+On a writable `noatime` mount, overwrite the same 4 KiB page and stop at
+the counts below. The owner folds the range list into a single inode
+generation when it exceeds 1,024 entries. Sync and warm the file before
+each batch. Request `POSIX_FADV_DONTNEED` before each of 1,024 reads.
+Check the bytes, sparse extension, truncate and reimport.
+
+Divide `hit_probe_ns` by the observed hit count: the kernel need not
+drop the page. Here all 1,024 reads in each batch reached the owner
+and hit the cache. Application time includes the advice and byte checks.
+
+| Run | Build | Overwrites | Probe ns per hit | Application ms per batch |
+|---:|---|---:|---:|---:|
+| 1 | Before | 0 | 1,846 | 86.156 |
+| 1 | Before | 1 | 2,088 | 88.645 |
+| 1 | Before | 1,024 | 3,575 | 83.492 |
+| 1 | Before | 1,025 | 2,265 | 90.460 |
+| 1 | After | 0 | 5,102 | 159.115 |
+| 1 | After | 1 | 3,038 | 133.816 |
+| 1 | After | 1,024 | 2,649 | 127.826 |
+| 1 | After | 1,025 | 3,885 | 155.862 |
+| 2 | Before | 0 | 2,578 | 124.891 |
+| 2 | Before | 1 | 3,160 | 140.963 |
+| 2 | Before | 1,024 | 5,874 | 143.502 |
+| 2 | Before | 1,025 | 3,137 | 157.270 |
+| 2 | After | 0 | 3,898 | 145.815 |
+| 2 | After | 1 | 2,594 | 134.109 |
+| 2 | After | 1,024 | 4,280 | 146.716 |
+| 2 | After | 1,025 | 3,536 | 142.390 |
+
 ### Check slot decisions
 
 Run the [512-file rotation](#reread-512-small-files) with `--replacement

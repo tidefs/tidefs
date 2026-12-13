@@ -22262,9 +22262,14 @@ The [mounted checks](../validation/mounted-ram-admission/README.md#check-slot-de
 reported 256 expansions with room to grow. At the byte limit the owner
 fell back to replacement 1,530 times and refused no fills.
 
-**Taken — session 1550, shorten the generation check on warm reads.**
-Find the newest overlapping write without scanning older invalidations.
-Compare the result with a full scan and measure mounted reads after writes.
+**Warm reads check the newest overlapping write first.**
+After 1,024 overwrites, [owner probe time](../validation/mounted-ram-admission/README.md#reread-after-overwrites)
+fell in both build orders. Application time rose in both.
+
+**Open: fence cached data on the last close after unlink.**
+`unlink_while_open_fences_data_only_on_last_close` still accepts the old
+generation after the last handle closes. This also fails on the full
+scan at `tidefs/tidefs@8a4540203`. Keep the open handle usable until then.
 
 **A managed mount can retain up to 512 returning files.**
 In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),

@@ -829,7 +829,7 @@ impl DataCacheInvalidationState {
     }
 
     fn current_generation(&self, ino: u64, offset: u64, length: u64) -> u64 {
-        let mut generation = self
+        let generation = self
             .inode_generations
             .get(&ino)
             .copied()
@@ -840,9 +840,11 @@ impl DataCacheInvalidationState {
         }
         let end = offset.saturating_add(length);
         if let Some(fences) = self.range_fences.get(&ino) {
-            for fence in fences {
+            // invalidate_range appends in nondecreasing generation order.
+            // No older overlap can raise the first match from the back.
+            for fence in fences.iter().rev() {
                 if fence.start < end && offset < fence.end {
-                    generation = generation.max(fence.generation);
+                    return generation.max(fence.generation);
                 }
             }
         }
@@ -18584,6 +18586,54 @@ mod tests {
                 .is_empty(),
             "punch-hole must clear worker writeback dirty range"
         );
+    }
+
+    #[test]
+    fn newest_data_cache_overlap_matches_full_scan_across_resets_and_saturation() {
+        let check = |state: &DataCacheInvalidationState| {
+            for ino in [1, 2, 3] {
+                let base = state.dataset_generation.max(
+                    state.inode_generations.get(&ino).copied().unwrap_or(0),
+                );
+                for (offset, length) in [
+                    (0_u64, 0), (0, 1), (0, u64::MAX), (1, 1), (3, 5), (8, 1),
+                    (16, 8), (24, 1), (u64::MAX - 2, 4), (u64::MAX, 1),
+                ] {
+                    let end = offset.saturating_add(length);
+                    let expected = state.range_fences.get(&ino).into_iter().flatten()
+                        .filter(|f| length != 0 && f.start < end && offset < f.end)
+                        .fold(base, |latest, f| latest.max(f.generation));
+                    let snapshot = state.snapshot(ino, offset, length);
+                    assert_eq!(snapshot.generation, expected, "{ino} {offset} {length}");
+                    assert!(state.snapshot_allows_range(ino, offset, length, snapshot));
+                }
+            }
+        };
+        let mut state = DataCacheInvalidationState::default();
+        state.invalidate_inode(1);
+        state.invalidate_range(2, 0, 24);
+        let whole = state.snapshot(1, 0, u64::MAX);
+        let prefix = state.snapshot(1, 0, 1);
+        state.invalidate_range(1, 16, 8);
+        assert!(!state.snapshot_allows_range(1, 0, u64::MAX, whole));
+        assert!(state.snapshot_allows_range(1, 0, 1, prefix));
+        for (start, len) in [(0, 4), (3, 5), (0, 1), (8, 16), (u64::MAX, 1)] {
+            state.invalidate_range(1, start, len);
+            check(&state);
+        }
+        state.invalidate_dataset();
+        check(&state);
+        for i in 0..DataCacheInvalidationState::RANGE_FENCE_LIMIT_PER_INODE {
+            state.invalidate_range(1, i as u64, 1);
+        }
+        check(&state);
+        state.invalidate_range(1, 0, 1);
+        assert!(!state.range_fences.contains_key(&1));
+        check(&state);
+        state.next_generation = u64::MAX - 1;
+        state.invalidate_range(1, 0, 1);
+        state.invalidate_range(1, u64::MAX - 2, 8);
+        check(&state);
     }
 
     #[test]

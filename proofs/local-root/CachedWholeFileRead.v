@@ -1505,3 +1505,41 @@ Print Assumptions offset_key_exact.
 Print Assumptions offset_set_exact.
 Print Assumptions offset_reject_large.
 Print Assumptions offset_clear_preserves_others.
+
+(* Project each range onto (generation, overlaps this request). Traverse
+   the append-only per-inode list from its newest entry. Saturation can
+   give two writes the same generation. The base is the maximum of the
+   inode and dataset generations. *)
+Fixpoint fence_order (ceiling : nat) (xs : list (nat * bool)) : Prop :=
+  match xs with
+  | [] => True
+  | (g, _) :: rest => g <= ceiling /\ fence_order g rest
+  end.
+Fixpoint all_overlaps (xs : list (nat * bool)) : nat :=
+  match xs with
+  | [] => 0
+  | (g, known) :: rest =>
+      if known then Nat.max g (all_overlaps rest) else all_overlaps rest
+  end.
+Fixpoint newest_overlap (xs : list (nat * bool)) : nat :=
+  match xs with
+  | [] => 0
+  | (g, known) :: rest => if known then g else newest_overlap rest
+  end.
+Lemma older_overlaps_bounded xs ceiling :
+  fence_order ceiling xs -> all_overlaps xs <= ceiling.
+Proof.
+  revert ceiling. induction xs as [|[g known] rest IH]; simpl; intros cap H.
+  - lia.
+  - destruct H as [Hg Hrest]. specialize (IH g Hrest). destruct known; lia.
+Qed.
+Theorem newest_overlap_matches_scan xs ceiling base : fence_order ceiling xs ->
+  Nat.max base (newest_overlap xs) = Nat.max base (all_overlaps xs).
+Proof.
+  revert ceiling. induction xs as [|[g known] rest IH]; simpl; intros cap H.
+  - reflexivity.
+  - destruct H as [_ Hrest]. destruct known.
+    + rewrite (Nat.max_l g _ (older_overlaps_bounded rest g Hrest)). reflexivity.
+    + exact (IH g Hrest).
+Qed.
+Print Assumptions newest_overlap_matches_scan.

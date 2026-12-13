@@ -508,6 +508,66 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
+def read_after_writes(cli, scratch):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='read-fences-', dir=scratch)) / 'pool', b'x')
+    print('fixture:', pool.row, flush=True)
+    page = 4096
+    pool.payload = b'x' * page
+    with ExitStack() as stack:
+        stack.callback(pool.close)
+        configure('one')
+        pool.seed()
+        pool.mount('writes', '--options', 'noatime')
+        with pool.file.open('r+b', buffering=0) as f:
+            fd = f.fileno()
+
+            def probe(expected):
+                os.posix_fadvise(fd, 0, len(expected), os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, len(expected), 0) == expected
+
+            def measure(writes, expected):
+                os.fsync(fd)
+                probe(expected)
+                pool.payload_residency(files=1, file_bytes=page)
+                before = pool.activity()
+                count = 1024
+                start = time.perf_counter_ns()
+                for _ in range(count):
+                    probe(expected)
+                elapsed = time.perf_counter_ns() - start
+                after = pool.activity()
+                # DONTNEED is advisory. Count only probes that reached the owner.
+                hits = after['hits'] - before['hits']
+                assert 0 < hits <= count, (hits, count)
+                for key, value in dict(hit_bytes=hits * page, misses=0,
+                                       fills=0, invalidations=0, window_hits=0).items():
+                    assert after[key] - before[key] == value, (key, before, after)
+                owner = after['hit_probe_ns'] - before['hit_probe_ns']
+                assert 0 < owner <= elapsed, (owner, elapsed)
+                print(json.dumps(dict(writes=writes, reads=count, hits=hits, probe_ns=owner,
+                                      elapsed_ns=elapsed)), flush=True)
+
+            measure(0, pool.payload)
+            for i in range(1, 1026):
+                data = i.to_bytes(4, 'little') * (page // 4)
+                assert os.pwrite(fd, data, 0) == page
+                if i in (1, 1024, 1025):
+                    measure(i, data)
+            # Extending past the old EOF must discard the whole-file reply.
+            assert os.pwrite(fd, b'z', 2 * page) == 1
+            os.fsync(fd)
+            probe(data + bytes(page) + b'z')
+            os.ftruncate(fd, page // 2)
+            os.fsync(fd)
+            probe(data[:page // 2])
+            assert os.pread(fd, page, page // 2) == b''
+        pool.export()
+        pool.mount('reopen')
+        pool.payload_residency()
+        assert pool.file.read_bytes() == data[:page // 2]
+        pool.export()
+
+
 def returning_files(pool, paths, contents, bound, mode):
     size = len(contents(0))
     expand = mode in ('returning', 'slot-stats')
@@ -2280,6 +2340,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if attributes:
         attribute_budget(cli, scratch)
         return
+    if replacement_expected == 'read-fences':
+        read_after_writes(cli, scratch)
+        return
     if replacement_expected in ('trim', 'trim-before'):
         trim_pressure(cli, scratch, replacement_expected == 'trim-before')
         return
@@ -2449,7 +2512,7 @@ if __name__ == '__main__':
                                                 'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
                                                 'mixed-scan-interleaved-old-turn',
                                                 'returning', 'returning-before',
-                                                'slot-stats', 'slot-fallback'],
+                                                'slot-stats', 'slot-fallback', 'read-fences'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

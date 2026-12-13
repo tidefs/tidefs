@@ -925,6 +925,22 @@ three-range paths for wider spacing. Compare cold loops after two passes,
 check the first pass retains nothing and verify a single scan across
 several regions. No bitmap work on payload hits.
 
+At `tidefs/tidefs@8a4540203` each generation check tested up to 1,024
+writes to the inode, including on cache hits. The owner appends range
+invalidations under the generation lock. Generations increase or stay
+at the counter limit. Search backward and stop at the first overlap.
+Take the greater of that generation and the inode or dataset floor.
+Keep the empty-range rule and both half-open endpoint comparisons.
+
+A buffered local read checks the whole inode, including sparse extensions
+outside the requested range. It usually needs just the last record. A
+narrow read can still visit all records if none overlap. Changing search
+order must preserve the result for both cache probes and fill checks.
+`CachedWholeFileRead.newest_overlap_matches_scan` models each record
+by its generation and the result of the overlap test. Compare with a
+full scan across resets, counter saturation and the range limit. Measure
+warm probe time and application time separately on a writable mount.
+
 At `tidefs/tidefs@a1238d24d`, `HIST_READ` measured all reads together.
 Split cumulative dispatch time through the cache decision between hits
 and misses. Include handle checks, generation fences, lock wait and
