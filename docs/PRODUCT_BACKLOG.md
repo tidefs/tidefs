@@ -20147,6 +20147,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, reuse owner attributes on a fixed read-only import.**
+Keep kernel attribute lifetimes at zero and use the funded owner cache
+on repeated GETATTR requests. Check atime, release and reimport.
+
 **The owner can trim a packed read entry instead of evicting a file.**
 At the local byte limit, the [mounted pressure test](../validation/mounted-ram-admission/README.md#trimming-a-packed-entry)
 kept both preferred pages and all 126 whole files. The owner discarded
