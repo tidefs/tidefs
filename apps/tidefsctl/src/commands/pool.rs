@@ -2049,7 +2049,7 @@ fn handle_pool_destroy(
 
     let live_args = pool_destroy_live_args(force, zero_superblock);
     let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "pool", "destroy", &pool_name, json, live_args,
         );
     };
