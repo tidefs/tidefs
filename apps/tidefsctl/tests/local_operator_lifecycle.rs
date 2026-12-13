@@ -8562,3 +8562,90 @@ fn offline_pool_set_preserves_a_named_only_filesystem_catalog() {
     );
     assert_eq!(fingerprint(), before);
 }
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_pool_get_preserves_json_for_property_read_refusals() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-get-json");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}/named", pool.name);
+    json(
+        ctl()
+            .args(["filesystem", "create", &target, "--devices"])
+            .arg(&pool.member),
+    );
+    let get = |name: &str, member: &Path| {
+        let mut command = ctl();
+        command
+            .args(["pool", "get", name, "members.present", "--devices"])
+            .arg(member);
+        command
+    };
+    let assert_refusal = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON refusal: {error}: {output:?}"));
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["operation"], "get", "{report}");
+        assert!(
+            report["error"].as_str().unwrap().contains(reason),
+            "{report}"
+        );
+    };
+    let fingerprint = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before = fingerprint();
+    let absent = work.path().join("missing.img");
+    assert_refusal(
+        get(&pool.name, &absent).arg("--json").output().unwrap(),
+        "label scan failed",
+    );
+    let blank = work.path().join("blank.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    assert_refusal(
+        get(&pool.name, &blank).arg("--json").output().unwrap(),
+        "pool assembly failed",
+    );
+    assert_refusal(
+        get("wrong-pool", &pool.member)
+            .arg("--json")
+            .output()
+            .unwrap(),
+        "devices belong to pool",
+    );
+    assert_refusal(
+        get(&pool.name, &pool.member)
+            .env_remove(KEY)
+            .arg("--json")
+            .output()
+            .unwrap(),
+        "root authentication key is required",
+    );
+    assert_refusal(
+        get(&pool.name, &pool.member)
+            .env(KEY, "43".repeat(32))
+            .arg("--json")
+            .output()
+            .unwrap(),
+        "authentication",
+    );
+    let text = get("wrong-pool", &pool.member).output().unwrap();
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stderr)
+            .starts_with("tidefsctl pool get: devices belong to pool"),
+        "{text:?}"
+    );
+    assert_eq!(json(&mut get(&pool.name, &pool.member))["value"], 1);
+    assert_eq!(fingerprint(), before);
+}
