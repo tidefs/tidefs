@@ -857,6 +857,47 @@ def report_mixed_sync(writes, cold):
     return result
 
 
+def sustained_inventory_cut(opts, disk, peer, phase):
+    marker = {'before': 'M2:sustained-before-inventory ',
+              'first': 'M2:sustained-first-inventory-synced '}[phase]
+    seen = boot(opts, 'mixed-sustained-write:concurrent', disk, members=(peer,),
+                cut_when=(marker,), extra_cmdline=f'tidefs_sustained_inventory_cut={phase}')
+    line, = (line for line in seen if line.startswith(marker))
+    fields = dict(field.split('=') for field in line.split()[1:])
+    generation, first = int(fields['generation']), int(fields['offset'])
+    if first not in (274432, 278528):
+        raise RuntimeError(f'invalid first inventory selector: {first}')
+    for member in (disk, peer):
+        with member.open('rb') as image:
+            entries = []
+            for offset in (274432, 278528):
+                image.seek(offset)
+                magic, observed, tip = struct.unpack('<8sQQ', image.read(24))
+                image.seek(tip)
+                descriptor = image.read(80)
+                size = struct.unpack_from('<Q', descriptor, 72)[0]
+                selected = member == disk and offset == first and phase == 'first'
+                if (magic != b'TFRAWSEL' or descriptor[:8] != b'TFRAWDES' or
+                        bool(size) != selected or (member == disk and observed != generation - int(not selected))):
+                    raise RuntimeError(f'{member.name}: unexpected selection at {offset}: {observed=} {size=}')
+                entries.append((observed, tip))
+            if not (member == disk and phase == 'first') and entries[0] != entries[1]:
+                raise RuntimeError(f'{member.name}: predecessor selectors disagree: {entries}')
+            print(f'M2-host: {member.name} inventory cut selectors {entries}', flush=True)
+    counts = []
+    for edge in ('acked', 'issued'):
+        prefix = f'M2:sustained-inventory-{edge} '
+        indexes = [int(line[len(prefix):]) for line in seen if line.startswith(prefix)]
+        if indexes != list(range(len(indexes))):
+            raise RuntimeError(f'incomplete {edge} volume/file trace at first inventory')
+        counts.append(len(indexes))
+    acked, issued = counts
+    print(f'M2-host: {phase} at {acked=} {issued=}', flush=True)
+    boot(opts, 'mixed-sustained-cold:concurrent', disk, members=(peer,),
+         expect=('M2:mixed-inventory-prefix-exact', 'M2:mixed-sustained-cold-exact'),
+         extra_cmdline=f'tidefs_inventory_prefix={acked}:{issued}')
+
+
 def mixed_sustained(opts):
     names = ('mirror-a.raw', 'mirror-b.raw') if opts.mixed_sustained_mirror else ('singleton.raw',)
     disk, *peers = (opts.artifacts / name for name in names)
@@ -866,6 +907,8 @@ def mixed_sustained(opts):
                 os.posix_fallocate(image.fileno(), 0, 64 << 20)
             else:
                 image.truncate(16 << 20)
+    if opts.mixed_sustained_inventory_cut:
+        return sustained_inventory_cut(opts, disk, peers[0], opts.mixed_sustained_inventory_cut)
     profile = opts.mixed_sustained
     marker = {'long': 'M2:mixed-sustained-ack 65536 8192',
               'short': 'M2:mixed-sustained-ack 12288 1536',
@@ -1403,6 +1446,8 @@ def main():
                    help='run the mixed sustained gate on two direct raw members')
     p.add_argument('--mixed-sustained-mirror-64m', action='store_true',
                    help='preallocate both 64 MiB members for the concurrent mirror cut')
+    p.add_argument('--mixed-sustained-inventory-cut', choices=('before', 'first'),
+                   help='cut the 64 MiB mounted mirror before or after its first inventory selector sync')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
                    help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
@@ -1581,6 +1626,8 @@ def main():
         p.error('--mixed-sustained concurrent-refusal requires --mixed-sustained-mirror-64m')
     if opts.mixed_sustained in ('concurrent', 'clean') and not opts.mixed_sustained_mirror:
         p.error(f'--mixed-sustained {opts.mixed_sustained} requires --mixed-sustained-mirror')
+    if opts.mixed_sustained_inventory_cut and (opts.mixed_sustained != 'concurrent' or not opts.mixed_sustained_mirror_64m):
+        p.error('--mixed-sustained-inventory-cut requires --mixed-sustained concurrent --mixed-sustained-mirror-64m')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
         p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.

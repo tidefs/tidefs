@@ -778,7 +778,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 static _Thread_local int release_inventory_fd = -1;
 static _Thread_local unsigned char release_inventory_first[88], release_inventory_prior[88];
 static _Thread_local off64_t release_inventory_offset;
-static _Thread_local int named_pack_inventory;
+static _Thread_local const char *release_inventory_mark;
 
 static _Thread_local int release_retire_fd = -1;
 static _Thread_local off64_t release_retire_offset;
@@ -819,9 +819,36 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         }
         release_inventory_fd = fd;
         release_inventory_offset = offset;
-        named_pack_inventory = 1;
+        release_inventory_mark = "named-pack-first-inventory-synced";
         memcpy(release_inventory_prior, other, sizeof other);
         memcpy(release_inventory_first, buf, count);
+    }
+    if (span && !access("/sustained-inventory-cut", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(68);
+        uint64_t tip = le64_at((const unsigned char *)buf + 16);
+        uint64_t generation = le64_at((const unsigned char *)buf + 8);
+        unsigned char descriptor[80];
+        if (pread(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor ||
+            memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != generation) _exit(68);
+        if (le64_at(descriptor + 72) != 0) {
+            unsigned char prior[88], other[88];
+            off64_t peer = 274432 + ((offset - 274432) ^ 4096);
+            if (target.st_rdev != opened.st_rdev ||
+                pread(fd, prior, sizeof prior, offset) != sizeof prior ||
+                pread(fd, other, sizeof other, peer) != sizeof other ||
+                memcmp(prior, other, sizeof prior) || memcmp(prior, "TFRAWSEL", 8) ||
+                le64_at(prior + 8) != generation - 1) _exit(68);
+            if (!access("/cut-before-selection", F_OK)) {
+                mark("sustained-before-inventory", offset, generation);
+                for (;;) pause();
+            }
+            release_inventory_fd = fd;
+            release_inventory_offset = offset;
+            release_inventory_mark = "sustained-first-inventory-synced";
+            memcpy(release_inventory_prior, other, sizeof other);
+            memcpy(release_inventory_first, buf, count);
+        }
     }
     if (span && le64_at((const unsigned char *)buf + 8) == 3 && offset == 278528 &&
         (!access("/cut-release-before-inventory", F_OK) ||
@@ -1187,7 +1214,7 @@ int fdatasync(int fd)
             pread(fd, prior, sizeof prior, peer) != sizeof prior ||
             memcmp(first, release_inventory_first, sizeof first) ||
             memcmp(prior, release_inventory_prior, sizeof prior)) _exit(68);
-        mark(named_pack_inventory ? "named-pack-first-inventory-synced" : "release-first-inventory-synced",
+        mark(release_inventory_mark ? release_inventory_mark : "release-first-inventory-synced",
              release_inventory_offset, le64_at(first + 8));
         for (;;) pause();
     }

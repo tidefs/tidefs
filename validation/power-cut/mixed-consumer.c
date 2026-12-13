@@ -406,6 +406,21 @@ static void *churn_file(void *arg) {
     return NULL;
 }
 
+static void sustained_check_either(int fd, int page, unsigned old, unsigned next) {
+    if (old == next) {
+        sustained_check(fd, page, old);
+        return;
+    }
+    if (pread(fd, got, PAGE, (off_t)page * PAGE) != PAGE) fail("read uncertain page");
+    fill(old);
+    if (!memcmp(expected, got, PAGE)) return;
+    fill(next);
+    if (memcmp(expected, got, PAGE)) {
+        fprintf(stderr, "invalid recovered in-flight page %d\n", page);
+        exit(1);
+    }
+}
+
 static int sustained(int argc, char **argv) {
     const char *verb = argv[1] + strlen("sustained-");
     if (argc == 2 && !strcmp(verb, "clock")) {
@@ -418,6 +433,54 @@ static int sustained(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(verb, "rolled-back")) {
         sustained_check_saved_disk(sustained_open(argv[2], O_RDONLY | O_DIRECT));
+        return 0;
+    }
+    if (argc == 4 && !strcmp(verb, "inventory-churn")) {
+        int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDWR);
+        int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
+        sustained_check_saved_disk(clone);
+        if (close(open("/sustained-inventory-cut", O_WRONLY | O_CREAT | O_EXCL, 0600)))
+            fail("arm first inventory cut");
+        // One operation can be outstanding at the selector cut. Announce both
+        // edges so cold recovery checks exact bytes outside that one page.
+        for (unsigned i = 0; i < 2048; ++i) {
+            int file = i % 4 == 3;
+            unsigned write = file ? i / 4 : i - i / 4;
+            printf("M2:sustained-inventory-issued %u\n", i);
+            if (fflush(stdout)) fail("announce issued write");
+            sustained_put(file ? f : v, file ? 0 : write % 32, (file ? 0x20000 : 0x10000) + write);
+            printf("M2:sustained-inventory-acked %u\n", i);
+            if (fflush(stdout)) fail("announce synced write");
+        }
+        return 1;
+    }
+    if (argc == 5 && (!strcmp(verb, "inventory-live") || !strcmp(verb, "inventory-restored"))) {
+        unsigned acked, issued;
+        char trailing;
+        if (sscanf(argv[4], "%4u:%4u%c", &acked, &issued, &trailing) != 2 ||
+            acked < 128 || issued > 2048 || issued < acked || issued > acked + 1) return 2;
+        int restored = !strcmp(verb, "inventory-restored");
+        int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
+        int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDONLY);
+        struct stat st;
+        uint64_t vsize, csize;
+        if (fstat(f, &st) || ioctl(v, BLKGETSIZE64, &vsize) || ioctl(clone, BLKGETSIZE64, &csize))
+            fail("check recovered inventory sizes");
+        if (st.st_size != PAGE || vsize != 1 << 20 || csize != vsize) return 1;
+        unsigned files = acked / 4, writes = acked - files;
+        unsigned old_file = 0x20000 + files - 1;
+        unsigned new_file = issued > acked && acked % 4 == 3 ? old_file + 1 : old_file;
+        sustained_check_either(f, 0, old_file, new_file);
+        for (unsigned p = 0; p < (1 << 20) / PAGE; ++p) {
+            unsigned saved = p < 32 ? 100 + p : 0;
+            unsigned old = restored || p >= 32 ? saved : 0x10000 + p + (writes - 1 - p) / 32 * 32;
+            unsigned next = !restored && issued > acked && acked % 4 != 3 && p == writes % 32
+                ? 0x10000 + writes : old;
+            sustained_check_either(v, p, old, next);
+            sustained_check(clone, p, saved);
+        }
         return 0;
     }
     if (argc == 5 && (!strcmp(verb, "refused-live") || !strcmp(verb, "refused-restored"))) {

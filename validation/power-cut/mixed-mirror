@@ -264,8 +264,16 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
         tidefsctl volume create "$pool/v" --size 1048576 --devices "$@"
     fi
-    if [ "$mode" = sustained-write ] && [ -f /sustained-pinned ]; then
-        export LD_PRELOAD=/checkpoint-cut.so
+    if [ "$mode" = sustained-write ]; then
+        if $bb grep -Eq 'tidefs_sustained_inventory_cut=(before|first)' /proc/cmdline; then
+            export LD_PRELOAD=/checkpoint-cut.so
+            if $bb grep -qw tidefs_sustained_inventory_cut=before /proc/cmdline; then
+                : >/cut-before-selection
+            fi
+            export M2_SUSTAINED_INVENTORY_CUT=1
+        elif [ -f /sustained-pinned ]; then
+            export LD_PRELOAD=/checkpoint-cut.so
+        fi
     fi
     if [ "$mode:$order" = sustained-cold:clean ]; then
         [ "$($bb grep -Fxc '  pool_state=EXPORTED' /layout.log)" = "$#" ]
@@ -302,6 +310,10 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
             done
             [ -f /release-scrub-paused ] || { $bb cat /owner.log; exit 1; }
         fi
+        if [ "${M2_SUSTAINED_INVENTORY_CUT:-}" = 1 ]; then
+            m2-consumer sustained-inventory-churn "$source" "$clone"
+            exit 1
+        fi
         if [ "$order" != clean ]; then
             m2-consumer sustained-churn "$source" "$clone" "$order"
             exit 1
@@ -311,7 +323,16 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         m2-consumer sustained-churn "$source" "$clone" clean >/sync-times
         if [ -f /mounted-write-offsets ]; then /mounted-write-trace stop; fi
     else
-        if [ "$order" = concurrent-refusal ]; then
+        inventory_prefix=
+        for arg in $($bb cat /proc/cmdline); do
+            case "$arg" in
+                tidefs_inventory_prefix=*) inventory_prefix=${arg#*=};;
+            esac
+        done
+        if [ -n "$inventory_prefix" ]; then
+            m2-consumer sustained-inventory-live "$source" "$clone" "$inventory_prefix"
+            echo M2:mixed-inventory-prefix-exact
+        elif [ "$order" = concurrent-refusal ]; then
             prefix=
             for arg in $($bb cat /proc/cmdline); do
                 case "$arg" in
@@ -343,10 +364,14 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"
     cold_phase=after-rollback
     mount_owner "$@"; attach v
-    if [ "$order" = concurrent-refusal ]; then
+    if [ "$order" = concurrent-refusal ] || [ -n "$inventory_prefix" ]; then
         source=$disk; original_client=$client
         attach clone
-        m2-consumer sustained-refused-restored "$source" "$disk" "$prefix"
+        if [ -n "$inventory_prefix" ]; then
+            m2-consumer sustained-inventory-restored "$source" "$disk" "$inventory_prefix"
+        else
+            m2-consumer sustained-refused-restored "$source" "$disk" "$prefix"
+        fi
         detach
         client=$original_client; disk=$source; id=${disk#/dev/ublkb}
     else
