@@ -29359,6 +29359,12 @@ back exactly on the same devices and after read-only reopen. The
 [carrier test](../validation/auxiliary-project-quota/README.md) checks an
 external kernel limit, not a TideFS quota option or NVMe.
 
+**Taken — Pool cache delivery:** test explicitly named recovery of one
+complete local auxiliary pack after canonical ublk owner loss. Require the
+marked quota directory, exact current member rows and the same charged
+inode. Do not scan the directory, adopt unlink custody, or change named
+authoritative packs or S3.
+
 After a process kill left the 16 KiB project full, a fresh canonical
 ublk attachment served exact member bytes with zero pack hits and zero
 retirement credit. Its worker reported `EDQUOT`; it left the old inode
