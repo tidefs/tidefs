@@ -1096,9 +1096,13 @@ evidence that it used combined file preparation.
      members skipped for payload. Check that any reuse the plan needs is
      funded and survives reopen. Do not spend the recovery reserve or
      rely on the two-member checkpoint fallback for a three-member Pool.
-     **Taken — session six:** specify and check how to price a grant
-     across unknown sync boundaries in the placement contract and
-     `proofs/local-root/TargetBatch.v`. No allocator changes.
+     **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
+     Compare the same accepted file grant with one final sync, one per
+     MiB and one per whole grain. Interrupt after a grouped sync and
+     finish one grain at a time after import. A sibling volume must not
+     spend the remaining publication budget. Count manifest bytes per
+     member, actual reuse before the next sync and time through export.
+     If full copies dominate, compare bounded map edits at equal durability.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

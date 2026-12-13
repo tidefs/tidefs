@@ -487,3 +487,98 @@ Print Assumptions exact.
 Print Assumptions smaller.
 Print Assumptions pair_quote.
 End ByteQuote.
+
+Module SyncCuts.
+(* A grant covers n whole, interchangeable first fills. A nonempty batch
+   pays a per-unit cost and a publication fee at its new position. No reuse
+   or change in placement constraints. Idle syncs have no append cost. *)
+Definition partition n batches :=
+  Forall (fun k => 0 < k) batches /\ fold_right Nat.add 0 batches = n.
+
+Section Costs.
+Variable per_unit : nat -> nat.
+Variable fee : nat -> nat -> nat.
+Fixpoint bill start batches d := match batches with
+  | [] => 0
+  | k :: rest => k * per_unit d + fee (start+k) d + bill (start+k) rest d
+  end.
+Fixpoint reserve start n d := match n with
+  | 0 => 0
+  | S m => per_unit d + fee (S start) d + reserve (S start) m d
+  end.
+
+Lemma settle start k n d : 0 < k ->
+  k * per_unit d + fee (start+k) d + reserve (start+k) n d <= reserve start (k+n) d.
+Proof.
+  destruct k as [|k]; [lia|]. intros _. revert start.
+  induction k as [|k IH]; intro start.
+  - rewrite Nat.add_1_r. cbn [Nat.add reserve Nat.mul]. lia.
+  - specialize (IH (S start)). rewrite Nat.add_succ_r.
+    change (S (S k) * per_unit d + fee (S start + S k) d + reserve (S start + S k) n d <=
+      per_unit d + fee (S start) d + reserve (S start) (S k+n) d).
+    rewrite Nat.mul_succ_l. lia.
+Qed.
+
+Theorem any_partition start n batches d : partition n batches ->
+  bill start batches d <= reserve start n d.
+Proof.
+  intros [P <-]. revert start. induction P as [|k rest H P IH]; intro start.
+  - reflexivity.
+  - cbn [fold_right bill]. specialize (IH (start+k)).
+    eapply Nat.le_trans; [|apply settle; exact H]. lia.
+Qed.
+
+Lemma singles n : partition n (repeat 1 n).
+Proof.
+  induction n as [|n [P E]]; split; simpl; auto; constructor; auto.
+Qed.
+Lemma attained start n d : bill start (repeat 1 n) d = reserve start n d.
+Proof.
+  revert start. induction n; intro start; [reflexivity|].
+  cbn [bill reserve repeat]. rewrite Nat.add_1_r, IHn. lia.
+Qed.
+
+(* The full common bill buys one plan that works for every schedule. *)
+Theorem exact budget price start n t w : (forall d, price d <> 0) ->
+  n <> 0 -> NoDup (members t) ->
+  (ByteQuote.admits budget price (reserve start) n t w <->
+    exists plan, forall batches, partition n batches ->
+      ByteQuote.payable budget price (fun _ => bill start batches) n t w plan).
+Proof.
+  intros P N U. rewrite (ByteQuote.exact budget price _ P n t w N U). split.
+  - intros [plan [L B]]. exists plan. intros batches H. split; [exact L|].
+    intro d. specialize (B d). pose proof (any_partition start n batches d H). lia.
+  - intros [plan H]. specialize (H _ (singles n)) as [L B]. exists plan.
+    split; [exact L|]. intro d. rewrite <- attained. apply B.
+Qed.
+
+(* Even an allocator that knows the schedule before choosing targets must
+   fund the same bound, since the caller can force each fill separately. *)
+Theorem adaptive budget price start n t w : (forall d, price d <> 0) ->
+  n <> 0 -> NoDup (members t) ->
+  (ByteQuote.admits budget price (reserve start) n t w <->
+    forall batches, partition n batches -> exists plan,
+      ByteQuote.payable budget price (fun _ => bill start batches) n t w plan).
+Proof.
+  intros P N U. split.
+  - rewrite (exact budget price start n t w P N U).
+    intros [plan H] batches B. exists plan. apply H, B.
+  - rewrite (ByteQuote.exact budget price _ P n t w N U).
+    intro H. destruct (H _ (singles n)) as [plan [L B]]. exists plan.
+    split; [exact L|]. intro d. rewrite <- attained. apply B.
+Qed.
+End Costs.
+
+Theorem affine per_unit fixed step start n d :
+  2 * reserve per_unit (fun j i => fixed i + step i * j) start n d =
+  n * (2 * (per_unit d + fixed d) + step d * (2 * start + n + 1)).
+Proof.
+  revert start. induction n as [|n IH]; intro start; [reflexivity|].
+  specialize (IH (S start)). cbn [reserve]. nia.
+Qed.
+
+Print Assumptions settle.
+Print Assumptions exact.
+Print Assumptions adaptive.
+Print Assumptions affine.
+End SyncCuts.

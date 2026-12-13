@@ -1197,6 +1197,72 @@ byte. Ignoring that member admitted 10,307 impossible batches. Omitting
 the remainder count admitted 14,497. These are model prices, not measured
 encoder costs.
 
+#### Price a grant before the caller chooses when to sync
+
+**One sync at the end is a poor estimate for a reservation.** In the
+[six installed file and volume runs](../validation/local-volume-snapshot-identity/README.md#when-did-the-remaining-chunks-stop-fitting)
+on `3e9f6fc58`, each synced MiB added 64 entries to the file's content
+manifest. Each new copy contained **all** entries so far. The two framed
+copies written at sync `j` cost `2 × (276 + 40 × 64 × j)` bytes. Matching
+the copies to their receipts and the following Pool root gave these sums,
+excluding the initial empty manifest, receipts and other metadata:
+
+| File prefix synced | Runs | Manifest bytes per run, both copies |
+| ---: | ---: | ---: |
+| 57 MiB | 1 | 8,494,824 |
+| 63 MiB | 2 | 10,356,696 |
+| 80 MiB | 3 | 16,632,960 |
+
+At the same [wire size](../crates/tidefs-local-filesystem/src/encoding.rs),
+syncing each of the 5,120 whole 16 KiB chunks separately would write
+1,051,607,040 manifest bytes alone. That is a projection, not a run or a
+claim about peak live bytes. Placement varied: do not split the total
+evenly over members.
+
+**Exact case.** Let `s` whole units be complete and `n` interchangeable
+first fills remain. Use one fixed policy and eligible tree with no reuse.
+Each group of `k > 0` fills pays, on member `d`, `k × U[d]` for work such
+as receipts and `F[d,s+k]` for publication. These costs are nonnegative,
+independent of target choice and prior grouping. Payload placement costs
+extra. A sync without changes appends nothing. Each fill can be synced
+separately. Use this common charge in the [batch test](#price-the-batch-before-counting-slots):
+
+```text
+C[d,s,n] = n × U[d] + sum of F[d,j] for j = s+1 through s+n
+if F[d,j] = A[d] + B[d] × j:
+    C[d,s,n] = n × (U[d] + A[d]) + B[d] × n × (2s+n+1) / 2
+```
+
+Every grouping pays for a subset of those publication points. Syncing
+each fill reaches the bound on **every member at once**. Even an allocator
+that knew the caller's schedule would need to cover that case. Conversely,
+one [interval assignment](#plan-equal-units-across-nodes-and-sites) after
+deducting `C` covers all groupings. With linear prices the calculation
+takes constant work per member. Divide an even factor before multiplying
+and check for overflow. Do not materialize a row per future sync.
+
+After selecting `k` fills, keep `C[d,s+k,n-k]` and the unspent payload
+assignments. Release only the charges for skipped publication points,
+after accounting for [both outcomes](design/pool-writeback-and-reuse.md#budget-the-losing-outcome-too).
+Recover progress from the selected root, not the last submitted write.
+The dataset supplies the edit costs. The shared Pool owner protects them
+against file and volume writers alike. Neither carrier predicts syncs.
+
+For movable metadata like the observed manifests, fund actual placements
+or use safe per-member bounds. Bounds can establish safety, not shortage.
+If the edit depends on prior splits, partial fills, changing policy or
+slot returns, use the [physical plan](design/pool-writeback-and-reuse.md#build-one-physical-plan-from-the-proposed-edit).
+When repeated whole-map copies dominate, compare [bounded range edits](design/adaptive-storage.md#metadata-and-logical-ranges)
+and funded reuse rather than relying on callers to batch.
+
+[SyncCuts](../proofs/local-root/TargetBatch.v) checks the fixed and
+schedule-dependent placement tests, the remaining charge and the linear
+formula. Independent enumeration tried every grouping and mirror pair for
+one to five units, three payload disks and a fourth member charging only
+publication. Across 33,408 synthetic boundary cases, 2,424 passed both
+tests. Pricing only one final sync admitted 17,223 additional cases that
+failed some grouping. The model does not verify the installed allocator.
+
 #### When to index mirror capacity
 
 **Do not rewrite every entry for a common receipt charge.** Starting at
