@@ -24840,11 +24840,17 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
-**Taken — Pool cache delivery:** run two independently enrolled block
-datasets through one Linux reader host. Hold one cluster RAM allowance for
-each dataset, verify an overlapping cold scan does not evict the other
-reader's retained payload, and check both committed charges and returns.
-Keep the cluster cap experimental.
+**Experimental — separate block datasets retain separate peer RAM charges.**
+On `tidefs/tidefs@9df2fdd21`, Linux ublk readers for two separate Pools
+shared one host policy. With two free host cells each held its own 128 KiB
+cluster allowance; with one free cell the second reader fetched exact
+bytes over RXE without a charge. In both tests, a 24-block cold scan by
+the second reader left the first reader's warm block exact and sent no
+peer payload for that warm read. Returning the second grant left the first
+charge unchanged. Both readers and both sources committed their returns.
+This checks cache routing and accounting across separate Pools, not a
+shared Pool owner, failed drain, or latency isolation. The cap remains
+experimental.
 
 **Experimental — the ordered peer RAM charge survives promoted-voter replay.**
 On `tidefs/tidefs@43a86d1dc`, a wrong slot count could not reopen the
