@@ -17048,6 +17048,47 @@ fn free_extent_range_on_nonexistent_inode_returns_zero() {
 }
 
 #[test]
+fn feature_flag_retention_follows_the_pool_selected_pointer() {
+    use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName};
+
+    let dir = tempfile::tempdir().unwrap();
+    let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+    for (image, size) in images.iter().zip([16, 20]) {
+        fs::File::create(image).unwrap().set_len(size << 20).unwrap();
+    }
+    let key = RootAuthenticationKey::demo_key();
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path().join("meta"), &images, "tidefs",
+        PoolRedundancyPolicy::Replicated { copies: 2 }, options(), key,
+        RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let mut flags = FeatureFlags::new();
+    flags.enable_feature(FeatureName::from_str("org.tidefs:posix_acl").unwrap(), FeatureClass::Compat).unwrap();
+    flags.enable_feature(FeatureName::from_str("org.tidefs:checksum_blake3").unwrap(), FeatureClass::RoCompat).unwrap();
+    fs.replace_live_feature_flags(flags).unwrap();
+    let pointer = fs.object_keyspace().feature_flags_roots();
+    let pool = fs.store.pool_mut();
+    let before = pool.get(DeviceIoClass::Data, pointer).unwrap().unwrap();
+    let roots = decode_feature_flags_root_record(&before).unwrap();
+    let primary = pool.raw_primary_store_mut();
+    assert!(primary.contains_key(pointer));
+    primary.delete(pointer).unwrap();
+    assert!(pool.raw_primary_store().get(pointer).unwrap().is_none());
+    assert_eq!(pool.get(DeviceIoClass::Data, pointer).unwrap().as_deref(), Some(before.as_slice()));
+
+    let expected = [roots.compat_root, roots.ro_compat_root]
+        .map(|root| ObjectKey::from_bytes32(root.as_bytes()));
+    let protected = canonical_filesystem_dataset_object_keys(&mut fs.store, key).unwrap();
+    assert!(protected.contains(&pointer));
+    for key in expected {
+        assert!(protected.contains(&key), "selected feature tree was not protected: {key:?}");
+    }
+    assert!(fs.store.pool().raw_primary_store().get(pointer).unwrap().is_none());
+    fs.arm_mutation_reopen_fence();
+}
+
+#[test]
 fn feature_flag_cold_recovery_never_mixes_staged_classes() {
     use tidefs_types_dataset_feature_flags_core::{FeatureClass, FeatureName};
 
