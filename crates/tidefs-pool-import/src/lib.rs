@@ -801,6 +801,7 @@ pub fn pool_import(
     let tidefs_pool_scan::SelectedLabels {
         entries,
         offsets: label_offsets,
+        ..
     } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
@@ -931,6 +932,7 @@ fn pool_import_owned_inner(
     let tidefs_pool_scan::SelectedLabels {
         entries,
         offsets: label_offsets,
+        ..
     } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
@@ -1396,6 +1398,7 @@ fn open_label_admin_devices(
     let tidefs_pool_scan::SelectedLabels {
         entries,
         offsets: label_offsets,
+        ..
     } = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let config = if destroy {
@@ -2502,6 +2505,14 @@ fn verify_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportErr
     ensure_device_layout_records_decode(report)?;
 
     Ok(())
+}
+
+/// Apply the importer's feature policy to the copies used for discovery.
+/// This read-only check neither grants custody nor proves agreement between members.
+pub fn verify_selected_label_features(
+    features: &tidefs_pool_scan::SelectedLabelFeatures,
+) -> Result<(), ImportError> {
+    ensure_supported_label_features(features.incompat, features.ro_compat, features.compat)
 }
 
 fn ensure_supported_label_features(

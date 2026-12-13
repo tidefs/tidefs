@@ -1143,7 +1143,12 @@ fn handle_pool_import(
         return;
     }
 
-    let config = named_device_pool_config(&devices, &pool_name)
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(&devices).unwrap_or_else(|error| {
+        exit_pool_import_error(&pool_name, json, &format!("label scan failed: {error}"))
+    });
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &format!("pool assembly failed: {error}")));
+    check_device_pool_name(&pool_name, &config)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error));
     // Reusing an owner bypasses the importer's per-device admission.
     if config.device_tree.leaf_count() != devices.len() {
@@ -1154,6 +1159,8 @@ fn handle_pool_import(
         );
     }
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
+        tidefs_pool_import::verify_selected_label_features(&selected.features)
+            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         // The live owner does not open the requester's paths. Check the
         // same physical-range rule here before it can return a receipt.
         #[cfg(target_os = "linux")]

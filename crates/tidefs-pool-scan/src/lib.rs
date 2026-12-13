@@ -1318,6 +1318,20 @@ pub struct SelectedLabels {
     pub entries: Vec<DeviceScanEntry>,
     /// Only paths whose selected label contributed to the entries.
     pub offsets: BTreeMap<PathBuf, u64>,
+    /// Union of the feature words from exactly those selected copies.
+    pub features: SelectedLabelFeatures,
+}
+
+/// Feature words used by the selected labels. The scanner reports them
+/// without applying an importer's compatibility policy.
+#[derive(Default)]
+pub struct SelectedLabelFeatures {
+    /// Incompatible feature word.
+    pub incompat: u64,
+    /// Read-only compatible feature word.
+    pub ro_compat: u64,
+    /// Compatible feature word.
+    pub compat: u64,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -1400,6 +1414,7 @@ fn select_scanned_labels(
         }
     }
     let mut offsets = BTreeMap::new();
+    let mut features = SelectedLabelFeatures::default();
     let entries = scanned
         .into_iter()
         .map(|(info, labels)| {
@@ -1411,6 +1426,9 @@ fn select_scanned_labels(
             .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
             if let Some(copy) = &copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
+                features.incompat |= copy.label.features_incompat;
+                features.ro_compat |= copy.label.features_ro_compat;
+                features.compat |= copy.label.features_compat;
             } else if !copies.is_empty() {
                 let mut entry = PoolLabelReader::empty_scan_entry(&info);
                 entry.label_status = "TideFS label excluded from selected Pool topology".into();
@@ -1419,7 +1437,7 @@ fn select_scanned_labels(
             PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
-    Ok(SelectedLabels { entries, offsets })
+    Ok(SelectedLabels { entries, offsets, features })
 }
 
 fn select_highest_complete_topology(
@@ -3265,7 +3283,7 @@ mod tests {
             POOL_LABEL_SIZE as u64,
         );
 
-        let SelectedLabels { entries, offsets } = scan_labels_with_offsets(&paths).unwrap();
+        let SelectedLabels { entries, offsets, .. } = scan_labels_with_offsets(&paths).unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(offsets.len(), 3);
         assert!(paths.iter().all(|path| offsets.get(path) == Some(&0)));
@@ -3296,7 +3314,7 @@ mod tests {
             POOL_LABEL_SIZE as u64,
         );
 
-        let SelectedLabels { entries, offsets } = scan_labels_with_offsets(&paths).unwrap();
+        let SelectedLabels { entries, offsets, .. } = scan_labels_with_offsets(&paths).unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(offsets.len(), 2);
         assert!(!offsets.contains_key(&paths[0]));

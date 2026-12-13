@@ -272,6 +272,18 @@ Qed.
 
 Print Assumptions repeat_explicit_import_refuses_unused_path.
 
+(* A live owner establishes custody but cannot make a requested member's
+   selected label compatible. A zero unsupported mask denotes admission. *)
+Definition may_reuse_explicit_import owner_reachable unsupported : bool :=
+  owner_reachable && Nat.eqb unsupported 0.
+
+Theorem unsupported_selected_feature_denies_reuse owner unsupported :
+  unsupported <> 0 -> may_reuse_explicit_import owner unsupported = false.
+Proof.
+  intro H. apply Nat.eqb_neq in H. unfold may_reuse_explicit_import.
+  rewrite H. now destruct owner.
+Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=
