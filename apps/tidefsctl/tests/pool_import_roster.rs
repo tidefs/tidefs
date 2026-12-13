@@ -451,6 +451,82 @@ fn offline_export_requires_the_complete_roster() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_refuses_a_foreign_redundant_label() {
+    for (name, zero) in [("foreign-tombstone", false), ("foreign-zero", true)] {
+        let work = tempfile::tempdir().unwrap();
+        let [first, second, foreign] = ["first", "second", "foreign"].map(|leaf| {
+            let path = work.path().join(leaf);
+            File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+            path
+        });
+        let members = [first, second];
+        let create = |members: &[PathBuf], pool_name: &str, copies| {
+            PoolCreator::create_pool(members, &PoolCreateConfig {
+                pool_name: pool_name.into(),
+                pool_guid: None,
+                redundancy: RedundancyPolicy::replicated(copies),
+                encryption_key: None,
+                clustered: false,
+            }).unwrap()
+        };
+        let pool = create(&members, name, 2);
+        let other = create(std::slice::from_ref(&foreign), "unrelated", 1);
+        let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+        let second = File::options().read(true).write(true).open(&members[1]).unwrap();
+        let mut original = vec![0; POOL_LABEL_SIZE];
+        second.read_exact_at(&mut original, backup).unwrap();
+        let mut other_label = vec![0; POOL_LABEL_SIZE];
+        File::open(&foreign).unwrap().read_exact_at(&mut other_label, backup).unwrap();
+        assert_eq!(decode_label(&other_label).unwrap().pool_guid, other.pool_guid);
+        second.write_all_at(&other_label, backup).unwrap();
+        second.sync_all().unwrap();
+        let before = members.each_ref().map(|path| digest(path));
+
+        let destroy = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "destroy", name, "--confirm-uuid", &uuid, "--json"]);
+            if zero {
+                command.arg("--zero-superblock");
+            }
+            command.arg("--devices").args(&members).output().unwrap()
+        };
+        let refused = destroy();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        let error = report["error"].as_str().unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(error.contains("belongs to another Pool"), "{report}");
+        assert!(error.contains(&format!("{} at offset {backup}", members[1].display())), "{report}");
+        assert_eq!(members.each_ref().map(|path| digest(path)), before);
+        assert!(!claim.exists(), "{}", claim.display());
+
+        second.write_all_at(&original, backup).unwrap();
+        second.sync_all().unwrap();
+        let retired = destroy();
+        assert!(retired.status.success(), "{retired:?}");
+        assert!(!claim.exists(), "{}", claim.display());
+        for path in &members {
+            let member = File::open(path).unwrap();
+            for offset in [0, backup] {
+                let mut raw = vec![0; POOL_LABEL_SIZE];
+                member.read_exact_at(&mut raw, offset).unwrap();
+                if zero {
+                    assert!(raw.iter().all(|&byte| byte == 0));
+                } else {
+                    let label = decode_label(&raw).unwrap();
+                    assert_eq!(label.pool_guid, pool.pool_guid);
+                    assert_eq!(label.pool_state, tidefs_types_pool_label_core::PoolState::Destroyed);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";

@@ -1695,6 +1695,32 @@ fn destroy_pool_labels(
             });
         }
         let copy_offsets = handle.redundant_label_copy_offsets()?;
+        // Selecting this member does not authorize overwriting another
+        // Pool's label in its unselected copy. Check every member before
+        // publishing either tombstone family.
+        for offset in [Some(copy_offsets.primary), copy_offsets.backup]
+            .into_iter()
+            .flatten()
+        {
+            if offset == handle.label_offset {
+                continue;
+            }
+            let raw = handle.read_bytes_at(
+                offset, tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64,
+            )?;
+            let Ok(other) = tidefs_types_pool_label_core::decode_label(&raw) else {
+                continue;
+            };
+            if other.pool_guid != pool_uuid {
+                return Err(ImportError::Assembly {
+                    msg: format!(
+                        "discovery label on {} at offset {offset} belongs to another Pool ({})",
+                        handle.device_path.display(),
+                        hex_uuid(&other.pool_guid),
+                    ),
+                });
+            }
+        }
         let evidence = destroy_zeroing::evidence(&mut handle, copy_offsets);
         if zero_superblock {
             let (id, capacity, _) = destroy_zeroing::require_identity(evidence?, &label)?;

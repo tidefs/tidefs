@@ -15447,10 +15447,13 @@ modifying the backing image. Adjacent ranges supported exact mounted
 readback, export, and destroy. This does not pin the original mount
 handles through export or remove any scans.
 
-**Taken — snajpagent ba0690, foreign redundant labels before offline Pool
-destroy.** Refuse before writing when a redundant discovery copy carries a
-valid label for another Pool. Preserve interrupted same-Pool destroy recovery,
-exact confirmation, and optional label zeroing.
+**Offline Pool destroy preserves foreign redundant labels.** Linux
+reproduced a successful destroy with another Pool's valid backup label on
+one member. Tombstone and zeroing requests now refuse before either label
+family is written, naming the member and offset. Both images stay unchanged
+and the claim is released. Restoring the matching backup permits destroy,
+and the five process-cut recovery cases still pass. This does not test
+physical power loss or concurrent privileged media replacement.
 
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
