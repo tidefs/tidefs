@@ -976,3 +976,37 @@ Installed CLI SHA-256: `8c813ff4a2c700be3252c8bf0489c4957ef08d83c3970b3c9a981c21
 | Clustered FUSE Rocq check | `9e215d4a9e6d350aec987b8f486321c5fa6d837fcd60ab9a11b01ddeb218b98f` |
 | Discovery and offline export | `a45b1719a3aea51a889890e11c9f0b01385a98b614d535945a6585cc578ac0cd` |
 | Offline administration Rocq check | `f0d9cec63cb915e02927f47398690dba6cdd6fa7b9ffbb644bc79d43775712ef` |
+
+### Local recovery and administration on signed 887aa49cd
+
+On December 13, 2026 UTC, the exact `887aa49cd91dbe4df435fd93f4ed46a80e7bf57e`
+package installed into an empty, network-isolated receiver. The receiver
+verified 28 store paths and rejected all eight negative controls. Six
+failed before import; the two signed substitution controls failed before
+profile publication. This run completed the unchanged M2 test that
+[timed out on the earlier candidate](../mounted-syncfs-final-barrier/README.md#packaged-kernel-forwarding-and-final-barrier).
+
+| Path | Observed result |
+| --- | --- |
+| Local M2 | After VM cuts, recovered the acknowledged rename and volume flush. Detected deliberate filesystem and volume corruption and refused unsafe volume use. |
+| Native local filesystem | Reopened the exact read-only root after the staged cut and recovered selected bytes and the hard link through FUSE. |
+| Native local block | Recovered the exact acknowledged height change after killing the VM at the flush marker, with a pending intent before replay. An alternate writable name was refused. |
+| Local mounted `syncfs` | Stock kernel returned zero without forwarding opcode 50; the packaged kernel forwarded it. An injected error at the final member sync returned `EIO` twice and refused later `fsync` and create. Clean and faulted cuts preserved the prior inode and payload; the refused name remained absent. The failed sync did not acknowledge a new durability boundary. |
+| Offline administration | Text and JSON discovery refused missing, blank, and wrong-Pool devices. Export with an extra blank device failed with and without `--force`. Export of the exact member succeeded; image digests stayed unchanged and no claim remained. |
+| Clustered FUSE on the Linux `6.8.0-147` QA host | With a lost overwrite reply, the first sync succeeded after election (1.758 s). In the minority arm it returned `EIO` (2.508 s); the same descriptor confirmed both edits after quorum returned without republishing them. Both arms recovered exact cold bytes and handed back the grant. |
+| Clustered ublk on the packaged kernel | [Held-recall and rejoin remained red](../clustered-ublk-cut/README.md#signed-held-recall-and-rejoin-on-887aa49cd). |
+
+The administration and cluster model checks passed on this revision.
+They do not substitute for the actual-carrier results. The VM cuts do not
+verify physical power loss, and this run does not qualify performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Receiver runtime manifest | `5ad774738355fe9ab65add181c230ecda56eb86b85007a2e3582404013fea048` |
+| Offline install and local recovery | `53d5ca42364bd2d5d3ea5e8ed278dc762d45444d2f05da662a5c2908ec64b8bb` |
+| Local mounted sync and cold checks | `c9d8f64cd75d3c822f83333ca9a5d024a15acca291ba91f9caf0b5a25ff7a1c2` |
+| Offline discovery and export | `546e97f6949d47d1eff97ae4cd0b68f510d74aa5de9bb104f179de7d34559fd8` |
+| Offline administration Rocq check | `0a87ddb8c741c106db977a7e52191f24cc9b04fee3290c960cad1efa417a6633` |
+| Clustered FUSE election | `6789355dac16ff826714841c7863f60771bf2f3d2f4e61fa86c665119c573433` |
+| Clustered FUSE minority | `c74d1acd51d5ee973507b0c6ed8e168f3bdf5f8a21f6c605ce32500cd150c343` |
+| Cluster Rocq and extracted handoff checks | `1a5e5ea88b7ff9e1749a8abd9403e5284f7a4704ede5420d7fe682009b83d323` |

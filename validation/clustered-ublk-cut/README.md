@@ -1212,6 +1212,37 @@ must succeed on the candidate and return `EIO` on the control. Both
 builds must refuse cold nonzero data. The separate `--minority-read`
 scenario checks that the reader refuses zero data without quorum.
 
+### Signed held-recall and rejoin on 887aa49cd
+
+On the [signed `887aa49cd` install](../offline-transfer/README.md#local-recovery-and-administration-on-signed-887aa49cd),
+the packaged Linux `7.3.8` kernel used built-in ublk and RXE. This revision
+includes the independent source recall worker (`e170fd1ab`) and its
+actual-carrier test (`a80309819`). Neither the held-recall test nor the two
+rejoin trials completed:
+
+| Test | Result |
+| --- | --- |
+| One held source recall, no Raft cut | The switch recorded the held recall. The first cold `O_DIRECT` read at block 2050 returned `EIO` before the poll was released. The source reported TLS EOF before SEND. No exact read or grant return followed in this test. |
+| Source Raft split through the warm read, trial 1 | The initial guard read at block 2049 returned `EIO` before the minority cut. The source reported TLS EOF before SEND. This trial did not reach rejoin. |
+| Same rejoin sequence, trial 2 | The device refused minority reads and returned the exact warm guard after majority recovery on the same descriptor. After the source rejoined, the first cold read at block 2050 returned `EIO`. The test did not reach grant handoff. |
+
+TLS EOF does not identify which endpoint first failed or whether the
+held-recall and rejoin failures share a cause. The checked `FrameDemand`
+and `ReleaseReceipt` models specify demand independence and guarded
+return; they do not prove execution through TLS, RXE, or ublk. Keep both
+first-read gates open. A retry or a warm-cache hit is not a pass.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b5937ab9a583a1dfe7647787682ebd1d4ca0c18b502075da64ae00b8e10` |
+| Packaged kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Held-recall run | `90bd5ab1dbd4df309fe71aa024286afb57e685c4a559e7f598c5f4e7bb450270` |
+| Held-recall switch trace | `8f0d19a619938114c8525ca90abccd1a7a6f9f4d51895ff6e0f9d5fc4f0c6e4a` |
+| Held-recall reader console | `d91e7c7398186c02a8efc570f0cfdcd2ac342e04b6901c7df8bbd79ab3889cb2` |
+| Held-recall source console | `daa17bb637f7e8676f14c78e37d1c3796ec06d241a41ec8666b2cd391f715731` |
+| First rejoin trial | `37e0939302198d624d6c98e75f0a3f381f9c0dc64cef38d9697a75247b43c16d` |
+| Second rejoin trial | `8fad1d89c79bbbc073e312911e85db763297be7a0a9f24167a532b30185ee0ac` |
+
 ### Check a mixed block with a zero head
 
 Run with `--blocks 2 --source-return --zero-blocks local --mixed-zero-head

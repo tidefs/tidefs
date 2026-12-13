@@ -4841,6 +4841,15 @@ still returned `EIO` on the first cold RXE read after rejoin. The held-cut
 control recovered exact bytes and completed grant handoff. TCP route
 recovery on the same CLI does not close this release blocker.
 
+The [signed `887aa49cd` repeat](../validation/clustered-ublk-cut/README.md#signed-held-recall-and-rejoin-on-887aa49cd)
+includes the independent recall worker. The first cold read returned
+`EIO` while one source recall poll was held without a Raft cut. One
+rejoin trial failed before the split; the other recovered the exact warm
+guard but still returned `EIO` on the first cold read after rejoin. Keep
+both gates open with the existing clustered block route work. The
+[local and clustered FUSE controls on the same install](../validation/offline-transfer/README.md#local-recovery-and-administration-on-signed-887aa49cd)
+do not clear them.
+
 ### Installed voter replacement reads and auxiliary quota refusal
 
 The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`
