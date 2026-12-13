@@ -2863,6 +2863,12 @@ claim. A genuine pair still reports `ONLINE`, and one genuine member reports
 `DEGRADED`. This does not change label-only inventory or the admitted-count
 check for offline Store inspection.
 
+**Taken — snajpagent ba0690, declared Pool roster count.** Use the
+maximum representable V1 topology roster count to bound ordinary label
+roster encoding and decoding, Pool assembly, and creation admission.
+Check offline status refusal before missing-index enumeration and preserve
+ordinary complete and degraded status.
+
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
 `pool scan --devices` printed `no label` for the retired member. The
