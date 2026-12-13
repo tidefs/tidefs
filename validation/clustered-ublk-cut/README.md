@@ -717,10 +717,13 @@ keeps a Linux opener while the second writer logs its ticket without
 attaching. The harness kills that guest kernel without running cleanup and
 lets the old writer drain and return. With no grant left, the abandoned ticket
 still blocks maintenance. A different enrolled writer, the wrong key, a
-minority, and the wrong ticket cannot clear it. The original writer cancels
-and repeats the same ticket without resetting its activation marker or
-attaching a device. A third writer reads both old blocks, syncs and reads
-back a third, and commits its grant return.
+minority, and the wrong ticket cannot clear it. The re-booted writer no
+longer has the log or its ticket ID. Only its confirmed status reports the
+pending number; another writer sees `null`, the operator view omits it, and
+a minority reports `unknown`. The original writer cancels and repeats the
+exact ticket without resetting its activation marker or attaching a device.
+A third writer reads both old blocks, syncs and reads back a third, and
+commits its grant return.
 
 ## Retire a drained holder
 

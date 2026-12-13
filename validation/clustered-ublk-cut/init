@@ -943,9 +943,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         original_socket=$(socket_identity) || fail 'unreadable original socket identity'
         cancel_ticket() { tidefsctl cluster volume-cancel-writer-ticket --deployment /deployment.toml \
             --holder "$1" --private-key /cert/writer.key --ticket "$2"; }
+        own_status() { tidefsctl cluster volume-status --deployment /deployment.toml \
+            --holder "$writer_holder" --private-key /cert/writer.key --json; }
         if [ "$mode" = check-abandoned-ticket ]; then
             grant_view CUT-AFTER-ABANDONED-WAITER
             grep -Fq '"grants":[]' /cache-grants.log || fail 'waiter or old writer still has a grant'
+            grep -Fq '"own_pending_writer_ticket":null' /cache-grants.log || fail 'foreign writer saw a ticket'
+            tidefsctl cluster volume-status --deployment /deployment.toml --operator \
+                --private-key /cert/operator.key --json >/operator-status.log || { cat /operator-status.log; fail 'operator status'; }
+            grep -Fq '"status":"confirmed"' /operator-status.log &&
+                ! grep -Fq 'own_pending_writer_ticket' /operator-status.log || fail 'operator saw writer ticket field'
             rc=0
             tidefsctl cluster volume-maintenance --deployment /deployment.toml \
                 --private-key /cert/operator.key enter --revision 0 >/ticket.log 2>&1 || rc=$?
@@ -969,20 +976,39 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             marker=$1
             original_marker=$(busybox stat -c '%i' "$marker") || fail 'unreadable marker identity'
             echo 'CUT-TICKET-RECOVERY-ARM'
-            IFS=' ' read -r action ticket </dev/ttyS0 && [ "$action" = MINORITY ] || fail 'missing minority ticket test'
+            [ ! -e /holder.log ] || fail 'old writer log survived the cut'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = MINORITY ] || fail 'missing minority status test'
+            rc=0
+            own_status >/status.log 2>&1 || rc=$?
+            cat /status.log
+            [ "$rc" = 2 ] && grep -Fq '"status":"unknown"' /status.log &&
+                ! grep -Eq '"own_pending_writer_ticket"|"grants"' /status.log || fail 'minority reported a reservation view'
+            echo 'CUT-TICKET-MINORITY'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = MAJORITY ] || fail 'missing majority status test'
+            i=0
+            until own_status >/status.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no restored majority'; }
+                sleep 1
+            done
+            cat /status.log
+            grep -Fq '"grants":[]' /status.log || fail 'unexpected granted writer'
+            ticket=$(sed -n 's/.*"own_pending_writer_ticket":\([1-9][0-9]*\)[,}].*/\1/p' /status.log)
+            case "$ticket" in ''|*[!0-9]*) fail 'confirmed status cannot recover the lost ticket';; esac
+            echo "CUT-DISCOVERED-WRITER-TICKET $ticket"
+            IFS= read -r action </dev/ttyS0 && [ "$action" = CANCEL-MINORITY ] || fail 'missing minority cancellation test'
             rc=0
             cancel_ticket "$writer_holder" "$ticket" >/ticket.log 2>&1 || rc=$?
             cat /ticket.log
             [ "$rc" = 2 ] && grep -Fq "writer ticket $ticket cancellation unconfirmed" /ticket.log || fail 'minority decided ticket'
-            echo 'CUT-TICKET-MINORITY'
-            IFS=' ' read -r action retry </dev/ttyS0 && [ "$action" = MAJORITY ] && [ "$retry" = "$ticket" ] || fail 'changed ticket retry'
-            # First get a fresh barrier after removing the partition.
+            echo 'CUT-TICKET-CANCEL-MINORITY'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = CANCEL-MAJORITY ] || fail 'missing majority cancellation test'
             i=0
-            until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
-                --private-key /cert/writer.key --json >/status.log 2>&1; do
-                i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no restored majority'; }
+            until own_status >/status.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no majority before cancellation'; }
                 sleep 1
             done
+            grep -Eq "\"own_pending_writer_ticket\":$ticket[,}]" /status.log ||
+                { cat /status.log; fail 'minority changed the pending ticket'; }
             rc=0
             wrong=$((ticket+1))
             cancel_ticket "$writer_holder" "$wrong" >/ticket.log 2>&1 || rc=$?
@@ -994,6 +1020,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 grep -Fq "writer ticket $ticket cancellation confirmed" /ticket.log &&
                     grep -Fq 'no grant returned' /ticket.log || fail 'wrong cancellation receipt'
             done
+            own_status >/status.log 2>&1 && grep -Fq '"own_pending_writer_ticket":null' /status.log &&
+                grep -Fq '"grants":[]' /status.log || { cat /status.log; fail 'cancellation did not clear the pending view'; }
             [ -f "$marker" ] && [ "$(busybox stat -c '%i' "$marker")" = "$original_marker" ] ||
                 fail 'recovery replaced the activation marker'
             echo 'CUT-TICKET-CANCELLED-AND-REPLAYED'

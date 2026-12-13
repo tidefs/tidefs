@@ -1200,6 +1200,8 @@ def cancel_writer_ticket(lab, votes, elected):
                if (m := re.fullmatch(r'CUT-SUCCESSOR-WAITING ([1-9][0-9]*)', line))]
     require(len(tickets) == 1, 'no exact writer ticket')
     ticket = tickets[0]
+    # Keep the pre-cut number only as the host oracle. Recovery must not
+    # receive it, and the waiter's original log lives in the cut kernel.
     lab.take_down(waiter, cut=True)
     send(owner, 'CLOSE-OPENER')
     lab.wait('old device retires and old grant returns independently', lambda: owner not in lab.vm,
@@ -1219,12 +1221,24 @@ def cancel_writer_ticket(lab, votes, elected):
     lab.spawn(waiter, 'cancel-writer-ticket')
     lab.wait('same stopped incarnation is available for recovery, without admission',
              lambda: lab.has(waiter, 'CUT-TICKET-RECOVERY-ARM'), 30)
-    send(waiter, f'MINORITY {ticket}')
-    lab.wait('minority cannot confirm cancellation', lambda: lab.has(waiter, 'CUT-TICKET-MINORITY'), 35)
+    send(waiter, 'MINORITY')
+    lab.wait('minority cannot report its pending ticket', lambda: lab.has(waiter, 'CUT-TICKET-MINORITY'), 35)
     require(all(lab.dropped_isolated[elected, peer] for peer in lab.isolated_voters),
             'no consensus traffic withheld from lone voter')
     lab.isolated_voters.clear()
-    send(waiter, f'MAJORITY {ticket}')
+    send(waiter, 'MAJORITY')
+    lab.wait('exact ticket discovered without the old log',
+             lambda: lab.has(waiter, f'CUT-DISCOVERED-WRITER-TICKET {ticket}'), 30)
+    observed = [line for line in lab.lines[waiter] if line.startswith('{') and
+                '"own_pending_writer_ticket":' in line]
+    require(len(observed) == 1, 'no confirmed own-ticket view')
+    responding = json.loads(observed[0])['voter_slot']
+    lab.isolated_voters.update(set(votes) - {responding})
+    send(waiter, 'CANCEL-MINORITY')
+    lab.wait('minority cannot confirm cancellation of the discovered ticket',
+             lambda: lab.has(waiter, 'CUT-TICKET-CANCEL-MINORITY'), 35)
+    lab.isolated_voters.clear()
+    send(waiter, 'CANCEL-MAJORITY')
     lab.wait('exact paused ticket and its repeat confirm with quorum', lambda: waiter not in lab.vm,
              40, holders=(waiter,))
     require(lab.has(waiter, 'CUT-TICKET-CANCELLED-AND-REPLAYED'), 'no confirmed cancellation')
@@ -1235,7 +1249,7 @@ def cancel_writer_ticket(lab, votes, elected):
              90, holders=(successor,))
     check_successor(lab, successor, 'write-after-recovery', lab.opts.blocks)
     require(lab.has(successor, 'writer grant returned at committed index'), 'successor did not return')
-    print(f'PASS: exact ticket {ticket} recovered after waiter kernel cut; live data and returns preserved', flush=True)
+    print(f'PASS: exact ticket {ticket} discovered from quorum without the old log; live data and returns preserved', flush=True)
 
 
 def holder_retirement(lab, votes, elected):
