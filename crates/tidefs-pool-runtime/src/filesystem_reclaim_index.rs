@@ -78,6 +78,17 @@ pub(super) fn with_active_batch(index: &[u8], count: usize, digest: &[u8; 32]) -
     Ok(next)
 }
 
+pub(super) fn freeze_active_batch(index: &[u8]) -> Result<Option<Vec<u8>>> {
+    let debt = debt_index(index)?;
+    if debt.frozen.is_some() || debt.active.is_none() {
+        return Ok(None);
+    }
+    let mut next = index.to_vec();
+    next.copy_within(74..108, 40);
+    next[74..].fill(0);
+    Ok(Some(next))
+}
+
 pub fn debt_index(bytes: &[u8]) -> Result<DebtIndex<'_>> {
     const LEN: usize = 8 + 32 + 2 * ROW_BYTES;
     fn batch(bytes: &[u8]) -> Result<Option<(usize, &[u8; 32])>> {

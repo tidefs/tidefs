@@ -2140,20 +2140,12 @@ impl PoolRuntime {
         use filesystem_reclaim_index::{MAX_DEBT_ROWS, debt_batch_key, debt_index, with_active_batch};
         use tidefs_types_reclaim_queue_core::ReclaimQueueEntry;
         let id = ROOT_DATASET_ID;
-        if self.publication_requires_reopen || self.pool.mutation_requires_reopen() {
-            return Err(PoolRuntimeError::PublicationRequiresReopen);
-        }
-        if !self.root.reclaim_debt_format || self.pool.is_read_only() || !self.can_protect_ordinary_root()
-            || self.pending_metadata.is_some() || self.pool.raw_singleton_read_pins_active()
-            || self.raw_canonical_selection.is_none()
-            || self.raw_canonical_selection != self.pool.raw_canonical_selection()
-            || self.root.generation != generation
-            || self.root.filesystem_reclaim_indexes.get(&id) != Some(&predecessor)
-            || rows.is_empty() || rows.len() > MAX_DEBT_ROWS
-        {
+        if rows.is_empty() || rows.len() > MAX_DEBT_ROWS {
             return Ok(false);
         }
-        let index = read_filesystem_reclaim_index(&self.pool, filesystem_reclaim_index_key(id, &predecessor), predecessor)?;
+        let Some(index) = self.verified_reclaim_predecessor(generation, predecessor)? else {
+            return Ok(false);
+        };
         let previous = debt_index(&index)?;
         let mut bytes = if let Some((count, digest)) = previous.active {
             if count + rows.len() > MAX_DEBT_ROWS { return Ok(false); }
@@ -2170,17 +2162,57 @@ impl PoolRuntime {
         bytes.extend(rows.iter().flat_map(|row| row.encode()));
         let digest = blake3::hash(&bytes);
         let envelope = with_active_batch(&index, bytes.len() / ReclaimQueueEntry::ENCODED_SIZE, digest.as_bytes())?;
+        self.publish_reclaim_debt(&envelope, &[(debt_batch_key(id, digest.as_bytes()), bytes)])?;
+        Ok(true)
+    }
+
+    /// Freeze one verified nonempty active batch without staging a payload.
+    /// A frozen batch already held by the selector is never replaced here.
+    pub fn freeze_verified_reclaim_debt(&mut self, generation: u64, predecessor: [u8; 32]) -> Result<bool> {
+        let Some(index) = self.verified_reclaim_predecessor(generation, predecessor)? else {
+            return Ok(false);
+        };
+        let Some(next) = filesystem_reclaim_index::freeze_active_batch(&index)? else {
+            return Ok(false);
+        };
+        let (count, digest) = filesystem_reclaim_index::debt_index(&index)?.active.expect("active batch verified above");
+        let key = filesystem_reclaim_index::debt_batch_key(ROOT_DATASET_ID, digest);
+        let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+            .ok_or(PoolRuntimeError::CorruptRoot("selected active reclaim debt is missing"))?;
+        if receipt.payload_digest != *digest || bytes.len() != count * tidefs_types_reclaim_queue_core::ReclaimQueueEntry::ENCODED_SIZE {
+            return Err(PoolRuntimeError::CorruptRoot("selected active reclaim debt differs"));
+        }
+        self.publish_reclaim_debt(&next, &[])?;
+        Ok(true)
+    }
+
+    fn verified_reclaim_predecessor(&self, generation: u64, predecessor: [u8; 32]) -> Result<Option<Vec<u8>>> {
+        let id = ROOT_DATASET_ID;
+        if self.publication_requires_reopen || self.pool.mutation_requires_reopen() {
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        if !self.root.reclaim_debt_format || self.pool.is_read_only() || !self.can_protect_ordinary_root()
+            || self.pending_metadata.is_some() || self.pool.raw_singleton_read_pins_active()
+            || self.raw_canonical_selection.is_none()
+            || self.raw_canonical_selection != self.pool.raw_canonical_selection()
+            || self.root.generation != generation
+            || self.root.filesystem_reclaim_indexes.get(&id) != Some(&predecessor)
+        {
+            return Ok(None);
+        }
+        read_filesystem_reclaim_index(&self.pool, filesystem_reclaim_index_key(id, &predecessor), predecessor).map(Some)
+    }
+
+    fn publish_reclaim_debt(&mut self, envelope: &[u8], dependencies: &[(ObjectKey, Vec<u8>)]) -> Result<()> {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
-        let batch = [(debt_batch_key(id, digest.as_bytes()), bytes)];
-        let mut entries = Vec::with_capacity(2);
+        let mut entries = Vec::with_capacity(dependencies.len() + 1);
         append_reclaim_update(&mut next, FilesystemReclaimQueueUpdate {
-            dataset_id: id, index: &envelope, pages: &batch,
+            dataset_id: ROOT_DATASET_ID, index: envelope, pages: dependencies,
         }, &mut entries)?;
         // No catalog or semantic root changes are part of this private turn.
         let held = self.held_administrative_payload_bytes()?;
-        self.publish_root_with_required_dependencies(next, &entries, Some(held))?;
-        Ok(true)
+        self.publish_root_with_required_dependencies(next, &entries, Some(held))
     }
 
     /// Complete one exact plain-object retirement set and select the queue
