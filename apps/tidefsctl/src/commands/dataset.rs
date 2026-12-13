@@ -774,40 +774,6 @@ pub fn handle_volume(cmd: VolumeCommand) {
         VolumeCommand::ListProps(args) => handle_list_props(args, DatasetTypeArg::Volume),
     }
 }
-fn open_filesystem_with_live_args(
-    pool: &str,
-    devices: Option<&[PathBuf]>,
-    operation: &str,
-    surface: &str,
-    recovery_policy: RecoveryPolicy,
-    json: bool,
-    live_args: LivePoolAdminArgs,
-) -> LocalFileSystem {
-    let (devs, config) = route_dataset_devices(pool, devices, operation, surface, json, live_args);
-    let metadata_dir =
-        super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-
-    let root_auth_key = super::root_authentication_key_or_exit(surface);
-    match LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &metadata_dir,
-        devs,
-        pool,
-        PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-        StoreOptions::default(),
-        root_auth_key,
-        recovery_policy,
-    ) {
-        Ok(fs) => fs,
-        Err(err) => {
-            eprintln!(
-                "tidefsctl {surface}: failed to open block-device-backed pool '{pool}' at {}: {err}",
-                metadata_dir.display()
-            );
-            process::exit(1);
-        }
-    }
-}
-
 fn route_dataset_devices<'a>(
     pool: &str,
     devices: Option<&'a [PathBuf]>,
