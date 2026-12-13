@@ -2119,7 +2119,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         Ok(id)
     };
     let output = with_offline_filesystem_mutation(
-        &target.pool,
+        (&target.pool, "root"),
         args.devices.as_deref(),
         "set-strategy",
         false,
@@ -2235,7 +2235,7 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         Ok(id)
     };
     let report = with_offline_filesystem_mutation(
-        &target.pool,
+        (&target.pool, "root"),
         args.devices.as_deref(),
         "upgrade",
         false,
@@ -2467,7 +2467,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     };
     let result = if object_type == DatasetTypeArg::Filesystem {
         with_offline_filesystem_mutation(
-            &target.pool,
+            (&target.pool, &target.dataset),
             args.devices.as_deref(),
             "set",
             args.json,
@@ -2608,7 +2608,7 @@ fn update_offline_volume_properties(
 }
 
 fn with_offline_filesystem_mutation<T>(
-    pool: &str,
+    (pool, filesystem_path): (&str, &str),
     devices: Option<&[PathBuf]>,
     operation: &str,
     json: bool,
@@ -2656,8 +2656,15 @@ fn with_offline_filesystem_mutation<T>(
         let read_only = owner
             .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
             .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
-        let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
-            .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+        let fs = LocalFileSystem::open_mounted_on_pool(
+            read_only,
+            filesystem_path,
+            options.clone(),
+            Default::default(),
+            key,
+            RecoveryPolicy::ReadOnly,
+        )
+        .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
         preflight(&fs)
     })();
     let id = match inspected {
@@ -2680,7 +2687,7 @@ fn with_offline_filesystem_mutation<T>(
             .map_err(|error| format!("activate Pool labels: {error}"))?;
         let mut fs = LocalFileSystem::open_mounted_on_pool(
             writable,
-            "root",
+            filesystem_path,
             options,
             Default::default(),
             key,
@@ -2818,7 +2825,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         Ok((id, admission))
     };
     let admission = with_offline_filesystem_mutation(
-        &target.pool, args.devices.as_deref(), "destroy", args.json, live_args,
+        (&target.pool, "root"), args.devices.as_deref(), "destroy", args.json, live_args,
         |fs| admit(fs).map(|(id, _)| id),
         |fs, expected| {
             let (id, admission) = admit(fs)?;
