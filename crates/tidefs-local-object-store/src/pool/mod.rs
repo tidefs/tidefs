@@ -22471,9 +22471,34 @@ mod tests {
         resumed
             .begin_missing_member_rebuild_mutation()
             .expect("re-arm rebuild mutation");
+        // Simulate older evidence with a distinct full GUID that projects to
+        // the missing member's key. It is not safe to substitute a new GUID.
+        let mut colliding = missing_device_guid;
+        colliding[15] ^= 1;
+        let replayed = resumed.replacement_evidence.as_mut().unwrap();
+        let nominated = std::mem::replace(&mut replayed.new_device_guid, colliding);
+        let survivor_path = resumed.config.devices[0].path.clone();
+        let survivor_before = std::fs::read(&survivor_path).unwrap();
+        assert_invalid_options_reason_contains(
+            resumed.rebuild_missing_member(
+                missing_device_guid,
+                replacement_config.clone(),
+                &options,
+            ),
+            "evidence has an ambiguous placement replay ID",
+        );
+        assert_eq!(std::fs::read(&survivor_path).unwrap(), survivor_before);
+        assert_eq!(
+            std::fs::read(&replacement_path).unwrap(),
+            candidate_before_evidence,
+        );
+        let replayed = resumed.replacement_evidence.as_mut().unwrap();
+        assert_eq!(replayed.new_device_guid, colliding);
+        replayed.new_device_guid = nominated;
         let prepared = resumed
             .rebuild_missing_member(missing_device_guid, replacement_config, &options)
             .expect("resume exact evidence-bound candidate");
+        assert_eq!(prepared.new_device_guid, nominated);
         assert_eq!(prepared.objects_failed, 0);
         assert_eq!(prepared.objects_rebuilt, 1);
         let completed = resumed
@@ -31776,6 +31801,37 @@ mod tests {
         let pool = Pool::create(config.clone(), properties.clone(), &test_options())
             .expect("create replacement replay Pool");
         (root, old_path, config, properties, replacement_config, pool)
+    }
+
+    #[test]
+    fn replacement_identity_search_retries_prefix_collisions_and_is_bounded() {
+        let retiring = [1; 16];
+        let survivor = [2; 16];
+        let mut same_prefix = retiring;
+        same_prefix[15] ^= 1;
+        let distinct = [3; 16];
+        for roster in [[retiring, survivor], [survivor, retiring]] {
+            let mut candidates = [same_prefix, distinct].into_iter();
+            assert_eq!(
+                generate_replacement_device_guid(&roster, || candidates.next().unwrap()).unwrap(),
+                distinct,
+            );
+            let mut attempts = 0;
+            assert_invalid_options_reason_contains(
+                generate_replacement_device_guid(&roster, || {
+                    attempts += 1;
+                    same_prefix
+                }),
+                "unique placement replay ID",
+            );
+            assert_eq!(attempts, 64);
+        }
+        assert_invalid_options_reason_contains(
+            generate_replacement_device_guid(&[retiring, same_prefix], || {
+                panic!("an ambiguous roster cannot admit any new identity")
+            }),
+            "roster has ambiguous placement replay IDs",
+        );
     }
 
     #[test]
