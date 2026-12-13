@@ -1024,7 +1024,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 let mut deferred_pair_failed = false;
                 if self.clustered_authority.is_none() {
                     if let Ok(Some(map)) =
-                        volume.prepare_level_zero_volume_map(&guard, start_block, block_count)
+                        volume.prepare_volume_map_read(&guard, start_block, block_count, true)
                     {
                         drop(guard);
                         let map = map.read_with_release(|| admission.read_stage_finished());
@@ -1111,8 +1111,8 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             }
             PoolVolumeOwner::Mounted(owner) => 'mounted: {
                 let mut guard = owner.borrow();
-                if let Ok(Some(map)) = volume.prepare_level_zero_volume_map(
-                    guard.pool_runtime(), start_block, block_count,
+                if let Ok(Some(map)) = volume.prepare_volume_map_read(
+                    guard.pool_runtime(), start_block, block_count, false,
                 ) {
                     drop(guard);
                     let map = map.read();

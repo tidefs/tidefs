@@ -959,3 +959,13 @@ Theorem same_leaf_receipt_reply_requires_both_checks map_ok pair_ok left hole ri
   same_leaf_receipt_reply map_ok pair_ok left hole right = Some reply ->
   map_ok = true /\ pair_ok = true /\ reply = left ++ hole ++ right.
 Proof. destruct map_ok, pair_ok; simpl; intros H; inversion H; auto. Qed.
+
+(* A missing child is not a hole unless the parent that proves its
+   absence is still current, along with the authenticated root. *)
+Definition two_level_read_current root_current interior_current leaf_current :=
+  root_current && interior_current && leaf_current.
+
+Theorem two_level_read_checks_each_observed_birth root interior leaf :
+  two_level_read_current root interior leaf = true ->
+  root = true /\ interior = true /\ leaf = true.
+Proof. unfold two_level_read_current. rewrite !andb_true_iff. tauto. Qed.
