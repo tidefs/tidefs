@@ -736,6 +736,30 @@ mounts or concurrent changes to the underlying device.
 | After | TideFS FUSE | 2474.0 | 431.8205 | 208.323, 206.672, 207.207, 208.922, 233.832, 200.929, 203.669, 200.469 | 2458, 2477, 2471, 2451, 2190, 2548, 2514, 2554 | 436.470, 425.312, 444.337, 431.210, 562.651, 406.982, 426.456, 432.431 |
 | After | OpenZFS | 28816.5 | 51.5300 | 20.816, 17.569, 18.919, 17.971, 18.122, 16.701, 17.417, 16.313 | 24597, 29142, 27062, 28491, 28252, 30657, 29397, 31386 | 60.150, 51.679, 53.696, 52.031, 51.381, 45.059, 50.085, 42.505 |
 
+### Counting GETATTR replies
+
+With `warm-reads.py --reopen getattr`, 64 warm fstats added 64 hits to
+`mounted_inode_cache.getattr.activity` and no probes to the inode ARC.
+Text and JSON agreed: 68 hits including setup, two misses, two fills,
+two entries and 532 table bytes. Use `--reopen attrs` for the build at
+`tidefs/tidefs@0eb3977d5`. Repeat the [read-only local comparison](#read-only-local-reopens)
+in reverse order. Both builds served all 4,096 warm reopens from Linux.
+The short runs don't establish a throughput gain or a latency penalty.
+
+Run `run.py --separate-pools` to check that activity on one Pool leaves
+the other Pool's attribute sample unchanged. With `--joined-root-credit
+released-ro`, unmounting the root dropped the table from three entries
+and 532 bytes to zero. Pool status kept the 18 hits, three misses and
+three fills. The child retained its inode charge and served the same
+bytes before and after the root mounted again.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2782.0 | 392.2785 | 188.726, 181.600, 171.317, 178.483, 186.521, 179.245, 188.573, 199.963 | 2713, 2819, 2989, 2869, 2745, 2856, 2715, 2560 | 394.936, 387.359, 374.122, 371.457, 427.650, 389.621, 396.260, 460.039 |
+| Before | OpenZFS | 28031.5 | 46.5600 | 19.120, 20.263, 18.351, 17.769, 17.762, 16.838, 24.445, 18.180 | 26778, 25268, 27900, 28815, 28825, 30408, 20945, 28163 | 48.935, 54.264, 46.599, 44.850, 45.976, 45.257, 59.910, 46.521 |
+| After | TideFS FUSE | 2890.0 | 396.0860 | 173.485, 174.881, 177.915, 168.459, 185.709, 176.453, 199.098, 204.777 | 2951, 2928, 2878, 3039, 2757, 2902, 2572, 2500 | 374.617, 371.529, 383.384, 365.249, 468.426, 408.788, 611.716, 472.706 |
+| After | OpenZFS | 26187.0 | 51.7540 | 19.064, 17.940, 19.098, 20.286, 18.971, 20.916, 20.523, 20.028 | 26857, 28540, 26809, 25238, 26988, 24479, 24947, 25565 | 50.620, 47.146, 48.321, 53.301, 52.888, 63.369, 50.379, 58.087 |
+
 ### Read-only owner attribute reuse
 
 On a fixed read-only local import, 64 warm `fstat` calls on one open

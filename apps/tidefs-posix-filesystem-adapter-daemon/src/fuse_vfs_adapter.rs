@@ -935,6 +935,10 @@ impl DatasetReplacementHandle {
         self.page_cache.try_lock().ok().map(|cache| cache.sample())
     }
 
+    pub(crate) fn getattr_cache_stats(&self) -> Option<crate::getattr_cache::GetattrSample> {
+        self.getattr_cache.try_lock().ok().map(|cache| cache.sample())
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn release_joined_read_caches(&self) {
         // The owner can still hold a clone of the first root adapter.
@@ -37254,6 +37258,20 @@ mod tests {
             "missing inode should return ESTALE, not ENOENT"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn getattr_and_payload_samples_do_not_wait_for_each_other() {
+        let fixture = adapter_fixture();
+        let handle = fixture.adapter.dataset_replacement_handle();
+        {
+            let _guard = fixture.adapter.getattr_cache.lock().unwrap();
+            assert!(handle.getattr_cache_stats().is_none());
+            assert!(handle.read_cache_stats().is_some());
+        }
+        let _guard = fixture.adapter.page_cache.lock().unwrap();
+        assert!(handle.read_cache_stats().is_none());
+        assert!(handle.getattr_cache_stats().is_some());
     }
 
     #[test]

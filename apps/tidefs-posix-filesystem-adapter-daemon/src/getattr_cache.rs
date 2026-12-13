@@ -9,6 +9,54 @@ use tidefs_cache_core::{BudgetCategory::InodeState, BudgetPartitionKey, Governor
 
 type Entries = HashMap<u64, (FuseAttrOut, Instant), RandomState>;
 
+// These are adapter reply probes, not engine inode ARC lookups. Keep
+// counters under the table lock; only status and detach combine mounts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct GetattrActivity {
+    hits: u64,
+    misses: u64,
+    expired_misses: u64,
+    fills: u64,
+    refused_fills: u64,
+}
+
+impl GetattrActivity {
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            hits: self.hits.saturating_add(other.hits),
+            misses: self.misses.saturating_add(other.misses),
+            expired_misses: self.expired_misses.saturating_add(other.expired_misses),
+            fills: self.fills.saturating_add(other.fills),
+            refused_fills: self.refused_fills.saturating_add(other.refused_fills),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct GetattrSample {
+    pub(crate) activity: GetattrActivity,
+    entries: u64,
+    table_bytes: u64,
+}
+
+impl GetattrSample {
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            activity: self.activity.plus(other.activity),
+            entries: self.entries.saturating_add(other.entries),
+            table_bytes: self.table_bytes.saturating_add(other.table_bytes),
+        }
+    }
+}
+
+impl std::fmt::Display for GetattrSample {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let a = self.activity;
+        write!(f, "hits={} misses={} expired_misses={} fills={} refused_fills={} entries={} table_bytes={}",
+            a.hits, a.misses, a.expired_misses, a.fills, a.refused_fills, self.entries, self.table_bytes)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct GetattrCache {
     entries: Entries,
@@ -16,6 +64,7 @@ pub(crate) struct GetattrCache {
     next_prune: Option<Instant>,
     budget: Option<(Governor, BudgetPartitionKey)>,
     bypass: bool,
+    activity: GetattrActivity,
 }
 
 impl GetattrCache {
@@ -25,12 +74,28 @@ impl GetattrCache {
         self.budget = Some((governor, dataset));
     }
 
-    pub(crate) fn get(&mut self, ino: u64, now: Instant) -> Option<FuseAttrOut> {
-        let &(attr, expiry) = self.entries.get(&ino)?;
-        if expiry > now {
-            return Some(attr);
+    pub(crate) fn sample(&self) -> GetattrSample {
+        // Count occupied slots, including expired replies awaiting removal.
+        GetattrSample {
+            activity: self.activity,
+            entries: self.entries.len() as u64,
+            table_bytes: self.entries.allocation_size() as u64,
         }
-        self.remove(&ino);
+    }
+
+    pub(crate) fn get(&mut self, ino: u64, now: Instant) -> Option<FuseAttrOut> {
+        if self.bypass {
+            return None;
+        }
+        if let Some(&(attr, expiry)) = self.entries.get(&ino) {
+            if expiry > now {
+                self.activity.hits = self.activity.hits.saturating_add(1);
+                return Some(attr);
+            }
+            self.activity.expired_misses = self.activity.expired_misses.saturating_add(1);
+            self.remove(&ino);
+        }
+        self.activity.misses = self.activity.misses.saturating_add(1);
         None
     }
 
@@ -51,11 +116,13 @@ impl GetattrCache {
             *entry = (attr, expiry);
         } else {
             if !self.make_room() {
+                self.activity.refused_fills = self.activity.refused_fills.saturating_add(1);
                 return;
             }
             self.entries.insert(ino, (attr, expiry));
             self.peak_entries = self.peak_entries.max(self.entries.len());
         }
+        self.activity.fills = self.activity.fills.saturating_add(1);
         // Sweep at most once per TTL on fills, never on a live hit.
         self.next_prune.get_or_insert(expiry);
     }
@@ -183,6 +250,17 @@ mod tests {
         cache.insert(incoming, attr, ttl, now + ttl);
         assert_eq!(cache.table_size().0, 1);
         assert_eq!(used(dataset), external + cache.table_bytes());
+        let sample = cache.sample();
+        assert_eq!((sample.entries, sample.table_bytes), (1, cache.table_bytes()));
+        assert_eq!(sample.activity, GetattrActivity {
+            hits: 1, misses: 2, expired_misses: 1, fills: capacity as u64 + 1, refused_fills: 1,
+        });
+        let full = GetattrActivity { hits: u64::MAX, ..Default::default() };
+        assert_eq!(full.plus(sample.activity).hits, u64::MAX);
+        cache.clear();
+        let empty = cache.sample();
+        assert_eq!((empty.entries, empty.table_bytes), (0, 0));
+        assert_eq!(empty.activity, sample.activity);
         drop(cache);
         assert_eq!(used(dataset), external);
         assert_eq!(used(sibling), 256);

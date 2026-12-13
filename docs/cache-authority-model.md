@@ -207,6 +207,23 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Count attribute reply probes separately from the inode ARC
+
+At `tidefs/tidefs@0eb3977d5`, a hit in the GETATTR reply table avoided
+an engine probe but left no trace in Pool status. Count hits, misses and
+expired misses under the existing table lock. A lookup or open can also
+fill or refresh this table. Count stores and refused fills separately.
+A zero lifetime or disabled table bypasses the counters. Neither a sweep
+nor a status request counts as a probe.
+
+Use the same mount inventory as the payload report. Under its lock, fold
+each departing mount's final activity once after join. Retain neither
+its entry count nor its table bytes. A busy table makes its Pool sample
+unavailable, not zero. Sample payloads and attributes independently so
+one busy lock doesn't hide the other report. An entry can expire before
+a probe or sweep removes it. Report occupied slots without scanning for
+expiry, along with table bytes already charged to the inode budget.
+
 ### Reuse fixed attributes inside the owner
 
 At `tidefs/tidefs@510fdff27`, the read-only local owner repeated engine

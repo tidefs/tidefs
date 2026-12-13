@@ -675,6 +675,37 @@ Print Assumptions fixed_attr_matches_engine.
 Print Assumptions fixed_attr_miss.
 Print Assumptions other_import_attr_ttl.
 
+(* GETATTR reply probes use the same per-mount pool_sample fold as payloads.
+   Expiry is a subset of misses. No probe on a disabled table. *)
+Definition attr_probe (enabled : bool) (age : option nat) (ttl : nat) :=
+  if enabled && (0 <? ttl) then
+    match age with
+    | Some a => if a <? ttl then (1, 0, 0) else (0, 1, 1)
+    | None => (0, 1, 0)
+    end
+  else (0, 0, 0).
+Theorem attr_probe_partition enabled age ttl :
+  let '(h, m, e) := attr_probe enabled age ttl in
+  h + m = (if enabled && (0 <? ttl) then 1 else 0) /\ e <= m.
+Proof.
+  unfold attr_probe. destruct (enabled && _); [destruct age as [a|]; [destruct (a <? ttl)|]|];
+    simpl; lia.
+Qed.
+Theorem attr_expired_is_miss age ttl :
+  0 < ttl -> ttl <= age -> attr_probe true (Some age) ttl = (0, 1, 1).
+Proof.
+  intros A B. apply Nat.ltb_lt in A. apply Nat.ltb_ge in B.
+  unfold attr_probe. rewrite A, B. reflexivity.
+Qed.
+Theorem attr_incomplete_keeps_payload cap retired attrs payload :
+  In None attrs ->
+  (pool_sample cap retired attrs, pool_sample cap 0 payload) =
+  (None, pool_sample cap 0 payload).
+Proof. intro H. now rewrite (incomplete_sample_unavailable cap retired attrs H). Qed.
+Print Assumptions attr_probe_partition.
+Print Assumptions attr_expired_is_miss.
+Print Assumptions attr_incomplete_keeps_payload.
+
 (* Three interior windows at the same generation. Each gap is a nonzero
    byte, measured in 4 KiB units. The highest page stays in the slot. *)
 Definition third_page_hint previous oldest :=

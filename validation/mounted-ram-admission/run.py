@@ -1859,6 +1859,9 @@ def joined_root_inode_credit(cli, scratch, mode):
                 before_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
                 assert before_payload[ROOT] >= len(pool.payload), before_payload
             assert os.getxattr(pool.file, attribute) == b'r' * 32768
+            if mode == 'released-ro':
+                attrs_before = pool.status()['mounted_inode_cache']['getattr']
+                assert attrs_before['activity']['hits'] > 0, attrs_before
             before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
             assert set(before) == {ROOT, child_id} and min(before.values()) > 32768, before
             old = pool.mnt
@@ -1868,6 +1871,12 @@ def joined_root_inode_credit(cli, scratch, mode):
             assert not mounted(old) and mounted(side) and pool.owner.poll() is None
             assert pool.status()['pid'] == pid
             assert_locked(slot, True)
+            if mode == 'released-ro':
+                attrs_after = pool.status()['mounted_inode_cache']['getattr']
+                assert attrs_after['activity'] == attrs_before['activity'], (attrs_before, attrs_after)
+                assert attrs_after['entries'] < attrs_before['entries'], (attrs_before, attrs_after)
+                assert attrs_after['table_bytes'] < attrs_before['table_bytes'], (attrs_before, attrs_after)
+                print('GETATTR at root detach:', json.dumps([attrs_before, attrs_after]), flush=True)
             after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
             after_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
             print(json.dumps(dict(mode=mode, before=before, after=after,
@@ -1970,6 +1979,9 @@ def isolated_activity(cli, scratch):
 
         size = len(b.payload)
         quiet = snapshot(b)
+        attrs = quiet[1]['getattr']
+        assert attrs['activity']['fills'] > 0 and attrs['entries'] > 0, attrs
+        assert 0 < attrs['table_bytes'] <= quiet[1]['retained_bytes'], quiet[1]
         with a.file.open('rb', buffering=0) as f:
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
             for _ in range(5):

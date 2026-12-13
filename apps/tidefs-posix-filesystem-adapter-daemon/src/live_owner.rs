@@ -23,6 +23,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::coherency_profile::CoherencyProfile;
+use crate::getattr_cache::{GetattrActivity, GetattrSample};
 use crate::read_cache::{ReadCacheReport, ReadCacheStats};
 
 use serde::{Deserialize, Serialize};
@@ -323,7 +324,7 @@ impl PoolExportCompletion {
                     mounts: Vec::new(),
                     pressure: this.clone(),
                     next_donor: 0,
-                    retired_reads: Some(ReadCacheStats::default()),
+                    retired: RetiredCacheActivity { reads: Some(ReadCacheStats::default()), attrs: Some(GetattrActivity::default()) },
                     first_close_error: None,
                 };
                 if let Some(mount) = initial {
@@ -767,12 +768,14 @@ impl SecondaryFilesystemMount {
     fn close(
         self,
         primary: &SharedPoolDatasetOwner,
-        retired_reads: &mut Option<ReadCacheStats>,
+        retired: &mut RetiredCacheActivity,
     ) -> Result<(), String> {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
         // Fold once, after the last callback and before releasing the registry.
-        *retired_reads = retired_reads.zip(self.dataset_replacement.read_cache_stats())
-            .map(|(retired, last)| retired.plus(last.activity));
+        retired.reads = retired.reads.zip(self.dataset_replacement.read_cache_stats())
+            .map(|(previous, last)| previous.plus(last.activity));
+        retired.attrs = retired.attrs.zip(self.dataset_replacement.getattr_cache_stats())
+            .map(|(previous, last)| previous.plus(last.activity));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if let Some(read_only) = self.primary_read_only {
@@ -795,13 +798,40 @@ impl SecondaryFilesystemMount {
 }
 
 #[cfg(target_os = "linux")]
+struct RetiredCacheActivity {
+    reads: Option<ReadCacheStats>,
+    attrs: Option<GetattrActivity>,
+}
+
+// One pass through the mount inventory, but independent availability.
+// A busy table must not turn its Pool total into a partial sum.
+struct MountedCacheReport {
+    reads: Option<ReadCacheReport>,
+    attrs: Option<GetattrSample>,
+}
+
+impl MountedCacheReport {
+    fn empty() -> Self {
+        Self { reads: Some(ReadCacheReport::default()), attrs: Some(GetattrSample::default()) }
+    }
+
+    fn include(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
+        self.reads = self.reads.take().and_then(|mut report| {
+            report.include(mount.read_cache_stats()?);
+            Some(report)
+        });
+        self.attrs = self.attrs.and_then(|total| Some(total.plus(mount.getattr_cache_stats()?)));
+    }
+}
+
+#[cfg(target_os = "linux")]
 struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: Option<FuseExportUnmount>,
     root_profile: Option<CoherencyProfile>,
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
-    retired_reads: Option<ReadCacheStats>,
+    retired: RetiredCacheActivity,
     pressure: std::sync::Weak<Mutex<Self>>,
     next_donor: usize,
     // Once detached, the carrier can't retry its final close. Keep the error
@@ -828,17 +858,24 @@ impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
-    fn read_cache_stats(&self, admin: &LiveOwnerAdmin) -> Option<ReadCacheReport> {
+    fn cache_report(&self, admin: &LiveOwnerAdmin) -> Option<MountedCacheReport> {
         // The managed root is already in mounts (or currently unmounted).
         // Only a separate primary carrier needs the original adapter.
         let mut report = if self.primary_mount.is_some() {
-            admin.primary_read_cache_stats()?
+            admin.primary_cache_report()?
         } else {
-            ReadCacheReport::default()
+            MountedCacheReport::empty()
         };
-        report.pool.activity = report.pool.activity.plus(self.retired_reads?);
+        report.reads = report.reads.zip(self.retired.reads).map(|(mut reads, previous)| {
+            reads.pool.activity = reads.pool.activity.plus(previous);
+            reads
+        });
+        report.attrs = report.attrs.zip(self.retired.attrs).map(|(mut attrs, previous)| {
+            attrs.activity = attrs.activity.plus(previous);
+            attrs
+        });
         for mount in &self.mounts {
-            report.include(mount.dataset_replacement.read_cache_stats()?);
+            report.include(&mount.dataset_replacement);
         }
         Some(report)
     }
@@ -974,7 +1011,7 @@ impl SecondaryFilesystemMounts {
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
             let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
-            if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
+            if let Err(error) = mount.close(&self.primary, &mut self.retired) {
                 self.first_close_error.get_or_insert_with(|| {
                     format!("close {carrier} filesystem '{dataset}': {error}")
                 });
@@ -1029,7 +1066,7 @@ impl SecondaryFilesystemMounts {
 
     fn close_mount(&mut self, index: usize, dataset: &str) -> Result<(), String> {
         let mount = self.mounts.remove(index);
-        if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
+        if let Err(error) = mount.close(&self.primary, &mut self.retired) {
             let error = format!("close filesystem '{dataset}': {error}");
             self.first_close_error.get_or_insert_with(|| error.clone());
             return Err(error);
@@ -1606,17 +1643,17 @@ fn dispatch_request(
     };
 
     #[cfg(target_os = "linux")]
-    let mut read_stats = None;
+    let mut cache_report = None;
     #[cfg(not(target_os = "linux"))]
-    let read_stats = matches!(request.command, LivePoolAdminCommand::PoolStatus)
-        .then(|| admin.primary_read_cache_stats()).flatten();
+    let cache_report = matches!(request.command, LivePoolAdminCommand::PoolStatus)
+        .then(|| admin.primary_cache_report()).flatten();
     #[cfg(target_os = "linux")]
     let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
                 Ok(mounts) => {
                     if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
-                        read_stats = mounts.read_cache_stats(admin);
+                        cache_report = mounts.cache_report(admin);
                     }
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
@@ -1633,7 +1670,7 @@ fn dispatch_request(
             }
         } else {
             if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
-                read_stats = admin.primary_read_cache_stats();
+                cache_report = admin.primary_cache_report();
             }
             None
         }
@@ -1645,7 +1682,7 @@ fn dispatch_request(
 
     match request.command {
         LivePoolAdminCommand::PoolStatus => pool_status(
-            &request, manifest, admin, read_stats,
+            &request, manifest, admin, cache_report,
             #[cfg(feature = "block-volume")]
             block_export,
         ),
@@ -3349,11 +3386,11 @@ fn pool_status_owner_busy() -> LivePoolAdminResponse {
 }
 
 impl LiveOwnerAdmin {
-    fn primary_read_cache_stats(&self) -> Option<ReadCacheReport> {
+    fn primary_cache_report(&self) -> Option<MountedCacheReport> {
         match self {
             Self::Fuse { dataset_replacement, .. } => {
-                let mut report = ReadCacheReport::default();
-                report.include(dataset_replacement.read_cache_stats()?);
+                let mut report = MountedCacheReport::empty();
+                report.include(dataset_replacement);
                 Some(report)
             }
             #[cfg(feature = "block-volume")]
@@ -3366,13 +3403,15 @@ fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
-    read_stats: Option<ReadCacheReport>,
+    cache_report: Option<MountedCacheReport>,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
         return live_admin_typed_error(err);
     }
 
+    let read_stats = cache_report.as_ref().and_then(|report| report.reads.as_ref());
+    let attr_stats = cache_report.as_ref().and_then(|report| report.attrs);
     let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
@@ -3469,7 +3508,7 @@ fn pool_status(
                 // The governor samples charges separately. Never substitute
                 // another engine's gauges for a dataset missing at sample time.
                 if category == DataCache {
-                    let active = read_stats.as_ref().and_then(|s| s.by_dataset.get(row.partition.as_bytes()));
+                    let active = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes()));
                     dataset["mount_activity"] = json!(active);
                 } else if let Some(stats) = arc {
                     dataset["balance"] = json!(stats.by_dataset.get(row.partition.as_bytes()));
@@ -3482,9 +3521,10 @@ fn pool_status(
             });
             status[name]["datasets"] = serde_json::Value::Array(datasets);
             if category == DataCache {
-                status[name]["activity"] = json!(read_stats.as_ref().map(|s| s.pool.activity));
-                status[name]["residency"] = json!(read_stats.as_ref().map(|s| s.pool.residency));
+                status[name]["activity"] = json!(read_stats.map(|s| s.pool.activity));
+                status[name]["residency"] = json!(read_stats.map(|s| s.pool.residency));
             } else if let Some(stats) = arc {
+                status[name]["getattr"] = json!(attr_stats);
                 status[name]["activity"] = json!(stats.activity);
                 status[name]["residency"] = json!(stats.residency);
             }
@@ -3520,7 +3560,7 @@ fn pool_status(
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
             let arc = inode_stats.as_ref().filter(|_| category == InodeState);
             if category == DataCache {
-                if let Some(stats) = read_stats.as_ref().map(|s| s.pool) {
+                if let Some(stats) = read_stats.map(|s| s.pool) {
                     let _ = write!(text, "\n    activity since import: {}", stats.activity);
                     let _ = write!(text, "\n    payload now: {}", stats.residency);
                 } else {
@@ -3529,11 +3569,16 @@ fn pool_status(
             } else if let Some(stats) = arc {
                 let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);
                 let _ = write!(text, "\n    inode ARC now: {}", stats.residency);
+                if let Some(attrs) = attr_stats {
+                    let _ = write!(text, "\n    GETATTR replies: {attrs}");
+                } else {
+                    text.push_str("\n    GETATTR replies: unavailable");
+                }
             }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
                 if category == DataCache {
-                    if let Some(active) = read_stats.as_ref().and_then(|s| s.by_dataset.get(row.partition.as_bytes())) {
+                    if let Some(active) = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes())) {
                         let _ = write!(text, ", active mounts: {active}");
                     } else {
                         text.push_str(", active mounts: unavailable");

@@ -306,24 +306,35 @@ def reopen_batch(path, count):
 def compare_reopens(pool, other, mode):
     pool.mount('read-only', '--read-only')
     initial = pool.file.stat()
-    if mode in ('attrs-before', 'attrs'):
+    if mode in ('attrs-before', 'attrs', 'getattr'):
         # A retained descriptor isolates GETATTR from name lookup and open.
         def probes():
-            arc = pool.status()['mounted_inode_cache']['activity']
-            return arc['hits'] + arc['misses']
+            inode = pool.status()['mounted_inode_cache']
+            arc = inode['activity']
+            return arc['hits'] + arc['misses'], inode.get('getattr')
 
         with pool.file.open('rb', buffering=0) as f:
             assert os.pread(f.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
             os.fstat(f.fileno())
-            before = probes()
+            before, first = probes()
             for _ in range(64):
                 current = os.fstat(f.fileno())
                 assert current.st_ino == initial.st_ino and current.st_size == initial.st_size
                 assert current.st_atime_ns == initial.st_atime_ns
                 assert current.st_ctime_ns == initial.st_ctime_ns
-            delta = probes() - before
+            after, last = probes()
+            delta = after - before
             print('engine inode probes for 64 fstats:', delta, flush=True)
             assert delta == (64 if mode == 'attrs-before' else 0), delta
+            if mode == 'getattr':
+                assert first['entries'] > 0 and first['table_bytes'] > 0, first
+                previous = first['activity']
+                expected = dict(previous, hits=previous['hits'] + 64)
+                assert last == dict(first, activity=expected), (first, last)
+                line, = [line for line in pool.status(text=True).splitlines() if 'GETATTR replies:' in line]
+                fields = dict(expected, entries=last['entries'], table_bytes=last['table_bytes'])
+                assert all(f'{key}={value}' in line.split() for key, value in fields.items()), line
+                print(line.strip(), flush=True)
     readers = [('fuse', pool.file), ('zfs', other)]
     for _, path in readers:
         reopen_batch(path, 8)
@@ -407,7 +418,7 @@ if __name__ == '__main__':
     mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
                                           'span-before', 'span'),
                       help='loop over three, eight or 64 interior pages as UID/GID 65534')
-    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs'),
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()

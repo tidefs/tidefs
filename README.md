@@ -442,6 +442,23 @@ shares the inode budget. A hit here doesn't reach the inode ARC or add
 to its counters. Linux still checks attributes with the owner so `stat`
 shows the owner's access time after a read. Strict mode skips this cache.
 
+Check `mounted_inode_cache.getattr` for the Pool's attribute reply cache.
+In text output, look for `GETATTR replies:`. The `activity` counters run
+from import through mount changes. Compare two samples from the same
+import to see what happened between them:
+
+- `hits` counts replies served from the table. `misses` includes
+  `expired_misses`, where the daemon found a reply past its lifetime.
+- `fills` counts stores and refreshes, including those from lookup and
+  open. `refused_fills` counts failed attempts to grow the table.
+  A disabled table or zero lifetime skips these counters.
+
+`entries` counts occupied slots, including expired replies awaiting
+removal. `table_bytes` counts storage already in the inode budget.
+Unmounting a dataset drops its slots and bytes. If the owner can't
+sample a table, `getattr` is `null` and the text shows `unavailable`.
+The owner can still report payload activity.
+
 Use `mounted_inode_cache.residency` to see what the ARC holds now.
 `t1_entries` and `t2_entries` count recent and frequent records.
 `b1_entries` and `b2_entries` count eviction records, which contain no
