@@ -9461,6 +9461,60 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 #[cfg(feature = "block-volume")]
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn block_attach_refuses_two_owners_with_the_same_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "block-attach-first");
+    let mut second = Pool::new(work.path(), "block-attach-second");
+    second.name.clone_from(&first.name);
+    let import = |pool: &Pool<'_>| {
+        json(pool.create().arg("--no-mount"));
+        let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+        owner["pool_uuid"].as_str().unwrap().to_owned()
+    };
+    // The missing volume cannot publish a disk even on a ublk-capable host.
+    let target = format!("{}/missing", first.name);
+    let attach = |member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["block", "attach", &target]);
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command.output().unwrap()
+    };
+    let expect_owner = |output: &Output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(reason.contains("live owner for imported pool"), "{output:?}");
+        assert!(reason.contains("ublk host preflight") || reason.contains("open Pool volume 'missing'"), "{output:?}");
+    };
+    let first_uuid = import(&first);
+    expect_owner(&attach(None));
+    let second_uuid = import(&second);
+    assert_ne!(first_uuid, second_uuid);
+    let uuids = [&first_uuid, &second_uuid];
+    let claims = uuids.map(|uuid| Path::new("/run/tidefs/import").join(uuid));
+    let held = claims.each_ref().map(|path| fs::read(path).unwrap());
+    let disks = uuids.map(|uuid| Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk"));
+    let ambiguous = attach(None);
+    assert_eq!(claims.each_ref().map(|path| fs::read(path).unwrap()), held);
+    assert!(disks.iter().all(|path| !path.exists()));
+    for pool in [&first, &second] {
+        expect_owner(&attach(Some(&pool.member)));
+    }
+    success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    expect_owner(&attach(None));
+    second.export();
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
+    assert!(ambiguous.stdout.is_empty(), "{ambiguous:?}");
+    let reason = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(reason.contains("ambiguous live-owner identity"), "{ambiguous:?}");
+    assert!(reason.contains(&first_uuid) && reason.contains(&second_uuid), "{ambiguous:?}");
+}
+
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-attach-roster");
