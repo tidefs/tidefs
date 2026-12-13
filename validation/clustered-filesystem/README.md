@@ -622,6 +622,36 @@ succeeded. The line on standard error does not establish whether the
 grant returned. Check the command status and replacement mount separately.
 The ordinary capacity control expects no such line for `ENOSPC`.
 
+### Unmount during a leader election
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --overwrite --return-cut leader
+```
+
+The fixture syncs two writes, closes the file, stops the leader and
+unmounts immediately. The old holder must exit successfully. With the
+leader still down, a second holder must mount, read the synced bytes
+and return its own grant. The test compares the exact edits and all
+three member files before and after the handoff.
+
+At `tidefs/tidefs@c82224dfb`, the first holder exited with an error after
+106 ms. The new majority still reported grant 1 and refused the second
+holder. With [bounded return retries](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#return-a-filesystem-grant-during-an-election),
+all three trials passed. From leader loss to the first holder's successful
+exit took 1.527, 1.980 and 1.527 seconds for leaders 1, 2 and 3
+respectively. These were process stops on a single Linux VM.
+
+Use `--return-cut minority` instead to stop a second voter. The holder
+reported an unconfirmed return after 24.054 seconds. After one voter
+restarted, the majority still named the old grant and refused the next
+writer. Use `--reply-cut abandon` separately to test an unresolved edit:
+it must prevent even the initial recall request.
+
+Wait for `filesystem-mount` to exit successfully before treating the
+return as confirmed. Linux can detach the mount before the voters respond.
+A timeout is not proof that the grant is still held or that it was freed.
+
 ### Sync during a leader election
 
 ```sh

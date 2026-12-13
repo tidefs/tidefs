@@ -118,6 +118,8 @@ def main():
                           help='require sync EIO with one voter, then confirm on the original descriptor')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite an open file immediately after leader loss')
+    election.add_argument('--return-cut', choices=('leader', 'minority'),
+                          help='unmount a synced writer immediately after losing one or two voters')
     p.add_argument('--lose-slot-one', action='store_true',
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
@@ -196,7 +198,7 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    cut_leader = args.sync_election or args.sync_minority or args.write_election
+    cut_leader = args.sync_election or args.sync_minority or args.write_election or args.return_cut
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or args.interrupt_waiter):
         p.error('--measure-read requires a plain mounted overwrite')
@@ -412,7 +414,7 @@ def main():
             trace = pool.submit(sample)
             try:
                 kill(leader)
-                if args.sync_minority:
+                if args.sync_minority or args.return_cut == 'minority':
                     kill(pair[1])
                 started = time.monotonic()
                 yield pair, started
@@ -1484,6 +1486,44 @@ def main():
                     require(leader == 1, f'wanted voter 1 as leader, got {leader}')
                 if not args.write_election:
                     mutate()
+                if args.return_cut:
+                    os.fsync(opened.fileno())
+                    opened.close()
+                    edits = committed_edits(journal(leader), 2)
+                    wait_for(lambda: all(applied(s, 2, edits[-1][0]) for s in SLOTS),
+                             'not all voters applied the synced writes')
+                    before = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
+                    require(current_leader() == (leader, term), 'leader changed before unmount')
+                    with trace_election(leader, term) as (pair, started):
+                        # Do not let path canonicalization issue another inode
+                        # observation between killing the leader and detach.
+                        sp.run(['umount', '-c', mount], timeout=10, check=True)
+                        status = client.wait(timeout=32)
+                        print(f'unmounted after losing voter {leader}: holder exit {status} '
+                              f'in {time.monotonic() - started:.3f}s: {log.read_text().strip()}', flush=True)
+                    if args.return_cut == 'minority':
+                        require(status != 0 and 'unconfirmed' in log.read_text(),
+                                'isolated holder did not report an unconfirmed return')
+                        start('restore', pair[1])
+                    wait_for(lambda: ready(term, pair), 'pair did not commit a new term after unmount')
+                    if args.return_cut == 'minority':
+                        target, argv = mount_cmd(2)
+                        refused = lab.run(*argv, check=False)
+                        old = f'holder={"aa" * 16} incarnation=1 grant=1 mode=write'.encode()
+                        require(refused.returncode == 1 and not target.is_mount() and old in refused.stderr,
+                                f'minority lost the old reservation: {refused.stderr!r}')
+                    else:
+                        replacement, owner, log2 = start_mount(2)
+                        mounted.append((replacement, owner, log2))
+                        require(status == 0, 'old holder did not confirm its return')
+                        require((replacement / 'source').read_bytes() == expected, 'handback lost synced data')
+                        sp.run(['umount', replacement], timeout=10, check=True)
+                        require(owner.wait(timeout=32) == 0, f'second return failed: {log2.read_text()}')
+                    require(all(committed_edits(journal(s), 2) == edits and
+                                fingerprint(seeded[s][1][0]) == before[s] for s in SLOTS),
+                            'unmount or successor changed journal edits or member bytes')
+                    print(f'{args.return_cut} return cut: custody and synced history verified', flush=True)
+                    return
                 # Time only the first call. Check recovery separately on EIO.
                 step = 'write' if args.write_election else 'sync'
                 with trace_election(leader, term) as (pair, started):

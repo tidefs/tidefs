@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat Lia.
-Require FilesystemApply.
+Require FilesystemApply RecallWorker ReleaseReceipt.
 
 (* A transport failure may conceal a committed rename. No subsequent
    namespace operation may start while the exact pending request is unresolved. *)
@@ -15,6 +15,36 @@ Theorem pending_blocks_observation_and_return unmounted :
 Proof. repeat split. Qed.
 Theorem unused_unmounted_queue_may_return : may_return Idle true = true.
 Proof. reflexivity. Qed.
+
+(* One attachment, one grant. Quiet steps include routing failures. The
+   trace ends at the deadline or at completion. The history contains only
+   committed events; seeing a recall is not a release. *)
+Definition finish_mount s unmounted cap hist trace :=
+  if may_return s unmounted then
+    List.fold_left (RecallWorker.step cap hist) trace RecallWorker.Watching
+  else RecallWorker.Watching.
+
+Theorem unmount_retries_need_exact_receipt s unmounted cap hist trace p i :
+  finish_mount s unmounted cap hist trace = RecallWorker.Reported p i ->
+  s = Idle /\ unmounted = true /\ RecallWorker.round p < i /\
+  List.In (ReleaseReceipt.Returned (RecallWorker.key p) i) hist.
+Proof.
+  unfold finish_mount. destruct s, unmounted; simpl; try discriminate.
+  intros E. split; [reflexivity|]. split; [reflexivity|].
+  remember RecallWorker.Watching as start.
+  assert (W : RecallWorker.owns_watch start = true) by now subst.
+  clear Heqstart. revert start W E.
+  induction trace as [|event rest IH]; intros start W E.
+  - simpl in E. subst. discriminate.
+  - simpl in E. destruct (RecallWorker.owns_watch
+        (RecallWorker.step cap hist start event)) eqn:N.
+    + exact (IH _ N E).
+    + destruct (RecallWorker.release_watch_needs_exact_ack _ _ _ _ W N)
+        as [q [j [_ [_ [L [H R]]]]]].
+      rewrite R, RecallWorker.worker_receipt_final in E.
+      inversion E; subst. auto.
+Qed.
+
 Theorem pending_resolves_only_after_exact_quorum exact quorum :
   resolve Pending exact quorum = Idle -> exact = true /\ quorum = true.
 Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|discriminate]. Qed.

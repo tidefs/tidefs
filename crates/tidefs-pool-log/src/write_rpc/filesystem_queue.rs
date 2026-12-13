@@ -347,37 +347,19 @@ impl FilesystemQueue<'_> {
         Err(err)
     }
 
-    /// Use only after the actual kernel consumer has stopped. Unknown writes
-    /// intentionally leave the lifetime pin and committed reservation in place.
-    pub async fn finish_unmounted(self) -> io::Result<()> {
+    /// Use only after the consumer has stopped. Unknown writes keep the
+    /// lifetime pin and never start a return. The holder's return procedure
+    /// must confirm a committed release index for this exact grant.
+    pub async fn finish_unmounted(
+        self,
+        return_grant: impl AsyncFnOnce(&Client, &Holder, GrantOffer, u64) -> io::Result<u64>,
+    ) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let Self {
-            client,
-            holder,
-            pin,
-            offer,
-            voter,
-            ..
-        } = self;
-        pin.retire_and_complete().map_err(|_| denied())?;
-        let mut err = denied();
-        for id in voter_slots(voter)? {
-            match client.prepare_return(id, holder, offer.serial).await {
-                Ok(Some(permit)) => {
-                    for target in voter_slots(id)? {
-                        match client.finish_return(target, &permit).await {
-                            Ok(_) => return Ok(()),
-                            Err(e) => err = e,
-                        }
-                    }
-                    return Err(err);
-                }
-                Ok(None) => return Err(io::ErrorKind::WouldBlock.into()),
-                Err(e) => err = e,
-            }
-        }
-        Err(err)
+        self.pin.retire_and_complete().map_err(|_| denied())?;
+        return_grant(self.client, self.holder, self.offer, self.voter)
+            .await
+            .map(|_| ())
     }
 }

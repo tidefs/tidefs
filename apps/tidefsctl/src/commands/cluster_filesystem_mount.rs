@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::quorum::{identity, read_der};
+use crate::commands::quorum_holder::return_grant;
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -91,7 +92,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             // The blocking session has either stopped or failed before it attached.
             // Return an idle queue in both cases. An unresolved edit still makes
             // finish_unmounted fail and keeps the reservation pinned.
-            let returned = rt.block_on(queue.finish_unmounted());
+            let returned = rt.block_on(queue.finish_unmounted(return_grant));
             if let Some(failure) = first_write_failure {
                 use std::io::Write;
                 let _ = writeln!(io::stderr(), "cluster filesystem-mount: {failure}");
@@ -213,7 +214,7 @@ pub(super) fn with_writer<T>(
             // Catch a signal that arrived as the last queue reply was received.
             // A granted offer at this point has never been attached.
             if signals.take_pending()? {
-                crate::commands::quorum_holder::return_grant(&c, &h, offer.1, offer.0).await?;
+                return_grant(&c, &h, offer.1, offer.0).await?;
                 return Err(io::Error::other(
                     "writer handoff interrupted; unused grant returned; no filesystem mounted",
                 ));

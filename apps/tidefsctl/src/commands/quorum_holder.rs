@@ -191,7 +191,7 @@ pub(super) async fn return_serial(
                 Err(e) => return Err(e),
             }
         };
-        // The separate filesystem carrier retains its existing return path.
+        // Filesystem returns use the same live retries but no block checkpoint.
         let block = client.volume_bytes() != 0;
         let mut checkpoint = block;
         loop {

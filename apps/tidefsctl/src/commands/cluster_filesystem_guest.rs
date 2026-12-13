@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::filesystem_mount::{ClusterFilesystem, with_writer};
+use crate::commands::quorum_holder::return_grant;
 use rustix::event::{EventfdFlags, eventfd};
 use std::{
     fs::File,
@@ -300,7 +301,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         });
         // Both normal and terminal worker exits drop the mapping and notifier
         // fds. An unresolved edit still blocks return; never invent completion.
-        let returned = rt.block_on(queue.finish_unmounted());
+        let returned = rt.block_on(queue.finish_unmounted(return_grant));
         if returned.is_ok() {
             eprintln!("cluster filesystem-guest: writer returned");
         }

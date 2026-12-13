@@ -55,6 +55,38 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
+### Return a filesystem grant during an election
+
+At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after
+leader loss left both surviving voters with the old grant. The mount
+process tried each route once and exited after 106 ms. Even after the
+election the next writer could not mount. The holder had stopped using
+the grant, but the voters had no evidence of that.
+
+Keep the queue responsible for retiring the pin. After the consumer
+stops, an unresolved edit must still prevent *any* return attempt. Pass
+the idle queue's client, holder, exact grant and last voter to the same
+bounded return procedure that handles an unused grant during handoff.
+FUSE and the guest adapter share this queue. Neither retries an edit or
+acquires another grant during teardown. The holder can retry a routing
+failure, keep a drained permit across lost replies, and accept a newer
+recall only for the same grant, with no regression in term or configuration.
+Only an authenticated receipt for that exact return confirms release.
+
+This adds no work to mounted I/O and no new persistent state or wire
+format. One holder probes the three voters serially, with 100 ms between
+failed rounds and a 24 s budget for the whole return. A prolonged outage
+costs additional handshakes and can delay process exit. Concurrent exits
+still contend for voter control slots. No background worker survives the
+holder. Timeout or process loss can leave a reservation behind or hide a
+committed return. A successful Linux `umount` alone says nothing about
+the outcome. Never replace the receipt with a timer or an absence check.
+
+Cut the leader immediately before unmount. Require a confirmed exit and
+exact readback by a different holder on the surviving pair, with no change
+to the synced edits. Reject a design that reports success on a lone voter,
+frees a pending edit, or needs the old leader to complete a clean return.
+
 ### Sync after a filesystem leader disappears
 
 After a successful overwrite a holder can lose the leader before the next
