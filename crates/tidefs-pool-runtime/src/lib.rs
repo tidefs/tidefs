@@ -11,8 +11,8 @@
 
 pub mod filesystem_reclaim_index;
 mod pending_payload;
-pub use pending_payload::{PayloadClaim, StagedFileCheckpoint};
-use pending_payload::PendingPayload;
+pub use pending_payload::{ParkedFileWriteSlot, PayloadClaim, StagedFileCheckpoint};
+use pending_payload::{ParkedAppendHold, PendingPayload};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -550,6 +550,16 @@ struct CombinedFilesystemCheckpointPlan<'a> {
     len: usize,
 }
 
+/// A funded singleton checkpoint. Only its original Pool owner may publish
+/// it. Keep the owner exclusive until settlement; the slot can move apart.
+#[must_use]
+pub struct ParkedFilesystemCheckpoint<'a> {
+    plan: CombinedFilesystemCheckpointPlan<'a>,
+    protection: u64,
+    selection: RawCanonicalSelection,
+    hold: ParkedAppendHold,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ImmutableObjectRef {
     object_key: ObjectKey,
@@ -909,6 +919,7 @@ impl PoolRuntime {
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
         self.publication_requires_reopen || self.pool.mutation_requires_reopen()
+            || self.pending_payload.parked_requires_reopen()
     }
 
     /// Finish a local carrier's final barrier after admission. A failed
@@ -2015,6 +2026,64 @@ impl PoolRuntime {
         } else {
             Ok(None)
         }
+    }
+
+    /// Fund the exact bounded checkpoint and one later file claim before
+    /// giving up this owner turn. Keep the Pool owner with the checkpoint,
+    /// not with ingress. The slot may be consumed without accessing the Pool.
+    /// The caller must qualify selected file floors (no live grant changes)
+    /// and keep every other mutable carrier out. No ordinary path uses this
+    /// turn yet.
+    pub fn try_park_filesystem_checkpoint<'a>(
+        &mut self,
+        update: &DatasetRootUpdate<'a>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
+        transaction: &'a [(ObjectKey, Vec<u8>)],
+        successor_cost: u64,
+    ) -> Result<Option<(ParkedFilesystemCheckpoint<'a>, ParkedFileWriteSlot)>> {
+        if successor_cost == 0 || self.pending_payload.parked() { return Ok(None); }
+        let Some(selection) = self.raw_canonical_selection else { return Ok(None); };
+        let Some(plan) = self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
+        else { return Ok(None); };
+        let mut claim = self.payload_claim();
+        claim.replace_filesystem(
+            self, update.dataset_id, update.unwritten_bytes, std::iter::empty(), successor_cost,
+        )?;
+        let protection = self.protect_root_growth(self.held_administrative_payload_bytes()?, plan.len)?;
+        let Some(headroom) = self.pool.combined_raw_checkpoint_headroom(&plan.entries, plan.len, protection)?
+        else { return Ok(None); };
+        let Some(raw) = self.pool.raw_checkpoint_payload_limit(0)? else { return Ok(None); };
+        let debit = raw.checked_sub(protection).and_then(|n| n.checked_sub(headroom))
+            .ok_or(PoolRuntimeError::Bounds)?;
+        if debit == 0 { return Ok(None); }
+        let Some(hold) = PendingPayload::park(&self.pending_payload, debit)? else { return Ok(None); };
+        let slot = hold.slot(claim);
+        Ok(Some((ParkedFilesystemCheckpoint { plan, protection, selection, hold }, slot)))
+    }
+
+    /// Select only this already-funded checkpoint. A clean decline writes
+    /// nothing and releases the hold; an uncertain outcome leaves it fenced.
+    /// Unlike ordinary settlement, this qualified route never falls back.
+    pub fn publish_parked_filesystem_checkpoint(&mut self, checkpoint: ParkedFilesystemCheckpoint<'_>) -> Result<bool> {
+        let ParkedFilesystemCheckpoint {
+            plan: CombinedFilesystemCheckpointPlan { mut next, entries, len },
+            protection, selection, mut hold,
+        } = checkpoint;
+        if !hold.is_owned_by(self) || self.generation().checked_add(1) != Some(next.generation)
+            || self.pool.raw_member_next_records() != next.member_next_records
+            || self.pool.raw_canonical_selection() != Some(selection) || self.pending_metadata.is_some()
+        {
+            return Ok(false);
+        }
+        self.ensure_writable_owner("publish parked filesystem checkpoint")?;
+        hold.submitted();
+        if !self.try_select_shared_checkpoint(&mut next, len, &entries, protection, false, &mut || {})? {
+            hold.settle();
+            return Ok(false);
+        }
+        self.finish_root_publication(next, len, true)?;
+        hold.settle();
+        Ok(true)
     }
 
     /// If combined publication declined before staging, price the fallback

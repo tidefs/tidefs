@@ -12,12 +12,13 @@ struct Ledger {
     roots: u64,
     staged: u64,
     root_price: u64,
+    parked: Option<ParkedAppend>,
 }
 
 impl Ledger {
     fn total(&self) -> u64 {
         // Both resize and selection check the aggregate before installing it.
-        self.fixed + self.roots * self.root_price
+        self.fixed + self.roots * self.root_price + self.parked.as_ref().map_or(0, |p| p.bytes)
     }
 }
 
@@ -25,7 +26,7 @@ impl Ledger {
 pub(super) struct PendingPayload(Mutex<Ledger>);
 impl PendingPayload {
     pub(super) fn new(root_price: u64) -> Self {
-        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, root_price }))
+        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, root_price, parked: None }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
@@ -59,9 +60,102 @@ impl PendingPayload {
 
     pub(super) fn select(&self, price: u64) -> Option<()> {
         let mut ledger = self.lock();
-        ledger.fixed.checked_add(ledger.roots.checked_mul(price)?)?;
+        ledger.fixed.checked_add(ledger.roots.checked_mul(price)?)?
+            .checked_add(ledger.parked.as_ref().map_or(0, |p| p.bytes))?;
         ledger.root_price = price;
         Some(())
+    }
+
+    pub(super) fn park(owner: &Arc<Self>, bytes: u64) -> Result<Option<ParkedAppendHold>> {
+        let mut ledger = owner.lock();
+        if ledger.parked.is_some() || ledger.staged != 0 {
+            return Ok(None);
+        }
+        ledger.total().checked_add(bytes).ok_or(PoolRuntimeError::Bounds)?;
+        let id = Arc::new(());
+        ledger.parked = Some(ParkedAppend { id: Arc::clone(&id), bytes, fenced: false });
+        Ok(Some(ParkedAppendHold { owner: Arc::clone(owner), id, started: false }))
+    }
+
+    pub(super) fn parked(&self) -> bool {
+        self.lock().parked.is_some()
+    }
+
+    pub(super) fn parked_requires_reopen(&self) -> bool {
+        self.lock().parked.as_ref().is_some_and(|p| p.fenced)
+    }
+
+}
+
+#[derive(Debug)]
+struct ParkedAppend {
+    id: Arc<()>,
+    bytes: u64,
+    fenced: bool,
+}
+
+/// The prepared checkpoint's debit stays in the ledger through selection.
+/// Dropping before submission cancels it. After submission only a known
+/// outcome may remove it; unwinding or loss of the owner fences it instead.
+#[derive(Debug)]
+pub(super) struct ParkedAppendHold {
+    owner: Arc<PendingPayload>,
+    id: Arc<()>,
+    started: bool,
+}
+
+impl ParkedAppendHold {
+    pub(super) fn is_owned_by(&self, runtime: &PoolRuntime) -> bool {
+        Arc::ptr_eq(&self.owner, &runtime.pending_payload)
+    }
+
+    pub(super) fn slot(&self, claim: PayloadClaim) -> ParkedFileWriteSlot {
+        ParkedFileWriteSlot { id: Arc::clone(&self.id), claim }
+    }
+
+    pub(super) fn submitted(&mut self) {
+        self.started = true;
+    }
+
+    pub(super) fn settle(mut self) {
+        self.started = false;
+    }
+}
+
+impl Drop for ParkedAppendHold {
+    fn drop(&mut self) {
+        let mut ledger = self.owner.lock();
+        if let Some(parked) = &mut ledger.parked {
+            if Arc::ptr_eq(&parked.id, &self.id) {
+                if self.started {
+                    parked.fenced = true;
+                } else {
+                    ledger.parked = None;
+                }
+            }
+        }
+    }
+}
+
+/// One precharged file slot; taking it during a parked append issues no
+/// member I/O and transfers the existing claim without a refund or resize.
+/// A claim alone does not permit a filesystem mutation or a write reply.
+#[derive(Debug)]
+pub struct ParkedFileWriteSlot {
+    id: Arc<()>,
+    claim: PayloadClaim,
+}
+
+impl ParkedFileWriteSlot {
+    pub fn take(self, cost: u64) -> Option<PayloadClaim> {
+        let ledger = self.claim.owner.lock();
+        if cost == 0 || cost > self.claim.cost(&ledger)
+            || !ledger.parked.as_ref().is_some_and(|p| !p.fenced && Arc::ptr_eq(&p.id, &self.id))
+        {
+            return None;
+        }
+        drop(ledger);
+        Some(self.claim)
     }
 }
 
@@ -158,6 +252,11 @@ impl PayloadClaim {
         let others = ledger.total() - old;
         let roots = ledger.roots - u64::from(self.rooted) + u64::from(rooted);
         if next > old {
+            if let Some(parked) = &ledger.parked {
+                return Err(if parked.fenced { PoolRuntimeError::PublicationRequiresReopen } else {
+                    PoolRuntimeError::PhysicalNoSpace { requested_bytes: request, available_bytes: 0 }
+                });
+            }
             let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
             runtime.check_payload_capacity(next, protected, request)?;
             // With a peer, neither publisher may borrow the other's barrier
