@@ -7198,14 +7198,12 @@ median versus ext4 at 19.47 s, still 5.78× against a 1.25× limit. This
 removes about 5% of the previous native time, not the flat manifest cost.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
-Trace the ordinary native Linux edit against the mounted row. Identify how
-the signed filesystem manifest can verify and carry forward unchanged
-subtrees under the same owner, and how the matching userspace readers and
-recovery will check the result. Scope this to the filesystem graph; do not
-replace the singleton Pool publication protocol or the userspace manifest
-work already claimed elsewhere. Record the shared format and ownership
-boundary before implementation; test changed-path cost, cold verification,
-and the unchanged matched row.
+The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
+identify the proof and publication boundary for an authenticated regular-file
+move. Implement native verification and recovery against the shared
+commitment when its layout is agreed with the userspace manifest owner.
+Do not fork the format or replace the singleton Pool publication protocol.
+Test changed-path cost, cold verification, and the unchanged matched row.
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six

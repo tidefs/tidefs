@@ -235,6 +235,69 @@ if it accepts a changed selected dependency. The next architecture must
 still bound those full-graph costs, in coordination with the userspace
 manifest change rather than with a separate native format.
 
+### What native edits need from the shared manifest
+
+**Proposed interface, not a format change.** At `tidefs/tidefs@8d4493103`,
+all matched `generic/001` runs passed, but the TideFS median was 112.56 s
+against 19.47 s for ext4. Reusing verified row positions removed 5% of the
+previous native time. It did not change the unit of work: the signed root
+still commits the entire logical byte stream. The [userspace page writer]
+can retain unchanged physical pages, but native [admission] reassembles
+them before checking the digest. A larger page cache, changing the page
+split rule, or trusting the manifest's byte offsets across commits would
+leave that dependency in place.
+
+Use a filesystem-owned ordered commitment. Address logical entries by a
+stable identity (for example, inode number, role and canonical logical
+position), not by their current object key, raw placement or manifest
+byte offset. Bind each child to the filesystem, role, interval, exact
+record identity and digest; bind the page count and bounds into the signed
+root. Validate type and identity at leaves, nonoverlapping ordered ranges
+at joins, and the total count at the root. Reject missing, duplicate or
+unexpected bindings. A content or directory page shared by several
+references must be charged and retained until its last live reference is
+gone. The design must either derive object-key uniqueness from canonical
+names or account for a second checked index; local leaf order does not
+establish global uniqueness. Likewise, a name proof does not establish a
+file's link count, directory parentage, allocation state, or absence of
+a cycle. The operation must derive those effects from its authenticated
+read set and carry the needed summaries; a caller's list of dirty pages
+cannot establish them.
+
+For the first mounted regular-file move across parents, verify the old
+binding and destination absence in the two directory paths. Join the
+inodes, parent counts and directory changes in one edit. Before writing,
+reserve memory and quote all new pages, changed summaries and raw
+publication records, including worst-case splits. Compare the candidate
+with a cold full traversal. Carry an untouched subtree only if its
+scope, bounds and authenticated binding are unchanged under the same
+exclusive owner. Do not serve unchecked media bytes: read changed or
+newly fetched objects through the existing receipt and digest checks.
+Invalidate the warm proof on authority mismatch, independent range
+append, checkpoint or uncertain publication. A span rotation cannot
+supply a retained binding until its new inventory is confirmed. Cold
+import, scrub and prepared replay must still validate the complete
+selected graph. Retirement must walk every still-protected root before
+reclaiming pages; a removed manifest entry does not prove a raw record is
+unreachable from other retained roots.
+
+Keep one wire format. Agree on the shared commitment with the userspace
+manifest work before assigning a layout. Change native write/read/repair,
+userspace write/read/replay, and protection and send/receive consumers
+together before removing the old parser. No write acknowledgement, flush
+or owner handoff may change because a page moved out of the flat transcript.
+Measure bytes encoded and hashed, checked page and object reads, staged
+memory and raw credit as the unrelated live set grows. Include a split,
+rotation, both selector cuts, a corrupt selected page, and cold readback
+through native VFS and FUSE. Passing that comparison is not the performance
+gate: the unchanged three-pair row must drop from 112.56 s to at most
+24.33 s at the measured reference, including its drain. On small hosts, refuse an edit before first write if its
+staged memory or raw credit cannot be reserved; at scale,
+the exclusive owner and raw publication still serialize progress.
+
+[userspace page writer]: ../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs
+[admission]: ../../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs
+
 ## Reuse a verified payload without reusing placement authority
 
 Native warm mutations under the mount I/O mutex may reuse an immutable
