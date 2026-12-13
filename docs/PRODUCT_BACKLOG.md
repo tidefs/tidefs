@@ -31739,6 +31739,22 @@ member. This fixture called the mounted volume flush function directly, not
 through a live ublk request. It does not qualify mounted performance.
 Evidence SHA-256: `651eff97de420a5f6e8f6d56c86887df436363daec0c6996a95394d87d17b8ff`.
 
+The private slot can now be reused after a checkpoint covers both copies
+of the exact preceding image. The next image names that coverage. After
+one successful overwrite and an injected failure before the second
+checkpoint, a fresh writable owner recovered the exact full 8 MiB from
+the new pair, either new copy with the exact covered old copy, and a
+new copy with its mate erased. Subsequent read-only and writable opens
+left the member unchanged; erasing both copies refused both opens.
+An uncovered image still refuses read-only import. The wire test also
+refused conflicting successors and a stale image other than the exact
+predecessor. These are Linux loop and runtime results, not a live ublk
+qualification. The abstract Rocq model checks exact predecessor and
+coverage rules, not refinement from the Rust decoder or the I/O path.
+Keep the pilot private: production needs an in-place encoding, a funded
+fold, live mounted recovery, and a comparison through checkpoint drain.
+Evidence SHA-256: `eaad74199a49509dad7cc319926a4313e84343a5aef454eaf173cfb66a5ec333`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
