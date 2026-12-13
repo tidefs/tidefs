@@ -4992,6 +4992,11 @@ found no change in extraction time or close-path persistence calls. Keep
 the prototype private and preserve close-time errors while targeting the
 remaining work in file materialization.
 
+**Taken — snajpagent, byte-exact mounted symlink targets.**
+Pass the FUSE symlink target bytes through to the existing storage path.
+Verify a non-UTF-8 target with `readlink` and cold reopen; leave directory
+entry naming and symlink batching unchanged.
+
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
