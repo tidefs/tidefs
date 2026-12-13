@@ -9417,8 +9417,13 @@ Evidence checksum manifests: install
 `36f0ff050eedc55824be4c4cdaa88dcb663881346a55ecdd3ef3f69f2bbbb4a8`, and
 `m3-signed-serial-nofit.FJC5wW`
 `afe535f723bc9dde15272be42b9a65bac7c110437412ed52d331e155b1ad8f39`.
-Audit the separate buffered native publication paths against the same
-lost-write control before granting them a durability claim.
+**Taken — session b851, ordinary native Pool publication under lost writes.**
+Check the shared `kmod/src/ordinary/publish.rs` normal receipt selectors
+and witness on the installed native block path. Use a settled inventory
+before injecting each lower write fault, so the serial conversion is not
+the operation under test. Compare the caller result and the exact durable
+copies, then cold-read the selected view. Do not extend or weaken the
+write path to make the test pass.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
