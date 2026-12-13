@@ -2492,6 +2492,11 @@ identity. A truly blank member still reports no label, and one damaged copy
 does not hide the verified backup. Scans left both test images unchanged.
 This changes diagnostics, not topology selection, import admission, or repair.
 
+**Taken — snajpagent bb61, excluded members in Pool discovery.** Distinguish
+readable old labels excluded by a new complete roster from blank media.
+Check text and JSON after mounted device removal; leave selected identities,
+offsets, and admission unchanged.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
