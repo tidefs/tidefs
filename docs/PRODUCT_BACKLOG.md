@@ -26296,6 +26296,14 @@ checks refusal and retained custody, not return of the faulted grant or
 readback of its failed range. The VMs share a physical host; this does
 not cover physical fencing or sustained clustered ublk load.
 
+### M5: clustered virtiofs on the signed host-handoff package
+
+**Taken — session b851, clustered virtiofs handoff to host FUSE.**
+Use the unchanged signed `tidefs/tidefs@67e854024` install to exercise
+real guest minority refusal, lost-reply retry, and recall while the old VM
+still runs. Verify exact successor FUSE bytes and committed grant order.
+This does not take over the clustered FUSE size recovery diagnostic.
+
 ### M5: clustered guest block on the installed host-handoff package
 
 The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
