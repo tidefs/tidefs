@@ -951,6 +951,24 @@ succeeded. The line on standard error does not establish whether the
 grant returned. Check the command status and replacement mount separately.
 The ordinary capacity control expects no such line for `ENOSPC`.
 
+For an edit, the first failed route includes the phase: `prepare`,
+`connect`, `send`, `reply` or `decision check`. Send and reply failures
+also say `new stream` or `reused stream`. These labels describe the
+client, not the voter's decision. For example, `--resize --reply-cut
+refill` withheld a committed reply on a new stream. The mount reported
+`TimedOut` while waiting for that reply. The `absent` cut produced
+`UnexpectedEof` on a reused stream before the voter published the edit.
+Both runs recovered through sync and returned the grant.
+
+In separate runs `preflight` and `replicated` recovered 39 and 37 exact
+edits respectively, but failed later. One `preflight` run left write 53
+on all three voters with only 52 committed. A `replicated` run failed
+at a later `fsync`. Two other runs timed out checking the next mirrored
+edit. The saved roots agreed on all three voters, at `(38, 43)` and
+`(40, 45)` respectively. The test assumes consecutive indexes and the
+same leader for the capacity measurement. The first-error report does
+not diagnose these later failures.
+
 ### Unmount during a leader election
 
 ```sh

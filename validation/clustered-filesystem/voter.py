@@ -1677,8 +1677,9 @@ def main():
             if args.journal_cut:
                 stage = 'edit; outcome pending at failure' if inject else 'inode check; edit not submitted'
                 prefix = f'{marker}{stage}; first failed route: voter {first_route} '
-                require(len(reports) == 1 and re.fullmatch(re.escape(prefix) + r'\([A-Za-z]+\)', reports[0]),
-                        'missing or incorrect first write failure summary')
+                phase = r'during reply on (?:new|reused) stream ' if inject else ''
+                require(len(reports) == 1 and re.fullmatch(re.escape(prefix) + phase + r'\([A-Za-z]+\)', reports[0]),
+                        f'missing or incorrect first write failure summary: {reports}')
                 print(reports[0], flush=True)
             elif args.truncate_open:
                 require(not reports, 'a refused open was reported as a failed write')
@@ -2254,8 +2255,13 @@ def main():
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
         if refill:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
-            require(len(failures) == 1 and 'during edit; outcome pending at failure' in failures[0]
-                    and failures[0].endswith('(TimedOut)'), f'expected refill timeout: {failures}')
+            slot = next(s for s, n in exchanges if n > 68)
+            stream = hold.edit_streams[slot]
+            require(failures == ['cluster filesystem-mount: first write EIO during edit; '
+                                 f'outcome pending at failure; first failed route: voter {slot} '
+                                 f'during reply on {stream} stream (TimedOut)'],
+                    f'expected timeout on the held voter {slot} reply ({stream} stream): {failures}')
+            print(failures[0], flush=True)
         check_size_warning(log, 'kernel file size may be stale; writes were blocked until remount'
                            if args.resize and args.reply_cut else None)
         mount2, client2, log2 = start_mount(2)

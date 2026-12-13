@@ -16,6 +16,7 @@ class HeldReply:
     def __init__(self, protocol):
         self.protocol = protocol
         self.resume = Event()
+        self.edit_streams = {}
 
 
 class DelayedEdit:
@@ -158,6 +159,9 @@ class Exchange(BaseRequestHandler):
                     return
             protocol = relay.hold.protocol if relay.hold else EDIT
             selected = relay.offers_alpn(hello, protocol)
+            # The refill cut spans one synchronous write. A connection
+            # opened before the cut served an earlier request.
+            opened_during_cut = relay.cutting.is_set()
             delay = False
             if selected and isinstance(relay.hold, DelayedEdit) and relay.slot == relay.hold.leader:
                 if relay.hold.retired.is_set():
@@ -216,6 +220,8 @@ class Exchange(BaseRequestHandler):
                     if dropped and relay.hold:
                         # The voter finished its reply. Let the test stop it
                         # before the holder sees EOF and tries the next route.
+                        if protocol == EDIT and isinstance(relay.hold, HeldReply):
+                            relay.hold.edit_streams[relay.slot] = 'new' if opened_during_cut else 'reused'
                         relay.result.put((relay.slot, dropped))
                         relay.hold.resume.wait(timeout=6)
                         dropped = 0
