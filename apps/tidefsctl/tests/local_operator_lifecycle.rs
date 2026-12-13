@@ -2794,7 +2794,39 @@ fn three_copy_filesystem_snapshot_scrub_refuses_a_corrupt_metadata_replica() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum RetainedScrubObject {
+    Superblock,
+    SnapshotDescriptor,
+    CapturedFilesystem,
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn mirror_filesystem_snapshot_scrub_refuses_a_corrupt_snapshot_descriptor_copy() {
+    check_redundant_filesystem_snapshot_scrub_object(
+        tidefs_local_object_store::PoolRedundancyPolicy::replicated(2),
+        RetainedScrubObject::SnapshotDescriptor,
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn mirror_filesystem_snapshot_scrub_refuses_a_corrupt_captured_root_copy() {
+    check_redundant_filesystem_snapshot_scrub_object(
+        tidefs_local_object_store::PoolRedundancyPolicy::replicated(2),
+        RetainedScrubObject::CapturedFilesystem,
+    );
+}
+
 fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::PoolRedundancyPolicy) {
+    check_redundant_filesystem_snapshot_scrub_object(policy, RetainedScrubObject::Superblock);
+}
+
+fn check_redundant_filesystem_snapshot_scrub_object(
+    policy: tidefs_local_object_store::PoolRedundancyPolicy,
+    target: RetainedScrubObject,
+) {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey, transaction_superblock_object_key};
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
@@ -2829,7 +2861,7 @@ fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::
     ).unwrap();
     let saved = b"old content retained by the snapshot";
     let live = vec![0x61; saved.len()];
-    let (transaction, superblock, receipt) = {
+    let (transaction, object, receipt) = {
         let mut fs = open(RecoveryPolicy::default());
         fs.create_file("/payload", 0o644).unwrap();
         fs.write_file("/payload", 0, saved).unwrap();
@@ -2837,16 +2869,29 @@ fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::
         let transaction = fs.create_snapshot("saved").unwrap().source_transaction_id;
         fs.write_file("/payload", 0, &live).unwrap();
         fs.sync_all().unwrap();
-        let key = filesystem_object_key(ROOT_DATASET_ID, transaction_superblock_object_key(transaction));
-        let (bytes, receipt) = fs.pool_runtime().pool()
-            .get_with_current_receipt(DeviceIoClass::Metadata, key).unwrap().unwrap();
+        let runtime = fs.pool_runtime();
+        let (class, key) = match target {
+            RetainedScrubObject::Superblock => (
+                DeviceIoClass::Metadata,
+                filesystem_object_key(ROOT_DATASET_ID, transaction_superblock_object_key(transaction)),
+            ),
+            RetainedScrubObject::SnapshotDescriptor => {
+                let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+                (DeviceIoClass::Data, runtime.dataset_root(id).unwrap().object_key)
+            }
+            RetainedScrubObject::CapturedFilesystem => {
+                let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+                (DeviceIoClass::Data, runtime.load_snapshot_root(id).unwrap().source_reference.object_key)
+            }
+        };
+        let (bytes, receipt) = runtime.pool().get_with_current_receipt(class, key).unwrap().unwrap();
         fs.close_mounted().unwrap();
         (transaction, bytes, receipt)
     };
     assert_eq!(receipt.policy, policy);
     let (key, stored_payload, damage_members) = if matches!(policy, PoolRedundancyPolicy::Erasure { .. }) {
         let target = receipt.targets.iter().find(|target| target.shard_index == 0).unwrap();
-        let mut shard = superblock[..superblock.len().min(receipt.shard_len as usize)].to_vec();
+        let mut shard = object[..object.len().min(receipt.shard_len as usize)].to_vec();
         shard.resize(receipt.shard_len as usize, 0);
         assert_eq!(blake3::hash(&shard).as_bytes(), &target.stored_digest);
         let mut key = blake3::Hasher::new_derive_key("TideFS pool placement receipt object key v1");
@@ -2857,7 +2902,7 @@ fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::
         key[..8].copy_from_slice(b"TFSPSHRD");
         (key, shard, members)
     } else {
-        (receipt.object_key.as_bytes32(), superblock, &members[width - 1..])
+        (receipt.object_key.as_bytes32(), object, &members[width - 1..])
     };
 
     let selector = format!("{}@saved", pool.name);
@@ -2898,7 +2943,7 @@ fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::
             }
         }
     }
-    let (member, at) = located.expect("target of the retained transaction superblock");
+    let (member, at) = located.expect("exact retained metadata target");
     let raw = File::options().write(true).open(member).unwrap();
     raw.write_all_at(&[stored_payload[0] ^ 1], at).unwrap();
     raw.sync_all().unwrap();
