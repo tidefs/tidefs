@@ -4271,10 +4271,10 @@ pub enum LocalVolumeLeafAdmission<'volume, 'data> {
 pub struct PinnedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
     ranges: [Option<VolumeLeafRange>; 2],
-    read: LocalVolumeLeafRead,
+    read: PinnedVolumeLeafPaths,
 }
 
-enum LocalVolumeLeafRead {
+enum PinnedVolumeLeafPaths {
     Singleton(PreparedMemberNodeWalk),
     Mirror(PreparedMirrorMapPair),
 }
@@ -4324,13 +4324,13 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
         };
         let level = write.volume.root.geometry.map_level();
         let verified = match read {
-            LocalVolumeLeafRead::Singleton(walk) => {
+            PinnedVolumeLeafPaths::Singleton(walk) => {
                 let path = walk.read_two_paths(level, select);
                 released();
                 path.and_then(|path| decode_volume_edit_path(path, ranges, &write.operation))
                     .map(VerifiedVolumeEdit::Singleton)
             }
-            LocalVolumeLeafRead::Mirror(walks) => {
+            PinnedVolumeLeafPaths::Mirror(walks) => {
                 let [path, _] = walks.read(|_, walk| walk.read_two_paths(level, select));
                 released();
                 path.and_then(|path| decode_volume_edit_path(path, ranges, &write.operation))
@@ -4501,9 +4501,9 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let map = self.volume.root.map_root.expect("fresh leaf has committed map");
             let pool = runtime.pool();
             let pin = if runtime.can_protect_coupled_raw_root() && !runtime.can_protect_ordinary_root() {
-                pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(LocalVolumeLeafRead::Mirror)
+                pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
             } else {
-                pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(LocalVolumeLeafRead::Singleton)
+                pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
             };
             Ok(pin.map(|read| ([Some(first), second], read)))
         })()?;
@@ -4672,8 +4672,8 @@ pub enum LocalExportBlockRead<'a> {
     Complete(Vec<u8>),
 }
 
-/// The export borrow fixes its root and dirty overlay. The shared raw pin
-/// survives only through the fresh map read, not the next owner admission.
+/// The export borrow fixes its root and dirty overlay. Raw pins survive
+/// only through the fresh map read, not the next owner admission.
 #[must_use]
 pub struct PreparedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
@@ -4682,17 +4682,43 @@ pub struct PreparedVolumeMapRead<'a> {
     level: u8,
     within: usize,
     len: usize,
-    read: PreparedMemberNodeWalk,
+    read: PinnedVolumeLeafPaths,
 }
 
 #[must_use]
 pub struct ResolvedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
-    map: ObservedMemberNode,
-    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
     within: usize,
     len: usize,
-    leaves: [Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>; 2],
+    path: ResolvedVolumePath,
+}
+
+enum ResolvedVolumePath {
+    Singleton(ResolvedVolumeLeaves<ObservedMemberNode>),
+    Mirror(Box<ResolvedVolumeLeaves<ObservedMirrorMapNode>>),
+}
+
+struct ResolvedVolumeLeaves<N> {
+    map: N,
+    interior: [Option<N>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
+    leaves: [Option<(N, Vec<volume_ranges::Span>)>; 2],
+}
+
+impl<N> ResolvedVolumeLeaves<N> {
+    fn decode((map, interior, observed): ObservedTwoPaths<N>) -> Option<Self> {
+        let mut leaves = [None, None];
+        for (leaf, observed) in leaves.iter_mut().zip(observed) {
+            if let Some((birth, bytes)) = observed {
+                *leaf = Some((birth, volume_ranges::decode(&bytes).ok()?));
+            }
+        }
+        Some(Self { map, interior, leaves })
+    }
+
+    fn is_current(&self, current: impl Fn(&N) -> bool) -> bool {
+        current(&self.map) && self.interior.iter().flatten().all(&current)
+            && self.leaves.iter().flatten().all(|(node, _)| current(node))
+    }
 }
 
 impl<'a> PreparedVolumeMapRead<'a> {
@@ -4702,55 +4728,80 @@ impl<'a> PreparedVolumeMapRead<'a> {
 
     /// Signal the pin release before decoding the owned span leaf.
     pub fn read_with_release(self, released: impl FnOnce()) -> Option<ResolvedVolumeMapRead<'a>> {
+        let Self { volume, chunk, second_chunk, level, within, len, read } = self;
         let select = |bytes: &[u8], level, chunk| {
             let child = select_volume_map_child(bytes, level, volume_map_digit(chunk, level)).ok()?;
             Some(child.map(|child| (child.object_key, child.digest)))
         };
-        let observed = if self.level == 0 && self.second_chunk.is_none() {
-            self.read.read(|bytes| select(bytes, 0, self.chunk))
-                .map(|(root, leaf)| (root, std::array::from_fn(|_| None), [leaf, None]))
-        } else {
-            let chunks = [Some(self.chunk), self.second_chunk];
-            self.read.read_two_paths(self.level, |bytes, level, active, _| {
-                let mut children = [None; 2];
-                for ((child, chunk), active) in children.iter_mut().zip(chunks).zip(active) {
-                    if let Some(chunk) = chunk.filter(|_| active) {
-                        *child = select(bytes, level, chunk)?;
-                    }
+        let chunks = [Some(chunk), second_chunk];
+        let choose = |bytes: &[u8], level, active: [bool; 2], _| {
+            let mut children = [None; 2];
+            for ((child, chunk), active) in children.iter_mut().zip(chunks).zip(active) {
+                if let Some(chunk) = chunk.filter(|_| active) {
+                    *child = select(bytes, level, chunk)?;
                 }
-                Some(children)
-            })
-        };
-        released();
-        let (map, interior, observed) = observed?;
-        let mut leaves = [None, None];
-        for (leaf, observed) in leaves.iter_mut().zip(observed) {
-            if let Some((birth, bytes)) = observed {
-                *leaf = Some((birth, volume_ranges::decode(&bytes).ok()?));
             }
-        }
-        Some(ResolvedVolumeMapRead { volume: self.volume, map, interior, within: self.within, len: self.len, leaves })
+            Some(children)
+        };
+        let path = match read {
+            PinnedVolumeLeafPaths::Singleton(read) => {
+                let observed = if level == 0 && second_chunk.is_none() {
+                    read.read(|bytes| select(bytes, 0, chunk))
+                        .map(|(root, leaf)| (root, std::array::from_fn(|_| None), [leaf, None]))
+                } else {
+                    read.read_two_paths(level, choose)
+                };
+                released();
+                ResolvedVolumePath::Singleton(ResolvedVolumeLeaves::decode(observed?)?)
+            }
+            PinnedVolumeLeafPaths::Mirror(read) => {
+                let [observed, _] = read.read(|_, walk| walk.read_two_paths(level, choose));
+                released();
+                ResolvedVolumePath::Mirror(Box::new(ResolvedVolumeLeaves::decode(observed?)?))
+            }
+        };
+        Some(ResolvedVolumeMapRead { volume, within, len, path })
     }
 }
 
 impl<'a> ResolvedVolumeMapRead<'a> {
+    #[cfg(test)]
+    fn singleton_path(&self) -> &ResolvedVolumeLeaves<ObservedMemberNode> {
+        let ResolvedVolumePath::Singleton(path) = &self.path else { panic!("expected a verified singleton path"); };
+        path
+    }
+
     /// No pin remains. Recheck the same import and exact current frame
-    /// identities before using verified spans or verified absence. A clean
-    /// range can take a separate pin for its receipts and whole payloads.
+    /// identities before using verified spans or verified absence.
     pub fn finish(
         self, runtime: &PoolRuntime, defer_pair_receipt: bool,
     ) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
-        if pool.mutation_requires_reopen() || !self.map.is_current(pool)
-            || self.interior.iter().flatten().any(|node| !node.is_current(pool))
-        {
+        if pool.mutation_requires_reopen() {
             return Ok(None);
         }
-        if self.leaves.iter().flatten().any(|(node, _)| !node.is_current(pool)) {
-            return Ok(None);
-        }
-        let [left, right] = self.leaves;
+        let [left, right] = match self.path {
+            ResolvedVolumePath::Singleton(path) => {
+                if !path.is_current(|node| node.is_current(pool)) {
+                    return Ok(None);
+                }
+                path.leaves
+            }
+            ResolvedVolumePath::Mirror(path) => {
+                if runtime.publication_requires_reopen()
+                    || runtime.dataset_root(self.volume.dataset_id) != Some(&self.volume.committed_reference)
+                    || !path.is_current(|node| node.is_current(pool))
+                {
+                    return Ok(None);
+                }
+                let spans = path.leaves[0].as_ref().map_or(&[][..], |(_, spans)| spans.as_slice());
+                let mut bytes = vec![0; self.len];
+                // Metadata verification does not authorize detached payload I/O.
+                read_volume_spans(pool, spans, self.within, &mut bytes)?;
+                return Ok(Some(LocalExportBlockRead::Complete(bytes)));
+            }
+        };
         let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
         let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         if first_len != self.len {
@@ -5531,9 +5582,15 @@ impl PoolVolume {
             return Ok(None);
         }
         let Some(map) = self.root.map_root else { return Ok(None); };
-        let Some(read) = pool.prepare_published_member_node_walk(map.object_key, map.digest)? else {
-            return Ok(None);
+        let read = if standalone && second_chunk.is_none() && len <= PAYLOAD_BLOCKS * BLOCK
+            && !runtime.publication_requires_reopen() && pool.has_complete_raw_protection_mirror()
+            && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
+        {
+            pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
+        } else {
+            pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         };
+        let Some(read) = read else { return Ok(None); };
         Ok(Some(PreparedVolumeMapRead { volume: self, chunk, second_chunk, level, within, len, read }))
     }
 
@@ -12400,7 +12457,7 @@ mod tests {
         };
         assert_eq!(bytes, vec![0; 2 * BLOCK]);
         let map = volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().unwrap().read().unwrap();
-        assert_eq!(map.interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
+        assert_eq!(map.singleton_path().interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
             panic!("expected a pinned data read");
         };
@@ -12431,8 +12488,8 @@ mod tests {
         assert!(volume.prepare_volume_map_read(&pool, start, 2, false).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, start, 2, true)
             .unwrap().unwrap().read().unwrap();
-        assert_eq!(map.interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR);
-        assert!(map.leaves.iter().all(Option::is_some));
+        assert_eq!(map.singleton_path().interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR);
+        assert!(map.singleton_path().leaves.iter().all(Option::is_some));
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
             panic!("expected data from both verified leaves");
         };
@@ -12627,7 +12684,7 @@ mod tests {
         assert!(volume.prepare_volume_map_read(&pool, start, blocks, false).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, start, blocks, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(map.leaves[0].is_some());
+        assert!(map.singleton_path().leaves[0].is_some());
         let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
             panic!("expected a verified hole within the mapped leaf");
         };

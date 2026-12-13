@@ -1010,6 +1010,27 @@ Theorem mirror_mounted_edit_read_bound depth :
   depth <= 5 -> 2 * (1 + 2 * depth + 2) <= 26.
 Proof. lia. Qed.
 
+(* Only a current clean single-leaf observation can select mirror spans.
+   The guarded payload reader is not replaced by the metadata pins. *)
+Definition mirror_read_spans {Spans : Type}
+    clean one_leaf current nodes (spans : Spans) :=
+  if clean && one_leaf && current && mirror_walk_current nodes
+  then Some spans else None.
+
+Theorem mirror_read_reuse_needs_exact_leaf_and_peer {Spans : Type}
+    clean one_leaf current nodes (spans : Spans) left right :
+  mirror_read_spans clean one_leaf current nodes spans = Some spans ->
+  In (left, right) nodes ->
+  clean = true /\ one_leaf = true /\ current = true /\ left = true /\ right = true.
+Proof.
+  unfold mirror_read_spans.
+  destruct (clean && one_leaf && current && mirror_walk_current nodes) eqn:E; [|discriminate].
+  intros _ membership. apply andb_true_iff in E as [E N].
+  apply andb_true_iff in E as [E C]. apply andb_true_iff in E as [A B].
+  repeat split; try assumption;
+  destruct (mirror_map_reuse_checks_every_descendant nodes left right N membership); assumption.
+Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=
