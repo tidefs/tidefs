@@ -21,6 +21,10 @@ python3 validation/clustered-ublk-cut/run.py \
   --warm-minority-read --reader-host-ram free --reader-cache-frames 2 --read-timing
 ```
 
+If the matching modules are staged outside `/lib/modules`, pass
+`--modules-root /absolute/module/root`. The runner still installs them at
+the guest's normal `/lib/modules/RELEASE` path.
+
 Each guest has two vCPUs and 1,152 MiB RAM. Three guests each run a monitor
 and a BlueStore OSD; the fourth guest maps the RBD device. The test checks
 three-member quorum, three clean replicas, a flushed seed, an exact

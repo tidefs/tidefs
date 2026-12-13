@@ -101,12 +101,12 @@ def stage(opts, tmp, fsid):
     # libceph's Kerberos dependency runs crypto self-tests at load time.
     # Include the matching alias map and crypto modules so kernel requests
     # resolve via kmod as on a normal boot, without altering module bytes.
-    modules = Path('/lib/modules') / opts.release
+    modules = opts.modules_root / opts.release
     for pattern in ('modules.*', 'kernel/crypto/**/*.ko*', 'kernel/arch/x86/crypto/**/*.ko*',
                     'kernel/lib/crypto/**/*.ko*', 'kernel/net/ceph/*.ko*', 'kernel/drivers/block/rbd.ko*'):
         for path in modules.glob(pattern):
             if path.is_file():
-                copy(path)
+                copy(path, Path('lib/modules') / opts.release / path.relative_to(modules))
     (base / 'sbin').mkdir(exist_ok=True)
     (base / 'sbin/modprobe').symlink_to('/bin/kmod')
     run('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-static', opts.consumer, '-o', base / 'bin/consumer')
@@ -305,9 +305,13 @@ def main():
     for name in ('kernel', 'busybox', 'consumer', 'out'):
         p.add_argument(name, type=Path)
     p.add_argument('--release', default=os.uname().release, help='kernel release for exact module artifacts')
+    p.add_argument('--modules-root', type=Path, default=Path('/lib/modules'),
+                   help='directory containing the matching kernel release')
     opts = p.parse_args()
     opts.out = opts.out.resolve()
     require('/' not in opts.release and opts.release, 'invalid module release')
+    require(any((opts.modules_root / opts.release).glob('kernel/drivers/block/rbd.ko*')),
+            'missing RBD module for the selected kernel release')
     require(os.access('/dev/kvm', os.R_OK | os.W_OK), 'KVM required')
     require(all(p.is_file() for p in (opts.kernel, opts.busybox, opts.consumer)), 'missing runtime input')
     require(not any(x in str(opts.out) for x in ',\n'), 'QEMU path contains a separator')
