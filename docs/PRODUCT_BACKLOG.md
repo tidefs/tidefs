@@ -3780,6 +3780,10 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
+**Taken — snajpagent deeb, selected layout checks before fresh background Pool import.**
+Use the selected-copy layout and committed-root extent checks before preparing
+a background owner, preserving exact-handle checks in the child.
+
 **Fresh background Pool import reports divergent transaction groups before launch.**
 On Linux, two mirror labels with different committed transaction groups used
 to produce a generic startup error. The caller now sees both epochs directly
