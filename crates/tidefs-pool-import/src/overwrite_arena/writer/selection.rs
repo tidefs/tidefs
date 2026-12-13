@@ -136,9 +136,19 @@ impl Drop for Permit {
     }
 }
 
+struct Overwrite {
+    index: usize,
+    mapping: MappingKey,
+    old: Locator,
+    placed: Locator,
+    before: Allocation,
+    old_inode: [u8; 104],
+    inode: Inode,
+    fold: Option<(u64, Allocation)>,
+}
+
 enum Mutation {
-    Overwrite { index: usize, mapping: MappingKey, old: Locator, placed: Locator,
-        before: Allocation, old_inode: [u8; 104], inode: Inode, fold: Option<(u64, Allocation)> },
+    Overwrite { edits: [Option<Overwrite>; OUTSTANDING] },
     Retire { grain: u64, allocation: Allocation },
 }
 
@@ -182,8 +192,10 @@ impl Publication {
         let mut plan = Plan { member, epoch, sequence: &mut self.sequence,
             slots: std::mem::take(&mut self.slots).into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() };
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
-        let body = match &self.edit {
-            Mutation::Overwrite { mapping, old, placed, before, old_inode, inode, fold, .. } => {
+        let mut bodies = [None; OUTSTANDING];
+        match &self.edit {
+            Mutation::Overwrite { edits } => for (body, edit) in bodies.iter_mut().zip(edits.iter().flatten()) {
+                let Overwrite { mapping, old, placed, before, old_inode, inode, fold, .. } = edit;
                 // Remove before inserting, so the intermediate retirement
                 // tree cannot grow beyond the funded selected occupancy.
                 if let Some((grain, allocation)) = *fold {
@@ -196,13 +208,12 @@ impl Publication {
                 root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
                 root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
                 root.retirement = edit::change(&mut plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
-                Some(*placed)
-            }
+                *body = Some(*placed);
+            },
             Mutation::Retire { grain, allocation } => {
                 stage_retirement(&mut plan, &mut root, *grain, *allocation)?;
-                None
             }
-        };
+        }
         stage_root(&mut plan, &mut choice, self.identity, geometry, root)?;
         let Plan { staged, mut replaced, .. } = plan;
         // Intermediate staged pages from successive edits in one tree cannot
@@ -218,10 +229,12 @@ impl Publication {
                 member.read_exact_at(&mut observed, Geometry::page_offset(reference.slot).ok_or(Error::UnverifiedClosure)?)?;
                 if observed != **frame { return Err(Error::UnverifiedClosure); }
             }
-            if let Some(locator) = body {
+            if bodies[0].is_some() {
                 let mut bytes = vec![0; GRAIN_BYTES as usize];
-                member.read_exact_at(&mut bytes, geometry.data_offset(locator.grain).ok_or(Error::UnverifiedClosure)?)?;
-                if *blake3::hash(&bytes).as_bytes() != locator.digest { return Err(Error::UnverifiedClosure); }
+                for locator in bodies.into_iter().flatten() {
+                    member.read_exact_at(&mut bytes, geometry.data_offset(locator.grain).ok_or(Error::UnverifiedClosure)?)?;
+                    if *blake3::hash(&bytes).as_bytes() != locator.digest { return Err(Error::UnverifiedClosure); }
+                }
             }
             Ok(())
         }).map_err(|error| refusal(format!("select arena update: {error:?}")))?;
@@ -266,8 +279,32 @@ impl Writer {
         })
     }
 
-    /// Transfer the single publisher with a bounded exact overwrite edit.
+    #[cfg(test)]
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
+        self.begin_overwrites(&[(mapping, placed)], changed_ns)
+    }
+
+    /// Transfer the publisher once, for one or two independently funded
+    /// placements that have already reached terminal collection.
+    pub fn begin_overwrites(&mut self, placed: &[(MappingKey, Locator)], changed_ns: i64) -> Result<Publication> {
+        let mut edits = [None, None];
+        if placed.is_empty() || placed.len() > edits.len()
+            || (placed.len() == 2 && placed[0].0.0 == placed[1].0.0)
+        {
+            return Err(refusal("arena publication requires one or two disjoint overwrites"));
+        }
+        let mut pages = 1; // One new root for the whole group.
+        let mut retirement = self.eligible_retirements();
+        for (slot, &(mapping, locator)) in edits.iter_mut().zip(placed) {
+            let fold = if self.free.len() < OUTSTANDING { retirement.next() } else { None };
+            pages += OVERWRITE_PAGES - 1 + if fold.is_some() { FOLD_PAGES } else { 0 };
+            *slot = Some(self.overwrite(mapping, locator, changed_ns, fold)?);
+        }
+        drop(retirement);
+        self.begin_publication(pages, Mutation::Overwrite { edits })
+    }
+
+    fn overwrite(&self, mapping: MappingKey, placed: Locator, changed_ns: i64, fold: Option<(u64, Allocation)>) -> Result<Overwrite> {
         let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
             entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
             && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
@@ -288,14 +325,11 @@ impl Writer {
         inode.times_ns[2] = changed_ns;
         // Drain under pressure, but never borrow the destination from the
         // same publication. The grant already owns a selected-free grain.
-        let fold = if self.free.len() < OUTSTANDING { self.eligible_retirement() } else { None };
-        let pages = if fold.is_some() { WRITE_PAGES } else { OVERWRITE_PAGES };
-        self.begin_publication(pages, Mutation::Overwrite { index, mapping, old: grant.predecessor, placed,
-            before, old_inode, inode, fold })
+        Ok(Overwrite { index, mapping, old: grant.predecessor, placed, before, old_inode, inode, fold })
     }
 
-    fn eligible_retirement(&self) -> Option<(u64, Allocation)> {
-        self.state.retired.iter().find_map(|&grain| {
+    fn eligible_retirements(&self) -> impl Iterator<Item = (u64, Allocation)> + '_ {
+        self.state.retired.iter().filter_map(|&grain| {
             let range = self.state.ranges.get(&grain)?;
             (!self.state.retained.as_ref().is_some_and(|view| range.covers(view.generation))
                 && !self.reads.iter().flatten().any(|pin| pin.locator.grain == grain && pin.locator.birth == range.birth))
@@ -305,7 +339,7 @@ impl Writer {
 
     /// Charge one eligible exact retirement, without yet returning its grain.
     pub fn begin_retirement(&mut self) -> Result<Option<Publication>> {
-        let Some((grain, retired)) = self.eligible_retirement() else { return Ok(None); };
+        let Some((grain, retired)) = self.eligible_retirements().next() else { return Ok(None); };
         let outstanding = self.pending.iter().flatten().count();
         if ARENA_SLOTS as usize - self.state.pages.len() < outstanding * WRITE_PAGES + CONTROL_FLOOR { return Ok(None); }
         self.begin_publication(DRAIN_PAGES, Mutation::Retire { grain, allocation: retired }).map(Some)
@@ -332,15 +366,22 @@ impl Writer {
         self.choice = selected.choice;
         self.state.root = selected.root;
         match edit {
-            Mutation::Overwrite { index, mapping, old, placed, before, inode, fold, .. } => {
-                self.pending[index] = None;
-                self.state.live.inodes.insert(mapping.0, inode);
-                self.state.live.mappings.insert(mapping, placed);
-                self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
-                self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
-                self.state.retired.insert(old.grain);
-                if let Some((grain, _)) = fold { self.release_retirement(grain); }
-                Ok(fold.map(|(grain, _)| grain))
+            Mutation::Overwrite { edits } => {
+                let mut released = None;
+                for edit in edits.into_iter().flatten() {
+                    let Overwrite { index, mapping, old, placed, before, inode, fold, .. } = edit;
+                    self.pending[index] = None;
+                    self.state.live.inodes.insert(mapping.0, inode);
+                    self.state.live.mappings.insert(mapping, placed);
+                    self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
+                    self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
+                    self.state.retired.insert(old.grain);
+                    if let Some((grain, _)) = fold {
+                        self.release_retirement(grain);
+                        released.get_or_insert(grain);
+                    }
+                }
+                Ok(released)
             }
             Mutation::Retire { grain, .. } => {
                 self.release_retirement(grain);

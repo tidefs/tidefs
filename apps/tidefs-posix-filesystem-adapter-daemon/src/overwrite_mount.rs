@@ -33,7 +33,7 @@ struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: R
 struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, reply: ReplyWrite }
 struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, reply: ReplyWrite }
 struct Sync { ino: u64, reply: ReplyEmpty }
-enum Selecting { Write(usize), Retire }
+enum Selecting { Writes([bool; WRITE_LIMIT]), Retire }
 
 struct Arena {
     writer: Option<Writer>,
@@ -116,11 +116,12 @@ impl Arena {
         let result = self.owner_mut().finish_publication(done);
         if let Err(error) = &result { eprintln!("arena publication: {error}"); self.broken = true; }
         match selecting {
-            Selecting::Write(index) => {
+            Selecting::Writes(slots) => for (index, selected) in slots.into_iter().enumerate() {
+                if !selected { continue; }
                 let write = self.writes[index].take().expect("selected write");
                 if result.is_ok() { write.reply.written(GRAIN_BYTES as u32); }
                 else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
-            }
+            },
             Selecting::Retire => {}
         }
     }
@@ -147,13 +148,21 @@ impl Arena {
             self.post_write(write);
         }
         if self.selecting.is_some() { return Ok(()); }
-        if let Some((index, mapping, placed)) = self.writes.iter().enumerate().find_map(|(index, job)| {
+        let mut slots = [false; WRITE_LIMIT];
+        let mut ready = self.writes.iter().enumerate().filter_map(|(index, job)| {
             let job = job.as_ref()?;
-            Some((index, job.mapping, job.placed?))
-        }) {
-            let work = self.owner_mut().begin_overwrite(mapping, placed, now_ns()).map_err(|e| io::Error::other(e.to_string()))?;
+            slots[index] = job.placed.is_some();
+            job.placed.map(|placed| (job.mapping, placed))
+        });
+        if let Some(first) = ready.next() {
+            let second = ready.next();
+            let group = [first, second.unwrap_or(first)];
+            // No timer or extra wait: the same pass already collected
+            // everything that is ready to publish.
+            let work = self.owner_mut().begin_overwrites(&group[..1 + usize::from(second.is_some())], now_ns())
+                .map_err(|e| io::Error::other(e.to_string()))?;
             self.control.submit(work)?;
-            self.selecting = Some(Selecting::Write(index));
+            self.selecting = Some(Selecting::Writes(slots));
             return Ok(());
         }
         if self.waiting.is_empty() { return Ok(()); }
