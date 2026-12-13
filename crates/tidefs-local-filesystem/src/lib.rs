@@ -3302,7 +3302,7 @@ impl SharedPoolDatasetOwner {
                 } else if append {
                     !bounded_append(base.size, content_chunk_size())
                 } else if pending {
-                    !owner.mirror_overwrite_overlaps_buffered_chunk(base, &record, *offset, bytes.len(), content_chunk_size())
+                    !owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), content_chunk_size())
                 } else {
                     offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
                 }
@@ -3340,7 +3340,7 @@ impl SharedPoolDatasetOwner {
                     let Some(ContentLayout::Chunked(layout)) = owner.mounted_content_reader()
                         .current_patch_layout(inode, base, manifest) else { return false; };
                     return if !append {
-                        buffered && owner.mirror_overwrite_overlaps_buffered_chunk(base, &record, *offset, bytes.len(), layout.chunk_size)
+                        buffered && owner.mirror_overwrite_overlaps_buffered_extent(base, &record, *offset, bytes.len(), layout.chunk_size)
                     } else if buffered {
                         owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), layout.chunk_size)
                     } else {
@@ -12740,7 +12740,7 @@ impl PoolDatasetOwner {
         (self.filesystem.write_buffers.contains_key(&inode) && base.size <= record.size).then_some(base)
     }
 
-    fn mirror_overwrite_overlaps_buffered_chunk(
+    fn mirror_overwrite_overlaps_buffered_extent(
         &self, base: &InodeRecord, live: &InodeRecord, offset: u64, len: usize, grain: u32,
     ) -> bool {
         let grain = u64::from(grain);
@@ -12753,7 +12753,7 @@ impl PoolDatasetOwner {
         segments.len() == 1 && segments.next().is_some_and(|(start, data)| {
             start.checked_add(data.len() as u64).is_some_and(|dirty_end| {
                 offset < dirty_end && start < end && dirty_end <= base.size
-                    && offset.min(start) / grain == (end.max(dirty_end) - 1) / grain
+                    && (end.max(dirty_end) - 1) / grain - offset.min(start) / grain <= 1
             })
         })
     }

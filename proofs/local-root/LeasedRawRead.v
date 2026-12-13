@@ -856,22 +856,25 @@ Proof.
   rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. tauto.
 Qed.
 
-(* Buffered positioned admission can retain only the committed layout.
-   Recheck EOF, the only dirty extent, and strict overlap under the owner. *)
+(* Buffered positioned admission retains only the committed layout.
+   Recheck EOF, the only dirty extent, strict overlap, and the two-chunk
+   bound under the owner using the stored grain. *)
 Definition mirror_buffered_overwrite {A : Type}
-    same_eof one_extent same_chunk current (lo hi dirty_lo dirty_hi : nat) (layout : A) :=
-  if same_eof && one_extent && same_chunk && current && (lo <? dirty_hi) && (dirty_lo <? hi)
+    same_eof one_extent current (grain lo hi dirty_lo dirty_hi : nat) (layout : A) :=
+  if same_eof && one_extent && current && (lo <? dirty_hi) && (dirty_lo <? hi) &&
+    (Nat.pred (Nat.max hi dirty_hi) / grain <=? Nat.min lo dirty_lo / grain + 1)
   then Some layout else None.
 
 Theorem mirror_buffered_overwrite_requires_live_overlap {A : Type}
-    same_eof one_extent same_chunk current lo hi dirty_lo dirty_hi (layout : A) :
-  mirror_buffered_overwrite same_eof one_extent same_chunk current lo hi dirty_lo dirty_hi layout = Some layout ->
-  same_eof = true /\ one_extent = true /\ same_chunk = true /\ current = true /\
-  lo < dirty_hi /\ dirty_lo < hi.
+    same_eof one_extent current grain lo hi dirty_lo dirty_hi (layout : A) :
+  mirror_buffered_overwrite same_eof one_extent current grain lo hi dirty_lo dirty_hi layout = Some layout ->
+  same_eof = true /\ one_extent = true /\ current = true /\
+  lo < dirty_hi /\ dirty_lo < hi /\
+  Nat.pred (Nat.max hi dirty_hi) / grain <= Nat.min lo dirty_lo / grain + 1.
 Proof.
   unfold mirror_buffered_overwrite.
   destruct (_ && _) eqn:ok; try discriminate.
-  rewrite !andb_true_iff, !Nat.ltb_lt in ok. tauto.
+  rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le in ok. tauto.
 Qed.
 
 (* An inherited layout can accompany a whole-chunk replacement only.

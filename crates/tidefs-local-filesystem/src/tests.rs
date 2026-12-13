@@ -681,9 +681,9 @@ fn mirror_buffered_overwrite_rechecks_live_geometry() {
         let base = fs.buffered_patch_base(&live).unwrap();
         let retained = fs.mounted_content_reader().prepare_mirror_write_manifest(base).unwrap()
             .unwrap().read().unwrap().unwrap();
-        assert!(fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, offset, second.len(), grain));
-        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, start + first.len() as u64, second.len(), grain));
-        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, start - 8192, 16384, grain));
+        assert!(fs.mirror_overwrite_overlaps_buffered_extent(base, &live, offset, second.len(), grain));
+        assert!(!fs.mirror_overwrite_overlaps_buffered_extent(base, &live, start + first.len() as u64, second.len(), grain));
+        assert!(fs.mirror_overwrite_overlaps_buffered_extent(base, &live, start - 8192, 16384, grain));
 
         let edit = [0x74; 32];
         fs.write_file_by_inode(inode, 0, &edit).unwrap();
@@ -691,7 +691,7 @@ fn mirror_buffered_overwrite_rechecks_live_geometry() {
         let live = fs.inode(inode).unwrap();
         let base = fs.buffered_patch_base(&live).unwrap();
         assert!(fs.mounted_content_reader().current_patch_layout(inode, base, &retained).is_some());
-        assert!(!fs.mirror_overwrite_overlaps_buffered_chunk(base, &live, offset, second.len(), grain));
+        assert!(!fs.mirror_overwrite_overlaps_buffered_extent(base, &live, offset, second.len(), grain));
     }
     owner.write_open_handle(inode, &mut offset, false, &second, policy).unwrap();
     let second_start = offset as usize;
