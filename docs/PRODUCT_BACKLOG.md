@@ -31823,6 +31823,16 @@ Keep the pilot private: production needs an in-place encoding, a funded
 fold, live mounted recovery, and a comparison through checkpoint drain.
 Evidence SHA-256: `eaad74199a49509dad7cc319926a4313e84343a5aef454eaf173cfb66a5ec333`.
 
+The private runtime can now expose an uncovered, authenticated overwrite
+on read-only open. In the same second-overwrite cuts, its full 8 MiB read
+matched the subsequent writable checkpoint. Read-only did not advance
+the selected root, write or sync the member, or alter its whole-image
+checksum. Read paths intersecting the overwrite used the owner instead
+of detaching a read of the old block. Both erased copies still refused
+both open modes. This tests the volume runtime, not an operator read-only
+attach through ublk, and it does not change the durable reply.
+Evidence SHA-256: `3f1af3e783af893b8eed21bf31ca893611dd4809dc82ede019b2aa7a8fbf105b`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
