@@ -1118,3 +1118,22 @@ receipt selection under their stated premises, not the package or media.
 | Receiver runtime manifest | `40b8b43f549cbc16ce0fb4802bfdc6ea3e5a4348a3f9c0f8ec499cae092cbfeb` |
 | Offline install and local recovery log | `6d6c2ccd25d8d18dc8da3348c8c506616a30af5a61addc73f5ebac75a1e3932c` |
 | Combined Rocq check | `88729f4a11df3157299cb0cd202b8c3bde94005c13cd8ba7406673515f882ad2` |
+
+### Signed receiver with clustered FUSE send-boundary handling
+
+On December 13, 2026 UTC, a locked GitHub build of
+`tidefs/tidefs@a4613cc7c6429a9bff610626a9f0983befdb6106` passed installation on a fresh disconnected receiver
+with packaged Linux 7.3.8. The receiver verified 28 closure paths,
+rejected six invalid transfers before import, and rejected two signed
+substitutions before publishing a profile. Local M2 cuts and corruption
+checks, FUSE-to-native hardlink recovery, and ublk-to-native replay of
+2,048 acknowledged blocks passed. The transfer used the QA signer, not
+an official release signer. This checks installation and local recovery,
+not the clustered FUSE send boundary or clustered availability.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b6e0d127990ac08d939f16875f3e8110e0749db0842d1f174e666af9c278bd83` |
+| Signed transfer manifest | `db3e1f0c46809369b30b80dfc125de720d4ba32c5ddfe4384313656a31f588a4` |
+| Receiver runtime manifest | `f9e8d2fd544565463fa7cb40d23624da3a7c66cedb0afd1ba64bc1e4c60ec53f` |
+| Offline install and local recovery log | `4a5828e549056a174a91fca4affd6407c9a7e2c15d0fcf0db63c1d02fccc443d` |
