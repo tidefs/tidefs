@@ -1696,7 +1696,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             return Err(recover(created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
         drop(runtime);
-        match (created, owner.export()) {
+        match (created, owner.export_offline()) {
             (result, Ok(())) => result,
             (Ok(_), Err(error)) => Err(format!("dataset creation committed but Pool export failed: {error}")),
             (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
