@@ -18683,9 +18683,20 @@ impl PoolDatasetOwner {
             .commit_pending();
         if !self.filesystem.orphan_index.lock().unwrap().is_empty() {
             let encoded = self.filesystem.orphan_index.lock().unwrap().encode_log();
-            self.store
-                .pool_mut()
-                .put(DeviceIoClass::Data, keyspace.orphan_index(), &encoded)?;
+            let pool = self.store.pool_mut();
+            let key = keyspace.orphan_index();
+            let mut unchanged = false;
+            if let Some(quote) = pool.quote_raw_dependency_read(key, 4096) {
+                if quote.payload_len() == encoded.len() as u64 {
+                    unchanged = pool.read_quoted_raw_dependency(&quote, &mut quote.credit())?
+                        .is_some_and(|(current, receipt)| {
+                            receipt.epoch == pool.placement_epoch() && current == encoded
+                        });
+                }
+            }
+            if !unchanged {
+                pool.put(DeviceIoClass::Data, key, &encoded)?;
+            }
         } else {
             // The empty derivative index usually has no object to remove.
             let raw = self.store.pool_mut().raw_primary_store_mut();
