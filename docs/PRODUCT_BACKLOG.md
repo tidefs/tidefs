@@ -8921,12 +8921,21 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — snajpagent, trailing holes in empty-base FUSE writeback:** trace
-where an ordinary local FUSE write followed by sparse `ftruncate` materializes
-its data. The earlier test reopened with exact bytes, hole placement and EOF,
-but the following `fsync` did not reach the expected receipt or encoder gate.
-Use the local write-preparation carrier and check each operation separately
-before considering a change to detached preparation.
+**Sparse `ftruncate` materializes pending FUSE writes before `fsync`.** On
+`tidefs/tidefs@3d86f59c9` with Linux 6.8.0-147, a new child file received a
+384 KiB write and an extension to 8 MiB + 32 KiB. The member trace located
+chunk writes and syncs inside `ftruncate`; the next `fsync` issued no member
+writes or syncs. Without the truncate, or with the truncate before the
+write, the chunk write instead appeared inside `fsync`. All three sequences
+reopened with exact data, hole placement and EOF. The repaired
+[encoder hold](../validation/local-write-preparation/README.md) let the root
+sync during the held child encoder in the no-truncate control.
+
+**Open:** locate the publication decision inside size `SETATTR` before
+changing its lock scope. Allowing an empty-base dirty batch to end before EOF
+in the detached `fsync` path alone did not reach the encoder during `fsync`.
+Do not ship that candidate for this case. Any improvement must preserve size
+change admission, acknowledgement order, and rollback and reopen behavior.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
