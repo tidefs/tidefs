@@ -792,6 +792,18 @@ Theorem mirror_sync_stale_image_cannot_supply_layout {A : Type}
   mirror_sync_layout eof whole false birth layout = None.
 Proof. unfold mirror_sync_layout. now repeat rewrite andb_false_r. Qed.
 
+(* A detached partial edit cannot install a seed unless its receipt matches
+   the selected manifest row, and both physical births and the dirty image
+   are still current under the owner. *)
+Definition mirror_sync_seed {A : Type} row_generation both_payloads current_births current_dirty (seed : A) :=
+  if row_generation && both_payloads && current_births && current_dirty then Some seed else None.
+
+Theorem mirror_sync_seed_requires_exact_inputs {A : Type}
+    generation payloads births dirty (seed : A) :
+  mirror_sync_seed generation payloads births dirty seed = Some seed ->
+  generation = true /\ payloads = true /\ births = true /\ dirty = true.
+Proof. now destruct generation, payloads, births, dirty. Qed.
+
 (* Second-pass FUSE verification uses one slot unless an online checkpoint
    is due. Only its admission changes, not what the pinned reads verify. *)
 Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=

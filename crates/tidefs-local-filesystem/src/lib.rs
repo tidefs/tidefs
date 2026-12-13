@@ -2840,7 +2840,7 @@ impl DetachedFileImage {
                 PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
             };
             return Ok(prepared.map(|mut prepared| {
-                prepared.retained_manifest = retained_manifest;
+                prepared.retained_manifest = retained_manifest.or_else(|| self.replacement_manifest.take());
                 prepared
             }));
         }
@@ -3578,7 +3578,7 @@ impl SharedPoolDatasetOwner {
             let result = read.read().ok().flatten();
             owner = self.lock_selected();
             (result, None)
-        } else if let Ok(Some(read)) = owner.prepare_replacement_mirror_manifest(inode) {
+        } else if let Ok(Some(read)) = owner.prepare_sync_mirror_manifest(inode) {
             drop(owner);
             let result = read.read().ok().flatten();
             owner = self.lock_selected();
@@ -3586,7 +3586,15 @@ impl SharedPoolDatasetOwner {
         } else {
             (None, None)
         };
-        let mut image = match owner.pin_detached_file(inode, initial) {
+        let mirror_partial = mirror_manifest.as_ref().and_then(|manifest| {
+            owner.pin_mirror_partial_image(inode, manifest).ok().flatten()
+        });
+        let retain_partial = mirror_partial.is_some();
+        let selected = match mirror_partial {
+            Some(image) => Ok(Some(image)),
+            None => owner.pin_detached_file(inode, initial),
+        };
+        let mut image = match selected {
             Ok(Some(image)) => image,
             Ok(None) => {
                 drop(permit);
@@ -3598,9 +3606,9 @@ impl SharedPoolDatasetOwner {
             Err(error) => return self.scoped_file_change_locked(owner, Some(inode), false, false, |_| Err(error)),
         };
         if let Some(manifest) = mirror_manifest {
-            // Never lend the old layout to a partial-chunk plan. This
-            // image was selected after the receipt and payload pins drained.
-            if image.predecessors.is_none() && image.base_size == image.record.size {
+            // Lend a layout only to a whole replacement or to a partial
+            // image explicitly bound to a row of this exact manifest.
+            if retain_partial || (image.predecessors.is_none() && image.base_size == image.record.size) {
                 image.replacement_manifest = Some(manifest);
             }
         }
@@ -12425,7 +12433,21 @@ impl PoolDatasetOwner {
         self.mounted_content_reader().prepare_initial_patch_manifest(base)
     }
 
-    fn prepare_replacement_mirror_manifest(&self, inode: InodeId) -> Result<Option<MirrorWriteManifestRead>> {
+    fn mirror_sync_partial_chunk(base: &InodeRecord, record: &InodeRecord, buffer: &WriteBuffer) -> Option<u64> {
+        let grain = content_chunk_size();
+        if grain > 128 * 1024 || buffer.segments().len() != 1 {
+            return None;
+        }
+        let (start, bytes) = buffer.segments().next()?;
+        let end = start.checked_add(bytes.len() as u64)?;
+        if bytes.is_empty() || start / u64::from(grain) != (end - 1) / u64::from(grain) {
+            return None;
+        }
+        partial_existing_chunk(grain, base.size, record.size, [(start, bytes.len())].into_iter())
+            .map(|(index, _)| index)
+    }
+
+    fn prepare_sync_mirror_manifest(&self, inode: InodeId) -> Result<Option<MirrorWriteManifestRead>> {
         if !self.store.pool().has_complete_raw_protection_mirror()
             || self.detached_file_image_size(inode).is_none()
         {
@@ -12435,13 +12457,31 @@ impl PoolDatasetOwner {
         let record = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
         if base.size != record.size || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
-            || detached_replacement_bytes(content_chunk_size(), base.size, record.size,
+            || (detached_replacement_bytes(content_chunk_size(), base.size, record.size,
                 buffer.segments().map(|(start, bytes)| (start, bytes.len()))).is_none()
+                && Self::mirror_sync_partial_chunk(base, record, buffer).is_none())
         {
             return Ok(None);
         }
         self.ensure_mutation_allowed("flush inode write buffer")?;
         self.mounted_content_reader().prepare_mirror_write_manifest(base)
+    }
+
+    fn pin_mirror_partial_image(
+        &mut self, inode: InodeId, manifest: &RetainedPatchManifest,
+    ) -> Result<Option<DetachedFileImage>> {
+        if self.detached_file_image_size(inode).is_none()
+            || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+        {
+            return Ok(None);
+        }
+        self.ensure_mutation_allowed("flush inode write buffer")?;
+        let base = &self.filesystem.buffered_write_base_records[&inode];
+        let record = &self.filesystem.state.inodes[&inode];
+        let buffer = &self.filesystem.write_buffers[&inode];
+        let Some(index) = Self::mirror_sync_partial_chunk(base, record, buffer) else { return Ok(None); };
+        let Some(seed) = self.mounted_content_reader().capture_mirror_sync_seed(base, manifest, index)? else { return Ok(None); };
+        Ok(Some(self.pin_detached_file_extents(inode, Some(seed), None)))
     }
 
     fn pin_detached_file(
@@ -12474,9 +12514,18 @@ impl PoolDatasetOwner {
             // checks its birth; encoding uses only pinned extents.
             (None, initial.map(|(manifest, _)| manifest))
         };
+        Ok(Some(self.pin_detached_file_extents(inode, predecessors, replacement_manifest)))
+    }
+
+    fn pin_detached_file_extents(
+        &mut self, inode: InodeId, predecessors: Option<CapturedChunkPredecessors>,
+        replacement_manifest: Option<RetainedPatchManifest>,
+    ) -> DetachedFileImage {
+        let base = &self.filesystem.buffered_write_base_records[&inode];
+        let record = self.filesystem.state.inodes[&inode].clone();
         let extents = self.filesystem.write_buffers.get_mut(&inode).expect("eligible dirty buffer")
             .pin_write_extents().expect("bounded dirty buffer");
-        Ok(Some(DetachedFileImage {
+        DetachedFileImage {
             base_version: base.data_version,
             base_size: base.size,
             record,
@@ -12484,7 +12533,7 @@ impl PoolDatasetOwner {
             policy: self.filesystem.content_compression_policy.clone(),
             predecessors,
             replacement_manifest,
-        }))
+        }
     }
 
     fn detached_file_image_is_current(&self, inode: InodeId, image: &DetachedFileImage) -> bool {

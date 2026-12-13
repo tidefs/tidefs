@@ -2864,6 +2864,11 @@ pub struct PreparedMirrorMetadata(PinnedMirrorAllocationPair);
 
 impl PreparedMirrorMetadata {
     pub fn read(self) -> Option<Vec<u8>> {
+        self.read_with_receipt().map(|(bytes, _)| bytes)
+    }
+
+    /// Return the receipt verified on both members before and after the bytes.
+    pub fn read_with_receipt(self) -> Option<(Vec<u8>, PlacementReceipt)> {
         let (wire, receipt) = self.0.observe_receipts()?;
         let [left, right] = &self.0.members;
         let bytes = left.read_payload(&receipt)?;
@@ -2872,7 +2877,7 @@ impl PreparedMirrorMetadata {
         {
             return None;
         }
-        Some(bytes)
+        Some((bytes, receipt))
     }
 }
 
@@ -12995,6 +13000,18 @@ impl Pool {
         })?.map(|pair| (RawProtectionIdentity::Mirror(Box::new(pair.births)), PreparedMirrorMetadata(pair))))
     }
 
+    /// Capture one plain file chunk and its two exact receipt slots. A
+    /// strict read must still verify both copies and the caller's row binding.
+    pub fn prepare_current_mirror_file_chunk(
+        &self, key: ObjectKey, len: u64,
+    ) -> Result<Option<(RawProtectionIdentity, PreparedMirrorMetadata)>> {
+        if !(1..=129 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        Ok(self.pin_mirror_allocation_pair(key, |birth| birth.payload.payload_len == len)?
+            .map(|pair| (RawProtectionIdentity::Mirror(Box::new(pair.births)), PreparedMirrorMetadata(pair))))
+    }
+
     fn pin_mirror_allocation_pair(
         &self, key: ObjectKey, eligible: impl Fn(&RawReceiptIdentity) -> bool,
     ) -> Result<Option<PinnedMirrorAllocationPair>> {
@@ -19844,6 +19861,11 @@ impl<'a> PoolStoreMut<'a> {
     /// The caller still needs strict evidence for those payload and receipt bytes.
     pub fn raw_placement_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
         self.pool.raw_receipt_identity(IoClass::Data, key)
+    }
+
+    /// Check the exact current physical birth on each mirror member.
+    pub fn raw_protection_birth(&self, key: ObjectKey) -> Option<RawProtectionIdentity> {
+        self.pool.raw_protection_identity(IoClass::Data, key)
     }
 
     /// Store an object and return the authoritative placement receipt.

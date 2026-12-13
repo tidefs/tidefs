@@ -1297,6 +1297,29 @@ impl<'a> MountedContentReadAuthority<'a> {
         }))
     }
 
+    pub(crate) fn capture_mirror_sync_seed(
+        &self, base: &InodeRecord, retained: &RetainedPatchManifest, index: u64,
+    ) -> Result<Option<CapturedChunkPredecessors>> {
+        let inode = base.inode_id;
+        let Some(ContentLayout::Chunked(layout)) = self.current_patch_layout(inode, base, retained) else {
+            return Ok(None);
+        };
+        if layout.chunk_size != content_chunk_size() {
+            return Ok(None);
+        }
+        let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole() && row.placement_receipt_generation != 0) else {
+            return Ok(None);
+        };
+        let key = self.keyspace.content_chunk(inode, row.data_version, index);
+        let Some((birth, read)) = self.pool.prepare_current_mirror_file_chunk(key, plain_content_frame_len(row))? else {
+            return Ok(None);
+        };
+        Ok(Some(CapturedChunkPredecessors::One(CapturedChunkPredecessor::Materialized {
+            reference: row.clone(), birth,
+            payload: PredecessorChunkPayload::Mirror(Box::new(read)),
+        })))
+    }
+
     pub(crate) fn capture_cold_allocation(
         &self,
         record: &InodeRecord,
@@ -1631,7 +1654,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             scoped_key, reference.placement_receipt_generation, plain_content_frame_len(reference),
         )])? {
             return Ok(Some(CapturedChunkPredecessor::Materialized {
-                reference: reference.clone(), birth, payload: PredecessorChunkPayload::Leased(read),
+                reference: reference.clone(), birth: RawProtectionIdentity::Singleton(birth), payload: PredecessorChunkPayload::Leased(read),
             }));
         }
         if lease_only {
@@ -1649,7 +1672,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(None);
         }
         Ok(Some(CapturedChunkPredecessor::Materialized {
-            reference: reference.clone(), birth, payload: PredecessorChunkPayload::Owned(bytes),
+            reference: reference.clone(), birth: RawProtectionIdentity::Singleton(birth), payload: PredecessorChunkPayload::Owned(bytes),
         }))
     }
 
@@ -3431,7 +3454,7 @@ struct ChunkPredecessorProof {
 
 enum ChunkPredecessorSource {
     Hole,
-    Materialized(ContentChunkRef, RawReceiptIdentity),
+    Materialized(ContentChunkRef, RawProtectionIdentity),
     Replaced,
 }
 
@@ -3472,7 +3495,7 @@ impl CapturedChunkPredecessors {
                 let Ok([chunk, bytes]) = <[_; 2]>::try_from(payloads) else { return Ok(None); };
                 let materialized_index = reference.chunk_index;
                 let chunk = CapturedChunkPredecessor::Materialized {
-                    reference, birth, payload: PredecessorChunkPayload::Owned(chunk?),
+                    reference, birth: RawProtectionIdentity::Singleton(birth), payload: PredecessorChunkPayload::Owned(chunk?),
                 };
                 let (left, right) = match other {
                     Some(other) if other.index() < materialized_index => (other, Some(chunk)),
@@ -3499,7 +3522,7 @@ impl CapturedChunkPredecessors {
                     return Ok(None);
                 };
                 let materialized = |(reference, birth), bytes| CapturedChunkPredecessor::Materialized {
-                    reference, birth, payload: PredecessorChunkPayload::Owned(bytes),
+                    reference, birth: RawProtectionIdentity::Singleton(birth), payload: PredecessorChunkPayload::Owned(bytes),
                 };
                 Ok(Some((materialized(left, left_bytes?), Some(materialized(right, right_bytes?)), retained)))
             }
@@ -3512,7 +3535,7 @@ pub(crate) enum CapturedChunkPredecessor {
     Hole { index: u64, len: usize },
     Materialized {
         reference: ContentChunkRef,
-        birth: RawReceiptIdentity,
+        birth: RawProtectionIdentity,
         payload: PredecessorChunkPayload,
     },
 }
@@ -3520,6 +3543,7 @@ pub(crate) enum CapturedChunkPredecessor {
 pub(crate) enum PredecessorChunkPayload {
     Owned(Vec<u8>),
     Leased(PreparedMemberReads),
+    Mirror(Box<PreparedMirrorMetadata>),
 }
 
 impl CapturedChunkPredecessor {
@@ -3532,7 +3556,7 @@ impl CapturedChunkPredecessor {
 
     fn read_owned(self) -> Result<Option<Self>> {
         match self {
-            Self::Materialized { reference, birth, payload } => Ok(payload.read()?.map(|bytes| {
+            Self::Materialized { reference, birth, payload } => Ok(payload.read(&reference)?.map(|bytes| {
                 Self::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(bytes) }
             })),
             hole => Ok(Some(hole)),
@@ -3541,9 +3565,16 @@ impl CapturedChunkPredecessor {
 }
 
 impl PredecessorChunkPayload {
-    fn read(self) -> Result<Option<Vec<u8>>> {
+    fn read(self, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Owned(bytes) => Ok(Some(bytes)),
+            Self::Mirror(read) => Ok(read.read_with_receipt().and_then(|(bytes, receipt)| {
+                (receipt.generation == reference.placement_receipt_generation
+                    && bytes.starts_with(&CONTENT_CHUNK_MAGIC)
+                    // The compression field follows the magic and version.
+                    && bytes.get(10..12) == Some(&[0, 0]))
+                    .then_some(bytes)
+            })),
             Self::Leased(read) => {
                 let Some(mut rows) = read.read(None) else { return Ok(None); };
                 Ok(Some(rows.pop().expect("one leased predecessor")?))
@@ -3552,11 +3583,14 @@ impl PredecessorChunkPayload {
     }
 
     fn decode(self, inode: InodeId, reference: &ContentChunkRef) -> Result<Option<Vec<u8>>> {
-        let Some(encoded) = self.read()? else { return Ok(None); };
+        let speculative = matches!(self, Self::Mirror(_));
+        let Some(encoded) = self.read(reference)? else { return Ok(None); };
         if is_dedup_redirect(&encoded) {
             return Ok(None);
         }
-        let Some((chunk, _)) = try_validate_chunk_bytes_with_get(inode, reference, &encoded, |_| Ok(None))? else {
+        let checked = try_validate_chunk_bytes_with_get(inode, reference, &encoded, |_| Ok(None));
+        let Some((chunk, _)) = (if speculative { checked.ok().flatten() } else { checked? }) else {
+            if speculative { return Ok(None); }
             return Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" });
         };
         Ok(Some(chunk.bytes))
@@ -4805,7 +4839,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 ChunkPredecessorSource::Materialized(reference, birth) => {
                     let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
                     find_chunk_in_manifest(old, captured.index) == Some(reference)
-                        && request.store.current_raw_birth(key) == Some(*birth)
+                        && request.store.inner.raw_protection_birth(request.store.physical_key(key)).as_ref() == Some(birth)
                 }
                 ChunkPredecessorSource::Hole => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
             };
@@ -5809,7 +5843,7 @@ mod tests {
                 panic!("expected a materialized tail");
             };
             assert!(matches!(payload, PredecessorChunkPayload::Leased(_)));
-            let mut encoded = payload.read().unwrap().unwrap();
+            let mut encoded = payload.read(&reference).unwrap().unwrap();
             encoded[0] ^= 1;
             if recalculate_checksum {
                 reference.checksum = checksum64(&encoded);
