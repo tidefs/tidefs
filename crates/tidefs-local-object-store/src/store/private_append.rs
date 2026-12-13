@@ -135,7 +135,7 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()?;
         self.verify_block_device_tail_terminator_with_read(pending.tail, RawPositionedIo::SingleAttempt)?;
         for (frame, _) in &pending.records {
-            frame.verify_readback(&self.current_file, &self.root, self.capacity_bytes())?;
+            InventoryInstall { destination: frame.destination, digest: frame.digest }.verify_readback(&self.current_file, &self.root, self.capacity_bytes())?;
         }
         self.verify_block_device_tail_terminator_with_read(pending.tail, RawPositionedIo::SingleAttempt)?;
         // Preflight every lifetime ID before installing any record.

@@ -4027,7 +4027,12 @@ impl FuseVfsAdapter {
                     lane.pending = Some(HostedCloseReply { io, reply, ino, lock_owner, request, started });
                     return;
                 }
-                Ok(None) => self.finish_dispatch_flush(&request, ino, lock_owner, tidefs_vfs_engine::FlushEffect::ChangedOrUnknown),
+                Ok(None) => {
+                    let guard = self.write_cache_reconciliation.lock(ino);
+                    self.account_dispatch_flush(ino, tidefs_vfs_engine::FlushEffect::ChangedOrUnknown);
+                    drop(guard);
+                    self.release_flush_locks(&request, ino, lock_owner)
+                }
                 Err(error) => Err(error),
             }
         } else {
@@ -7594,13 +7599,12 @@ impl FuseVfsAdapter {
         };
         let effect = flush_result?;
         release_result?;
+        self.account_dispatch_flush(ino, effect);
         drop(write_cache_reconciliation_guard);
-        self.finish_dispatch_flush(ctx, ino, lock_owner, effect)
+        self.release_flush_locks(ctx, ino, lock_owner)
     }
 
-    fn finish_dispatch_flush(&self, ctx: &RequestCtx, ino: u64, lock_owner: u64,
-        effect: tidefs_vfs_engine::FlushEffect,
-    ) -> Result<(), Errno> {
+    fn account_dispatch_flush(&self, ino: u64, effect: tidefs_vfs_engine::FlushEffect) {
         if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
             self.invalidate_inode_metadata_after_engine_write(ino);
         }
@@ -7609,7 +7613,9 @@ impl FuseVfsAdapter {
         // worker, shared-tracker, page-cache, or reclaim dirty ownership.
         self.reconcile_writeback_inode_cache(ino);
         self.writeback_cache_stats.lock().unwrap().record_flush();
+    }
 
+    fn release_flush_locks(&self, ctx: &RequestCtx, ino: u64, lock_owner: u64) -> Result<(), Errno> {
         // Release POSIX locks owned by this lock_owner after flush
         // completes.  Per FUSE protocol, close() releases locks; flush()
         // is the callback that fires on every close(), so we release
