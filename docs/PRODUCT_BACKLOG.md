@@ -2903,10 +2903,14 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
-**Taken — snajpagent deeb, live filesystem upgrade persistence.** Reuse
-confirmed flag publication for mounted `filesystem upgrade`. Verify that a
-member write failure leaves the confirmed flags visible and requires reopen.
-Keep feature selection and the on-media layout unchanged.
+**Live filesystem upgrade keeps confirmed flags after a write failure.**
+An injected member write failure previously left the attempted upgrade
+visible. Upgrade now uses the same publication and reopen fence as
+`set-strategy`. Both fault tests passed with and without `data-policy`.
+A successful mounted Linux upgrade enabled fourteen flags, and the same
+flags were visible after export. The broader live test filter reported the
+same eight failures on the exact parent and candidate. Atomic cold recovery
+across feature classes remains open.
 
 **Live strategy keeps confirmed flags after a persistence error.** On Linux,
 an injected member write failure previously left the attempted flag visible
