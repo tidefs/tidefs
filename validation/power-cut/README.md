@@ -1822,6 +1822,34 @@ new attachment; the uncut release arm separately proves same-handle reuse. Add
 The host requires member B to stay at `2/2` at both cuts. In each mode,
 the new payload has to overlap a pre-release victim birth on every member.
 
+### Guest loss after the sixth refill
+
+On the authorized Linux QA VM, a disposable QEMU/KVM guest used a 16 MiB
+virtio block member with `cache=none`, Linux `7.0.0-44-generic`, and the
+`89b8c5377` CLI. The foreground FUSE owner held a 505-block file reservation
+and kept one ublk attachment open through six destroy/refill rounds. Each
+replacement comprised 128 synced 64 KiB writes. Both Strict and Writeback
+paused as soon as the sixth replacement's last `fsync` returned. The host
+killed QEMU at that serial marker, with no final readback, detach, or export.
+
+The host scanned the stopped guest's member image before any new import.
+All 128 final payloads were present. In each profile some payloads had a
+higher birth and occupied a range used by the fifth incarnation. A fresh
+read-only import checked both 8 MiB volumes (including the surviving
+volume's holes), all 505 reservation blocks, and the guard's bytes, inode,
+mode, owner and xattr. SHA-256 of the entire member was unchanged after
+read-only export. A separate writable boot verified snapshot rollback and
+that the replacement remained exact. A cut after whole-volume live
+readback and detach of the replacement also passed in both profiles.
+
+QEMU loss removes guest memory and all guest owners. The host and backing
+storage stayed powered; this does not model loss of their volatile caches
+or certify a physical power cut. No performance claim follows from the run.
+The CLI SHA-256 is
+`ba5ec1d695b394ffe025b36be2a97c33c6a5ff6562f69cfb5c7e5fe826ffdf49`.
+Console and fixture archive SHA-256:
+`82880cf55b97987a0e76cee8883d72539a28505a9a9fbe8ba0541783cb55cc6a`.
+
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,
