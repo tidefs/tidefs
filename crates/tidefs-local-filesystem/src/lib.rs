@@ -10375,6 +10375,7 @@ impl PoolDatasetOwner {
         self.mark_dir_dirty(ROOT_INODE_ID);
         // Raw nominations are not retirement authority until this root wins.
         let summary = self.force_commit_with_snapshot_admission(record.summary(), protect_snapshot_append)?;
+        self.forget_released_snapshot_allocation(&record);
         Ok((summary, record))
     }
 
