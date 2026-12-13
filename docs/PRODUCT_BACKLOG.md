@@ -811,6 +811,10 @@ evidence that it used combined file preparation.
      at fixed dataset count. Require data-only updates to reuse unchanged
      name pages. Cut during conversion and verify both indexes, placement
      and acknowledged data on reopen. Include the small inline case.
+     **Taken — session six:** price the changed catalog paths once per
+     publication, without merging separate syncs. Check the comparison
+     in `CatalogDelta.v` and the adaptive storage design. No runtime or
+     format changes.
 
      **Cold open after the join:** [check ancestry without copying the
      catalog per edge](design/adaptive-storage.md#check-ancestry-without-copying-the-catalog-per-edge).
