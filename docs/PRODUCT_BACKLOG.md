@@ -2776,10 +2776,13 @@ Exercise refusal under a competing claim and verify bookmark creation and
 deletion on an exported mirror. Snapshot pruning and all live operations
 remain separate.
 
-**Taken — snajpagent bb61, offline manual snapshot pruning.** Keep the exact
-import claim through `snapshot prune --devices`. Refuse a held claim without
-changing the members; verify retention after clean export. Scheduled pruning
-and bookmark changes are separate.
+**Manual offline pruning requires exclusive Pool ownership.** The previous
+`snapshot prune --devices` deleted a snapshot while another process held the
+import claim. Linux FUSE now verifies refusal under that claim and with a
+wrong authentication key, with both mirror images unchanged. After release,
+pruning removes the eligible snapshot and cleanly exports the Pool. A fresh
+read-only mount returns the exact live, newest, and held snapshot bytes.
+Scheduled pruning and bookmark changes are unchanged.
 
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
