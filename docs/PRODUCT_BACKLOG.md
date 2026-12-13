@@ -19963,6 +19963,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, retain more than three hot pages on demand.**
+Grow a three-window entry when displaced pages return and Pool and
+dataset budgets allow. Check exact coverage, scan resistance, fallback
+under pressure and live accounting on the moving-window workload.
+
 **Pool status separates returning offsets from payload hits.** The
 mounted `--shift counters` workload recorded 288 replacements and 283
 misses on displaced windows. Both counters reset on reimport.
