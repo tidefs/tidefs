@@ -43442,6 +43442,12 @@ held its peer manifest read; the matched attached baseline waited. A
 competing same-file append waited and both suffixes reopened in order.
 Live EOF, space admission and publication are unchanged.
 
+**Taken — detach the stored short tail for a crossing mirrored FUSE sync (snajpagent).**
+For one contiguous suffix at committed EOF that grows a stored plain tail
+and at most one more chunk, verify the old tail on both members off-lock.
+Hold its exact peer read on Linux and verify unrelated sync and exact
+reopen. Leave sparse tails, wider growth, dispatch and publication alone.
+
 **Mirrored FUSE sync verifies a growing short tail off-lock.**
 For a contiguous suffix at committed EOF that fits in the existing
 stored tail, verify both copies of the old tail away from the Pool owner.
