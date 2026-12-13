@@ -2621,7 +2621,12 @@ impl PoolRuntime {
                     // This mirror turn changes inventory, not the selected
                     // Pool root. Reprice the actual tails below even if the
                     // scan declines or moves only one member.
-                    self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
+                    self.checkpoint_raw_retirement(
+                        None,
+                        &[],
+                        |_, _| false,
+                        volume_retirement::CheckpointCaller::OfflineRollback,
+                    )?;
                 }
             }
             self.publish_root_with_required_dependencies(next, &dependencies, Some(protected))?;
@@ -3178,7 +3183,12 @@ impl PoolRuntime {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        self.checkpoint_raw_retirement(latest, files, permits_file_payload, false)
+        self.checkpoint_raw_retirement(
+            latest,
+            files,
+            permits_file_payload,
+            volume_retirement::CheckpointCaller::Mounted,
+        )
     }
 
     fn checkpoint_raw_retirement(
@@ -3186,9 +3196,9 @@ impl PoolRuntime {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-        standalone: bool,
+        caller: volume_retirement::CheckpointCaller,
     ) -> Result<(u64, Vec<ObjectKey>)> {
-        match volume_retirement::checkpoint(self, latest, files, permits_file_payload, standalone) {
+        match volume_retirement::checkpoint(self, latest, files, permits_file_payload, caller) {
             // Write admission may be the caller that discovers the fence.
             // Preserve its cause, but report it as a storage failure on
             // this request as well as on all subsequent mutations.
@@ -3231,7 +3241,12 @@ impl PoolRuntime {
     pub fn finish_standalone_checkpoint_turn(&mut self, turn: &StandaloneCheckpointTurn<'_>) -> Result<()> {
         assert!(std::ptr::eq(turn.0, &*self.standalone_turn));
         if self.standalone_checkpoint_turn_needed() {
-            self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
+            self.checkpoint_raw_retirement(
+                None,
+                &[],
+                |_, _| false,
+                volume_retirement::CheckpointCaller::Standalone,
+            )?;
         }
         Ok(())
     }
@@ -3246,7 +3261,12 @@ impl PoolRuntime {
         {
             return Ok(());
         }
-        self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
+        self.checkpoint_raw_retirement(
+            None,
+            &[],
+            |_, _| false,
+            volume_retirement::CheckpointCaller::Standalone,
+        )?;
         Ok(())
     }
 

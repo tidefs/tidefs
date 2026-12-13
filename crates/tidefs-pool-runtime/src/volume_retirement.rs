@@ -6,6 +6,9 @@ use super::*;
 // leaves canonical nomination history intact and permits independent file work.
 const MAX_ROOT_BIRTHS: usize = 1024;
 const MAX_GRAPH_KEYS: usize = 32_768;
+// Exclusive offline rollback can wait for a longer complete scan. Keep
+// the same graph budget and never spend a partial nomination history.
+const MAX_OFFLINE_ROLLBACK_ROOT_BIRTHS: usize = 4096;
 // The mounted owner must return to foreground work. A larger inventory
 // remains on its durable cursor for the existing administrative/reopen path.
 pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
@@ -123,12 +126,19 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
     Ok(0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckpointCaller {
+    Mounted,
+    Standalone,
+    OfflineRollback,
+}
+
 pub(super) fn checkpoint(
     runtime: &mut PoolRuntime,
     latest: Option<ObjectKey>,
     files: &[ObjectKey],
     permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    standalone: bool,
+    caller: CheckpointCaller,
 ) -> Result<(u64, Vec<ObjectKey>)> {
     if runtime.external_mutation_deadline.is_some() || runtime.root.replicated_volume.is_some() {
         return Ok((0, Vec::new()));
@@ -154,8 +164,20 @@ pub(super) fn checkpoint(
         let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
         return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
     }
+    let root_birth_limit = if caller == CheckpointCaller::OfflineRollback {
+        MAX_OFFLINE_ROLLBACK_ROOT_BIRTHS
+    } else {
+        MAX_ROOT_BIRTHS
+    };
     let mut permits_file_payload = permits_file_payload;
-    match select(runtime, !standalone && !named_mirror, latest, files, &mut permits_file_payload) {
+    match select(
+        runtime,
+        caller == CheckpointCaller::Mounted && !named_mirror,
+        root_birth_limit,
+        latest,
+        files,
+        &mut permits_file_payload,
+    ) {
         Ok(Some(report)) => Ok(report),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) if named_mirror => Ok((0, Vec::new())),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
@@ -169,6 +191,7 @@ pub(super) fn checkpoint(
 fn select(
     runtime: &mut PoolRuntime,
     can_drain_selected_cursor: bool,
+    root_birth_limit: usize,
     latest: Option<ObjectKey>,
     files: &[ObjectKey],
     permits_file_payload: &mut impl FnMut(ObjectKey, &[u8]) -> bool,
@@ -262,7 +285,7 @@ fn select(
     let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     let generation = runtime.root.generation;
     let selection = runtime.pool.begin_raw_named_retirement(
-        MAX_ROOT_BIRTHS,
+        root_birth_limit,
         expected,
         |pool, bytes| -> RetirementScanResult<()> {
             let root = decode_pool_root(bytes)?;
