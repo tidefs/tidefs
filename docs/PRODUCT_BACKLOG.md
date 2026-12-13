@@ -29729,6 +29729,16 @@ successful overlapping flushes; it did not complete the filesystem
 refill. Evidence:
 `0f4f0b72c1174f3c90e3268c87746364a6dde863ba1db6ae05e5a6496e1215e7`.
 
+An unmerged build let the existing mounted retirement worker take one
+bounded turn after a clean capacity refusal, then retried ordinary
+admission only after checkpoint progress. Both 61-file runs completed
+all 192 synced overwrites and reopened with exact file and block bytes.
+The fuller control still refused the first overwrite safely, and the
+concurrent second copy still fell short. These are separate fresh pools;
+repeat with both treatments on the same live owner before attributing
+the gain to the retry. Evidence:
+`809f652e0fbb0a1c38cf47e888688b7be8ab4f27a734ebaac7a3e0a14e0a6e9d`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
