@@ -6075,6 +6075,12 @@ alias and retry. The default package from `tidefs/tidefs@73df26c92` passed
 The check does not see mounts in other namespaces or exclude concurrent
 external mount changes.
 
+**Taken — snajpagent, refuse export before detaching around an unmanaged submount.**
+Check the Linux mount graph visible to the FUSE owner before export. An
+unmanaged child mount must leave sibling TideFS mounts serving; removing it
+must let the same owner export and reopen its synced data. Keep ordinary
+unmount and drain checks for conditions the preflight cannot see.
+
 ### Installed named filesystem lifecycle
 
 The default Nix install from `tidefs/tidefs@c1fd2779` on Linux
