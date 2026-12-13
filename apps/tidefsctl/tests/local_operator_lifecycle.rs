@@ -874,6 +874,62 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_snapshot_list_includes_named_filesystems_without_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "named-snapshot-list");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    for path in ["first", "second"] {
+        let target = format!("{}/{path}", pool.name);
+        json(
+            ctl()
+                .args(["filesystem", "create", &target, "--devices"])
+                .arg(&pool.member),
+        );
+        pool.mount_dataset_again(Some(path), &[], &[]);
+        fs::write(pool.mount.join("payload"), path.as_bytes()).unwrap();
+        File::open(pool.mount.join("payload"))
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        success(
+            ctl()
+                .args(["snapshot", "create", &format!("{target}@saved")])
+                .output()
+                .unwrap(),
+        );
+        pool.export();
+    }
+    let list = || {
+        let mut command = ctl();
+        command
+            .args(["snapshot", "list", &pool.name, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let rows = String::from_utf8(success(list().output().unwrap())).unwrap();
+    for path in ["first", "second"] {
+        assert!(
+            rows.lines()
+                .any(|line| line.starts_with(&format!("snapshot entry '{path}@saved'"))),
+            "{rows}"
+        );
+    }
+    assert_eq!(rows.lines().count(), 2, "{rows}");
+    let output = list().env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn offline_pool_set_honors_the_import_claim_before_any_publication() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-set-claim");
