@@ -8252,10 +8252,11 @@ Check the selected retained transaction’s exact metadata shards instead of
 accepting reconstruction as a clean scrub. Leave mirror admission, ordinary
 recovery and extraction, report shape, and repair unchanged.
 
-**Taken — session e384, retained filesystem scrub on an incomplete local mirror.**
-Do not report both copies verified from a one-member read-only mount of a
-two-member mirror. Verify the refusal on FUSE without changing survivor
-reads or the full mirror's retained snapshot scrub.
+**Retained filesystem scrub refuses an incomplete two-member mirror.** On
+Linux FUSE, a read-only survivor previously passed scrub. The corrected
+command reports that both members are required, makes no member writes, and
+leaves survivor reads unchanged. Retained scrub passes on the full mirror
+before degradation and after rebuild.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
