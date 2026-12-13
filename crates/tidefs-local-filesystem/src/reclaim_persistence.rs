@@ -287,7 +287,7 @@ pub(super) mod tests {
         let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
         assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
         let entry = |key, delta| ReclaimQueueEntry::new(ReclaimObjectKey([key; 32]), delta, ReclaimQueueFamily::Extent);
-        let open = |member, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        let open = |member: &std::path::PathBuf, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
