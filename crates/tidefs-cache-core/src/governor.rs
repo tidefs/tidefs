@@ -853,6 +853,8 @@ struct GovernorInner {
     total_used: u64,
     #[cfg(target_os = "linux")]
     mounted_ram_slot: Option<crate::mounted_ram::Reservation>,
+    #[cfg(target_os = "linux")]
+    unconfigured_ram_anchor: Option<std::fs::File>,
 }
 
 impl Governor {
@@ -904,6 +906,8 @@ impl Governor {
                 total_used: 0,
                 #[cfg(target_os = "linux")]
                 mounted_ram_slot: None,
+                #[cfg(target_os = "linux")]
+                unconfigured_ram_anchor: None,
             })),
         })
     }
@@ -940,7 +944,11 @@ impl Governor {
     fn mounted_read_cache_in(anchor: &std::path::Path) -> Self {
         use crate::mounted_ram::Admission;
         match crate::mounted_ram::reserve(anchor) {
-            Ok(Admission::Unconfigured) => Self::mounted_read_cache(),
+            Ok(Admission::Unconfigured(anchor)) => {
+                let governor = Self::mounted_read_cache();
+                governor.inner.lock().unwrap().unconfigured_ram_anchor = Some(anchor);
+                governor
+            }
             Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
             Ok(Admission::Reserved(slot)) => {
                 let governor = Self::mounted_read_cache();

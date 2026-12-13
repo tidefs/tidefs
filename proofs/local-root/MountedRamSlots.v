@@ -364,3 +364,20 @@ Proof. reflexivity. Qed.
 Print Assumptions unready_stage_does_not_publish.
 Print Assumptions initial_publication_never_replaces.
 Print Assumptions first_complete_publication_keeps_lock_roster.
+
+(* Both cache roles hold shared guards before testing absence. The kernel
+   excludes the initial publisher until every such guard is released. *)
+Definition guarded_initialize mounted peer ready visible count roster :=
+  if mounted || peer then visible else initialize_policy ready visible count roster.
+
+Theorem unconfigured_cache_refuses_initialization mounted peer ready count roster :
+  mounted = true \/ peer = true ->
+  guarded_initialize mounted peer ready None count roster = None.
+Proof. destruct mounted, peer; simpl; intuition. Qed.
+
+Theorem final_guard_drain_allows_complete_initialization count roster :
+  guarded_initialize false false true None count roster = Some (count, roster).
+Proof. reflexivity. Qed.
+
+Print Assumptions unconfigured_cache_refuses_initialization.
+Print Assumptions final_guard_drain_allows_complete_initialization.

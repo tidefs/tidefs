@@ -15,7 +15,7 @@ use rustix::process::{geteuid, Gid};
 use rustix::io::Errno;
 
 pub(super) enum Admission {
-    Unconfigured,
+    Unconfigured(File),
     Full,
     Reserved(Reservation),
 }
@@ -64,13 +64,8 @@ fn open_anchor(anchor: &Path) -> io::Result<File> {
     Ok(dir)
 }
 
-fn open_policy(anchor: &Path) -> io::Result<Option<File>> {
-    let anchor = match open_anchor(anchor) {
-        Ok(dir) => dir,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let runtime = match same_mount(&anchor, "tidefs", DIR) {
+fn open_policy(anchor: &File) -> io::Result<Option<File>> {
+    let runtime = match same_mount(anchor, "tidefs", DIR) {
         Ok(dir) => dir,
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -102,12 +97,21 @@ fn read_limit(policy: &File) -> io::Result<(u8, File, Metadata)> {
     Ok((count, limit, meta))
 }
 
-fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, Vec<File>)>> {
-    let Some(policy) = open_policy(anchor)? else { return Ok(None) };
+enum Policy {
+    Absent(File),
+    Configured(File, Vec<File>),
+}
+
+fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Policy> {
+    let anchor = open_anchor(anchor)?;
+    // Take the guard before checking absence. A configured carrier hands off
+    // to the policy lock, while an unconfigured cache keeps the anchor itself.
+    flock(&anchor, FlockOperation::NonBlockingLockShared)?;
+    let Some(policy) = open_policy(&anchor)? else { return Ok(Policy::Absent(anchor)) };
     flock(&policy, FlockOperation::NonBlockingLockShared)?;
     let (count, _, _) = read_limit(&policy)?;
     let slots = validate_slots(&policy, count, access)?;
-    Ok(Some((policy, slots)))
+    Ok(Policy::Configured(policy, slots))
 }
 
 fn validate_slots(policy: &File, count: u8, access: OFlags) -> io::Result<Vec<File>> {
@@ -124,8 +128,8 @@ fn validate_slots(policy: &File, count: u8, access: OFlags) -> io::Result<Vec<Fi
 }
 
 /// Publish a new, complete Linux host RAM policy without touching an existing one.
-/// Stop participating attachments before initial setup: older unconfigured
-/// attachments cannot be brought under the new budget retroactively.
+/// Refuses while an unconfigured cache holds the shared runtime anchor. Stop
+/// older attachments before initial setup: those may not hold that guard.
 pub fn initialize_mounted_ram_slots(count: u8) -> io::Result<()> {
     if !geteuid().is_root() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "host RAM policy updates require root"));
@@ -136,6 +140,11 @@ pub fn initialize_mounted_ram_slots(count: u8) -> io::Result<()> {
 fn initialize_slots(anchor: &Path, count: u8) -> io::Result<()> {
     validate_count(count)?;
     let anchor = open_anchor(anchor)?;
+    match flock(&anchor, FlockOperation::NonBlockingLockExclusive) {
+        Err(Errno::WOULDBLOCK) => return Err(io::Error::new(io::ErrorKind::WouldBlock,
+            "host RAM policy initialization is held by an unconfigured cache or another initializer")),
+        result => result?,
+    }
     let created = match mkdirat(&anchor, "tidefs", DIR_MODE) {
         Ok(()) => true,
         Err(Errno::EXIST) => false,
@@ -230,7 +239,7 @@ pub fn set_mounted_ram_slots(count: u8) -> io::Result<u8> {
 
 fn update_slots(anchor: &Path, count: u8) -> io::Result<u8> {
     validate_count(count)?;
-    let policy = open_policy(anchor)?.ok_or_else(|| io::Error::new(
+    let policy = open_policy(&open_anchor(anchor)?)?.ok_or_else(|| io::Error::new(
         io::ErrorKind::NotFound, "no configured host RAM policy"))?;
     match flock(&policy, FlockOperation::NonBlockingLockExclusive) {
         Err(Errno::WOULDBLOCK) => return Err(io::Error::new(
@@ -285,8 +294,9 @@ fn require_plain_limit(file: &File) -> io::Result<()> {
 }
 
 pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
-    let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDONLY)? else {
-        return Ok(Admission::Unconfigured);
+    let (policy, slots) = match policy_and_slots(anchor, OFlags::RDONLY)? {
+        Policy::Absent(anchor) => return Ok(Admission::Unconfigured(anchor)),
+        Policy::Configured(policy, slots) => (policy, slots),
     };
     for slot in slots {
         match flock(&slot, FlockOperation::NonBlockingLockExclusive) {
@@ -325,7 +335,7 @@ impl PeerReadReservation {
         match self.state {
             Admission::Reserved(_) => "reserved",
             Admission::Full => "bypassed",
-            Admission::Unconfigured => "not_configured",
+            Admission::Unconfigured(_) => "not_configured",
         }
     }
 
@@ -339,8 +349,9 @@ impl PeerReadReservation {
     }
 
     fn open(anchor: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
-        let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else {
-            return Ok(Self::without_slot(Admission::Unconfigured));
+        let (policy, slots) = match policy_and_slots(anchor, OFlags::RDWR)? {
+            Policy::Absent(anchor) => return Ok(Self::without_slot(Admission::Unconfigured(anchor))),
+            Policy::Configured(policy, slots) => (policy, slots),
         };
         let Some(first_slot) = slots.first() else {
             return Ok(Self::without_slot(Admission::Full));
@@ -407,6 +418,27 @@ fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn initial_policy_waits_for_both_unconfigured_cache_roles() {
+        let parent = tempfile::tempdir().unwrap();
+        let anchor = parent.path();
+        let whole = reserve(anchor).unwrap();
+        assert!(matches!(whole, Admission::Unconfigured(_)));
+        let peer = PeerReadReservation::open(anchor, [1; 16], [2; 16]).unwrap();
+        assert_eq!(peer.status(), "not_configured");
+        let rejected = || {
+            assert_eq!(initialize_slots(anchor, 1).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(!anchor.join("tidefs/cache-ram").exists());
+        };
+        rejected();
+        drop(whole);
+        rejected();
+        drop(peer);
+        initialize_slots(anchor, 1).unwrap();
+        assert!(matches!(reserve(anchor).unwrap(), Admission::Reserved(_)));
+    }
 
     #[test]
     #[ignore = "requires root ownership of a disposable cache policy"]
