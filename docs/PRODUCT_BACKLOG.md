@@ -1103,6 +1103,9 @@ evidence that it used combined file preparation.
      spend the remaining publication budget. Count manifest bytes per
      member, actual reuse before the next sync and time through export.
      If full copies dominate, compare bounded map edits at equal durability.
+     **Taken — session six:** replay the balanced file grant with fixed
+     writes and varied sync intervals. Check recovery and manifest cost in
+     `validation/local-volume-snapshot-identity`. No allocator edits.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
