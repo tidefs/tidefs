@@ -708,6 +708,56 @@ Redirect "named-pack-direct-dependency" Eval vm_compute in
   "backing == serving || backing.parent() == Some(serving.as_path())"%string.
 Print Assumptions named_pack_direct_self_dependency_refused.
 
+(* The kernel supplies a stable graph during admission. This models the
+   observed dependency lists (including partition parents), not recursive
+   dependencies inside a filesystem. An incomplete walk cannot allow. *)
+Definition pack_graph_limit := 64.
+Definition charge_pack_edge remaining :=
+  match remaining with 0 => None | S rest => Some rest end.
+
+Fixpoint charge_pack_edges remaining edges :=
+  match edges with
+  | 0 => Some remaining
+  | S rest =>
+      match charge_pack_edge remaining with
+      | None => None
+      | Some credit => charge_pack_edges credit rest
+      end
+  end.
+
+Theorem complete_pack_edge_walk_is_bounded remaining edges left :
+  charge_pack_edges remaining edges = Some left -> edges + left = remaining.
+Proof.
+  revert remaining; induction edges; intros [|remaining] hit; simpl in hit;
+    try discriminate; try (inversion hit; reflexivity).
+  apply IHedges in hit. lia.
+Qed.
+
+Section PackGraph.
+Variable Key : Type.
+Variable serving : Key -> Prop.
+Variable dependencies : Key -> list Key.
+Inductive reaches_serving : Key -> Prop :=
+| reaches_here : forall key, serving key -> reaches_serving key
+| reaches_via : forall key child, In child (dependencies key) ->
+    reaches_serving child -> reaches_serving key.
+
+Theorem completed_pack_walk_excludes_dependency (visited : Key -> Prop) start :
+  visited start ->
+  (forall key child, visited key -> In child (dependencies key) -> visited child) ->
+  (forall key, visited key -> ~ serving key) -> ~ reaches_serving start.
+Proof.
+  intros root closed absent reached. induction reached as [key hit|key child edge _ IH].
+  - exact (absent key root hit).
+  - apply IH. exact (closed key child root edge).
+Qed.
+End PackGraph.
+
+Redirect "named-pack-graph-limit" Eval vm_compute in "64"%string.
+Redirect "named-pack-graph-charge" Eval vm_compute in "remaining.checked_sub(1)"%string.
+Print Assumptions complete_pack_edge_walk_is_bounded.
+Print Assumptions completed_pack_walk_excludes_dependency.
+
 (* A singleton continuation only inspects the part of the same four-row
    window that was not read by the initial prefix, stopping at an oversized
    row. Multi-source attempts have no continuation. *)

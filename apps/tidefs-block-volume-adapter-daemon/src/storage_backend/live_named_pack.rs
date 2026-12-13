@@ -2,7 +2,8 @@
 //! One bounded administrative turn on the original serving volume.
 use super::{PoolVolumeBackend, PoolVolumeOwner};
 use std::{
-    fs::File,
+    collections::HashSet,
+    fs::{self, File},
     io::{self, Read},
     path::PathBuf,
     sync::{
@@ -201,19 +202,44 @@ impl PoolVolumeBackend {
     }
 }
 
-// Sysfs resolves aliases (including path and bind-mount aliases of the
-// filesystem). A partition's sysfs directory is a child of its whole disk.
-// This is a direct dependency check, not a walk of dm/loop/multi-device graphs.
+// The device-mapper table and backing mount must remain under operator
+// custody. Sysfs supplies block dependencies, not all filesystem-level
+// dependencies (notably anonymous devices and files behind loop devices).
 fn directory_depends_on_serving_disk(device: u32, backing_dev: u64) -> io::Result<bool> {
-    let serving = std::fs::canonicalize(format!("/sys/block/ublkb{device}"))?;
-    let backing = format!(
-        "/sys/dev/block/{}:{}",
-        libc::major(backing_dev),
-        libc::minor(backing_dev),
-    );
-    match std::fs::canonicalize(backing) {
-        Ok(backing) => Ok(include!("named_pack_direct_dependency.inc")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+    const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
+    let major = libc::major(backing_dev);
+    if major == 0 {
+        return Ok(false); // Filesystems with a kernel-assigned anonymous dev_t.
     }
+    let serving = fs::canonicalize(format!("/sys/block/ublkb{device}"))?;
+    let initial = fs::canonicalize(format!("/sys/dev/block/{major}:{}", libc::minor(backing_dev)))?;
+    let mut pending = vec![initial];
+    let mut visited = HashSet::new();
+    let mut remaining = GRAPH_EDGES;
+    while let Some(backing) = pending.pop() {
+        if include!("named_pack_direct_dependency.inc") {
+            return Ok(true);
+        }
+        if !visited.insert(backing.clone()) {
+            continue;
+        }
+        let mut follow = |dependency: PathBuf| -> io::Result<()> {
+            remaining = include!("named_pack_graph_charge.inc")
+                .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
+            pending.push(dependency.canonicalize()?);
+            Ok(())
+        };
+        if backing.join("partition").try_exists()? {
+            // Look at the whole device even when the partition is on an
+            // intermediate device-mapper node rather than on ublk itself.
+            let parent = backing.parent()
+                .ok_or_else(|| io::Error::other("named-pack partition has no block parent"))?;
+            follow(parent.to_path_buf())?;
+        } else {
+            for entry in fs::read_dir(backing.join("slaves"))? {
+                follow(entry?.path())?;
+            }
+        }
+    }
+    Ok(false)
 }
