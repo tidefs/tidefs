@@ -7949,6 +7949,11 @@ it does not prove the Rust implementation or cross-host exclusion. Scope:
 ordinary explicit-device filesystem verification, not the separate
 canonical-member verifier or whole-Pool scrub.
 
+**Taken — snajpagent 065d, filesystem scope in ordinary Pool integrity reports.**
+Identify which filesystem dataset the live or offline verifier checked in
+text and JSON. Do not imply whole-Pool coverage or change the existing
+verdict, carrier admission, or canonical member verifier.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Release `tidefsctl` | `7f6758c8c23d771296e2332b62d6a0c9c11ed616f0292569159c3d0b87aa4792` |
