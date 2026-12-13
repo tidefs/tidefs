@@ -3330,9 +3330,11 @@ the three feature words now return a JSON refusal without changing the
 supplied labels. The original member still returns the same owner, and its
 synced file remains readable.
 
-**Taken — snajpagent bb61, encrypted member labels before userspace Pool import reuse.**
-Apply the existing encrypted-media refusal to explicit background reimports
-before they can return a live owner's receipt. Verify the refusal on Linux.
+**Userspace Pool import refuses encrypted member labels before owner reuse.**
+On Linux, an explicit member image marked encrypted previously returned a
+live owner's receipt. Fresh import and live reuse now apply the same
+encrypted-media check. Reuse returns a JSON refusal, leaves both label
+copies unchanged, and keeps the existing owner and its synced data available.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
