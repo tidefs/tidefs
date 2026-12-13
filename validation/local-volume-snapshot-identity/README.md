@@ -425,6 +425,44 @@ progress with one root per sync and no turnover. Batching alone cannot
 keep that history within
 the scan limit. Test the [shared budget at each stop](../../docs/design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).
 
+### Follow the shared volume map through an overwrite
+
+**Three different volume roots led to the same stored page.** On the
+[saved mirror and both sync orders](#delay-the-volume-sync-until-after-the-file-writes)
+at `71309142a`, read the volume and snapshot rows from Pool root 6.
+Follow the [snapshot descriptor](../../crates/tidefs-pool-runtime/src/snapshot_root_wire.rs)
+to the captured source root, not to the current source by name. Follow
+each [volume root](../../crates/tidefs-pool-runtime/src/volume_root_wire.rs)
+through the [map and sparse leaf](../../crates/tidefs-pool-runtime/src/volume_map_wire.rs)
+to block zero. The table gives member record sequence numbers, not keys
+or receipt generations. Both members gave the same paths.
+
+| View | Volume root | Map | Leaf | Page |
+| --- | ---: | ---: | ---: | ---: |
+| Captured source via snapshot record 35 | 27 | 29 | 23 | 25 |
+| Live source before overwrite | 33 | 29 | 23 | 25 |
+| Clone | 41 | 29 | 23 | 25 |
+| Live source after successful block sync | 98 | 92 | 96 | 94 |
+
+For each reference, check the exact key and BLAKE3 digest of the full
+body, plus the internal checksum where present. Each key had one body
+per member followed by its receipt. Check the receipt's subject, length,
+two-copy policy, payload and target digests. Match member indices to
+GUIDs, not positions in the target list: both orders occurred. Compare
+the full records' payloads and receipts across both copies. Records 27
+and 41 held identical 162-byte bodies under different keys, with receipt
+generations 4,105 and 4,111. By contrast all three paths used **one** map
+key and receipt generation 4,106, leaf 4,103 and page 4,104.
+
+In the early-sync run, the source row first changed at Pool root 8 and
+kept the new path through 2,284. The new page contained 4,096 `W` bytes.
+The clone and snapshot still led to 4,096 `S` bytes. In the failed late
+run, the three rows stayed unchanged through 2,283. This checks stored
+references against the reopened bytes, not independent selection, repair
+or [different protection policies](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#count-policy-references-where-paths-meet).
+Unlike the [promotion test](#reopen-a-promoted-clone-after-deleting-its-source-snapshot),
+these runs kept the snapshot.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

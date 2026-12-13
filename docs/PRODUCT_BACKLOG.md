@@ -1518,9 +1518,14 @@ evidence that it used combined file preparation.
      source and clone kept their distinct writes and IDs after promotion,
      snapshot deletion and clean reopen. Physical sharing, mixed
      protection and repair remain unchecked by this test.
-     **Taken — session six:** trace shared map references through a
-     mounted volume overwrite on the saved mirror. Specify how Pool
-     retains each dataset's protection when those references diverge.
+     **[Count policy references on shared paths](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#count-policy-references-where-paths-meet).**
+     On `71309142a` [three volume roots shared one map](../validation/local-volume-snapshot-identity/README.md#follow-the-shared-volume-map-through-an-overwrite).
+     Runtime and Pool: compare incremental counts with a full walk. Add
+     a second class at the shared map, overwrite the source, promote the
+     clone and delete the snapshot. Keep an older root pinned across a
+     cut. Check repair after releasing it. Repeat with two parent slots
+     naming the same child. Measure changed slots, peak memory, sync and
+     import time for the first and hundredth clone of the same class.
      Compare the [one-pass domain check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#compare-single-domain-losses-in-one-pass)
      with full loss masks for every pair of partitions on one through
      six members (44,168 ordered pairs). Reverse the scan and put a

@@ -1866,6 +1866,66 @@ dependencies within budget or refuse.
 Price any copies, new parent paths and temporary retention of the old view
 before starting. Release no shared ranges on an uncertain publication.
 
+#### Count policy references where paths meet
+
+On the [mounted mirror](../validation/local-volume-snapshot-identity/README.md#follow-the-shared-volume-map-through-an-overwrite),
+three different volume roots named one map. Two of those roots had equal
+bytes but different keys and receipts. At `71309142a`, the [retirement
+walk](../crates/tidefs-pool-runtime/src/volume_retirement.rs) checks the
+digest on a repeated metadata key and skips the second descent. That
+works for collecting keys. It cannot tell repair which dataset policies
+still apply to the page below that map.
+
+**Design target.** Keep physical lifetime and protection separate. Pool
+Runtime starts with the selected views and pins. Each engine supplies the
+authenticated outgoing slots for its own immutable objects. Pool counts
+incoming slots by exact birth and protection class. A class identifies a
+pinned set of requirements, not a copy count or a comparison on today's
+roster. Preserve the binding from each view to its policy revision even
+when several views have identical requirements.
+
+For one class, count direct roots and pins at each object. Add one for
+each incoming slot whose parent has a positive count for that class.
+Count two different slots twice, but never multiply a slot by the number
+of paths to its parent. In the observed graph, considering only the three
+named views under one class, the old map goes from three to two after the
+source overwrite. The leaf and page stay at one. If the clone alone adds
+a second class, that class must reach the leaf and page too, even though
+the map is already live. Check admission for the new class first.
+
+1. Pin both graphs. Treat a replacement as a new birth, not edits to
+   the old object's slots. Combine all additions and drops at a birth
+   before propagating, parents before children. For each class, send
+   one addition per outgoing slot on zero to positive, one drop on
+   positive to zero and nothing otherwise. Never expose a temporary zero
+   between two parents' edits. Reject cycles, conflicting references,
+   missing inputs and arithmetic overflow or underflow.
+2. Select the counts with the changed references. On an uncertain result
+   retain both sets of requirements until reconciliation. Rebuild missing
+   counts from pinned roots before permitting a weaker repair. Keep birth
+   requirements while the object is shared. Zero for one class never
+   frees a slot. Follow the [separate release rules](design/foreground-storage-redesign.md#release-detached-page-edges-in-bounded-owner-turns).
+3. Use a short inline list for a few classes. When it no longer fits,
+   compare paged counts keyed by birth and class with rebuilding from a
+   bounded walk. Batch deltas by rank and key; no persistent reverse map
+   is needed to follow a parent's outgoing slots. Charge the changed
+   counters, slots traversed, sorting, index paths and retained pins.
+   A same-class clone can stop at an already covered map. The first or
+   last user of a class can touch the entire subtree. If that exceeds
+   admission credit, stage and verify a bounded migration before switching
+   or refuse the new share. Do not lose an old requirement to save RAM.
+
+[Supports.present_iff and update_iff](../proofs/local-root/CloneProtection.v)
+check that positive counts mean reachability and that the deltas reproduce
+the defining counts. They assume complete roots and edges, exact old
+counts and immutable identities. Reachability needs an acyclic graph.
+An independent full walk matched 1,235,200 transitions: all before/after
+root subsets on four ordered vertices with zero to two slots per forward
+pair and five with zero or one. These are model checks, not Rust or
+crash tests. Compare per-class results to a full walk after every cut.
+Reject a shortcut that hides work in import or locks every node for a
+local share.
+
 #### Compare single-domain losses in one pass
 
 When each policy covers the loss of any one domain at its own level,

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List.
+From Stdlib Require Import Arith Bool List Lia.
 Require Import EcFailureEnvelope DatasetProtection.
 Import ListNotations.
 
@@ -225,3 +225,75 @@ Proof. repeat split; reflexivity. Qed.
 
 Print Assumptions unchanged_after_add.
 Print Assumptions exact_repair_check.
+
+Module Supports.
+(* One protection class on the union of two immutable graphs. A vertex
+   identifies an exact birth. Each parent slot occurs once, even when two
+   slots refer to the same child. Direct inputs include the retained pins. *)
+Section Graph.
+Variable parents : nat -> list nat.
+Variable rank : nat -> nat.
+Hypothesis ordered : forall x p, In p (parents x) -> rank p < rank x.
+
+Inductive reaches (direct : nat -> nat) : nat -> Prop :=
+| anchor x : 0 < direct x -> reaches direct x
+| descend p x : reaches direct p -> In p (parents x) -> reaches direct x.
+
+Definition active (count : nat -> nat) p := 0 <? count p.
+Definition exact (direct count : nat -> nat) := forall x,
+  count x = direct x + length (filter (active count) (parents x)).
+
+Theorem present_iff direct count (H : exact direct count) x :
+  0 < count x <-> reaches direct x.
+Proof.
+  assert (step : forall y, 0 < count y <->
+    0 < direct y \/ exists p, In p (parents y) /\ 0 < count p).
+  { intro y. rewrite (H y). split.
+    - intro B. destruct (Nat.eq_dec (direct y) 0) as [Z|N]; [right|left; lia].
+      destruct (filter (active count) (parents y)) as [|p ps] eqn:E;
+        [simpl in B; lia|].
+      exists p. assert (P : In p (filter (active count) (parents y))) by
+        (rewrite E; simpl; auto).
+      apply filter_In in P as [I A].
+      split; [exact I|now apply Nat.ltb_lt].
+    - intros [B|[p [I B]]]; [lia|].
+      assert (A : In p (filter (active count) (parents y))) by
+        (apply filter_In; split; [exact I|now apply Nat.ltb_lt]).
+      destruct (filter (active count) (parents y)); simpl in *; [contradiction|lia]. }
+  split.
+  - remember (rank x) as n eqn:E. revert x E.
+    induction n as [n IH] using lt_wf_ind. intros x E B. apply step in B as [D|[p [I P]]].
+    + now apply anchor.
+    + apply (descend direct p x); [|exact I]. apply (IH (rank p));
+        [subst; now apply ordered|reflexivity|exact P].
+  - intro R. induction R; apply step; [now left|right; eauto].
+Qed.
+
+(* New active parents send one addition per outgoing slot. An active
+   parent whose count merely changed sends nothing. Reverse for drops. *)
+Definition added before after ps := length (filter
+  (fun p => negb (active before p) && active after p) ps).
+
+Lemma balance before after ps :
+  length (filter (active before) ps) + added before after ps =
+  length (filter (active after) ps) + added after before ps /\
+  added after before ps <= length (filter (active before) ps).
+Proof.
+  unfold added. induction ps as [|p ps IH]; [simpl; lia|].
+  cbn [filter]. destruct (active before p), (active after p); simpl; lia.
+Qed.
+
+Theorem update_iff roots next before after (H : exact roots before) :
+  exact next after <-> forall x,
+    let drops := roots x + added after before (parents x) in
+    drops <= before x /\
+    after x = before x - drops + next x + added before after (parents x).
+Proof.
+  split; intros A x; specialize (A x); specialize (H x);
+    pose proof (balance before after (parents x)); simpl in *; lia.
+Qed.
+End Graph.
+
+Print Assumptions present_iff.
+Print Assumptions update_iff.
+End Supports.
