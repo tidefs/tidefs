@@ -7689,7 +7689,10 @@ impl VfsEngine for VfsLocalFileSystem {
             let fs = self.fs.borrow();
             self.parent_record_for_path(&fs, parent, &parent_path)?
         };
-        let child_mode = crate::constants::DEFAULT_SYMLINK_PERMISSIONS & !ctx.umask;
+        // Linux reports ordinary symlinks as 0777, regardless of umask.
+        let child_mode = crate::constants::DEFAULT_SYMLINK_PERMISSIONS;
+        #[cfg(not(target_os = "linux"))]
+        let child_mode = child_mode & !ctx.umask;
         let (child_mode, child_gid) = apply_setgid_inheritance_for_create(
             parent_record.mode,
             parent_record.gid,

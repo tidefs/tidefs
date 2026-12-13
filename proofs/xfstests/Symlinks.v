@@ -62,3 +62,9 @@ Proof.
   - intros nonempty. contradiction.
   - intros _ no_nul. unfold store_target. now rewrite no_nul.
 Qed.
+
+(* Linux symlink permission bits do not depend on the caller's umask. *)
+Definition linux_symlink_mode (_umask : nat) := 511.
+
+Theorem linux_symlink_mode_is_0777 umask : linux_symlink_mode umask = 511.
+Proof. reflexivity. Qed.
