@@ -23645,6 +23645,10 @@ transfer in the canonical selector. Recovery must preserve reused and
 selected objects. No writer changed; implement the inventory fence and
 verify the cold cuts before enabling an operator caller.
 
+**Taken — snajpagent, refuse an ambiguous tail on exported rebake open.**
+Verify the replay frontier on the retained singleton before handing out a
+rebake Pool. Test a nonzero incomplete tail without changing normal replay.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
