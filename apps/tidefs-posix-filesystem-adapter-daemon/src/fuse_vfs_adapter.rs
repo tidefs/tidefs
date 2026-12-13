@@ -3145,6 +3145,10 @@ const MAX_PRUNE_CANDIDATES_PER_TICK: usize = 128;
 
 const WRITE_CACHE_RECONCILIATION_STRIPES: usize = 256;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "fuse_vfs_adapter/parked_sync_probe.rs"]
+mod parked_sync_probe;
+
 /// Extends lower write ordering through adapter dirty-mirror reconciliation
 /// for the same inode. Stripe collisions only reduce concurrency; the fixed
 /// array cannot grow with inode churn.
@@ -3371,6 +3375,8 @@ pub struct FuseVfsAdapter {
     /// Serializes a same-inode write through dirty-mirror publication and the
     /// corresponding flush/fsync completion decision.
     write_cache_reconciliation: Arc<WriteCacheReconciliationGates>,
+    #[cfg(all(test, target_os = "linux"))]
+    parked_sync_probe: Option<parked_sync_probe::Probe>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -3494,6 +3500,8 @@ impl FuseVfsAdapter {
             writeback_page_cache: None,
             write_page_cache: Arc::new(PageCache::new(1024, 4096)),
             write_cache_reconciliation: Arc::new(WriteCacheReconciliationGates::default()),
+            #[cfg(all(test, target_os = "linux"))]
+            parked_sync_probe: None,
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
             getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
@@ -9893,6 +9901,20 @@ impl Filesystem for FuseVfsAdapter {
         self.request_demand.clone()
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        use std::os::fd::AsFd;
+        self.parked_sync_probe.as_ref().map(|probe| probe.wake().as_fd())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn collect_completions(&mut self) -> std::io::Result<()> {
+        if let Some(probe) = self.parked_sync_probe.take() {
+            probe.collect(self)?;
+        }
+        Ok(())
+    }
+
     fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
         // Capability negotiation per docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md
         // Use raw u32 values because fuser::consts items are feature-gated.
@@ -10552,6 +10574,13 @@ impl Filesystem for FuseVfsAdapter {
         } else {
             ("fsync", &crate::observability::HIST_FSYNC)
         };
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(mut probe) = self.parked_sync_probe.take() {
+            if probe.park(self, &ctx, ino, fh, datasync, reply) {
+                self.parked_sync_probe = Some(probe);
+            }
+            return;
+        }
         match if datasync {
             self.dispatch_fdatasync(&ctx, ino, fh)
         } else {
