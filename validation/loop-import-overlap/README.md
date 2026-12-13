@@ -36,6 +36,11 @@ refuse overlapping paths in either order. The claim, catalog, synced file,
 and overlapping input image stay unchanged. `filesystem get` works by name
 or on the exact roster, and `volume create` succeeds on that roster after
 both refusals.
+`pool get` and `pool list-props` likewise refuse overlapping inputs in either
+order and still report properties by name or with the original paths. A
+writable owner refuses `pool set` on the overlapping paths without changing
+the property, claim, or backing images. The same update with the original
+disjoint paths succeeds.
 A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original

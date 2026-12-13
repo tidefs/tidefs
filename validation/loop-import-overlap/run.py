@@ -241,6 +241,27 @@ def test(row):
         assert digest(merged) == before and (digest(separate), digest(shared)) == originals
         print('LIVE-DATASET-LIST-OVERLAP-REFUSED-UNCHANGED', flush=True)
 
+        for args in ((), ('--devices', old, survivor)):
+            property_row = json.loads(ctl('pool', 'get', pool, 'members.present', '--json', *args).stdout)
+            assert property_row['value'] == 2, property_row
+            assert 'members.present' in ctl('pool', 'list-props', pool, *args).stdout
+        for paths in ((first, second), (second, first)):
+            get = sp.run([cli, 'pool', 'get', pool, 'members.present', '--json', '--devices', *paths],
+                         env=env, text=True, capture_output=True, timeout=30)
+            assert get.returncode == 1 and not get.stderr, ('live property get accepted overlap', get)
+            report = json.loads(get.stdout)
+            assert report['ok'] is False and report['operation'] == 'get' and 'value' not in report, report
+            message = report['error']
+            assert 'overlapping Pool member media ranges' in message and all(p in message for p in paths), report
+            listing = sp.run([cli, 'pool', 'list-props', pool, '--devices', *paths],
+                             env=env, text=True, capture_output=True, timeout=30)
+            assert listing.returncode == 1 and not listing.stdout, listing
+            assert 'overlapping Pool member media ranges' in listing.stderr, listing
+            assert all(p in listing.stderr for p in paths), listing
+        assert owner.poll() is None and claim.read_bytes() == held
+        assert digest(merged) == before and (digest(separate), digest(shared)) == originals
+        print('LIVE-PROPERTY-READ-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
         if check_block_attach:
             disk_record = Path('/run/tidefs/pools') / pool_guid / 'ublk-disk'
 
@@ -360,6 +381,26 @@ def test(row):
                                   '--devices', old, survivor).stdout)
         assert capacity['value'] == 2**20 and not claim.exists(), capacity
         print('LIVE-DATASET-OPERATIONS-OVERLAP-REFUSED-UNCHANGED', flush=True)
+
+        mount('writable-property-overlap-control', (old, survivor))
+        held = claim.read_bytes()
+        prop = 'perf.write-workers'
+        configured = json.loads(ctl('pool', 'get', pool, prop, '--json').stdout)
+        originals = (digest(separate), digest(shared))
+        for paths in ((first, second), (second, first)):
+            update = sp.run([cli, 'pool', 'set', pool, f'{prop}=3', '--devices', *paths],
+                            env=env, text=True, capture_output=True, timeout=30)
+            assert update.returncode == 1 and not update.stdout, ('live property set accepted overlap', update)
+            assert 'overlapping Pool member media ranges' in update.stderr, update
+            assert all(p in update.stderr for p in paths), update
+        assert json.loads(ctl('pool', 'get', pool, prop, '--json').stdout) == configured
+        assert owner.poll() is None and claim.read_bytes() == held
+        assert digest(merged) == before and (digest(separate), digest(shared)) == originals
+        ctl('pool', 'set', pool, f'{prop}=3', '--devices', old, survivor)
+        assert json.loads(ctl('pool', 'get', pool, prop, '--json').stdout)['value'] == 3
+        print('LIVE-PROPERTY-SET-OVERLAP-REFUSED-UNCHANGED', flush=True)
+        export('--devices', old, survivor)
+        assert not claim.exists(), claim
         detach(survivor)
         detach(old)
 
