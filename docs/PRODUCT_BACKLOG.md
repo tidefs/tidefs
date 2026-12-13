@@ -8593,6 +8593,10 @@ without changing either member. Extraction still returns the exact retained
 bytes, property reads still work, and scrub passes again after the copy is
 restored. The separate missing-member rebuild check still passes.
 
+**Taken — snajpagent, retained filesystem metadata scrub on a three-copy Pool.**
+Check all current replicas of the authenticated transaction metadata on the
+exported and mounted paths. Leave ordinary recovery and extraction unchanged.
+
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
