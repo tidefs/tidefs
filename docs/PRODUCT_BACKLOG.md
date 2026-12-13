@@ -10637,6 +10637,20 @@ compressed cut images. Evidence manifest SHA-256:
 `9abdf0b7266280a9bbfbbd26818b233e0333ec259c196e7ef7bf578f5a6e0db4`.
 This run does not cover later mirror changes, the [physical NVMe test](../validation/power-cut/PHYSICAL.md), or live FPGA acceptance.
 
+**The signed `e135a92d3` package passes the expanded M2 VM replay.**
+After the [frame peer packaging repair](../validation/offline-transfer/README.md#independent-build-of-the-source-filter-repair),
+an empty, disconnected store reinstalled the exact QA-signed package. The
+seven recovery rows above passed on Linux 7.3.8, including both mirror target
+refusals and cold verification of the live and snapshot data. The locked
+source and vendor closure passed the rotation and acknowledgement-floor
+proofs, Verus refusal controls, and software to Kôika and clocked RTL
+checks for frame, receipt and publication histories (26 comparator cases,
+four hash traces, five verifier traces and file-backed receipt histories).
+Guest b851 `m2-frame-peer-zstd-large-replay.RxkflQ` retains the results. The
+evidence manifest SHA-256 is `ae53782ff753a0cc98add88eae639a613b09828dadb99f9e60de18ec21217ffd`;
+the proof log SHA-256 is `767b4867e4b1b8b6f9836ff63dbdde4c4091e09d9b88d38b3956f0758429c1ae`.
+This was a VM and simulation run, not physical power-cut or board evidence.
+
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
 guest checks above. The native VFS matrix retained 506 guest consoles and
