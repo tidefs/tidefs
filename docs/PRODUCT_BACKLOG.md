@@ -4177,6 +4177,10 @@ and `snapshot hold` does not change the count when supplied ranges overlap.
 Both input orders left the owner, claim, and backing bytes unchanged. The
 disjoint roster still listed, placed a hold, and read it after export.
 
+**Taken — snajpagent 065d, deterministic snapshot overlap fixture.**
+Isolate the refusing commands from writable FUSE witness reads in the
+backing-byte comparison. Keep claim, retained hold, and exact file checks.
+
 **Taken — session e384, refuse unsupported selected label features before snapshot routing.**
 Apply the same label feature rules as ordinary Pool import to explicit
 snapshot paths before contacting a live owner. Keep the existing opened
