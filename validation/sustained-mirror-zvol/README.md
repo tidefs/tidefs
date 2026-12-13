@@ -196,6 +196,43 @@ changing import memory use. Console SHA-256 in table order:
 `1eca3ccd2ad9c13ef4b3f85c8220a8ec9484a8d962e46f9d29cc7da467052715`,
 `d568f5f96d7e2a24b7ea484c2ca7e26e15a4706cd3442424c778d0253123fe19`.
 
+#### File cache pressure during mirror import
+
+Four fresh boots repeated the diagnostic above in the order shown. Only
+guest RAM changed. Each boot used the installed `1fcd0f3c5` CLI, a common
+diagnostic initrd and byte-identical copies of the re-exported members.
+All four checked both `EXPORTED` labels, the live file and volume, the
+clone and the saved file, then exported cleanly. The longer diagnostic
+wait and stop before rollback still apply.
+
+| RAM (GiB) | Seconds to ready | Peak RSS (MiB) | Reads A / B | Total MiB read | File pages reclaimed | File refaults |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 35.940 | 409.250 | 62,589 / 559 | 1,774.082 | 144,090 | 107,285 |
+| 2 | 12.832 | 409.344 | 423 / 362 | 1,355.000 | 0 | 0 |
+| 2 | 13.036 | 409.273 | 483 / 362 | 1,355.000 | 0 | 0 |
+| 1 | 39.247 | 409.473 | 67,239 / 6,129 | 1,857.559 | 173,571 | 128,653 |
+
+From owner launch to FUSE and status readiness, take the change in reads
+and sectors from `/sys/block/{vda,vdb}/stat` and in `pgsteal_file` and
+`workingset_refault_file` from `/proc/vmstat`. Neither swap counter moved.
+At 4 KiB per page, the two refault counts correspond to 429,140 and
+514,612 KiB. The extra reads over the 2 GiB runs were 429,140 and 514,620
+KiB. These guest-wide counts agree within 8 KiB. They do not identify the
+evicted records or the allocation that displaced them.
+
+Test two costs separately. At 1 GiB, check whether reducing peak memory
+also reduces refaults and the many small reads on A. At 2 GiB, check
+whether the owner still reads 1,355 MiB before the first block attachment
+even without reclaim. Neither a smaller map nor more RAM eliminates the
+need to measure repeated verification. These boots do not qualify the
+standard readiness deadline or compare throughput with OpenZFS.
+
+Console SHA-256 in boot order:
+`c0cd1a997b73f0b2bfb0daf05f575c232500329244ee28b96b2c430a9036ae9e`,
+`35c12039ceca57748c10ef4244c570c23cec23aee30f9f5910f617587c2ade40`,
+`ea6788fa5d4f3dad64628859b378b63e4aac99581f5a84549cb0122f2f9d0713`,
+`ebe112f2b7646e2dc8fd9436114043831884f8399022a77bbf6ac8e2715ad20d`.
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.

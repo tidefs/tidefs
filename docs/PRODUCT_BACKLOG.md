@@ -855,9 +855,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.
     The earlier buffer-only experiment remains unshipped.
-    **Taken — session six:** check guest page reclaim and per-member reads
-    at 1 and 2 GiB on copies of the same exported pair. Diagnostics only;
-    no receipt collector, runtime or readiness rule change.
+    [Four more boots](../validation/sustained-mirror-zvol/README.md#file-cache-pressure-during-mirror-import)
+    found file refaults only at 1 GiB. Their byte counts matched the extra
+    guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
+    repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
+    the original deadline and both attachment checks for acceptance.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
