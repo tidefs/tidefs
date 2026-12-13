@@ -745,6 +745,13 @@ this command.
 - Installed CLI SHA-256: `bd9fbcca8f37ed75d0ecb916e41a4765331d3d85beb30983c5c433c1bb98270e`.
 - Abandoned ticket recovery (eight Linux boots): `2edd091341d3f7f65d80670fc21c3d248e87881b22b7392d12b3a5209e2d486d`.
 
+**Taken — session nine, rebuild a stopped block member after credential expiry:**
+Separate local member replay from live TLS startup for original and promoted
+block voters. Use the original sealed identities and keys, verified seed or
+interrupted rebuild, and surviving committed journal. Do not start a listener
+or weaken live certificate admission. Verify recovery and subsequent live
+renewal with the installed Linux block carrier.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
