@@ -947,6 +947,26 @@ on the owner, not from a worker racing the next request. Test the lone
 sync as well as read progress so another request cannot hide a missing
 completion wakeup.
 
+A bounded open-view read is not a bounded receiver turn. In the
+[private two-hold trial](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#inline-read-delays-collection),
+an inline read of a disjoint file blocked in member I/O after the reclaim
+worker's result was ready. The owner could not collect the sync until the
+read returned. While a sync is parked, dispatch may serve an already
+verified, charged reply, or make a nonblocking reservation and hand the
+read and its reply to a worker. If that path is full or unavailable,
+return `EAGAIN` in the private trial. Do not start member I/O, fall back
+to the Pool owner, or wait for read credit on the receiver. A read may
+not borrow the sync's completion slot or its drain reserve.
+
+Separating dispatch lets the owner observe and collect the sync result;
+it does not guarantee selection while a read holds a member pin. Where
+publication requires an exclusive pin, preserve that check and use a
+clean pressure refusal before selection rather than waiting on the
+receiver. Test this case with the read still held. Count refusals and
+drain in the matched comparison. On a cheap host with no spare execution
+credit, refusal is cheaper than an extra dedicated thread. At scale, a
+slow member must not stall receipt of completions for unrelated queues.
+
 A file-backed singleton test compared the worker result with the strict
 queue encoder on a candidate that retained, removed, and added pages.
 The two produced identical index bytes and page writes. Revalidating

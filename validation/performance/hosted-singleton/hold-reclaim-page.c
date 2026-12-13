@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-/* Private Linux carrier test. Hold one pread on the disposable member. */
+/* Private Linux carrier test. Hold exact preads on the disposable member. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -25,7 +25,7 @@ __attribute__((constructor)) static void install_interrupt_handler(void)
         _exit(73);
 }
 
-static void hold_page(int fd, off64_t offset)
+static void hold_read(int fd, off64_t offset, const char *suffix)
 {
     const char *area = getenv("TIDEFS_TEST_RECLAIM_HOLD");
     char member[PATH_MAX], armed[PATH_MAX], held[PATH_MAX], release[PATH_MAX];
@@ -34,9 +34,9 @@ static void hold_page(int fd, off64_t offset)
 
     if (!area || offset < 0 ||
         (size_t)snprintf(member, sizeof member, "%s/member.img", area) >= sizeof member ||
-        (size_t)snprintf(armed, sizeof armed, "%s/armed", area) >= sizeof armed ||
-        (size_t)snprintf(held, sizeof held, "%s/held", area) >= sizeof held ||
-        (size_t)snprintf(release, sizeof release, "%s/release", area) >= sizeof release)
+        (size_t)snprintf(armed, sizeof armed, "%s/armed%s", area, suffix) >= sizeof armed ||
+        (size_t)snprintf(held, sizeof held, "%s/held%s", area, suffix) >= sizeof held ||
+        (size_t)snprintf(release, sizeof release, "%s/release%s", area, suffix) >= sizeof release)
         return;
     if (access(armed, F_OK) || stat(member, &expected) || fstat(fd, &actual) ||
         !S_ISREG(actual.st_mode) || actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino)
@@ -65,6 +65,7 @@ ssize_t pread64(int fd, void *buffer, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real)
         _exit(72);
-    hold_page(fd, offset);
+    hold_read(fd, offset, "");
+    hold_read(fd, offset, "-direct");
     return real(fd, buffer, count, offset);
 }

@@ -744,11 +744,18 @@ fn mounted_reclaim_credit_exact_fit_with_retained_snapshot() {
     );
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_inline_read_delays_ready_sync() {
+    mounted_checked_reclaim_page(false, ParkedExit::InlineRead);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
     ReadCredit { retained_snapshot: bool },
     LateInterrupt,
+    InlineRead,
     Interrupt,
     Shutdown,
 }
@@ -854,6 +861,19 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
+    let read_manifest = (exit == ParkedExit::InlineRead).then(|| {
+        let inode = fs.stat("/read").unwrap();
+        let key = keyspace.scope(content_object_key_for_version(
+            read_inode,
+            inode.data_version,
+        ));
+        fs.store
+            .pool()
+            .raw_primary_store()
+            .location_of(key)
+            .unwrap()
+            .record_offset
+    });
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
     if exit == ParkedExit::Interrupt {
@@ -960,8 +980,13 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
 
     let (wake, notify) = UnixDatagram::pair().unwrap();
     let stop = notify.try_clone().unwrap();
+    let (arm_delivery, armed_delivery) = mpsc::sync_channel(1);
+    let (report_delivery, readback_delivered) = mpsc::sync_channel(1);
     let lane = PreparationLane::new_notifying(move || {
         let _ = notify.send(&[1]);
+        if armed_delivery.try_recv().is_ok() {
+            report_delivery.try_send(()).unwrap();
+        }
     })
     .unwrap();
     let import = Arc::new(import);
@@ -1315,7 +1340,10 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert_custody(true);
     let saturated = matches!(
         exit,
-        ParkedExit::Saturated | ParkedExit::LateInterrupt | ParkedExit::ReadCredit { .. }
+        ParkedExit::Saturated
+            | ParkedExit::LateInterrupt
+            | ParkedExit::InlineRead
+            | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {
         pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
@@ -1445,7 +1473,85 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
 
     // Retry through the same file descriptor, without another write. The
     // accepted overwrite was materialized before the failed page check.
+    if let Some(record_offset) = read_manifest {
+        // Settlement used the generic mutable guard, which withdraws all
+        // open views. Issue a new view of the same clean open binding.
+        fs.publish_open_read(read_inode, DIRECT, 1);
+        assert_eq!(
+            fs.read_open_range(read_inode, DIRECT, 1, SPAN as u64, SPAN)
+                .unwrap()
+                .unwrap(),
+            data[SPAN..]
+        );
+        std::fs::remove_file(area.join("held")).unwrap();
+        std::fs::remove_file(area.join("release")).unwrap();
+        std::fs::write(area.join("armed"), format!("{}\n", page.record_offset)).unwrap();
+        std::fs::write(area.join("armed-direct"), format!("{record_offset}\n")).unwrap();
+        arm_delivery.send(()).unwrap();
+    }
     let (sync_task, reply) = start_sync();
+    if read_manifest.is_some() {
+        let deadline = Instant::now() + WAIT;
+        while !area.join("held").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "retry did not reach the reclaim page"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::scope(|scope| {
+            let (done, direct_result) = mpsc::sync_channel(1);
+            let reader = &mut reader;
+            let read_task = scope.spawn(move || {
+                let mut bytes = vec![0; SPAN];
+                done.send(reader.read_exact(&mut bytes).map(|()| bytes))
+                    .unwrap();
+            });
+            let deadline = Instant::now() + WAIT;
+            while !area.join("held-direct").exists() {
+                let early = direct_result.try_recv();
+                if Instant::now() >= deadline || !matches!(early, Err(mpsc::TryRecvError::Empty)) {
+                    std::fs::write(area.join("release"), b"release").unwrap();
+                    std::fs::write(area.join("release-direct"), b"release").unwrap();
+                    panic!(
+                        "inline read did not reach its manifest: {:?}",
+                        early.map(|result| result.map(|bytes| bytes.len()))
+                    );
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            // The reclaim carrier notifies only after placing the result in
+            // its completion channel. The receive loop is still in READ.
+            std::fs::write(area.join("release"), b"release").unwrap();
+            readback_delivered
+                .recv_timeout(WAIT)
+                .expect("reclaim result delivered during inline read");
+            assert!(matches!(
+                direct_result.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert!(matches!(
+                selected.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert!(budget.try_reserve(1).is_none());
+            assert_custody(true);
+            assert_eq!(
+                fs.borrow().store.pool().raw_canonical_selection(),
+                Some(before)
+            );
+            std::fs::write(area.join("release-direct"), b"release").unwrap();
+            assert_eq!(
+                direct_result.recv_timeout(WAIT).unwrap().unwrap(),
+                data[SPAN..]
+            );
+            read_task.join().unwrap();
+            eprintln!(
+                "ready reclaim result waited until the inline read left the FUSE receive loop"
+            );
+        });
+    }
     reply.recv_timeout(WAIT).unwrap().unwrap();
     let root = selected.recv_timeout(WAIT).unwrap().unwrap();
     sync_task.join().unwrap();

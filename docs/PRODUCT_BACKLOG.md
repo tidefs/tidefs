@@ -16910,10 +16910,14 @@ run during a parked `fsync`, and it does not bound read latency on a
 busy member. Linux run log SHA-256:
 `95e8267705120aa9071a39582d714a539e5ce6be0a2955c7bb38ef4d50882b24`.
 
-**Taken — snajpagent, test inline read delay during parked sync collection.**
-Hold an independent read on the same private mount while the parked
-sync's reclaim worker finishes. Check whether the mount can collect the
-ready sync result before the read returns. No production dispatch change.
+**An inline direct read delays a ready parked sync on the private mount.**
+In three Linux runs, the reclaim worker delivered its result while a
+disjoint direct read was held at its manifest. The receive loop left the
+result uncollected, retained the worker slot and import claim, and did
+not select a root. Releasing the read returned exact bytes, then the
+sync completed and both cold imports verified the overwrite. Keep
+member reads off the receive loop when a sync is parked. Production
+dispatch is unchanged.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member

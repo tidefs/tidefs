@@ -272,6 +272,22 @@ it issued no read for the second page. The import claim and worker slot
 remained held until collection. Same-descriptor retry and both cold
 imports passed. This stops further submissions, not an in-flight syscall.
 
+#### Inline read delays collection
+
+Run `mounted_reclaim_inline_read_delays_ready_sync` with the same shim
+and a fresh scratch directory. The test holds the selected reclaim page
+and a disjoint direct read at its manifest on the same mount. It releases
+the reclaim page first and waits for the worker to deliver its result.
+The selected root, pending `fsync` reply, worker slot, and import claim
+remain unchanged while the read is held. When the read is released, it
+returns exact data and the sync completes. Fresh read-only and writable
+imports verify the overwrite. The focused case passed three times, and
+the six other private mounted cases passed. This test does not change
+production dispatch. Linux run log SHA-256:
+`60f4e5f4a92a791e4de0b082c8eff17e0609a4e22ca58064a1f88249e79abd76`.
+
+#### Other private cases
+
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
 an empty scratch directory. The intent run log SHA-256 is
