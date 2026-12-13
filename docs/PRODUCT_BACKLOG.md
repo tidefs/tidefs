@@ -607,6 +607,12 @@ synced write and grant return. No runtime change or restart of the promoted
 slot was needed. This requires a live successor majority; it does not
 qualify physical network or host loss.
 
+**Taken — session nine, reissue an expired block operator certificate:**
+recover a held canonical block volume using a current certificate for the
+same enrolled operator key under the same CA, without editing the sealed
+roster. Check wrong-key refusal, fresh quorum and the exact held revision
+through installed Linux maintenance and ublk. No holder or voter rotation.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
