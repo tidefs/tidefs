@@ -270,9 +270,7 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_format_and_args(
     args: LivePoolAdminArgs,
 ) {
     let root = pool_runtime_root();
-    if owner_interface_reachable_for_uuid_at(&root, pool, &pool_uuid) {
-        route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args);
-    }
+    route_reachable_owner_for_uuid_with_format_and_args(command, operation, pool, pool_uuid, json, args);
     if owner_record_cached_for_uuid_at(&root, pool, &pool_uuid) {
         refuse_cached_without_owner(command, operation, pool, Some(pool_uuid), json);
     }
@@ -286,17 +284,17 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_format_and_args(
 /// A cached owner record or `ACTIVE` device label is not import ownership.
 /// When no endpoint is reachable, the caller must proceed to `pool_import` so
 /// its exclusive lock can either establish ownership or reject a live owner.
-#[cfg(all(feature = "block-volume", target_os = "linux"))]
-pub(crate) fn route_reachable_owner_for_uuid_with_args(
+pub(crate) fn route_reachable_owner_for_uuid_with_format_and_args(
     command: &str,
     operation: &str,
     pool: &str,
     pool_uuid: [u8; 16],
+    json: bool,
     args: LivePoolAdminArgs,
 ) {
     let root = pool_runtime_root();
     if owner_interface_reachable_for_uuid_at(&root, pool, &pool_uuid) {
-        route_imported_with_format_and_args(command, operation, pool, pool_uuid, false, args);
+        route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args);
     }
 }
 

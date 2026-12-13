@@ -1099,12 +1099,11 @@ fn handle_pool_import(
 
     let config = assemble_device_pool_config(&devices, "import");
     ensure_device_pool_name(&pool_name, "import", &config);
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+    super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "pool",
         "import",
         &pool_name,
         config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
         owner_args,
     );

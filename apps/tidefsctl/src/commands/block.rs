@@ -743,8 +743,8 @@ fn handle_attach(
             config.pool_name, target.pool
         ));
     }
-    super::live_owner::route_reachable_owner_for_uuid_with_args(
-        "block", "attach", &target.pool, config.pool_uuid, live_args.clone(),
+    super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
+        "block", "attach", &target.pool, config.pool_uuid, false, live_args.clone(),
     );
     // Reject unsupported hosts before changing any startup record or running
     // writable recovery. Forwarded requests use the live owner's carrier.
@@ -801,8 +801,8 @@ fn handle_attach(
             // The owner could have become reachable since the first scan.
             // Its cached endpoint cannot arbitrate a new import; the Pool
             // claim below excludes a live owner or a retained I/O provider.
-            super::live_owner::route_reachable_owner_for_uuid_with_args(
-                "block", "attach", &target.pool, config.pool_uuid, live_args,
+            super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
+                "block", "attach", &target.pool, config.pool_uuid, false, live_args,
             );
             if active_label {
                 standalone_owner
