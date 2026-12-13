@@ -9661,6 +9661,10 @@ write in the gap. On `0af618bdd` and with a three-block gap it waited. No
 read replied early. Direct reads and reopen verified exact bytes. Three-block
 gaps, fully masked slices, and multiple edits on one side remain guarded.
 
+**Taken — serve local mounted ublk reads from an empty predecessor (snajpagent).**
+Check exact zeroes and sparse staged data during a held FUSE member
+barrier. Keep mapped and clustered reads on their existing paths.
+
 **Mounted ublk reads fully covered by pending edits:** a read of up to
 64 KiB within one leaf can return the live export's admitted bytes and
 tombstones without entering the Pool owner. In the
