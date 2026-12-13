@@ -411,6 +411,32 @@ fn later_grain_can_select_first_while_an_independent_placement_is_held() {
 }
 
 #[test]
+fn lost_publication_completion_fences_live_admission_even_after_media_selection() {
+    use super::writer::{ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install_pair(&file);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let a = (InodeKey(2, 1), 0);
+    let b = (InodeKey(3, 1), 0);
+    let body = || vec![51; GRAIN_BYTES as usize].into_boxed_slice();
+    let work = writer.reserve(a, body()).unwrap().unwrap();
+    let placed = writer.collect(work.run()).unwrap().unwrap();
+    let publication = writer.begin_overwrite(a, placed, 1).unwrap();
+    assert!(writer.verify_sync().is_err());
+    assert!(writer.discard(a, placed).is_err());
+    drop(publication.run());
+    assert!(writer.reserve(b, body()).is_err());
+    assert!(writer.reserve_read(ReadView::Live, b, 0..1).is_err());
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    assert_eq!(reopened.inspect_metadata(&KEY).unwrap().state.live.mappings[&a], placed);
+    reopened.export().unwrap();
+}
+
+#[test]
 fn a_held_read_blocks_reuse_until_collection_and_cannot_reply_from_the_old_live_view() {
     use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();

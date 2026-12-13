@@ -25,9 +25,17 @@ and an inherited namespace frame. These are Linux process cuts on regular
 files; the guest kernel and its page cache survive. They do not model power
 loss or a device dropping writes.
 
+The progress cases first hold one WRITE worker before its data syscall. An
+overwrite on a disjoint file on the same mount reaches selection. The second
+case holds the single Pool publisher at the witness barrier, observes the
+other file's bytes on a distinct, unselected grain, and confirms that a
+second Pool can still complete an overwrite. The first file's `fsync`
+remains pending and its read does not return the predecessor. No separate
+foreground executor is attached to either mount.
+
 This path stages an overwrite on WRITE and replies only after selection.
 It does not qualify buffered writeback, arbitrary writes, snapshot mutation,
-block-device provisioning, dispatcher progress during selector I/O, or the
-matched OpenZFS gate. Its `tidefsd <poolname>` argument is supplied by the test
+block-device provisioning, dispatch during a standalone metadata verification
+`fsync`, or the matched OpenZFS gate. Its `tidefsd <poolname>` argument is supplied by the test
 launcher. It does not install or supervise the services or add a new default
 import path.

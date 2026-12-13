@@ -93,6 +93,14 @@ def pread(path, offset, size):
         os.close(fd)
 
 
+def sync_file(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def overwrite(path, byte, started=None):
     fd = os.open(path, os.O_RDWR)
     try:
@@ -347,6 +355,66 @@ def run(binaries, scratch):
             assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
             unmount(target, owner)
             print(f"PASS: process cut at {stage} recovers exact bytes 0x{expected:02x}", flush=True)
+
+        # Use fresh media so the progress probe has pre-existing space credits.
+        write.terminate()
+        write.wait(timeout=6)
+        (sockets / "arena-write.sock").unlink()
+        spec = (scratch / "parallel-member", scratch / "parallel-mount", "arena-qa-parallel",
+                "21" * 16, "22" * 16, "23" * 16)
+        member, target, name, pool, dev, dataset = spec
+        target.mkdir()
+        subprocess.run([binaries / "tidefs-arena-seed", member, name, pool, dev, dataset, "12"],
+                       input=KEY, check=True, timeout=6)
+        other = mount(*pools[1][0])
+        alpha, beta = target / "alpha", target / "beta"
+
+        for stage, payload in (("body", 0xc1), ("witness", 0xd1)):
+            arm, ready, release = (scratch / f"progress-{stage}-{marker}" for marker in ("arm", "ready", "release"))
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_MEMBER=str(member), TIDEFS_ARENA_QA_RELEASE=str(release))
+            if stage == "body":
+                write = spawn("tidefs-arena-host", ["write", sockets, locks, 3, 2], env=env)
+                until((sockets / "arena-write.sock").is_socket, "parallel WRITE endpoint")
+            owner = mount(*spec, env=env if stage == "witness" else None)
+            before = pread(member, COPIES[0], FRAME)
+            arm.touch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as threads:
+                held = threads.submit(overwrite, alpha, payload)
+                try:
+                    until(lambda: ready.exists() or held.done(), f"held {stage}")
+                    assert not held.done(), f"missed {stage} hold: {held.exception()!r}"
+                    alpha_sync = threads.submit(sync_file, alpha)
+                    read = threads.submit(pread, beta, 0, 3)
+                    assert read.result(timeout=3) == (b"BBB" if stage == "body" else b"\xc2" * 3)
+                    independent = threads.submit(overwrite, beta, payload + 1)
+                    if stage == "body":
+                        independent.result(timeout=3)
+                        assert pread(beta, 0, GRAIN) == b"\xc2" * GRAIN
+                    else:
+                        # Observe the actual host's write to an unselected
+                        # grain; a queued request alone cannot pass this gate.
+                        until(lambda: any(pread(member, DATA + grain * GRAIN, GRAIN) == b"\xd2" * GRAIN
+                                          for grain in range(2, 12)) or independent.done(), "separate placed body")
+                        assert not independent.done(), f"independent write settled: {independent.exception()!r}"
+                        assert all(pread(member, offset, FRAME) == before for offset in COPIES[:2])
+                        unrelated = threads.submit(overwrite, second / "beta", 0xe1)
+                        unrelated.result(timeout=3)
+                        assert pread(second / "beta", 0, 1) == b"\xe1"
+                    expect_io({errno.EAGAIN}, lambda: pread(alpha, 0, 1))
+                    assert not held.done() and not alpha_sync.done()
+                finally:
+                    arm.unlink(missing_ok=True)
+                    release.touch()
+                held.result(timeout=6)
+                independent.result(timeout=6)
+                alpha_sync.result(timeout=6)
+            assert pread(alpha, 0, GRAIN) == bytes([payload]) * GRAIN
+            assert pread(beta, 0, GRAIN) == bytes([payload + 1]) * GRAIN
+            unmount(target, owner)
+            print(f"PASS: independent mounted body progress while first {stage} is held; exact acknowledgements", flush=True)
+        unmount(second, other)
     finally:
         for target in reversed(mounted):
             if os.path.ismount(target):

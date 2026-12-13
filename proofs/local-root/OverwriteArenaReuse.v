@@ -143,3 +143,30 @@ Print Assumptions uncollected_ended_read_still_blocks_retirement.
 Print Assumptions a_read_does_not_pin_another_birth.
 Print Assumptions stale_completion_neither_releases_pin_nor_replies.
 Print Assumptions delivered_read_keeps_buffer_credit.
+
+(* The owner hands the publisher a complete interval of metadata sequence
+   numbers before a disjoint data reservation may use the remaining suffix. *)
+Definition funded_serial first count candidate := first <= candidate < first + count.
+
+Theorem publication_and_later_placement_have_distinct_births epoch first count metadata data :
+  funded_serial first count metadata -> first + count <= data ->
+  (epoch : nat, metadata) <> (epoch, data).
+Proof. unfold funded_serial. intros Bounds Later Same. inversion Same. lia. Qed.
+
+(* The prior collected mapping remains the read authority except for an
+   affected mapping. The slot is not released by running the publisher. *)
+Inductive publication_phase := Idle | Publishing | Lost.
+Definition may_start phase :=
+  match phase with Idle => true | _ => false end.
+Definition available_after_collection phase (retired : nat) (verified : bool) :=
+  match phase with Publishing => if verified then Some retired else None | _ => None end.
+Definition reply_during_publication pending_mapping requested :=
+  negb (pending_mapping =? requested).
+
+Theorem in_flight_publisher_cannot_start_another_or_release_without_verification grain :
+  may_start Publishing = false /\ available_after_collection Publishing grain false = None.
+Proof. split; reflexivity. Qed.
+
+Theorem pending_mapping_cannot_read_predecessor mapping :
+  reply_during_publication mapping mapping = false.
+Proof. unfold reply_during_publication. now rewrite Nat.eqb_refl. Qed.

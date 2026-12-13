@@ -7,9 +7,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FRAME 4096
+#define GRAIN 131072
+#define DATA 68157440
 #define NORMAL_A 282624
 #define NORMAL_B 286720
 #define WITNESS 290816
@@ -31,17 +34,21 @@ static void park(void)
     const char *ready = getenv("TIDEFS_ARENA_QA_READY");
     int fd = ready ? open(ready, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600) : -1;
     if (fd < 0 || close(fd)) _exit(191);
-    for (;;) pause();
+    const char *release = getenv("TIDEFS_ARENA_QA_RELEASE");
+    if (!release) for (;;) pause();
+    while (access(release, F_OK)) nanosleep(&(const struct timespec){ .tv_nsec = 1000000 }, NULL);
 }
 
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(192);
-    ssize_t written = real(fd, buf, count, offset);
     const char *arm = getenv("TIDEFS_ARENA_QA_ARM");
     const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
     const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
+    if (count == GRAIN && offset >= DATA && arm && member && stage && !strcmp(stage, "body") &&
+        ((const unsigned char *)buf)[0] == 0xc1 && !access(arm, F_OK) && selected_member(fd, member)) park();
+    ssize_t written = real(fd, buf, count, offset);
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
         memcmp(buf, "TIDERNG1", 8) || access(arm, F_OK) || !selected_member(fd, member)) return written;
@@ -57,6 +64,9 @@ int fdatasync(int fd)
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(193);
     int result = real(fd);
-    if (!result && fd == witness_fd) park();
+    if (!result && fd == witness_fd) {
+        witness_fd = -1;
+        park();
+    }
     return result;
 }
