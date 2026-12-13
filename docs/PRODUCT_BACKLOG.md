@@ -3442,13 +3442,12 @@ Linux verified that an existing member and a dangling symlink were unchanged,
 and a successful creation reopened with the same root digest. Text diagnostics
 and ordinary Pool creation are unchanged.
 
-**Taken — snajpagent 1c37, ordinary Pool create option refusals in JSON.**
-Check ordinary creation's early feature, envelope, redundancy and device
-validation failures. Preserve the existing admission order and plain-text
-diagnostics while making preflight failures machine-readable. Verify that
-refusals do not change member bytes or create an envelope, and that exact
-exported creation and inspection still work. Leave partial creation and
-automatic mount outcomes alone.
+**Ordinary Pool creation reports preflight refusals in JSON.** Feature,
+envelope, redundancy and device validation errors report `created: false`
+before provisioning starts. Linux checked six refusals in JSON and text;
+none changed member bytes or modification time or created an envelope.
+A valid exported Pool reopened with the same UUID. Provisioning and
+post-creation mount reports are unchanged.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
