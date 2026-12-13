@@ -696,10 +696,11 @@ evidence that it used combined file preparation.
      in a two-copy payload receipt. Where inspection is safe, require the
      original width and no claim of two available copies of that payload.
      Unsupported carriers must refuse before creating anything.
-     **Taken — session six:** check the installed CLI's handling of an
-     explicit `layout.placement` on filesystem and volume creation, both
-     offline and with a live local owner. Baseline for the cutover only,
-     not property implementation or catalog traversal work.
+     The [installed CLI baseline](../validation/local-dataset-identity/README.md#explicit-placement-before-the-catalog-change)
+     refused all eight explicit requests before dispatch. Both members
+     were unchanged. The four omitted-property controls kept their IDs
+     on reopen. Test owner-side refusal separately at cutover. Parser
+     rejection cannot establish that the catalog enforces a policy.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
