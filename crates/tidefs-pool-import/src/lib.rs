@@ -1525,7 +1525,7 @@ pub fn pool_export(
     force: bool,
 ) -> Result<(), ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let admitted = open_label_admin_devices(device_paths, expected_pool, false)?;
+        let mut admitted = open_label_admin_devices(device_paths, expected_pool, false)?;
         if admitted.len() != device_paths.len() {
             return Err(ImportError::Assembly {
                 msg: "offline export requires every supplied device to be an admitted Pool member".into(),
@@ -1538,7 +1538,7 @@ pub fn pool_export(
                 msg: "offline export requires the complete Pool roster".into(),
             });
         }
-        for member in &admitted {
+        for member in &mut admitted {
             let path = &member.handle.device_path;
             let offset = member.handle.label_offset;
             let actual_name = member.label.pool_name_str();
@@ -1552,6 +1552,8 @@ pub fn pool_export(
             }
             verify_admin_label_features(&member.label, path, offset)?;
             verify_admin_label_layout(&member.bytes, member.label.device_capacity_bytes, path, offset)?;
+            let size = member.handle.redundant_label_copy_offsets()?.member_size;
+            verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
         export_admitted_labels(admitted, force)
     })
@@ -1716,6 +1718,22 @@ fn verify_admin_label_layout(
     Ok(())
 }
 
+fn verify_admin_member_capacity(
+    handle: &DeviceHandle,
+    actual: u64,
+    declared: u64,
+) -> Result<(), ImportError> {
+    if actual < declared {
+        return Err(ImportError::Assembly {
+            msg: format!(
+                "discovery label on {} at offset {}: member has {actual} bytes, label declares {declared}",
+                handle.device_path.display(), handle.label_offset,
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn destroy_pool_labels(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
@@ -1769,15 +1787,7 @@ fn destroy_pool_labels(
             &old_buf, label.device_capacity_bytes, &handle.device_path, handle.label_offset,
         )?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
-        if copy_offsets.member_size < label.device_capacity_bytes {
-            return Err(ImportError::Assembly {
-                msg: format!(
-                    "discovery label on {} at offset {}: member has {} bytes, label declares {}",
-                    handle.device_path.display(), handle.label_offset,
-                    copy_offsets.member_size, label.device_capacity_bytes,
-                ),
-            });
-        }
+        verify_admin_member_capacity(&handle, copy_offsets.member_size, label.device_capacity_bytes)?;
         // Selecting this member does not authorize overwriting another
         // Pool's label or unknown features in its unselected copy. Check
         // every member before publishing either tombstone family.

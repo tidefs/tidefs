@@ -724,6 +724,54 @@ fn offline_export_requires_the_complete_roster() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_export_refuses_a_shortened_member_before_writing() {
+    let work = tempfile::tempdir().unwrap();
+    let members = ["intact", "short"].map(|leaf| {
+        let path = work.path().join(leaf);
+        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+        path
+    });
+    let pool = PoolCreator::create_pool(&members, &PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(2),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let claim_name = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(claim_name);
+    let short = File::options().write(true).open(&members[1]).unwrap();
+    let shortened = CAPACITY / 2;
+    short.set_len(shortened).unwrap();
+    let before = members.each_ref().map(|member| digest(member));
+    let export = |force| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "export", NAME]);
+        if force {
+            cmd.arg("--force");
+        }
+        cmd.arg("--devices").args(&members).output().unwrap()
+    };
+    for force in [false, true] {
+        let output = export(force);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&format!("{} at offset 0", members[1].display())), "{error}");
+        assert!(error.contains(&format!("member has {shortened} bytes, label declares {CAPACITY}")), "{error}");
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+    short.set_len(CAPACITY).unwrap();
+    for force in [false, true] {
+        let output = export(force);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_export_refuses_unsupported_selected_label_features() {
     let work = tempfile::tempdir().unwrap();
     let (members, roster) = fixture(work.path(), false);
