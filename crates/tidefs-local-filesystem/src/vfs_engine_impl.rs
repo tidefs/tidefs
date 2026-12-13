@@ -7101,6 +7101,24 @@ impl VfsEngine for VfsLocalFileSystem {
         self.getattr_by_ino(inode.get())
     }
 
+    fn open_access_metadata(
+        &self,
+        inode: InodeId,
+        ctx: &RequestCtx,
+    ) -> std::result::Result<(InodeAttr, Option<Vec<u8>>), Errno> {
+        // A redirected root resolves attributes by path, not by inode.
+        if inode == ROOT_INODE_ID && self.dataset_root_path.is_some() {
+            let acl = self.getxattr(inode, Self::POSIX_ACL_ACCESS_XATTR, ctx).ok();
+            return Ok((self.getattr(inode, None, ctx)?, acl));
+        }
+        let fs = self.fs.borrow();
+        fuse_getattr::project_inode(&fs, inode.get(), |record| {
+            let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
+            (fs.with_allocated_blocks(fs.visible_attr(record)), acl)
+        })
+        .map_err(|error| error.to_errno())
+    }
+
     fn setattr(
         &self,
         inode: InodeId,
@@ -13428,6 +13446,9 @@ mod tests {
         let root = engine.get_root_inode(&ctx()).unwrap();
         // getattr via ROOT_INODE_ID resolves through root_path() to /ds1
         let attr = engine.getattr(root, None, &ctx()).unwrap();
+        let (opened, acl) = engine.open_access_metadata(root, &ctx()).unwrap();
+        assert_eq!(opened, attr);
+        assert_eq!(acl, engine.getxattr(root, b"system.posix_acl_access", &ctx()).ok());
         assert_eq!(
             attr.kind,
             NodeKind::Dir,
@@ -16183,6 +16204,8 @@ mod tests {
         assert_eq!(fs.read_from_write_buffer(id, 1 << 20, 4).as_deref(), Some(&b"tail"[..]));
         drop(fs);
         assert_eq!(engine.getattr(id, Some(&fh), &ctx()).unwrap(), mounted);
+        assert_eq!(engine.open_access_metadata(id, &ctx()).unwrap(), (mounted, None));
+        assert_eq!(engine.open_access_metadata(InodeId::new(0), &ctx()), Err(Errno::ENOENT));
         assert_eq!(engine.lookup(root, b"alias", &ctx()).unwrap(), mounted);
         assert_eq!(engine.lookup(root, b"sparse", &ctx()).unwrap(), mounted);
     }

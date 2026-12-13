@@ -9117,14 +9117,10 @@ impl FuseVfsAdapter {
         let mount_identity = self.permission_mount_identity()?;
         let engine_fh = {
             let e = self.engine.lock().unwrap();
-            let acl: Option<Vec<PosixAclEntry>> =
-                match e.getxattr(InodeId::new(ino), b"system.posix_acl_access", ctx) {
-                    Ok(data) => tidefs_permission::decode_posix_acl_xattr(&data).ok(),
-                    Err(Errno::ENODATA) => None,
-                    Err(_) => None,
-                };
+            let (attr, raw_acl) = e.open_access_metadata(InodeId::new(ino), ctx)?;
+            let acl = raw_acl.as_deref().and_then(|data| tidefs_permission::decode_posix_acl_xattr(data).ok());
             plan_fuse_open_access(
-                e.getattr(InodeId::new(ino), None, ctx),
+                Ok(attr),
                 ctx,
                 open_flags,
                 acl.as_deref(),
@@ -24104,11 +24100,18 @@ mod tests {
                 0,
             )
             .expect("set ACL");
-        // ACL should now grant user 1000 read access.
+        // A successful open must not cache permission for the next one.
         fixture
             .adapter
             .dispatch_open_entry(&user_ctx, inode.get(), libc::O_RDONLY as u32)
             .expect("ACL should grant named user read");
+        fixture.adapter.dispatch_removexattr(
+            &root_ctx(), inode.get(), b"system.posix_acl_access",
+        ).expect("remove access ACL");
+        assert_eq!(
+            fixture.adapter.dispatch_open_entry(&user_ctx, inode.get(), libc::O_RDONLY as u32),
+            Err(Errno::EACCES),
+        );
     }
 
     #[test]

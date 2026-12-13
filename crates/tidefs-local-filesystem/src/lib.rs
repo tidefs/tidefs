@@ -16368,16 +16368,18 @@ impl PoolDatasetOwner {
 
     pub fn get_xattr_by_inode(&self, inode_id: InodeId, name: &[u8]) -> Result<Option<Vec<u8>>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        self.with_stored_inode(inode_id, |record| {
-            let raw = record.xattrs.get(name)?;
-            // Return canonical ACL bytes if the stored value decodes.
-            if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
-                if let Ok(acl) = tidefs_posix_acl::decode_posix_acl_xattr(raw) {
-                    return Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl));
-                }
+        self.with_stored_inode(inode_id, |record| Self::project_xattr(record, name))
+    }
+
+    fn project_xattr(record: &InodeRecord, name: &[u8]) -> Option<Vec<u8>> {
+        let raw = record.xattrs.get(name)?;
+        // Return canonical ACL bytes if the stored value decodes.
+        if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
+            if let Ok(acl) = tidefs_posix_acl::decode_posix_acl_xattr(raw) {
+                return Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl));
             }
-            Some(raw.clone())
-        })
+        }
+        Some(raw.clone())
     }
 
     pub fn list_xattr(&self, path: impl AsRef<str>) -> Result<Vec<u8>> {

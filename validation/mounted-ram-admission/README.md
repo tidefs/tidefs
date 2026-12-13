@@ -789,6 +789,27 @@ mounts or concurrent changes to the underlying device.
 | After | TideFS FUSE | 2474.0 | 431.8205 | 208.323, 206.672, 207.207, 208.922, 233.832, 200.929, 203.669, 200.469 | 2458, 2477, 2471, 2451, 2190, 2548, 2514, 2554 | 436.470, 425.312, 444.337, 431.210, 562.651, 406.982, 426.456, 432.431 |
 | After | OpenZFS | 28816.5 | 51.5300 | 20.816, 17.569, 18.919, 17.971, 18.122, 16.701, 17.417, 16.313 | 24597, 29142, 27062, 28491, 28252, 30657, 29397, 31386 | 60.150, 51.679, 53.696, 52.031, 51.381, 45.059, 50.085, 42.505 |
 
+### File-open permission metadata
+
+For [read-only local reopens](#read-only-local-reopens), run `warm-reads.py`
+with `--reopen metadata-before` at `tidefs/tidefs@fe18892d0` and
+`--reopen metadata` on the new build. Reverse build order on the second
+run. After warmup, count inode hits plus misses over 64 reopens outside
+the timed batches. The count fell from 192 to 128 in both runs. The
+owner checked permission and the engine checked the target kind on each
+open. Linux served the data from its page cache in both builds.
+
+Across eight batches of 512 reopens, total time fell from 1,698 to
+1,621 ms, but median throughput fell from 2,628 to 2,555.5 reopens/s.
+These timings show no clear speedup.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2628.0 | 461.5775 | 173.996, 191.621, 194.030, 185.665, 195.668, 245.852, 266.612, 244.930 | 2943, 2672, 2639, 2758, 2617, 2083, 1920, 2090 | 378.969, 451.640, 437.182, 422.450, 471.515, 646.452, 902.295, 679.561 |
+| Before | OpenZFS | 25612.0 | 58.1760 | 17.553, 16.995, 21.411, 19.812, 26.012, 22.908, 20.173, 18.925 | 29169, 30126, 23913, 25843, 19683, 22350, 25381, 27054 | 50.364, 44.368, 69.345, 63.471, 92.447, 80.540, 52.881, 49.635 |
+| After | TideFS FUSE | 2555.5 | 510.2580 | 192.423, 242.348, 205.015, 201.914, 182.762, 199.794, 200.929, 195.770 | 2661, 2113, 2497, 2536, 2801, 2563, 2548, 2615 | 517.826, 862.851, 574.615, 529.717, 437.828, 452.074, 484.860, 502.690 |
+| After | OpenZFS | 25082.0 | 59.3820 | 20.617, 19.677, 20.288, 19.868, 24.533, 22.696, 20.539, 19.332 | 24834, 26020, 25236, 25770, 20870, 22559, 24928, 26485 | 54.688, 56.935, 65.033, 61.829, 64.680, 65.381, 51.864, 55.601 |
+
 ### Counting GETATTR replies
 
 With `warm-reads.py --reopen getattr`, 64 warm fstats added 64 hits to

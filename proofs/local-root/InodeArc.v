@@ -371,3 +371,37 @@ Theorem joined_pressure_remains_covered cap n r i e m s j f :
 Proof. unfold covers_pressure, arc_add. lia. Qed.
 Print Assumptions pressure_replacement_counts_once.
 Print Assumptions joined_pressure_remains_covered.
+
+(* OPEN holds the engine across both reads. The ACL projection uses the
+   stored record. The stat projection applies the visible size and the
+   same allocated-block rule. No access decision survives the call. *)
+Section OpenProjection.
+  Context {Fields Attr Acl Caller : Type}.
+  Variable fixed : Fields -> Attr.
+  Variable acl : Fields -> option Acl.
+  Variable check : Caller -> Attr * nat * nat -> option Acl -> bool.
+  Definition separate_open caller high allocated (record : option (nat * Fields)) :=
+    let access := option_map (fun r => acl (snd r)) record in
+    let attr := option_map (stat_reply fixed (fun _ => allocated))
+                  (option_map (extend_size high) record) in
+    match attr, access with
+    | Some a, Some x => Some (check caller a x)
+    | _, _ => None
+    end.
+  Definition projected_open caller high allocated (record : option (nat * Fields)) :=
+    option_map (fun r => check caller
+      (fixed (snd r), Nat.max (fst r) high, allocated) (acl (snd r))) record.
+  Theorem projected_open_matches_separate caller high allocated resident dirty cold :
+    let record := select_inode resident dirty cold in
+    projected_open caller high allocated record = separate_open caller high allocated record.
+  Proof.
+    cbv zeta. destruct (select_inode resident dirty cold) as [[size fields]|]; [|reflexivity].
+    unfold projected_open, separate_open, extend_size, stat_reply. simpl. now rewrite Nat.max_comm.
+  Qed.
+  Theorem projected_open_denied caller high allocated size fields :
+    check caller (fixed fields, Nat.max size high, allocated) (acl fields) = false ->
+    projected_open caller high allocated (Some (size,fields)) = Some false.
+  Proof. intro H. unfold projected_open. simpl. now rewrite H. Qed.
+End OpenProjection.
+Print Assumptions projected_open_matches_separate.
+Print Assumptions projected_open_denied.

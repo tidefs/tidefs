@@ -134,6 +134,22 @@ live daemon cache has been consolidated onto cache-core.
   Index capacity enforcement via random entry removal.
 - **InodeCache**: LRU eviction with byte-weight caps via ARC p-adaptation.
 
+### Read file-open permission metadata from one inode
+
+At `tidefs/tidefs@fe18892d0`, the adapter asked the engine for the access
+ACL and then for attributes before checking permission on each file open.
+The local owner probed the inode ARC twice for the same record while
+holding the engine lock. Project both from the same selected inode. Keep
+the canonical xattr encoding, visible size and allocated block count.
+Use the original pair of calls for a redirected dataset root and as the
+VFS default. Propagate attribute errors as before.
+
+Only metadata comes from the cache. Check the current caller and flags
+on each open, before handle allocation or truncation. Keep the engine's
+own target check. Verify denial, a named-user grant, revocation, sparse
+metadata and missing inodes. Count ARC probes across mounted warm reopens
+and compare elapsed time, including warmup, with the original build.
+
 ### Repeated inode lookups at the dataset byte limit
 
 At `tidefs/tidefs@4cd68b809`, a mounted extended-attribute read calls

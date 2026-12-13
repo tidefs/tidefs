@@ -578,6 +578,18 @@ def compare_reopens(pool, other, mode):
     readers = [('fuse', pool.file), ('zfs', other)]
     for _, path in readers:
         reopen_batch(path, 8)
+    if mode in ('metadata-before', 'metadata'):
+        # Count all inode probes in a warm open/read/close, including the
+        # separate engine check of the target kind. No owner payload reads.
+        def inode_probes():
+            arc = pool.status()['mounted_inode_cache']['activity']
+            return arc['hits'] + arc['misses']
+
+        before = inode_probes()
+        reopen_batch(pool.file, 64)
+        delta = inode_probes() - before
+        print('inode probes for 64 warm reopens:', delta, flush=True)
+        assert delta == (192 if mode == 'metadata-before' else 128), delta
     for run in range(4):
         for name, path in readers[::1 if run % 2 == 0 else -1]:
             before = pool.activity() if name == 'fuse' else None
@@ -670,7 +682,7 @@ if __name__ == '__main__':
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
                                           'rotate-group-history'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
-    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr', 'metadata-before', 'metadata'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
