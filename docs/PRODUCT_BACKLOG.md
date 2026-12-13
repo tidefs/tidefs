@@ -39512,7 +39512,12 @@ In both failures, the same descriptor served the original bytes and
 accepted a different write after the pair committed a new term. No
 remount or retry of the failed write was needed for that recovery.
 
-**Open — first write during a slow election.** The original call still
+**Taken — session 6952, first clustered FUSE write during a slow election.**
+Trace both survivors in `validation/clustered-filesystem` from leader
+loss to a new commit. Distinguish split votes from delay after election.
+No voter, holder or timer changes.
+
+The original call still
 returns `EIO` if the writer cannot confirm the inode. In one trial the
 write failed at 2.044 seconds. The test saw a newer commit on both
 survivors at 3.258 seconds. Identify what delays the election before
