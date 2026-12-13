@@ -292,6 +292,32 @@ or physical power-loss durability.
 Run log SHA-256:
 `a4b94bc35ef0065be85aa9f84ae8cd0a018b5d08d471b900285192343c5b3cbb`.
 
+**After the wider two-path FLUSH change, full pressure still fails.** The
+signed default install from `tidefs/tidefs@ce405c21b34a22226baa6fd716a280d2e733fe56`
+ran the same full concurrent workload on two fresh 64 MiB raw members
+with packaged Linux `7.3.8` and built-in ublk. The file writer hit `ENOSPC`
+on `pwrite` before the required 12,289 volume and 1,536 file syncs. The
+full workload never reached its VM cut point.
+
+On another fresh mirror, the refusal arm recorded 1,056 successful file
+syncs and 888 successful volume syncs before stopping on file `pwrite`
+`ENOSPC`. Both members' inventory selector copies agreed at epoch 8.
+After a whole-VM cut with both descriptors open, a fresh guest verified
+both synced prefixes, the saved file and the clone. The guest exported,
+rolled back the volume offline, then verified the restored volume, the
+unchanged clone and the live file before the final clean export.
+
+Rocq checked the wider two-path FLUSH, pinned per-member charge and
+acknowledged-pattern models. These do not prove that the pool has reusable
+space under simultaneous mounted writes or that a physical device honors
+its barriers. See the [same signed receiver](../offline-transfer/README.md#same-build-local-gates-and-tight-mirror-pressure).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Full workload writer console | `24fff1c0066e60a16bd22a29f8d8800269d3e6455ddf9608a4842e97f4538be8` |
+| Refusal and cold rollback run | `d0cdc6cad688dca29f5833c6eb812d05c9859f67102714db8cf1ca1c510ea061` |
+| Rocq checks | `9032b448bfcc16e1b60fc7eee9c140a8f6238d3d94160e4b317328883b8221dc` |
+
 **Earlier runs on `0c2830283`: both recovered their last synced bytes;
 neither finished the workload.** Two fresh 64 MiB pairs used the
 [same installed CLI and guest](#volume-overwrite-refused-before-the-cut-on-64-mib-members).

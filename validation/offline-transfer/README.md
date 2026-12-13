@@ -898,3 +898,19 @@ mixed workload, RXE, or performance.
 | Receiver runtime manifest | `c024fcfd43c3f233c9828571481bba990261655aad1800dfc2d9c200ff439ed8` |
 | Offline install and local gates | `40efd3464101fffb0b29f4d9443d1ee18614d795ee4fc4b351e373ae453e54bc` |
 | Combined carrier run | `69db7fb285de5d8488ff6ff40bcd684b411f5045b4a6521f1432e37fb656e9c3` |
+
+### Same-build local gates and tight mirror pressure
+
+The default install from `tidefs/tidefs@ce405c21b34a22226baa6fd716a280d2e733fe56`
+verified 28 closure paths and refused all eight invalid bundle controls.
+M2, native FUSE and native block passed with packaged Linux `7.3.8`.
+The [same installed CLI recovered exactly after a mixed mirror refusal](../power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite),
+but it did not complete the full concurrent workload on two 64 MiB members.
+The transfer used a disposable signer. This does not qualify performance,
+physical power-loss durability or the clustered carriers on this revision.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `8708f0ca761f3f1835f5a14db46f716a5ae97d3f4c1558d259f513664df7242c` |
+| Receiver runtime manifest | `3d54e7bc28cc2c45de2062b7ce755099a6972e7b71538c75f72dafa6024eb7e3` |
+| Offline install and local gates | `37b612e8c903d39aa551f2e69661996e01c617c6e06e8b11eaf218f929657327` |

@@ -1292,6 +1292,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     passed on `1fcd0f3c5`. After 12,289 volume and 1,536 file syncs, a
     fresh guest verified live and saved data and rollback. This checks
     guest loss before final readback.
+  - **Full 64 MiB mixed pressure still fails.** The [signed `ce405c21b` repeat](../validation/offline-transfer/README.md#same-build-local-gates-and-tight-mirror-pressure)
+    hit file `pwrite` `ENOSPC` before completing the workload. A separate
+    refusal arm recovered the exact synced prefixes, saved file and clone,
+    and completed offline volume rollback. The wider two-path FLUSH change
+    does not close the mixed capacity gate.
   - **Mixed overwrite stopped before the cut.** On [two 64 MiB members](../validation/power-cut/README.md#volume-overwrite-refused-before-the-cut-on-64-mib-members)
     the installed `0c2830283` returned `ENOSPC` on an allocated ublk page
     while running the concurrent workload. No fault had been injected.
