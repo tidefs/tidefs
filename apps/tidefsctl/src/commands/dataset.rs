@@ -1663,16 +1663,25 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
                 Err(release) => Err(format!("{error}; release refused import claim: {release}")),
             },
         };
-        let recover = |error| {
-            format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+        let recover = |owner: tidefs_pool_import::PoolImportOwner, error| {
+            let error = format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome");
+            match owner.release_for_recovery() {
+                Ok(()) => error,
+                Err(release) => format!("{error}; release import claim for recovery: {release}"),
+            }
         };
-        let writable = owner
-            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
-            .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
-        owner.activate_admitted_labels()
-            .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
-        let mut runtime = PoolRuntime::open(writable)
-            .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
+        let writable = match owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable) {
+            Ok(writable) => writable,
+            Err(error) => return Err(recover(owner, format!("writable Pool open failed: {error}"))),
+        };
+        if let Err(error) = owner.activate_admitted_labels() {
+            drop(writable);
+            return Err(recover(owner, format!("activate Pool labels: {error}")));
+        }
+        let mut runtime = match PoolRuntime::open(writable) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(recover(owner, format!("writable catalog open failed: {error}"))),
+        };
         let created = (|| {
             require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
             let dataset_id = runtime.next_named_dataset_id().map_err(|error| error.to_string())?;
@@ -1692,10 +1701,11 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             }?;
             Ok((dataset_id, geometry))
         })();
-        if runtime.publication_requires_reopen() {
-            return Err(recover(created.err().unwrap_or_else(|| "create requires reopen".into())));
-        }
+        let needs_reopen = runtime.publication_requires_reopen();
         drop(runtime);
+        if needs_reopen {
+            return Err(recover(owner, created.err().unwrap_or_else(|| "create requires reopen".into())));
+        }
         match (created, owner.export_offline()) {
             (result, Ok(())) => result,
             (Ok(_), Err(error)) => Err(format!("dataset creation committed but Pool export failed: {error}")),
