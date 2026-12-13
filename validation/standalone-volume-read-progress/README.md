@@ -171,7 +171,11 @@ and omit `--require-overlap` to check that two paths at the same depth
 still use the guarded path.
 
 Use `--flush-map-level 5` for the same standalone checks at maximum
-map depth. The single-path case allows overlap; two paths still wait.
+map depth. The single-path case and `--flush-pair-boundary branch`
+(256 MiB split) allow overlap. Use `--flush-pair-boundary outer` without
+`--require-overlap` to check that the 64 GiB split still waits. Add
+`--fault-flush-map` to the 256 MiB split case to verify the selector
+does not advance on damage to the second bottom node.
 
 To hold packing instead, use `instrument.py SOURCE flush-pack` from
 `validation/mounted-volume-preparation` on disposable source copies. Run
