@@ -3319,6 +3319,12 @@ In Linux QA, an injected export-label failure left both mirror members
 and the already committed hold and file bytes survived reopen. Mounted and
 persistent carrier export custody are unchanged.
 
+**Taken — snajpagent 841f, bookmark identity across offline recovery.**
+Bind bookmark creation to the source entry selected during read-only
+admission and deletion to the admitted bookmark. Refuse after recovery
+if the same name now selects a different entry. Keep live routing and
+the separate hold and release identity work unchanged.
+
 **Offline bookmark edits check operands before opening a writer.** With
 explicit members, `snapshot bookmark create` and `delete` validate the
 authenticated read-only root under the import claim. Linux mirror checks
