@@ -5341,16 +5341,16 @@ impl PoolVolume {
         Ok(Some(bytes))
     }
 
-    /// Read a bounded range in up to two dirty leaves. A standalone caller
-    /// can use the captured base to distinguish holes from uncopied data.
+    /// Read a bounded range in up to two dirty leaves. The captured base
+    /// distinguishes holes from committed data that still needs a read.
     pub fn read_pending_export_blocks(
         &self,
         start_block: u64,
         block_count: u64,
-        use_base_holes: bool,
+        standalone: bool,
     ) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
-        let limit = if use_base_holes { VOLUME_CHUNK_SIZE } else { 128 * 1024 };
+        let limit = if standalone { VOLUME_CHUNK_SIZE } else { 128 * 1024 };
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         if self.export_pin.is_none() || len == 0 || len > limit {
             return Ok(None);
@@ -5364,9 +5364,6 @@ impl PoolVolume {
             let end = start + (len / BLOCK) as u16;
             let edits = dirty.edits.range(start..end);
             if edits.clone().count() != usize::from(end - start) {
-                if !use_base_holes {
-                    return None;
-                }
                 // The verified spans are disjoint and ordered. Every base
                 // block intersecting the request must have its own edit.
                 let first = dirty.base.partition_point(|span| span.end() <= start);
@@ -12543,8 +12540,10 @@ mod tests {
         let bytes = volume.read_pending_export_blocks(first, 5, true).unwrap().unwrap();
         assert_eq!(bytes, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
         assert_eq!(bytes, volume.read_blocks(&pool, first, 5).unwrap());
-        assert!(volume.read_pending_export_blocks(first, 5, false).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(first - 1, 6, true).unwrap().is_none());
+        assert_eq!(volume.read_pending_export_blocks(first, 5, false).unwrap(), Some(bytes));
+        for standalone in [false, true] {
+            assert!(volume.read_pending_export_blocks(first - 1, 6, standalone).unwrap().is_none());
+        }
     }
 
     #[test]
