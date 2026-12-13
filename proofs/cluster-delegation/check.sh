@@ -17,6 +17,8 @@ set -- "$@" overwrite_requires_fresh_inode
 set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit
 set -- "$@" pending_mount_sync_exact mount_sync_refuses_minority
 set -- "$@" projected_suffix_cost cold_suffix_admission_exact admitted_suffix_funds_every_batch
+set -- "$@" renewal_selection_exact renewal_not_additive renewal_suffix_cost \
+  renewal_covers_offline_voter renewal_lag_and_stale_prefix
 set -- "$@" leader_credit_can_strand_follower replay_admission_exact replay_funds_whole_suffix
 set -- "$@" resume_requires_complete_original_selection
 set -- "$@" enrolled_limit_requires_distinct_journals admitted_charge_conserves_ceiling \

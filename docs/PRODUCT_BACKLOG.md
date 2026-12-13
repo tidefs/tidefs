@@ -39745,18 +39745,17 @@ least twice. The pair committed after the final check. The same descriptor
 recovered, but the first write still returned `EIO`. Investigate repeated
 collisions between voters without weakening quorum or extending the wait.
 
-**Taken — session 6952, clustered FUSE follower replay renewal.**
-Specify and check the prefix and charge conditions for replacing the
-three limits together. Cover stale offers, replay after leader loss and
-an offline voter in `cluster-protocol.md` and `proofs/cluster-delegation`.
-Design and model only. Do not change journal or voter behavior.
+**Clustered FUSE replay accounting.** The [renewal model](../openspec/changes/design-verified-tidefs/cluster-protocol.md#replacing-a-replay-limit)
+checks the three offers against one generation and the exact edit history.
+The lowest limit must cover missed edits before the leader can spend any
+additional space. The model rejects a stale prefix even at the same root.
 
-The
-[reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
-is not renewed after a cut. Before renewing any limit, bind its replacement
-to the verified prefix and cover all outstanding edits. Existing journals
-retain their recorded limits. Recheck the peak before admitting any edit
-that grows the live graph.
+**Open — clustered FUSE follower replay capacity.** Limits remain fixed.
+Before allowing renewal, compute cold replay cost from cumulative charges,
+not remaining balances. Verify a cut across a mixed five- and six-frame
+suffix, including refusal and retry. Preserve the old and proposed
+reservations until the log settles the proposal. Existing journals retain
+their limits. Recheck the peak before any edit can grow the live graph.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

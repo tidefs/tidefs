@@ -321,13 +321,39 @@ through follower catch-up and leader loss. Check a cut before selection
 on a voter reusing slots. Bootstrap reads the inode count from the verified
 catalog; no new walk or message is needed on the normal edit path.
 
-**Renewal remains open.** Keep the one ordered Pool log and select all
-three replacement ceilings together. Bind each offer to the Pool, dataset,
-roster, member, journal and exact cursor digest. Persist the reservation
-before offering it. No physical addresses cross members. A voter that has
-applied 30 frames and can guarantee another 12 offers 42, not 12 new frames
-above the leader's tip. With 36 already charged, the next six fit; a second
-six do not, even if the follower has been offline throughout.
+#### Replacing a replay limit
+
+**Design only.** A returning follower may have room for more writes, but
+the leader must first account for writes the follower missed. At
+`tidefs/tidefs@7072fa272`, [filesystem membership](../../../crates/tidefs-pool-log/src/lib.rs)
+is valid only at genesis. The [machine](../../../crates/tidefs-pool-log/src/machine.rs)
+initializes `remaining` there. Its `suffix_charge` subtracts the ending
+balance from the starting balance. That works only with a fixed limit.
+For example, start with 6 frames left, spend 6, then raise the limit by 6.
+Subtracting balances now says the offline voter needs **zero** frames.
+
+Keep the single ordered Pool log. Do not replay genesis or treat a vote
+as a reservation. Before introducing a renewal record, separate the
+cumulative charge from the replaceable limit. Compute the suffix cost as
+the change in cumulative charge. A replacement changes neither the charge
+nor the successful edit cursor. Reconstruct both from committed entries
+on leader change. Use checked arithmetic and reject overflow.
+
+Select all three offers in one committed record. Bind each to the Pool,
+dataset, roster slot, member, original journal, previous renewal generation
+and exact applied cursor digest. Persist the reservation before offering
+it. Keep it valid through a lost reply, an election and offline replay.
+One generation can select only one set of offers. A stale report cannot
+replace a later generation. No physical addresses cross members.
+
+At selection, verify each applied cursor against the successful edit
+prefix, including equal-root overwrites. Add its prefix charge to its
+net reservation. Reject the entire replacement if any resulting ceiling
+is below the charge already committed. Keep the prior limits on failure.
+For example, a voter that applied 30 frames and can guarantee another 12
+offers 42. With 36 already charged, the next six fit. A second six do not,
+even if that voter stays offline after offering. Adding 12 to the leader's
+36 instead would promise six frames twice.
 
 * Reserve against the **cold** path. Exclude both retained graphs, the sealed
   append window that restart can abandon, takeover and replay scratch. Keep
@@ -340,25 +366,37 @@ six do not, even if the follower has been offline throughout.
   and equal-root edits. If adding the complete batch exceeds the lowest
   ceiling, commit the existing request-bound `NoSpace` result. Missing or
   mismatched evidence cannot establish `ENOSPC` or authorize a write.
-* Renew by replacing a slot's ceiling at a verified prefix, never by adding
-  a repeated report. Refuse stale bindings. Reusable slots require a bound
-  on the **peak** live set during ordered replay, including both retained
-  views, before promising more writes than fit in the append arena. The
-  reclaimable format bit alone proves no such bound.
+* Reusable slots require a bound on the peak live set during ordered
+  replay, including both retained views. The reclaimable format bit alone
+  proves no such bound.
 
 This costs three ceilings and a checked debit per edit on the fixed roster,
-not an all-voter round trip on every `pwrite`. An absent voter can still
-limit progress at renewal. Do not trade away one-failure recovery for more
-space or reinterpret existing journals as having reservations. Extending
-the guarantee to an existing enrollment requires verified coverage of its
-entire committed suffix before cutover.
+not an all-voter round trip on every `pwrite`. Renewal must wait for all
+three offers. Until then, keep admitting edits under the old limits. An
+unresolved proposal must preserve both promises against the same history:
+reserve for the larger obligation, not the sum, and do not release it on a
+timeout. A voter that cannot cover both must not offer. After a crash,
+recover the active generation and any outstanding promise before offering
+space again. Existing journals retain their recorded limits. Any future
+cutover must verify coverage of the entire committed suffix.
 
 [FilesystemApply.v](../../../proofs/cluster-delegation/FilesystemApply.v)
 checks distinct journal identities, the minimum of the initial limits and
 the cumulative charge for first successes. It checks the net offer given
 the [allocator bounds](../../../proofs/local-allocator/VoterAppendWindow.v),
-and the reclaimable peak given the graph and batch sizes above. It does
-not prove actual device persistence or renewal. Reject an implementation if the
+and the reclaimable peak given the graph and batch sizes above.
+
+For the proposed renewal, `renewal_selection_exact` checks three distinct
+bindings, one generation, exact prefixes and the lowest absolute limit.
+`renewal_not_additive` rejects the same offers in the next generation.
+`renewal_covers_offline_voter` bounds missed edits plus further admissions
+under that limit, assuming the same committed history after election.
+`renewal_suffix_cost` justifies subtracting charges across a renewal. The
+model assumes authenticated offers, durable reservations and exact cursor
+identities. It does not prove that the allocator preserves overlapping
+promises, or that a voter can recover them after a cut.
+
+Reject an implementation if the
 [skewed capacity run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
 cannot recover the last acknowledged bytes, a lost refusal charges twice,
 or the reclaimable control stalls during its 70 offline edits. Also cut

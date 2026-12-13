@@ -441,3 +441,113 @@ Proof.
     congruence. }
   rewrite in_app_iff in X. tauto.
 Qed.
+
+(* Proposed renewal, not a second membership entry. Each authenticated
+   offer binds one roster slot (including member and journal), its last
+   selected generation and the exact applied history behind its cursor.
+   Net frames must remain reserved from that prefix through replay. *)
+Record replay_offer := ReplayOffer {
+  binding : nat; generation : nat; applied_edits : list stamp; net_frames : nat
+}.
+
+Section Renewal.
+Variable cost : stamp -> nat.
+Definition prefix_charge xs := list_sum (map cost xs).
+Definition offered_limit o := prefix_charge (applied_edits o) + net_frames o.
+
+Definition bound_offer slot gen history o :=
+  if (binding o =? slot) && (generation o =? gen) then
+    match consume (applied_edits o) history with
+    | Some _ => Some (slot, offered_limit o)
+    | None => None
+    end
+  else None.
+
+Definition matches_offer slot gen history o :=
+  binding o = slot /\ generation o = gen /\
+  exists suffix, history = applied_edits o ++ suffix.
+
+Lemma bound_offer_exact slot gen history o id cap :
+  bound_offer slot gen history o = Some (id, cap) ->
+  id = slot /\ cap = offered_limit o /\ matches_offer slot gen history o.
+Proof.
+  unfold bound_offer, matches_offer. destruct (_ && _) eqn:E; [|discriminate].
+  destruct (consume _ _) eqn:C; [|discriminate].
+  apply andb_true_iff in E. rewrite !Nat.eqb_eq in E.
+  apply consumed_exact_prefix in C. intros [= <- <-]. intuition eauto.
+Qed.
+
+(* Apply one committed renewal. None means leave the previous generation
+   and its limit alone. Charge is a property of the history, not the limit. *)
+Definition renew i j k gen history a b c :=
+  match enrolled_limit (bound_offer i gen history a) (bound_offer j gen history b)
+                       (bound_offer k gen history c) with
+  | Some limit => if prefix_charge history <=? limit then Some (S gen, limit) else None
+  | None => None
+  end.
+
+Theorem renewal_selection_exact i j k gen history a b c next limit :
+  renew i j k gen history a b c = Some (next, limit) ->
+  next = S gen /\ i <> j /\ i <> k /\ j <> k /\
+  matches_offer i gen history a /\ matches_offer j gen history b /\
+  matches_offer k gen history c /\ prefix_charge history <= limit /\
+  limit = replay_floor (offered_limit a) (offered_limit b) (offered_limit c).
+Proof.
+  unfold renew. destruct (enrolled_limit _ _ _) as [n|] eqn:E; [|discriminate].
+  destruct (prefix_charge history <=? n) eqn:F; [|discriminate].
+  apply Nat.leb_le in F. intros [= <- <-].
+  apply enrolled_limit_requires_distinct_journals in E as
+    (p & q & r & x & y & z & A & B & C & D).
+  apply bound_offer_exact in A as [-> [-> A]].
+  apply bound_offer_exact in B as [-> [-> B]].
+  apply bound_offer_exact in C as [-> [-> C]]. tauto.
+Qed.
+
+Theorem renewal_not_additive i j k gen history a b c next limit later :
+  renew i j k gen history a b c = Some (next, limit) ->
+  renew i j k next later a b c = None.
+Proof.
+  intro H. apply renewal_selection_exact in H as [-> [_ [_ [_ [[_ [G _]] _]]]]].
+  assert (old : (generation a =? S gen) = false) by (apply Nat.eqb_neq; lia).
+  unfold renew, bound_offer. rewrite old, andb_false_r. reflexivity.
+Qed.
+
+(* The cold path must subtract cumulative charges, not the remaining
+   balances: the latter may have increased at a renewal in the gap. *)
+Theorem renewal_suffix_cost prefix suffix :
+  prefix_charge (prefix ++ suffix) - prefix_charge prefix = prefix_charge suffix.
+Proof. unfold prefix_charge. rewrite map_app, list_sum_app. lia. Qed.
+
+(* This applies to each of the three offers by renewal_selection_exact.
+   An offline voter must fund both the existing gap and all admitted
+   first successes before the next renewal, regardless of leader changes. *)
+Theorem renewal_covers_offline_voter slot gen history o limit edits :
+  matches_offer slot gen history o ->
+  prefix_charge history <= limit -> limit <= offered_limit o ->
+  exists suffix, history = applied_edits o ++ suffix /\
+    prefix_charge suffix +
+      (replay_spent limit limit limit (prefix_charge history) edits - prefix_charge history)
+    <= net_frames o.
+Proof.
+  intros [_ [_ [suffix E]]] H C. exists suffix. split; [exact E|].
+  assert (F : replay_floor limit limit limit = limit) by (unfold replay_floor; lia).
+  pose proof (replay_funds_whole_suffix limit limit limit (prefix_charge history)
+                edits (prefix_charge history) limit) as B.
+  rewrite F in B. specialize (B H (Nat.le_refl _) (Nat.le_refl _)).
+  unfold offered_limit in C. subst history. unfold prefix_charge in *.
+  rewrite map_app, list_sum_app in *. lia.
+Qed.
+End Renewal.
+
+(* Six equal-root edits. The second voter offers 12 from the fifth edit.
+   One batch is already owed. A different stamp at the same root cannot
+   be substituted for that prefix, even with ample space. *)
+Example renewal_lag_and_stale_prefix :
+  let row n := Stamp n 1 n 7 7 in
+  let prior := row 1 :: row 2 :: row 3 :: row 4 :: row 5 :: nil in
+  let history := prior ++ row 6 :: nil in
+  let select cursor net := renew (fun _ => 6) 1 2 3 0 history
+    (ReplayOffer 1 0 history 24) (ReplayOffer 2 0 cursor net) (ReplayOffer 3 0 history 24) in
+  select prior 12 = Some (1, 42) /\ replay_spent 60 42 60 36 (6 :: 6 :: nil) = 42 /\
+  select prior 5 = None /\ select (Stamp 1 1 99 7 7 :: tl prior) 24 = None.
+Proof. repeat split; reflexivity. Qed.
