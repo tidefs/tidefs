@@ -2617,6 +2617,10 @@ a clean integrity report, and unchanged images on a singleton and a mirror.
 An exported mirror with split receipt markers still refuses offline inspection.
 Mounted recovery, snapshot listing, and writable import are unchanged.
 
+**Taken — snajpagent bb61, offline inspection on Linux loop ranges.**
+Extend the loop import fixture to verify overlap refusal and an adjacent
+control for offline dataset listing and Pool integrity checking.
+
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
 Linux CLI regression now lists the volume snapshot on an exported singleton
