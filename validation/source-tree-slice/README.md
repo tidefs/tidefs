@@ -242,3 +242,49 @@ that waits for them and preserve the explicit-sync recovery floor.
 | Stock and private timing sources | `tidefs/tidefs@705050cf3`, `tidefs/tidefs@8fe336f96` |
 | Interleaved timing and reopen log | `e9b6059212700cdd4655a1982923db0128dca4616520701b089c6cf1e990041e` |
 | In-process phase samples | `0e0685aa9bde00796b26c73c533fbddab08e8b7c0f4bed2b556ec206d8c1f51e` |
+
+## Buffered tar extraction with a RAM-backed member
+
+A stock `tar` extraction on an ordinary buffered FUSE mount still put nearly
+all owner CPU time on one thread when the backing member was a sparse tmpfs
+file. This was a separate 2,994-path TideFS source fixture, not the Linux
+selftests slice or a physical-media performance comparison. The qualified
+hosted READ/WRITE options were unset. After each of four runs, clean export
+and read-only import verified all paths and metadata and 63,987,953 bytes in
+2,483 files.
+
+| Observation | Result |
+| --- | ---: |
+| Untraced tar extraction | 5.478 s |
+| Untraced subsequent file and directory sync | 1.297 s |
+| Untraced FUSE dispatcher CPU during extraction | 3.625 of 3.687 owner CPU seconds |
+| Trace: 13,670 FUSE `WRITE` replies | 1.382 s total dispatch-to-reply time |
+| Trace: 2,483 FUSE `FLUSH` replies | 1.238 s total dispatch-to-reply time |
+| Trace: successful member syncs within the `FLUSH` intervals | 2,495 calls, 4.1 ms total on tmpfs |
+
+The request trace joined all callers during tar's request window. Filtering
+by tar's PID alone misses operations whose kernel requests have no matching
+caller PID. Time from request receipt to reply is neither CPU time nor kernel
+queueing time. In a separate sampling run, two BLAKE3 symbols accounted for
+about 21% of 225 userspace CPU samples. That sample does not identify which
+hashes can be removed or moved, and it does not rank the causes of the current
+operator run.
+
+The RAM-backed result isolates a serial software cost; the existing mirror
+measurements also show a substantial cost from member barriers on disk. Keep
+both effects in the acceptance workload. Pair a change to ordinary `WRITE`
+and close with an unchanged build and OpenZFS on equivalent disk, using the
+fixed Linux selftests slice above. Measure tar separately from explicit sync,
+verify exact contents on reopen, and check close errors and the explicit-sync
+recovery boundary. Do not substitute aligned single-leaf `fsync` throughput
+for this test.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Linux CLI source; hosted options unset | `37d9fcb6ef9c2c933398107be53954362d5c8c1c` |
+| CLI | `3c0b4e1a979731589c7a9ee5e1cac517ecd0b79b6164c7da7290784820db5f2a` |
+| Uncompressed archive | `27b85eae962e79052812e5203a0b781f49d8e2855882455170b074d422ef26dd` |
+| Oracle | `13d145f6258d5aa036fbfd83f12630f5aa037ca8d5c9581a489101f231cd1375` |
+| Timing and CPU sample | `8480e38fc6ba9eb884e6da4522a116b28bfcfe6d33a840ba0a12d1f50f47da1c` |
+| Syscall summary | `5ad3f97b69db2369ca71e55d3cea4dee4236ed04f4879bf674728a928e14df23` |
+| FUSE request and member-call join | `d5458dd34ae2ccab1c9443840717f6ad7dd7a18def6f48fe6c3d25ec4e32848c` |

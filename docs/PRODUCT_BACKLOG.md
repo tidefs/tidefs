@@ -12961,6 +12961,10 @@ parent barrier](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRIT
 cut the two-client barrier count from 64 to 48 without changing selection.
 Hosted writes reached 16.91 MiB/s versus 52.51 MiB/s for OpenZFS. Already
 acknowledged dirty buffers still need a separate ready commit set.
+In a separate [buffered tar diagnostic](../validation/source-tree-slice/README.md#buffered-tar-extraction-with-a-ram-backed-member),
+the dispatcher used 98% of owner CPU even with a RAM-backed member. The
+operator's extraction report makes ordinary `WRITE` and close the next
+acceptance workload, not the aligned single-leaf sync benchmark.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 
