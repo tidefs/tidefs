@@ -45,6 +45,128 @@ fn offline_volume_rollback_restores_an_exported_mirror() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_snapshot_scrub_rejects_one_damaged_copy_of_retained_payload() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-vol-scrub",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(32 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+    let mut runtime =
+        PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    runtime
+        .create_volume(
+            "data",
+            DatasetId::from_bytes([13; 16]),
+            4 << 20,
+            Vec::new(),
+            DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    let mut retained = [0; 4096];
+    blake3::Hasher::new()
+        .update(b"discardable retained volume scrub fixture")
+        .finalize_xof()
+        .fill(&mut retained);
+    let current = [0x62; 4096];
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &retained).unwrap();
+    data.flush(&mut runtime).unwrap();
+    let saved = runtime.create_volume_snapshot("data@saved").unwrap();
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &current).unwrap();
+    data.flush(&mut runtime).unwrap();
+    let later = runtime.create_volume_snapshot("data@later").unwrap();
+    drop(data);
+    drop(runtime);
+
+    let scrub = |name: &str| {
+        let target = format!("{pool}/data@{name}");
+        let mut command = ctl();
+        command
+            .args(["snapshot", "scrub", &target, "--devices"])
+            .args(&members)
+            .env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX");
+        command
+    };
+    let verify = |name: &str, generation| {
+        let report = json(&mut scrub(name));
+        assert_eq!(report["snapshot"], format!("{pool}/data@{name}"));
+        assert_eq!(report["scope"], "retained-volume-snapshot");
+        assert_eq!(report["pass"], true);
+        assert_eq!(report["repair_attempted"], false);
+        assert_eq!(report["state_source"], "offline-explicit-devices");
+        assert_eq!(report["snapshot_generation"], generation);
+        assert_eq!(report["payloads"], 1);
+    };
+    assert_no_member_writes(&members, || {
+        verify("saved", saved.snapshot_generation);
+        verify("later", later.snapshot_generation);
+    });
+
+    // Both members contain the retained-only bytes. Damage exactly one copy
+    // after proving the exported verifier accepted the same root.
+    let needle = &retained[1103..1167];
+    let locate = |member: &Path| {
+        let image = std::fs::read(member).unwrap();
+        let mut positions = image
+            .windows(needle.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == needle).then_some(offset));
+        let first = positions.next().expect("retained payload on member");
+        assert!(
+            positions.next().is_none(),
+            "retained payload must be unique"
+        );
+        first as u64
+    };
+    let left = locate(&members[0]);
+    locate(&members[1]);
+    let damaged = File::options().write(true).open(&members[0]).unwrap();
+    damaged.write_all_at(&[needle[0] ^ 0x80], left).unwrap();
+    damaged.sync_all().unwrap();
+    assert_no_member_writes(&members, || {
+        let output = scrub("saved").arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pass"], false, "{report}");
+        assert_eq!(report["repair_attempted"], false, "{report}");
+        assert!(
+            !report["scan_error"].as_str().unwrap().is_empty(),
+            "{report}"
+        );
+        verify("later", later.snapshot_generation);
+        let closed = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+        assert!(
+            closed["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|member| member["pool_state"] == "EXPORTED")
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_filesystem::{
