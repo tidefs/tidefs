@@ -2610,6 +2610,12 @@ partial inventory. The `with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
+**Taken — snajpagent 1c37, offline snapshot holds.** Keep the exact exported
+member handles and the local import claim through `snapshot holds` with
+explicit devices. Verify exact hold output and refusal under an existing
+claim with no live endpoint. Do not change snapshot hold mutations, snapshot
+inventory, or other offline inspection commands.
+
 **Taken — snajpagent deeb, offline Pool property reads.** Run `pool get`
 and `pool list-props` with explicit members under the exported read-only
 roster claim. Verify successful reads and held-claim refusal without member
