@@ -25680,6 +25680,10 @@ releasing holds now refuse that ambiguity without changing either count.
 Explicit members still select their Pool. When one owner remains, name-only
 operations work again and do not change the exported Pool.
 
+**Taken — session e384, unique live owner for name-only snapshot destroy and rollback.**
+Do not delete a snapshot or publish an older root when two live Pools
+share the requested name. Leave explicit-member and canonical operations unchanged.
+
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
 returned the exact saved bytes on stdout or in a new output file. Tests
