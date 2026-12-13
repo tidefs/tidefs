@@ -13013,6 +13013,11 @@ The [model](../proofs/local-root/CanonicalRecoveryProbe.v) checks that only a
 verified selection can authorize success. The installed live and offline
 `pool integrity-check` paths were not changed.
 
+**Taken — snajpagent deeb, mounted recovery audit.** Make the mounted
+root filesystem report the exact authenticated typed root already selected
+by its Pool, just like named filesystems. Keep raw repair-history consumers,
+the separate cold audit, and the crash matrix outside this slice.
+
 **Open — recovery audit and crash-matrix diagnostics.** The healthy
 `transaction_manifest_is_written_and_validated_without_repair` test reported
 `EmptyStore` on `146ce4aaa` although mounted readback succeeded. The
