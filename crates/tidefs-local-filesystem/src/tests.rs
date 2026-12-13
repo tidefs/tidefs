@@ -6635,9 +6635,12 @@ fn online_verifier_reports_clean_committed_roots_without_mutation() {
     fs.replace_file("/docs/data.bin", &current)
         .expect("replace current");
 
+    fs.sync_all().expect("sync current root");
     let generation_before = fs.stats().filesystem_generation;
     let next_inode_before = fs.stats().next_inode_id;
-    let verifier = fs.online_verifier_report().expect("verify online");
+    let frontier = fs.store.pool().raw_member_next_records();
+    let key = fs.filesystem.root_authentication_key;
+    let verifier = fs.canonical_dataset_online_verifier_report().expect("verify canonical root");
     assert_eq!(verifier.spec, ONLINE_VERIFIER_SPEC);
     assert_eq!(verifier.outcome, OnlineVerifierOutcome::Clean);
     assert!(verifier.passed());
@@ -6647,11 +6650,12 @@ fn online_verifier_reports_clean_committed_roots_without_mutation() {
         verifier.selected_root.as_ref().map(|root| root.generation),
         Some(generation_before)
     );
-    assert!(verifier.verified_committed_roots.len() >= 2);
-    assert!(verifier.checked_transaction_manifests >= 2);
-    assert!(verifier.checked_content_objects >= 2);
+    assert_eq!(verifier.verified_committed_roots.len(), 1);
+    assert_eq!(verifier.checked_transaction_manifests, 1);
+    assert!(verifier.checked_content_objects >= 1);
     assert!(verifier.checked_content_chunks >= 2);
-    assert!(verifier.verified_snapshot_roots >= 1);
+    assert_eq!(verifier.verified_snapshot_roots, 1);
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
     assert_eq!(fs.stats().filesystem_generation, generation_before);
     assert_eq!(fs.stats().next_inode_id, next_inode_before);
     assert_eq!(
@@ -6661,9 +6665,14 @@ fn online_verifier_reports_clean_committed_roots_without_mutation() {
     );
     drop(fs);
 
-    let path_report = verify_online(&root, options()).expect("verify by root path");
-    assert_eq!(path_report.outcome, OnlineVerifierOutcome::Clean);
-    assert!(path_report.passed());
+    let (mut runtime, dataset) = open_cold_recovery_runtime(&root, &options()).unwrap();
+    let cold = verify_online_canonical_dataset(&mut runtime, dataset.unwrap(), key)
+        .expect("verify canonical root on read-only reopen");
+    assert_eq!(cold.outcome, OnlineVerifierOutcome::Clean);
+    assert!(cold.passed());
+    assert_eq!(cold.selected_root, verifier.selected_root);
+    assert_eq!(cold.verified_snapshot_roots, verifier.verified_snapshot_roots);
+    drop(runtime);
     cleanup(&root);
 }
 
@@ -6677,6 +6686,9 @@ fn online_verifier_reports_corrupt_candidate_without_changing_live_truth() {
         .expect("write stable file");
     fs.sync_all().expect("sync stable root");
     let committed_generation = fs.stats().filesystem_generation;
+    let canonical_before = fs.canonical_dataset_online_verifier_report().unwrap();
+    assert!(canonical_before.passed());
+    let selected_before = canonical_before.selected_root.unwrap();
     let bad_transaction_id = committed_generation.saturating_add(1);
     let bad_slot = root_slot_for_transaction(bad_transaction_id);
     fs.store
@@ -6692,6 +6704,7 @@ fn online_verifier_reports_corrupt_candidate_without_changing_live_truth() {
         .sync_all()
         .expect("sync corrupt candidate");
 
+    let frontier = fs.store.pool().raw_member_next_records();
     let verifier = fs
         .online_verifier_report()
         .expect("verify corrupt candidate");
@@ -6703,10 +6716,13 @@ fn online_verifier_reports_corrupt_candidate_without_changing_live_truth() {
             && issue.slot == Some(bad_slot)
             && issue.severity == OnlineVerifierIssueSeverity::Error
     }));
-    assert_eq!(
-        verifier.selected_root.as_ref().map(|root| root.generation),
-        Some(committed_generation)
-    );
+    // The raw diagnostic has no valid raw candidate. It must not pretend
+    // that the separately published canonical root came from this ring.
+    assert!(verifier.selected_root.is_none());
+    let canonical_after = fs.canonical_dataset_online_verifier_report().unwrap();
+    assert!(canonical_after.passed());
+    assert_eq!(canonical_after.selected_root, Some(selected_before));
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
     assert!(!verifier.mutates_storage());
     assert_eq!(fs.stats().filesystem_generation, committed_generation);
     assert_eq!(

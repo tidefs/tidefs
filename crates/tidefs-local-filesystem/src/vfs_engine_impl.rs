@@ -10553,20 +10553,27 @@ mod tests {
                 .expect("publish invalid mounted canonical root");
         }
 
+        let frontier = engine.fs.borrow().store.pool().raw_member_next_records();
         let failed_json = live_pool_admin(&engine, "integrity-check", json!({}), true);
         assert_eq!(failed_json["ok"], false, "failed response: {failed_json}");
         assert_eq!(failed_json["json"]["pass"], false);
         assert_eq!(failed_json["json"]["state_source"], "live-owner");
-        assert_eq!(failed_json["json"]["statfs"]["available"], false);
-        assert!(failed_json["json"]["statfs"]["error"]
-            .as_str()
-            .is_some_and(|error| !error.is_empty()));
+        // A live capacity projection remains available from the mounted owner.
+        // It is not evidence that the newly selected root can be decoded.
+        assert_eq!(failed_json["json"]["statfs"]["available"], true);
+        assert!(failed_json["json"]["statfs"].get("error").is_none());
+        assert_eq!(failed_json["json"]["verifier"]["selected_root"], Value::Null);
         assert_eq!(failed_json["json"]["verifier"]["root_slot_count"], 1);
         assert_eq!(failed_json["json"]["verifier"]["root_candidates_seen"], 1);
         assert!(
             failed_json["json"]["verifier"]["issues"]
                 .as_array()
-                .is_some_and(|issues| !issues.is_empty()),
+                .is_some_and(|issues| issues.iter().any(|issue| {
+                    issue["reason"].as_str().is_some_and(|reason| {
+                        reason.contains("canonical mounted verifier failed")
+                            && reason.contains("local filesystem root commit")
+                    })
+                })),
             "failed report should retain verifier issues: {failed_json}"
         );
 
@@ -10578,6 +10585,8 @@ mod tests {
                 .is_some_and(|text| text.contains("pass:          no") && text.contains("issues:")),
             "human report should retain failed findings: {failed_human}"
         );
+        assert_eq!(engine.fs.borrow().store.pool().raw_member_next_records(), frontier);
+        drop(engine);
     }
 
     #[test]
