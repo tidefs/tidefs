@@ -477,6 +477,14 @@ pub const POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE: usize = 16;
 /// BLAKE3-256 checksum bytes after the indexed GUID array.
 pub const POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE: usize = 32;
 
+/// Maximum member count representable by a V1 topology roster in a label.
+/// Further label extensions can consume some of this space.
+pub const POOL_LABEL_V1_MAX_MEMBERS: u32 = ((POOL_LABEL_SIZE
+    - POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
+    - POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
+    - POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE)
+    / POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE) as u32;
+
 /// Minimum encoded roster size for a one-member Pool.
 pub const POOL_LABEL_TOPOLOGY_ROSTER_V1_MIN_WIRE_SIZE: usize =
     POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
@@ -802,7 +810,7 @@ pub fn encode_label_with_all_extensions(
         return Err(LabelError::BufferTooSmall);
     }
     let roster_wire_size = topology_roster_v1
-        .map(topology_roster_v1_wire_size)
+        .map(|members| topology_roster_v1_wire_size_for_count(members.len()))
         .transpose()?;
     if let Some(wire_size) = roster_wire_size {
         if device_layout_v1.is_none()
@@ -959,31 +967,12 @@ fn encode_label_header(
     Ok(())
 }
 
-fn topology_roster_v1_wire_size(members: &[[u8; 16]]) -> Result<usize, LabelError> {
-    if members.is_empty() || members.len() > u32::MAX as usize {
-        return Err(LabelError::BadTopologyRoster);
-    }
-    let member_bytes = members
-        .len()
-        .checked_mul(POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE)
-        .ok_or(LabelError::BadTopologyRoster)?;
-    POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
-        .checked_add(member_bytes)
-        .and_then(|size| size.checked_add(POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE))
-        .filter(|size| {
-            POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
-                .checked_add(*size)
-                .is_some_and(|end| end <= POOL_LABEL_SIZE)
-        })
-        .ok_or(LabelError::BadTopologyRoster)
-}
-
 fn encode_topology_roster_v1(
     label: &PoolLabelV1,
     members: &[[u8; 16]],
     buf: &mut [u8],
 ) -> Result<(), LabelError> {
-    let wire_size = topology_roster_v1_wire_size(members)?;
+    let wire_size = topology_roster_v1_wire_size_for_count(members.len())?;
     validate_topology_roster_v1(label, members)?;
 
     let start = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET;
@@ -1011,7 +1000,7 @@ fn validate_topology_roster_v1(
     label: &PoolLabelV1,
     members: &[[u8; 16]],
 ) -> Result<(), LabelError> {
-    topology_roster_v1_wire_size(members)?;
+    topology_roster_v1_wire_size_for_count(members.len())?;
     if label.device_count as usize != members.len()
         || label.device_index as usize >= members.len()
         || members[label.device_index as usize] != label.device_guid
@@ -1146,17 +1135,12 @@ pub fn decode_pool_lifecycle_v1(
 }
 
 fn topology_roster_v1_wire_size_for_count(member_count: usize) -> Result<usize, LabelError> {
-    if member_count == 0 {
+    if !(1..=POOL_LABEL_V1_MAX_MEMBERS as usize).contains(&member_count) {
         return Err(LabelError::BadTopologyRoster);
     }
-    POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
-        .checked_add(
-            member_count
-                .checked_mul(POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE)
-                .ok_or(LabelError::BadTopologyRoster)?,
-        )
-        .and_then(|size| size.checked_add(POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE))
-        .ok_or(LabelError::BadTopologyRoster)
+    Ok(POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
+        + member_count * POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE
+        + POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE)
 }
 
 pub fn decode_label(buf: &[u8]) -> Result<PoolLabelV1, LabelError> {
@@ -1468,25 +1452,11 @@ pub fn decode_topology_roster_v1(
     }
     let topology_generation = u64::from_le_bytes(roster[12..20].try_into().unwrap());
     let member_count = u32::from_le_bytes(roster[20..24].try_into().unwrap()) as usize;
-    if member_count == 0 {
+    let wire_size = topology_roster_v1_wire_size_for_count(member_count)?;
+    if roster.len() < wire_size {
         return Err(LabelError::BadTopologyRoster);
     }
-    let member_bytes_len = member_count
-        .checked_mul(POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE)
-        .ok_or(LabelError::BadTopologyRoster)?;
-    let checksum_offset = POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
-        .checked_add(member_bytes_len)
-        .ok_or(LabelError::BadTopologyRoster)?;
-    let wire_size = checksum_offset
-        .checked_add(POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE)
-        .ok_or(LabelError::BadTopologyRoster)?;
-    if POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
-        .checked_add(wire_size)
-        .is_none_or(|end| end > POOL_LABEL_SIZE)
-        || roster.len() < wire_size
-    {
-        return Err(LabelError::BadTopologyRoster);
-    }
+    let checksum_offset = wire_size - POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE;
     let expected_checksum = &roster[checksum_offset..wire_size];
     if blake3::hash(&roster[..checksum_offset]).as_bytes() != expected_checksum {
         return Err(LabelError::TopologyRosterChecksumMismatch);
@@ -1861,6 +1831,21 @@ mod tests {
         assert_eq!(decoded.checksum, sealed.checksum);
         assert_eq!(decode_device_layout_v1_bytes(&buf).unwrap(), Some(layout));
         assert!(verify_label_checksum(&decoded));
+    }
+
+    #[test]
+    fn topology_roster_count_limit_matches_label_envelope() {
+        let max = POOL_LABEL_V1_MAX_MEMBERS as usize;
+        let end = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
+            + topology_roster_v1_wire_size_for_count(max).unwrap();
+        assert!(end <= POOL_LABEL_SIZE);
+        assert!(end + POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE > POOL_LABEL_SIZE);
+        for count in [0, max + 1] {
+            assert_eq!(
+                topology_roster_v1_wire_size_for_count(count),
+                Err(LabelError::BadTopologyRoster)
+            );
+        }
     }
 
     #[test]

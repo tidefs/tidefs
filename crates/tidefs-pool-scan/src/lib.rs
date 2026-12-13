@@ -50,7 +50,8 @@ use tidefs_types_pool_label_core::{
     POOL_LABEL_LIFECYCLE_V1_HEADER_SIZE, POOL_LABEL_MAGIC, POOL_LABEL_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE,
     POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET,
-    POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_VERSION, POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
+    POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_MAX_MEMBERS, POOL_LABEL_V1_VERSION,
+    POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
 };
 
 #[cfg(any(feature = "distributed-repair", test))]
@@ -2442,6 +2443,13 @@ pub enum AssemblyError {
         /// Actual count.
         found: u32,
     },
+    /// The declared member count cannot be represented by a V1 topology roster.
+    InvalidMemberCount {
+        /// Member path carrying the declared count.
+        device_path: PathBuf,
+        /// Declared member count.
+        count: u32,
+    },
     /// A selected label names a member outside its declared roster.
     MemberIndexOutOfRange {
         /// Member path carrying the invalid index.
@@ -2528,6 +2536,11 @@ impl std::fmt::Display for AssemblyError {
                     device_path.display()
                 )
             }
+            Self::InvalidMemberCount { device_path, count } => write!(
+                f,
+                "declared member count {count} is outside 1..={POOL_LABEL_V1_MAX_MEMBERS} on {}",
+                device_path.display()
+            ),
             Self::MemberIndexOutOfRange {
                 device_path,
                 index,
@@ -2660,6 +2673,12 @@ impl PoolAssembler {
         let ref_uuid = first.pool_guid.ok_or(AssemblyError::NoLabeledDevices)?;
         let ref_gen = first.topology_generation.unwrap_or(0);
         let ref_count = first.device_count.unwrap_or(candidates.len() as u32);
+        if !(1..=POOL_LABEL_V1_MAX_MEMBERS).contains(&ref_count) {
+            return Err(AssemblyError::InvalidMemberCount {
+                device_path: first.device_path.clone(),
+                count: ref_count,
+            });
+        }
         let ref_policy = first.redundancy_policy.unwrap_or_default();
         let mut completed_evacuations = Vec::new();
 

@@ -141,6 +141,19 @@ Section AssemblyIdentity.
 End AssemblyIdentity.
 
 Section AssemblyBounds.
+  (* The label layout supplies the bound. Count is checked before work
+     proportional to the declared roster, including missing-index output. *)
+  Definition assembly_count_admitted max_count count :=
+    andb (Nat.ltb 0 count) (Nat.leb count max_count).
+
+  Theorem admitted_count_bounds_roster_enumeration max_count count :
+    assembly_count_admitted max_count count = true ->
+    0 < count /\ length (seq 0 count) <= max_count.
+  Proof.
+    unfold assembly_count_admitted. rewrite Bool.andb_true_iff, length_seq.
+    intros [Positive Bounded]. split; [now apply Nat.ltb_lt | now apply Nat.leb_le].
+  Qed.
+
   Definition assembly_indices_admitted count indices :=
     forallb (fun index => Nat.ltb index count) indices.
 

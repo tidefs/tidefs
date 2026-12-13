@@ -177,7 +177,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
-fn offline_status_requires_distinct_in_range_members() {
+fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
     let config = PoolCreateConfig {
@@ -225,23 +225,30 @@ fn offline_status_requires_distinct_in_range_members() {
     let mut raw = [0; POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
     file.read_exact_at(&mut raw, 0).unwrap();
     let layout = decode_device_layout_v1_bytes(&raw).unwrap().unwrap();
-    let mut label = decode_label(&raw).unwrap();
+    let label = decode_label(&raw).unwrap();
     assert_eq!(label.device_count, 2);
-    label.device_index = label.device_count;
-    let label = seal_label_with_all_extensions(label, Some(&layout), None, None).unwrap();
-    encode_label_with_all_extensions(&label, Some(&layout), None, None, &mut raw).unwrap();
-    file.write_all_at(&raw, 0).unwrap();
-    file.write_all_at(&raw, CAPACITY - POOL_LABEL_SIZE as u64).unwrap();
-    file.sync_all().unwrap();
-    let malformed_before = digest(&cloned);
-    let refused = status(&[&cloned]);
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
-    assert_eq!(report["ok"], false, "{report}");
-    assert!(report.get("health").is_none(), "{report}");
-    let error = report["error"].as_str().unwrap();
-    assert!(error.contains("member index 2 is outside the declared roster of 2"), "{report}");
-    assert!(error.contains(cloned.to_str().unwrap()), "{report}");
+    let mut refuse_label = |index, count, reason: &str| {
+        let mut malformed = label.clone();
+        malformed.device_index = index;
+        malformed.device_count = count;
+        let sealed = seal_label_with_all_extensions(malformed, Some(&layout), None, None).unwrap();
+        encode_label_with_all_extensions(&sealed, Some(&layout), None, None, &mut raw).unwrap();
+        file.write_all_at(&raw, 0).unwrap();
+        file.write_all_at(&raw, CAPACITY - POOL_LABEL_SIZE as u64).unwrap();
+        file.sync_all().unwrap();
+        let malformed_before = digest(&cloned);
+        let refused = status(&[&cloned]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("health").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(reason) && error.contains(cloned.to_str().unwrap()), "{report}");
+        assert_eq!(digest(&cloned), malformed_before);
+    };
+    refuse_label(2, 2, "member index 2 is outside the declared roster of 2");
+    refuse_label(0, 16_346, "declared member count 16346 is outside 1..=16345");
+    refuse_label(0, 0, "declared member count 0 is outside 1..=16345");
 
     let complete: &[&Path] = &[&members[0], &members[1]];
     let degraded: &[&Path] = &[&members[0]];
@@ -254,7 +261,6 @@ fn offline_status_requires_distinct_in_range_members() {
         assert_eq!(report["health"], health, "{report}");
     }
     assert_eq!(members.each_ref().map(|member| digest(member)), before);
-    assert_eq!(digest(&cloned), malformed_before);
     assert!(!claim.exists(), "offline status leaked the Pool claim");
 }
 

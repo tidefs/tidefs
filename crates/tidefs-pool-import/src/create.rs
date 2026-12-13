@@ -38,7 +38,7 @@ use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_device_layout,
     encode_vcrl_ledger_into, pool_guid_to_uuid32, seal_label_with_device_layout, vcrl_required_len,
     DeviceClass, DeviceLayoutV1Bytes, LabelError, PoolLabelV1, PoolState, VcrlEntry,
-    POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE, POOL_LABEL_SIZE,
+    POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE, POOL_LABEL_SIZE, POOL_LABEL_V1_MAX_MEMBERS,
     POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
 };
 
@@ -878,10 +878,15 @@ impl PoolCreator {
             return Err(CreateError::NoDevices);
         }
 
-        let device_count = u32::try_from(devices.len()).map_err(|_| CreateError::Io {
-            device_path: None,
-            msg: "pool device count exceeds u32".to_string(),
-        })?;
+        if devices.len() > POOL_LABEL_V1_MAX_MEMBERS as usize {
+            return Err(CreateError::Io {
+                device_path: None,
+                msg: format!(
+                    "pool device count exceeds V1 label limit of {POOL_LABEL_V1_MAX_MEMBERS}"
+                ),
+            });
+        }
+        let device_count = devices.len() as u32;
         validate_redundancy_policy(config.redundancy, device_count)?;
 
         // Phase 1: open the exact roster and check that its write ranges do
@@ -1333,6 +1338,22 @@ mod tests {
         assert_eq!(outcome.state, PoolState::Exported);
         assert!(outcome.committed_root.is_valid());
         assert_eq!(outcome.committed_root.epoch_number, 1);
+    }
+
+    #[test]
+    fn create_pool_refuses_unrepresentable_member_count_before_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = vec![dir.path().join("absent"); POOL_LABEL_V1_MAX_MEMBERS as usize + 1];
+        let config = PoolCreateConfig {
+            pool_name: "oversized".into(),
+            pool_guid: None,
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        let refused = PoolCreator::create_pool_zeroed(&devices, &config).unwrap_err();
+        assert!(refused.to_string().contains("pool device count exceeds V1 label limit"));
+        assert!(!devices[0].exists());
     }
 
     #[test]

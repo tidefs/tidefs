@@ -2873,11 +2873,13 @@ claim. A genuine pair still reports `ONLINE`, and one genuine member reports
 `DEGRADED`. This does not change label-only inventory or the admitted-count
 check for offline Store inspection.
 
-**Taken — snajpagent ba0690, declared Pool roster count.** Use the
-maximum representable V1 topology roster count to bound ordinary label
-roster encoding and decoding, Pool assembly, and creation admission.
-Check offline status refusal before missing-index enumeration and preserve
-ordinary complete and degraded status.
+**Pool assembly bounds the declared roster count before enumeration.** The
+previous Linux CLI reported `DEGRADED` for a 16,346-member Pool even though
+the V1 label envelope cannot hold its roster. Offline `pool status` now
+refuses that count and zero without reporting health, changing media, or
+leaving a claim. Genuine complete and degraded controls still pass. The
+roster codec and creation admission share the 16,345-member format ceiling;
+this is not qualification of a Pool at that size or with every extension.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
