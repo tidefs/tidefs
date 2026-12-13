@@ -114,6 +114,18 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
         "--json",
     ];
     let path = dir.path().join("member");
+    let refused = |out: Output, code| {
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON create refusal ({error}): {out:?}"));
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let error = report["error"].as_str().expect("create refusal reason");
+        assert_eq!(
+            report,
+            serde_json::json!({"ok":false,"command":"pool create","error":error})
+        );
+        error.to_owned()
+    };
     // Unsupported options must not fall through to the legacy formatter.
     assert!(
         !run(&[&create[..], &["--redundancy", "replicated=2"]].concat())
@@ -122,12 +134,28 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     );
     assert!(!path.exists());
     let mut invalid = create;
-    invalid[9] = "2097152"; // no room for any root leaves
-    assert!(!run(&invalid).status.success());
-    assert!(!path.exists());
+    for (size, reason) in [
+        ("16EiB", "byte size overflows u64"),
+        ("0.1B", "size must resolve to a whole number of bytes"),
+    ] {
+        invalid[9] = size;
+        let diagnostic = format!("invalid --member-bytes: {reason}");
+        assert_eq!(refused(run(&invalid), 2), diagnostic);
+        let text = run(&invalid[..invalid.len() - 1]);
+        assert_eq!(text.status.code(), Some(2), "{text:?}");
+        assert!(text.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&text.stderr).contains(&diagnostic));
+        assert!(!path.exists());
+    }
+    for (size, reason) in [("2097152", "InvalidCapacity"), ("2101248", "NoSpace")] {
+        invalid[9] = size;
+        let error = refused(run(&invalid), 1);
+        assert!(error.contains(reason), "{error}");
+        assert!(!path.exists());
+    }
     // O_EXCL must also protect a dangling link and its not-yet-existing target.
     std::os::unix::fs::symlink("elsewhere", &path).unwrap();
-    assert!(!run(&create).status.success());
+    refused(run(&create), 1);
     assert_eq!(fs::read_link(&path).unwrap(), Path::new("elsewhere"));
     assert!(!dir.path().join("elsewhere").exists());
     fs::remove_file(&path).unwrap();
@@ -135,8 +163,17 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     assert_eq!(created["generation"], 1);
     assert_eq!(fs::metadata(&path).unwrap().len(), 4194304);
     let contents = fs::read(&path).unwrap();
-    assert!(!run(&create).status.success());
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let error = refused(run(&create), 1);
+    let text = run(&create[..create.len() - 1]);
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&text.stderr),
+        format!("tidefsctl pool create: {error}\n")
+    );
     assert_eq!(fs::read(&path).unwrap(), contents);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
     let status_args = [
         "pool",
         "status",
