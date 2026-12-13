@@ -948,3 +948,12 @@ Theorem full_standalone_zero_matches_guarded start count preserve captured live 
   zero_keeps_mapping preserve captured = zero_keeps_mapping preserve live /\
   zero_keeps_mapping false live = false /\ zero_keeps_mapping true live = live.
 Proof. intros Hstart Hcount ->. repeat split; lia. Qed.
+
+(* One carrier-sized mapless read splits into at most two leaf slices.
+   Splitting does not change the order or the source of any returned block. *)
+Theorem full_mapless_read_matches_slices {Block : Type} (zero : Block)
+    (staged : nat -> option Block) blocks (left : nat) :
+  empty_export_read zero (fun _ => None) staged blocks =
+  empty_export_read zero (fun _ => None) staged (firstn left blocks) ++
+  empty_export_read zero (fun _ => None) staged (skipn left blocks).
+Proof. unfold empty_export_read. rewrite <- map_app, firstn_skipn. reflexivity. Qed.

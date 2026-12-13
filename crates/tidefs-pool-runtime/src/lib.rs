@@ -5175,7 +5175,7 @@ impl PoolVolume {
             return Ok(None);
         }
         let (offset, len) = self.read_bounds(start_block, block_count)?;
-        if len == 0 || len > 128 * 1024 {
+        if len == 0 || len > VOLUME_CHUNK_SIZE {
             return Ok(None);
         }
         let mut bytes = vec![0; len];
@@ -11751,7 +11751,7 @@ mod tests {
 
     #[test]
     fn prepared_volume_read_uses_mapless_export_and_staged_edits() {
-        use volume_ranges::BLOCK;
+        use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         create_volume(&mut pool, "vol", 5);
@@ -11759,16 +11759,17 @@ mod tests {
         assert!(plain.read_mapless_export_blocks(1, 1).unwrap().is_none());
         drop(plain);
         let mut volume = pool.open_volume_export("vol").unwrap();
-        assert_eq!(volume.read_mapless_export_blocks(3, 32).unwrap().unwrap(), vec![0; 32 * BLOCK]);
-        assert!(volume.read_mapless_export_blocks(3, 33).unwrap().is_none());
+        let blocks = u64::from(BLOCKS);
+        assert_eq!(volume.read_mapless_export_blocks(3, blocks).unwrap().unwrap(), vec![0; VOLUME_CHUNK_SIZE]);
+        assert!(volume.read_mapless_export_blocks(3, blocks + 1).unwrap().is_none());
         assert!(volume.read_mapless_export_blocks(u64::MAX, 1).is_err());
         let boundary = (VOLUME_CHUNK_SIZE / BLOCK) as u64;
         volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
         volume.write_blocks(&pool, boundary + 2, &[3; BLOCK]).unwrap();
         assert_eq!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().unwrap(),
                    [[2; BLOCK], [0; BLOCK], [0; BLOCK], [3; BLOCK]].concat());
-        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().unwrap(),
-                   volume.read_blocks(&pool, boundary - 1, 4).unwrap());
+        assert_eq!(volume.read_mapless_export_blocks(boundary - 1, blocks).unwrap().unwrap(),
+                   volume.read_blocks(&pool, boundary - 1, blocks).unwrap());
         volume.flush(&mut pool).unwrap();
         assert!(volume.read_mapless_export_blocks(boundary - 1, 4).unwrap().is_none());
     }
