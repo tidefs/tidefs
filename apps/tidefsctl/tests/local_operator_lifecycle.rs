@@ -7678,3 +7678,82 @@ fn offline_strategy_lists_the_selected_named_filesystems_flags() {
     assert_eq!(success(list(&selected).output().unwrap()), live_rows);
     assert_eq!(digest(), before);
 }
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_pool_properties_authenticate_named_filesystem_roots() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "named-pool-props");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    for path in ["first", "second"] {
+        let target = format!("{}/{path}", pool.name);
+        json(&mut offline(&["filesystem", "create", &target]));
+    }
+    let get = || offline(&["pool", "get", &pool.name, "members.present"]);
+    let list = || offline(&["pool", "list-props", &pool.name]);
+    let fingerprint = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before = fingerprint();
+    assert_eq!(json(&mut get())["value"], 1);
+    let rows = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(
+        rows.lines().any(|line| line.starts_with("members.present")),
+        "{rows}"
+    );
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    };
+    refused(
+        get().env_remove(KEY).output().unwrap(),
+        "root authentication key is required",
+    );
+    refused(
+        list().env(KEY, "43".repeat(32)).output().unwrap(),
+        "authentication",
+    );
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            for output in [get().output().unwrap(), list().output().unwrap()] {
+                refused(output, "no reachable live owner interface");
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(json(&mut get())["value"], 1);
+    let root = offline(&["filesystem", "get", &pool.name, "access.readonly"])
+        .output()
+        .unwrap();
+    refused(root, "existing canonical filesystem root");
+    assert_eq!(fingerprint(), before);
+
+    // A verified first filesystem does not authorize a partial Pool report.
+    let last = format!("{}/third", pool.name);
+    json(offline(&["filesystem", "create", &last]).env(KEY, "43".repeat(32)));
+    let before = fingerprint();
+    refused(get().output().unwrap(), "read-only filesystem 'third'");
+    refused(list().output().unwrap(), "read-only filesystem 'third'");
+    assert_eq!(fingerprint(), before);
+}
