@@ -47460,6 +47460,12 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, clustered FUSE reads after a delayed reply.**
+Check whether the mount reuses an observation connection after the voter
+closes it for idleness. Keep the next read working without extending the
+route deadline. Scope: `tidefs-pool-log` filesystem observations and
+`validation/clustered-filesystem`.
+
 **Clustered FUSE edits that never reach send.** The queue now saves
 an edit just before its first send. If every connection fails before
 then, `fsync` no longer submits the failed write. In the [mounted
