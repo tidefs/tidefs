@@ -131,9 +131,7 @@ impl PoolVolume {
             source.insert(key, runtime.pool.read_complete_named_pack(key)?);
         }
         let mut bytes = Vec::with_capacity(blocks * volume_ranges::BLOCK);
-        if candidates.len() == 1 && source.values().map(Vec::len).sum::<usize>() <= blocks * volume_ranges::BLOCK {
-            return Ok(Vec::new());
-        }
+        let mut placed = BTreeMap::new();
         for span in &mut spans {
             let Some(page) = span.pack_page else { continue; };
             let source = &source[&span.reference.object_key];
@@ -151,11 +149,21 @@ impl PoolVolume {
             let retained = include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
                 "coalescing source slice exceeds its allocation",
             ))?;
-            span.pack_page = Some((bytes.len() / block) as u16);
+            // Match only the same slice of the same authenticated source.
+            // Logical spans remain separate even when their bytes share a page.
+            let identity = include!("named_pack_slice_identity.inc");
+            let &(page, digest) = placed.entry(identity).or_insert_with(|| {
+                let page = (bytes.len() / block) as u16;
+                bytes.extend_from_slice(retained);
+                (page, *blake3::hash(retained).as_bytes())
+            });
+            span.pack_page = Some(page);
             span.offset = 0;
             span.object_blocks = span.count;
-            span.reference.digest = *blake3::hash(retained).as_bytes();
-            bytes.extend_from_slice(retained);
+            span.reference.digest = digest;
+        }
+        if candidates.len() == 1 && source.values().any(|pack| pack.len() <= bytes.len()) {
+            return Ok(Vec::new());
         }
         let pack = runtime.pool.named_pack_content_key(&bytes);
         let retired = candidates.into_iter().filter(|&key| key != pack).collect::<Vec<_>>();
