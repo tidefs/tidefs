@@ -2222,43 +2222,54 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only(command);
 
-    use tidefs_dataset_feature_flags::SupportedFeaturesV1;
-    use tidefs_types_dataset_feature_flags_core::get_feature_class;
-
-    let devices_ref = args.devices.as_deref();
-    let mut fs = open_filesystem_with_live_args(
+    let live_args = super::live_owner::live_admin_args([
+        ("name", LivePoolAdminArg::String(target.dataset.clone())),
+        ("type", LivePoolAdminArg::String(object_type.label().to_string())),
+    ]);
+    let require_target = |fs: &LocalFileSystem| {
+        let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+        if *id.as_bytes() != fs.mounted_dataset_id() {
+            return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem".into());
+        }
+        Ok(id)
+    };
+    let report = with_offline_filesystem_mutation(
         &target.pool,
-        devices_ref,
+        args.devices.as_deref(),
         "upgrade",
-        command,
-        RecoveryPolicy::default(),
         false,
-        super::live_owner::live_admin_args([
-            ("name", LivePoolAdminArg::String(target.dataset.clone())),
-            (
-                "type",
-                LivePoolAdminArg::String(object_type.label().to_string()),
-            ),
-        ]),
-    );
-
-    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
-        |error| {
-            eprintln!("tidefsctl {command}: {error}");
-            process::exit(1);
+        live_args,
+        require_target,
+        |fs, id| {
+            if require_target(fs)? != id {
+                return Err("filesystem identity changed during writable recovery".into());
+            }
+            upgrade_filesystem_features(fs, &target.dataset)
         },
-    );
-
-    let target_id = fs
-        .dataset_catalog()
-        .lookup(&target.dataset)
-        .expect("existing dataset retains identity");
-    if *target_id.as_bytes() != fs.mounted_dataset_id() {
-        eprintln!(
-            "tidefsctl {command}: named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem"
-        );
+    ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+    for line in report.output {
+        println!("{line}");
+    }
+    if !report.failed.is_empty() {
+        eprintln!("Some features could not be enabled:");
+        for (name, reason) in report.failed {
+            eprintln!("  {name}: {reason}");
+        }
         process::exit(1);
     }
+}
+
+struct FilesystemUpgradeReport {
+    output: Vec<String>,
+    failed: Vec<(String, String)>,
+}
+
+fn upgrade_filesystem_features(
+    fs: &mut LocalFileSystem,
+    dataset: &str,
+) -> Result<FilesystemUpgradeReport, String> {
+    use tidefs_dataset_feature_flags::SupportedFeaturesV1;
+    use tidefs_types_dataset_feature_flags_core::get_feature_class;
 
     let supported = SupportedFeaturesV1::current();
     let available: Vec<_> = supported
@@ -2270,7 +2281,8 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     let ff = fs.feature_flags();
     let mut enabled_count = 0u32;
     let mut skipped_count = 0u32;
-    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut failed = Vec::new();
+    let mut output = Vec::new();
 
     // Collect features to enable: all supported features not already active.
     let to_enable: Vec<_> = available
@@ -2280,20 +2292,16 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         .collect();
 
     if to_enable.is_empty() {
-        println!(
-            "filesystem '{}': all {} supported features are already enabled",
-            target.dataset,
-            available.len()
-        );
-        return;
+        output.push(format!(
+            "filesystem '{dataset}': all {} supported features are already enabled", available.len(),
+        ));
+        return Ok(FilesystemUpgradeReport { output, failed });
     }
 
-    println!(
-        "filesystem '{}': upgrading from {} enabled to {} supported features...",
-        target.dataset,
-        ff.len(),
-        available.len()
-    );
+    output.push(format!(
+        "filesystem '{dataset}': upgrading from {} enabled to {} supported features...",
+        ff.len(), available.len(),
+    ));
 
     let mut pending = to_enable;
     while !pending.is_empty() {
@@ -2314,16 +2322,12 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
                 }
             };
 
-            let enable_result = match fs.feature_flags_mut() {
-                Ok(flags) => flags.enable_feature_with_prereqs(name.clone(), class),
-                Err(err) => {
-                    eprintln!("tidefsctl {command}: filesystem mutation requires reopen: {err}");
-                    process::exit(1);
-                }
-            };
+            let enable_result = fs.feature_flags_mut()
+                    .map_err(|error| format!("filesystem mutation requires reopen: {error}"))?
+                    .enable_feature_with_prereqs(name.clone(), class);
             match enable_result {
                 Ok(()) => {
-                    println!("  enabled {name} ({class})");
+                    output.push(format!("  enabled {name} ({class})"));
                     enabled_count += 1;
                     made_progress = true;
                 }
@@ -2347,15 +2351,9 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
                     skipped_count += 1;
                     continue;
                 };
-                let enable_result = match fs.feature_flags_mut() {
-                    Ok(flags) => flags.enable_feature_with_prereqs(name.clone(), class),
-                    Err(err) => {
-                        eprintln!(
-                            "tidefsctl {command}: filesystem mutation requires reopen: {err}"
-                        );
-                        process::exit(1);
-                    }
-                };
+                let enable_result = fs.feature_flags_mut()
+                    .map_err(|error| format!("filesystem mutation requires reopen: {error}"))?
+                    .enable_feature_with_prereqs(name.clone(), class);
                 if let Err(e) = enable_result {
                     let msg = format!("{e}");
                     eprintln!("  FAILED {name} ({class}) : {msg}");
@@ -2367,42 +2365,19 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
         pending = deferred;
     }
 
-    // Persist if any features were enabled
     if enabled_count > 0 {
-        match fs.persist_feature_flags() {
-            Ok(()) => {
-                eprintln!(
-                    "feature flags persisted for filesystem '{}'",
-                    target.dataset
-                );
-                #[cfg(feature = "data-policy")]
-                if let Err(e) = fs.refresh_policies_from_features() {
-                    eprintln!("tidefsctl {command}: failed to refresh mounted policies: {e}");
-                    process::exit(1);
-                }
-            }
-            Err(e) => {
-                eprintln!("tidefsctl {command}: failed to persist feature flags: {e}");
-                process::exit(1);
-            }
-        }
+        fs.persist_feature_flags()
+            .map_err(|error| format!("failed to persist feature flags: {error}"))?;
+        #[cfg(feature = "data-policy")]
+        fs.refresh_policies_from_features()
+            .map_err(|error| format!("failed to refresh mounted policies: {error}"))?;
     }
 
-    println!(
-        "filesystem '{}' upgrade complete: {} enabled, {} skipped, {} failed",
-        target.dataset,
-        enabled_count,
-        skipped_count,
-        failed.len()
-    );
-
-    if !failed.is_empty() {
-        eprintln!("Some features could not be enabled:");
-        for (name, reason) in &failed {
-            eprintln!("  {name}: {reason}");
-        }
-        process::exit(1);
-    }
+    output.push(format!(
+        "filesystem '{dataset}' upgrade complete: {} enabled, {} skipped, {} failed",
+        enabled_count, skipped_count, failed.len(),
+    ));
+    Ok(FilesystemUpgradeReport { output, failed })
 }
 
 fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
