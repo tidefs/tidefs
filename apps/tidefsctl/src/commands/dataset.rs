@@ -795,6 +795,11 @@ fn route_dataset_devices<'a>(
         super::live_owner::route_with_format_and_args("dataset", operation, pool, json, live_args);
     };
     let config = scan_device_pool_config(pool, devs, surface, json);
+    // A live request passes the Pool UUID, not these paths. Check the
+    // selected ranges before either direct routing or import fallback.
+    #[cfg(target_os = "linux")]
+    tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "dataset",
         operation,
