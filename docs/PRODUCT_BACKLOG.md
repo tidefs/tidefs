@@ -42660,6 +42660,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach a mirrored FUSE sync crossing data and a hole (snajpagent).**
+Use the exact current manifest to justify one hole beside one plain stored
+chunk; verify both copies of the stored chunk off-lock. Hold its peer read
+on Linux and check the unrelated sync, zero bytes and exact reopen. Leave
+EOF changes, two-hole edits and publication ordering alone.
+
 **A crossing mirrored FUSE sync verifies both predecessor chunks off-lock.**
 On mounted Linux, the root file synced while the child fsync held the exact
 peer read of the second old chunk; the matched baseline waited. A change to
