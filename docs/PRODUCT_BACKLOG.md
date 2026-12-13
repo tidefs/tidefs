@@ -24509,6 +24509,11 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
+**Taken — Pool cache delivery:** port the ordered peer RAM allowance and
+its replay checks to the current block carrier. Verify zero and one slot
+across promoted-voter restart and exact return. Keep the cap experimental;
+do not change voter routes, quorum rules, or witness deadlines.
+
 **Verified — a promoted voter refuses a changed experimental peer RAM limit.**
 On `tidefs/tidefs@4583e1cd6`, the promoted voter refused a zero-to-one or
 one-to-zero slot change on its existing journal. The journal files and
