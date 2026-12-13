@@ -2491,9 +2491,10 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             .map_err(|error| format!("property set but catalog persist failed: {error}"))
     };
     let result = if object_type == DatasetTypeArg::Filesystem {
-        update_offline_filesystem_properties(
+        with_offline_filesystem_mutation(
             &target.pool,
             args.devices.as_deref(),
+            "set",
             args.json,
             live_args,
             |fs| prepare(fs).map(|(id, _)| id),
@@ -2531,26 +2532,28 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     }
 }
 
-fn update_offline_filesystem_properties(
+fn with_offline_filesystem_mutation<T>(
     pool: &str,
     devices: Option<&[PathBuf]>,
+    operation: &str,
     json: bool,
     live_args: LivePoolAdminArgs,
     preflight: impl FnOnce(&LocalFileSystem) -> Result<DatasetId, String>,
-    change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<(), String>,
-) -> Result<(), String> {
+    change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<T, String>,
+) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
+    let surface = format!("filesystem {operation}");
     let (devs, config) = route_dataset_devices(
         pool,
         devices,
-        "set",
-        "filesystem set",
+        operation,
+        &surface,
         json,
         live_args.clone(),
     );
-    let key = super::required_root_authentication_key("filesystem set")?;
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", "set", &config.pool_uuid);
+    let key = super::required_root_authentication_key(&surface)?;
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
     let options = StoreOptions::default();
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devs,
@@ -2560,7 +2563,7 @@ fn update_offline_filesystem_properties(
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
-                "dataset", "set", pool, pool_uuid, json, live_args,
+                "dataset", operation, pool, pool_uuid, json, live_args,
             )
         }
         Err(error) => return Err(format!("offline Pool import refused: {error}")),
@@ -2619,14 +2622,12 @@ fn update_offline_filesystem_properties(
         needs_reopen = closed.is_err();
         match (changed, closed) {
             (result, Ok(())) => result,
-            (Ok(()), Err(error)) => {
-                Err(format!("property committed but Pool close failed: {error}"))
-            }
+            (Ok(_), Err(error)) => Err(format!("filesystem {operation} committed but Pool close failed: {error}")),
             (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
         }
     })();
     if needs_reopen {
-        let error = result.expect_err("uncertain Pool close cannot report success");
+        let Err(error) = result else { unreachable!("uncertain Pool close cannot report success") };
         return Err(match owner.release_for_recovery() {
             Ok(()) => {
                 format!("{error}; Pool not cleanly exported; reopen to establish the outcome")
@@ -2638,8 +2639,8 @@ fn update_offline_filesystem_properties(
     }
     match (result, owner.export()) {
         (result, Ok(())) => result,
-        (Ok(()), Err(error)) => Err(format!(
-            "property committed but Pool export failed: {error}"
+        (Ok(_), Err(error)) => Err(format!(
+            "filesystem {operation} committed but Pool export failed: {error}"
         )),
         (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
     }
@@ -2690,90 +2691,19 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         ("force", LivePoolAdminArg::Bool(args.force)),
     ]);
 
-    if let Some(devices) = args
-        .devices
-        .as_deref()
-        .filter(|devices| !devices.is_empty())
-    {
-        let destroyed = with_offline_pool_runtime(
-            &target.pool,
-            devices,
-            "destroy",
-            command,
-            args.json,
-            &live_args,
+    if object_type == DatasetTypeArg::Volume {
+        let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) else {
+            super::live_owner::route_with_format_and_args(
+                "dataset", "destroy", &target.pool, args.json, live_args,
+            );
+        };
+        let result = with_offline_pool_runtime(
+            &target.pool, devices, "destroy", command, args.json, &live_args,
             |runtime| {
                 require_catalog_object_type(runtime.dataset_catalog(), &name, object_type)?;
-                if object_type != DatasetTypeArg::Volume {
-                    return Ok(None);
-                }
-                runtime
-                    .destroy_volume(&name)
-                    .map(Some)
-                    .map_err(|err| err.to_string())
+                runtime.destroy_volume(&name).map_err(|error| error.to_string())
             },
         );
-        if let Some(result) = destroyed {
-            if args.json {
-                print_json_or_exit(serde_json::json!({
-                    "ok": true,
-                    "operation": "destroy",
-                    "pool": target.pool,
-                    "name": name,
-                    "type": object_type.label(),
-                    "id": result.dataset_id.to_string(),
-                    "force": args.force,
-                    "destroyed_entries": 1,
-                    "reclaim": volume_reclaim_json(&result.reclaim),
-                    "admission": {
-                        "children": 0,
-                        "snapshots": 0,
-                        "live_mount": false,
-                    },
-                }));
-            } else {
-                println!(
-                    "volume '{name}' logically destroyed; {}",
-                    volume_reclaim_line(&result.reclaim),
-                );
-            }
-            return;
-        }
-    }
-
-    let devices_ref = args.devices.as_deref();
-    let mut fs = open_filesystem_with_live_args(
-        &target.pool,
-        devices_ref,
-        "destroy",
-        command,
-        RecoveryPolicy::default(),
-        args.json,
-        live_args,
-    );
-
-    require_catalog_object_type(fs.dataset_catalog(), &name, object_type)
-        .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
-
-    let admission =
-        destroy_admission_from_catalog(fs.dataset_catalog(), &name, fs.mounted_dataset_id())
-            .unwrap_or_else(|err| exit_dataset_error(command, err, args.json));
-    if let Err(err) = require_destroy_admission(&name, &admission, args.force) {
-        exit_dataset_error(command, err, args.json);
-    }
-
-    let dataset_id = fs
-        .dataset_catalog()
-        .lookup(&name)
-        .expect("existing dataset retains identity");
-    let is_volume = fs
-        .dataset_catalog()
-        .get_by_id(&dataset_id)
-        .is_some_and(|(_, _, dataset_type, _, _, _)| dataset_type == DatasetType::Volume);
-    if is_volume {
-        let result = fs
-            .destroy_volume_dataset(&name)
-            .unwrap_or_else(|err| exit_dataset_error(command, err.to_string(), args.json));
         if args.json {
             print_json_or_exit(serde_json::json!({
                 "ok": true,
@@ -2786,9 +2716,9 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
                 "destroyed_entries": 1,
                 "reclaim": volume_reclaim_json(&result.reclaim),
                 "admission": {
-                    "children": admission.child_count,
-                    "snapshots": admission.snapshot_count,
-                    "live_mount": admission.live_mount,
+                    "children": 0,
+                    "snapshots": 0,
+                    "live_mount": false,
                 },
             }));
         } else {
@@ -2800,15 +2730,28 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         return;
     }
 
-    if admission.child_count != 0 || admission.snapshot_count != 0 || admission.live_mount {
-        exit_dataset_error(
-            command,
-            "recursive or live filesystem destruction is not implemented; destroy snapshots and children and unmount the target first",
-            args.json,
-        );
-    }
-    fs.destroy_filesystem_dataset(&name)
-        .unwrap_or_else(|err| exit_dataset_error(command, err.to_string(), args.json));
+    let admit = |fs: &LocalFileSystem| {
+        let id = require_catalog_object_type(fs.dataset_catalog(), &name, object_type)?;
+        let admission = destroy_admission_from_catalog(fs.dataset_catalog(), &name, fs.mounted_dataset_id())?;
+        require_destroy_admission(&name, &admission, args.force)?;
+        if admission.has_hazards() {
+            return Err("recursive or live filesystem destruction is not implemented; destroy snapshots and children and unmount the target first".into());
+        }
+        Ok((id, admission))
+    };
+    let admission = with_offline_filesystem_mutation(
+        &target.pool, args.devices.as_deref(), "destroy", args.json, live_args,
+        |fs| admit(fs).map(|(id, _)| id),
+        |fs, expected| {
+            let (id, admission) = admit(fs)?;
+            if id != expected {
+                return Err("filesystem identity changed during writable recovery".into());
+            }
+            fs.destroy_filesystem_dataset(&name).map_err(|error| error.to_string())?;
+            Ok(admission)
+        },
+    )
+    .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     if args.json {
         print_json_or_exit(serde_json::json!({
