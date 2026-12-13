@@ -7026,6 +7026,12 @@ The run manifest is
 `2bd99117f17a0998729f0484368ba40ddd94d64eda0dd6b23ad1726432532715`.
 This compares the modules in the same fixture, not an installed release.
 
+A separate counter build confirmed 4,410 warm mutation admissions and 19
+full mutation admissions (26,680 scan rows total). The counters exclude
+rollover planning, mount admission and signed filesystem traversal. They
+do not replace the non-instrumented medians. Counter run manifest:
+`081a0edd1d00092455dad56133a8e85a888e0e9c54d2a0a0175820fd423b96bc`.
+
 **Taken — session b851, establish the matched native OpenZFS reference.**
 Build the independent reference against the TideFS development kernel and
 run a native namespace workload at the same persistence boundary. Report
