@@ -14,6 +14,7 @@ import runpy
 import selectors
 import shutil
 import signal
+from statistics import median
 import socket
 import subprocess as sp
 import tempfile
@@ -273,6 +274,7 @@ def stage(opts, report, tmp):
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'mixed_working_set={int(opts.mixed_working_set)}\n'
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
@@ -1558,6 +1560,33 @@ def geometry_check(lab, votes, leader):
     print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
+def working_set_report(lines, bypass):
+    timings = [list(map(int, row.split()[1:])) for row in lines if row.startswith('CUT-UBLK-SET ')]
+    samples = [list(map(int, row.split()[1:])) for row in lines if row.startswith('CUT-RAM-SAMPLES ')]
+    files = [list(map(int, row.split()[1:])) for row in lines if row.startswith('CUT-FUSE-SET ')]
+    require(len(timings) == len(samples) == len(files) == 2, 'missing samples from both working sets')
+    charges = {}
+    for row in lines:
+        if row.startswith('CUT-FUSE-SET-CHARGE '):
+            _, count, phase, *metrics = row.split()
+            charges[int(count), phase] = {key: int(value) for key, value in (cell.split('=') for cell in metrics)}
+    for i, (count, rounds, begin, end, read_ns, tail_ns) in enumerate(files):
+        require(count == (96, 224)[i] and rounds == 4 and len(samples[i]) == 16, 'wrong request counts')
+        before, after = (charges[count, phase] for phase in ('before', 'after'))
+        # Prove these requests reached the FUSE daemon rather than timing Linux cache hits.
+        changed = {key: after[key] - before[key] for key in ('hits', 'misses', 'fills', 'evictions')}
+        require(changed['hits'] + changed['misses'] >= count * rounds, 'unobserved FUSE requests')
+        limit = (16 if bypass else 8) << 20
+        require(after['dataset_limit_bytes'] == limit and after['retained_bytes'] <= limit,
+                'dataset allowance exceeded')
+        ublk_begin, ublk_end = timings[i]
+        require(min(end, ublk_end) > max(begin, ublk_begin), 'FUSE and ublk did not run concurrently')
+        print(json.dumps(dict(files=count, rounds=rounds, **changed, retained_bytes=after['retained_bytes'],
+                              fuse_elapsed_ns=end - begin, fuse_read_ns=read_ns, fuse_p95_ns=tail_ns,
+                              ublk_median_ns=int(median(samples[i])), ublk_p95_ns=max(samples[i]),
+                              makespan_ns=max(end, ublk_end) - min(begin, ublk_begin))), flush=True)
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -2086,7 +2115,7 @@ def run(opts, tmp):
                 print('PASS: FUSE reused node RAM after SIGKILL; the exact lost block grant still excludes a writer',
                       flush=True)
                 return
-            if opts.reader_host_ram in ('fuse-half-first', 'fuse-half-minority'):
+            if opts.reader_host_ram in ('fuse-half-first', 'fuse-half-minority') and not opts.mixed_working_set:
                 require(lab.has(6, 'CUT-HOST-FUSE-PEER-LAST-FREE'), 'missing one-cell boundary')
             if opts.reader_host_ram.startswith('fuse-half-'):
                 require(lab.has(6, 'CUT-HOST-FUSE-HALF-LIMITS'), 'missing reduced per-Pool and dataset caps')
@@ -2098,12 +2127,16 @@ def run(opts, tmp):
                     lab.wait('exact mixed carrier repeat batch', lambda: lab.has(6, 'CUT-HOST-MIXED-TIMED'), 90)
                     fwd = lab.roce[source, 6] - rx[source, 6]
                     rev = lab.roce[6, source] - rx[6, source]
-                    require((fwd > 0 and rev > 0) if bypass else (fwd, rev) == (0, 0),
+                    offered = 32 * (2 if opts.mixed_working_set else 1)
+                    require((fwd, rev) == (offered * 16, offered) if bypass and opts.mixed_working_set
+                            else (fwd > 0 and rev > 0) if bypass else (fwd, rev) == (0, 0),
                             f'unexpected mixed repeat payload: {fwd}/{rev}')
                     require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing batch authority')
                     for row in lab.lines[6]:
                         if row.startswith('CUT-RAM-SAMPLES '): print(row, flush=True)
                     print(f'Mixed repeat traffic: {fwd}/{rev}', flush=True)
+                    if opts.mixed_working_set:
+                        working_set_report(lab.lines[6], bypass)
                 if opts.reader_host_ram == 'fuse-first':
                     before, controls = lab.roce.copy(), lab.traffic.copy()
                     commands.write(b'RELEASE-FUSE\n')
@@ -2546,6 +2579,8 @@ def main():
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
+    parser.add_argument('--mixed-working-set', action='store_true',
+                        help='compare 6 MiB and 14 MiB FUSE rotations alongside repeated direct block reads')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
@@ -2779,6 +2814,10 @@ def main():
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
             'mixed host RAM requires the unmodified reader and writer routes')
+    if opts.mixed_working_set:
+        require(opts.rxe_root and opts.blocks == 3 and opts.warm_minority_read and opts.reader_cache_frames == 2
+                and opts.reader_host_ram in ('fuse-first', 'fuse-half-first'),
+                'mixed working set requires RXE, three blocks and the FUSE-first whole or half-slot test')
     if opts.reader_host_ram.startswith('fuse-half-'):
         require(opts.rxe_root and opts.blocks == 3 and opts.warm_minority_read and opts.reader_cache_frames == 2,
                 'half-slot tests require RXE, --blocks 3 --warm-minority-read --reader-cache-frames 2')

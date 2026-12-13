@@ -52,7 +52,11 @@ check_host_fuse() {
     case "$1" in
         reserved)
             bytes=$(fuse_metric mounted_read_cache retained_bytes 9)
-            [ "${bytes:-0}" -ge 65536 ] && [ "$bytes" -le 66560 ] ||
+            ceiling=66560
+            if [ "${mixed_working_set:-0}" = 1 ]; then
+                ceiling=$(fuse_metric mounted_read_cache dataset_limit_bytes 5)
+            fi
+            [ "${bytes:-0}" -ge 65536 ] && [ "$bytes" -le "$ceiling" ] ||
                 { cat /fuse-status.json; fail 'no charged FUSE payload'; };;
         bypassed)
             [ "$(fuse_metric mounted_read_cache limit_bytes 5)" = 0 ] &&
@@ -550,6 +554,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 tidefsctl pool create ramfuse --file-devices --no-mount --devices /state/fuse.member || fail 'create FUSE Pool'
                 mount_host_fuse
                 busybox dd if=/fuse-pattern of=/state/ramfuse/payload bs=4096 conv=fsync || fail 'write FUSE payload'
+                if [ "${mixed_working_set:-0}" = 1 ]; then
+                    consumer fuse-working-set /state/ramfuse 224 0 || fail 'seed FUSE working set'
+                fi
                 export_host_fuse;;
         esac
         if [ "$host_ram" != none ]; then
@@ -606,9 +613,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             fuse-half-first|fuse-half-minority)
                 slot_file=/run/tidefs/cache-ram/slot-0
                 exec 4<>"$slot_file"
-                consumer hold-peer-upper-prefix && consumer last-peer-cell-free "$slot_file" ||
-                    fail 'could not leave exactly one cell above the FUSE reservation'
-                echo 'CUT-HOST-FUSE-PEER-LAST-FREE';;
+                if [ "${mixed_working_set:-0}" = 0 ]; then
+                    consumer hold-peer-upper-prefix && consumer last-peer-cell-free "$slot_file" ||
+                        fail 'could not leave exactly one cell above the FUSE reservation'
+                    echo 'CUT-HOST-FUSE-PEER-LAST-FREE'
+                fi;;
         esac
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
@@ -1093,7 +1102,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
             fuse-half-first|fuse-half-minority)
-                consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer cell'
+                if [ "${mixed_working_set:-0}" = 0 ]; then
+                    consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer cell'
+                fi
                 check_host_fuse reserved;;
             fuse-half-second) mount_host_fuse; check_host_fuse reserved;;
             fuse-first|fuse-bound-policy) check_host_fuse reserved;;
@@ -1185,7 +1196,37 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 if [ "$count" = 3 ]; then
                     IFS= read -r action </dev/ttyS0 && [ "$action" = TIME-MIXED ] || fail 'missing mixed timing command'
                     case "$host_ram" in fuse-second) check_host_fuse bypassed;; *) check_host_fuse reserved;; esac
-                    consumer time-direct-repeat "$read_path" "$count" || { cat /holder.log; fail 'mixed timing read'; }
+                    if [ "${mixed_working_set:-0}" = 1 ]; then
+                        for files in 96 224; do
+                            consumer fuse-working-set /state/ramfuse "$files" 2 >/warm-set || fail 'warm file set'
+                            tidefsctl pool status ramfuse --json >/set-before || fail 'working set status before'
+                            consumer fuse-working-set /state/ramfuse "$files" 4 >/fuse-set &
+                            reads=$!
+                            consumer time-direct-repeat "$read_path" "$count" || { cat /holder.log; fail 'mixed timing read'; }
+                            wait "$reads" || { cat /fuse-set; fail 'mixed FUSE reads'; }
+                            cat /fuse-set
+                            tidefsctl pool status ramfuse --json >/set-after || fail 'working set status after'
+                            for sample in before after; do
+                                busybox awk -v sample="$sample" -v files="$files" '
+                                    /"mounted_read_cache":/ { cache = 1; next }
+                                    cache && /^  }/ { exit }
+                                    cache && /^      "(hits|misses|fills|evictions)":/ && !seen[$1]++ {
+                                        sub(/,$/, "", $2); gsub(/[":]/, "", $1); metric[$1] = $2
+                                    }
+                                    cache && /^    "(retained_bytes|dataset_limit_bytes)":/ {
+                                        sub(/,$/, "", $2); gsub(/[":]/, "", $1); metric[$1] = $2
+                                    }
+                                    END {
+                                        printf "CUT-FUSE-SET-CHARGE %d %s", files, sample
+                                        for (i in metric) printf " %s=%s", i, metric[i]
+                                        print ""
+                                    }
+                                ' "/set-$sample"
+                            done
+                        done
+                    else
+                        consumer time-direct-repeat "$read_path" "$count" || { cat /holder.log; fail 'mixed timing read'; }
+                    fi
                     echo 'CUT-HOST-MIXED-TIMED'
                 fi
                 if [ "$host_ram" = fuse-first ]; then
@@ -1211,6 +1252,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 case "$host_ram" in fuse-half-*) check_host_fuse reserved; export_host_fuse;; esac
                 mount_host_fuse
                 check_host_fuse reserved
+                if [ "${mixed_working_set:-0}" = 1 ]; then
+                    consumer fuse-working-set /state/ramfuse 224 1 >/reopened-set || fail 'reopen exact FUSE working set'
+                fi
                 export_host_fuse
                 echo 'CUT-HOST-FUSE-REOPENED'
                 poweroff -f;;

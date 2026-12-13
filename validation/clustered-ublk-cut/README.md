@@ -773,6 +773,40 @@ reverse RoCEv2 datagrams. Both clean half-slot cases sent none. Each
 batch still received voter responses. This small, repeated-read test
 does not qualify mixed working-set performance or a cluster-wide limit.
 
+### Compare mixed file and block working sets
+
+On `experiment/mixed-ram-working-set`, add `--mixed-working-set` to the
+three-block RXE fixture. Alternate `--reader-host-ram fuse-first` and
+`fuse-half-first` using the **same half-slot-capable binary**. The first
+setting reserves the whole slot for FUSE. The second reserves half and
+leaves space for one managed ublk reader without synthetic cell pressure.
+
+Each trial rotates 96 and 224 distinct 64 KiB files (6 and 14 MiB).
+After two conditioning passes, read all files four times while a separate
+consumer repeats the same direct 4 KiB block read 16 times. The file reader
+uses `DONTNEED` for each range before timing its read. The fixture checks
+that daemon hits plus misses cover the measured requests and that both
+consumers overlap on the guest clock. It verifies all bytes, checks the
+FUSE dataset charge, requires voter responses, and checks grant return
+and a fresh FUSE reopen. The elapsed time for both consumers excludes
+conditioning, boot, and teardown.
+
+On Linux `7.0.0-44-generic` with software RXE, three runs per setting gave
+these medians of the per-run measurements:
+
+| File set | FUSE hits / measured requests, whole → half | FUSE p95, whole → half | Direct ublk p95, whole → half | Elapsed time for both, whole → half |
+| --- | ---: | ---: | ---: | ---: |
+| 6 MiB | 384/384 → 384/384 | 0.354 → 0.395 ms | 196.487 → 10.752 ms | 2,558 → 229 ms |
+| 14 MiB | 896/896 → 0/896 | 0.309 → 0.907 ms | 199.130 → 10.993 ms | 2,447 → 918 ms |
+
+Across the two measured batches in each trial, the block reader sent
+1,024 forward and 64 reverse RoCEv2 datagrams with the whole slot and none
+with the half slot. Faster block reads made both batches finish sooner,
+but the 14 MiB rotation lost all FUSE cache hits and nearly tripled FUSE
+read p95. This diagnostic uses a repeat-heavy block trace and one file
+rotation on nested storage. It does not qualify the fixed split for
+release or compare TideFS against OpenZFS and Ceph.
+
 Run with `--same-dataset-peer-ram --blocks 3 --rxe-root "$rxe"` instead
 to check the per-dataset host limit. Two read-only ublk devices for the
 same Pool and dataset use the same host policy and separate source

@@ -161,13 +161,17 @@ static int time_direct_reads(const char *disk, unsigned long blocks, unsigned sa
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open timed direct reader", block);
     pattern(block);
+    uint64_t start_batch = monotonic_ns();
     uint64_t ns[16];
     for (unsigned i = 0; i < samples; i++) {
         uint64_t start = monotonic_ns();
         direct_block(fd, block, 0, expected);
         ns[i] = monotonic_ns() - start;
     }
+    uint64_t end_batch = monotonic_ns();
     if (close(fd)) fail("close timed direct reader", block);
+    printf("CUT-UBLK-SET %llu %llu\n", (unsigned long long)start_batch,
+           (unsigned long long)end_batch);
     printf("CUT-RAM-SAMPLES");
     for (unsigned i = 0; i < samples; i++) printf(" %llu", (unsigned long long)ns[i]);
     putchar('\n');
@@ -460,6 +464,54 @@ static int fuse_payload(const char *path) {
         fail("read exact FUSE payload", 0);
     return 0;
 }
+static int compare_ns(const void *left, const void *right) {
+    uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+    return (a > b) - (a < b);
+}
+
+/* Use whole files so the timed reads exercise the same cache dimension as
+ * the claimed dataset ceiling. Each file and sector has a distinct oracle. */
+static int fuse_working_set(const char *root, unsigned files, unsigned rounds) {
+    enum { SIZE = 65536, MAX_FILES = 224 };
+    unsigned char want[SIZE], got[SIZE];
+    if (!files || files > MAX_FILES) return 2;
+    uint64_t times[16 * MAX_FILES];
+    uint64_t start = monotonic_ns(), read_ns = 0;
+    for (unsigned round = 0; round < (rounds ? rounds : 1); round++) {
+        for (unsigned row = 0; row < files; row++) {
+            unsigned file = (5 * row) % files;
+            char path[256];
+            if (snprintf(path, sizeof(path), "%s/set-%03u", root, file) >= (int)sizeof(path)) return 2;
+            memset(want, (int)file + 1, SIZE);
+            for (unsigned offset = 0; offset < SIZE; offset += BLOCK)
+                want[offset] = (unsigned char)(file ^ (offset / BLOCK));
+            int fd = open(path, O_CLOEXEC | (rounds ? O_RDONLY : O_CREAT | O_EXCL | O_WRONLY), 0600);
+            if (fd < 0) fail("open FUSE working set", file);
+            if (rounds) {
+                int error = posix_fadvise(fd, 0, SIZE, POSIX_FADV_DONTNEED);
+                if (error) { errno = error; fail("drop FUSE kernel pages", file); }
+                uint64_t begin = monotonic_ns();
+                ssize_t size = pread(fd, got, SIZE, 0);
+                uint64_t elapsed = monotonic_ns() - begin;
+                read_ns += elapsed;
+                times[round * files + row] = elapsed;
+                if (size != SIZE || memcmp(got, want, SIZE)) fail("exact FUSE working set", file);
+            } else if (pwrite(fd, want, SIZE, 0) != SIZE) {
+                fail("seed FUSE working set", file);
+            }
+            if (close(fd)) fail("close FUSE working set", file);
+        }
+    }
+    uint64_t end = monotonic_ns();
+    if (rounds) {
+        unsigned reads = files * rounds;
+        qsort(times, reads, sizeof(times[0]), compare_ns);
+        printf("CUT-FUSE-SET %u %u %llu %llu %llu %llu\n", files, rounds,
+               (unsigned long long)start, (unsigned long long)end, (unsigned long long)read_ns,
+               (unsigned long long)times[(95 * reads - 1) / 100]);
+    }
+    return fflush(stdout) == EOF;
+}
 /* FD 4 belongs to init, so both kernel locks survive helper exit. */
 static int hold_peer_cells(off_t start, off_t count) {
     struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = start, .l_len = count};
@@ -487,6 +539,14 @@ int main(int argc, char **argv) {
         return zeroout(argv[2], 1);
     if (argc == 3 && !strcmp(argv[1], "fuse-payload"))
         return fuse_payload(argv[2]);
+    if (argc == 5 && !strcmp(argv[1], "fuse-working-set")) {
+        char *end;
+        unsigned long files = strtoul(argv[3], &end, 10);
+        if (*end || (files != 96 && files != 224)) return 2;
+        unsigned long rounds = strtoul(argv[4], &end, 10);
+        if (*end || rounds > 16) return 2;
+        return fuse_working_set(argv[2], (unsigned)files, (unsigned)rounds);
+    }
     /* FD 4 belongs to init, so its slot stays held after this helper exits. */
     if (argc == 2 && !strcmp(argv[1], "hold-cache-slot"))
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
