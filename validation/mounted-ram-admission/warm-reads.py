@@ -129,11 +129,15 @@ def compare(pool, other, non_root):
 def compare_cycle(pool, other, mode):
     shifted = mode in ('span-before', 'span')
     prefix = mode in ('prefix-before', 'prefix')
-    region = prefix or shifted or mode in ('region-before', 'region')
+    beyond = mode in ('wide-before', 'wide', 'full')
+    region = beyond or prefix or shifted or mode in ('region-before', 'region')
     wide = region or mode in ('cold', 'loop', 'probe')
-    expect_hits = mode in ('cache', 'loop', 'probe', 'region', 'span', 'prefix')
+    expect_hits = mode in ('cache', 'loop', 'probe', 'region', 'span', 'prefix', 'wide', 'full')
     offsets = (*OFFSETS, 61 * PAGE)
-    if region:
+    if beyond:
+        base = 96
+        offsets = tuple((base + i) * PAGE for i in range(128 if mode == 'full' else 65))
+    elif region:
         # An odd stride visits each bitmap position once, out of file order.
         base = 0 if prefix else (96 if shifted else 64)
         offsets = tuple((base + (23 * i) % 64) * PAGE for i in range(64))
@@ -141,6 +145,7 @@ def compare_cycle(pool, other, mode):
         offsets += tuple(p * PAGE for p in (12, 31, 57, 14, 33))
     expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in offsets)
     width = len(offsets)
+    batch = 6 * width if width == 65 else 384
     with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
         readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
         for _, fd in readers:
@@ -153,6 +158,8 @@ def compare_cycle(pool, other, mode):
                     print(json.dumps(dict(pass_number=turn + 1, fs=name, **sample)), flush=True)
             # The old build filled all pages but lost the header at the third fill.
             fills = width if turn and (expect_hits or prefix) else 0
+            if mode == 'wide-before' and turn:
+                fills = width - 2
             windows = fills - int(turn and mode == 'prefix-before')
             pool.activity(window_fills=fills, window_hits=0, misses=width * (turn + 1))
             if mode == 'probe' or region:
@@ -167,16 +174,24 @@ def compare_cycle(pool, other, mode):
             for name, fd in readers[::1 if run % 2 == 0 else -1]:
                 before = pool.activity() if name == 'fuse' else arc()
                 with reader_identity(True):
-                    result = read_batch(fd, True, 384, offsets, expected)
+                    result = read_batch(fd, True, batch, offsets, expected)
                 after = pool.activity() if name == 'fuse' else arc()
                 if name == 'fuse' and mode == 'prefix-before':
                     # Six laps: each alternate return to zero loses the other pages.
                     assert after['window_hits'] - before['window_hits'] == 3
                     assert after['misses'] - before['misses'] == 381
                     assert after['window_fills'] - before['window_fills'] == 192
+                elif name == 'fuse' and mode == 'wide-before':
+                    # The 64-page mask loses both endpoints. After the
+                    # first batch the remaining entry holds only a triple.
+                    hits = 68 if run == 0 else 12
+                    assert after['window_hits'] - before['window_hits'] == hits
+                    assert after['misses'] - before['misses'] == batch - hits
+                    assert after['fills'] - before['fills'] == (71 if run == 0 else 12)
+                    windows = 3
                 elif name == 'fuse':
-                    assert after['window_hits'] - before['window_hits'] == (384 if expect_hits else 0)
-                    assert after['misses'] - before['misses'] == (0 if expect_hits else 384)
+                    assert after['window_hits'] - before['window_hits'] == (batch if expect_hits else 0)
+                    assert after['misses'] - before['misses'] == (0 if expect_hits else batch)
                     if mode == 'probe' or region:
                         measured = 'hit_probe_ns' if expect_hits else 'miss_probe_ns'
                         other_time = 'miss_probe_ns' if expect_hits else 'hit_probe_ns'
@@ -185,26 +200,29 @@ def compare_cycle(pool, other, mode):
                     assert after['fills'] == windows
                 else:
                     assert after['demand_data_misses'] == before['demand_data_misses']
-                    assert after['demand_data_hits'] - before['demand_data_hits'] == 384
+                    assert after['demand_data_hits'] - before['demand_data_hits'] == batch
                 changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
                 print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
         if wide:
             # Scan different pages once. None should displace the loop.
-            start = base + 64 if region else 64
+            start = base + width if region else 64
             scan = tuple(p * PAGE for p in range(start, start + 192))
             data = tuple(PAYLOAD[pos:pos + PAGE] for pos in scan)
             before = pool.activity()
             with reader_identity(True):
                 read_batch(tide.fileno(), True, len(scan), scan, data)
             pool.activity(misses=before['misses'] + len(scan), fills=before['fills'],
-                          window_displacements=0, window_history_misses=0)
+                          window_displacements=before['window_displacements'],
+                          window_history_misses=before['window_history_misses'])
             if mode == 'probe' or region:
                 scan_times = pool.activity(hit_probe_ns=before['hit_probe_ns'])
                 assert scan_times['miss_probe_ns'] > before['miss_probe_ns']
             pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
             with reader_identity(True):
                 read_batch(tide.fileno(), True, width, offsets, expected)
-            if mode == 'prefix-before':
+            if mode == 'wide-before':
+                pool.activity(window_hits=before['window_hits'] + 2, fills=before['fills'] + 2)
+            elif mode == 'prefix-before':
                 pool.activity(window_hits=before['window_hits'], fills=before['fills'] + 1)
             else:
                 pool.activity(window_hits=before['window_hits'] + windows, fills=windows)
@@ -427,8 +445,9 @@ if __name__ == '__main__':
     mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters', 'cluster'),
                       help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
-                                          'span-before', 'span', 'prefix-before', 'prefix'),
-                      help='loop over three, eight or 64 interior pages as UID/GID 65534')
+                                          'span-before', 'span', 'prefix-before', 'prefix',
+                                          'wide-before', 'wide', 'full'),
+                      help='repeat a fixed set of pages as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')

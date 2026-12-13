@@ -207,6 +207,34 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Grow a packed span without rebuilding it on every append
+
+At `tidefs/tidefs@78ba7d025`, reading 65 consecutive interior pages in
+order could defeat both demand detection and retention. In a 64-bit
+sliding mask the next lap drops the last page to record the first.
+The last miss then drops the first again. The owner also rebuilt the
+entire packed buffer on each admitted page, even on a sorted append.
+
+Keep one paid entry per inode and one generation check per hit. Widen
+the miss hints to 128 positions. This adds 32 bytes across four hints
+on x86-64. Keep the eight-byte bitmap until the resident pages span
+more than 64 positions. Then charge 16 bytes until trim or eviction. Put the bitmap
+at the end so appends can reuse the allocation without moving the
+prefix. A middle insertion moves the suffix. An allocator can still
+move the buffer. A separate allocation per page would make a read
+across pages gather multiple slices instead of using one checked slice.
+
+Charge each added page and any bitmap growth before resizing. Preserve
+the original bytes on failure and release any unused credit. Never
+widen a bitmap during an unfunded replacement. Keep the existing trim
+to the two preferred pages and the same invalidation and recovery rules.
+
+Compare two passes and timed laps over 65 consecutive pages on the
+mounted owner and OpenZFS. Reject if a scan admits pages, warm reads
+still thrash, total read time regresses, a byte beyond coverage hits,
+or an overwrite or reopen returns stale data. Exercise both bitmap
+sizes under exact and one-byte-short limits, including a 128-page span.
+
 ### Include the file header in a packed span
 
 At `tidefs/tidefs@64a8dbf24`, a repeated header could pair with one

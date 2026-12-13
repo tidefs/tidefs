@@ -925,11 +925,11 @@ Print Assumptions cluster_growth_charged.
 (* Interpret the set bits in increasing absolute file-page order. Moving
    the base discards only positions outside the new span. A resident
    entry may move only if its population stays the same. *)
-Definition span_base old page := Nat.min page (Nat.max old (page - 63)).
+Definition span_base old page := Nat.min page (Nat.max old (page - 127)).
 Definition span_bits base (pages : list nat) :=
-  filter (fun p => (base <=? p) && (p <? base + 64)) pages.
+  filter (fun p => (base <=? p) && (p <? base + 128)) pages.
 Theorem span_includes_incoming old page :
-  span_base old page <= page < span_base old page + 64.
+  span_base old page <= page < span_base old page + 128.
 Proof. unfold span_base. lia. Qed.
 Theorem shifted_demand_exact old page pages :
   In page (span_bits (span_base old page) pages) <-> In page pages.
@@ -941,13 +941,13 @@ Theorem packed_shift_preserves_order base pages :
   length (span_bits base pages) = length pages -> span_bits base pages = pages.
 Proof.
   unfold span_bits. induction pages as [|p ps IH]; [reflexivity|].
-  cbn [filter]. destruct ((base <=? p) && (p <? base + 64)) eqn:E.
+  cbn [filter]. destruct ((base <=? p) && (p <? base + 128)) eqn:E.
   - simpl. intro H. f_equal. apply IH. lia.
-  - pose proof (filter_length_le (fun q => (base <=? q) && (q <? base + 64)) ps).
+  - pose proof (filter_length_le (fun q => (base <=? q) && (q <? base + 128)) ps).
     cbn [length]. lia.
 Qed.
 Theorem shifted_preference_exact base page :
-  base <= page < base + 64 -> page - base < 64 /\ base + (page - base) = page.
+  base <= page < base + 128 -> page - base < 128 /\ base + (page - base) = page.
 Proof. lia. Qed.
 Print Assumptions span_includes_incoming.
 Print Assumptions shifted_demand_exact.
@@ -967,17 +967,17 @@ Proof.
     simpl; intuition congruence.
 Qed.
 Theorem cold_probe_bounded same page seen :
-  page < 64 -> NoDup seen -> incl seen (seq 0 64) ->
+  page < 128 -> NoDup seen -> incl seen (seq 0 128) ->
   let after := snd (cold_probe same page seen) in
-  NoDup after /\ incl after (seq 0 64) /\ length after <= 64.
+  NoDup after /\ incl after (seq 0 128) /\ length after <= 128.
 Proof.
   intros H Distinct Slots after.
-  assert (Fits : In page (seq 0 64)) by (apply in_seq; lia).
+  assert (Fits : In page (seq 0 128)) by (apply in_seq; lia).
   assert (D : NoDup after).
   { unfold after, cold_probe. destruct same.
     - destruct (in_dec Nat.eq_dec page seen); cbn; auto using NoDup_cons.
     - cbn. repeat constructor. auto. }
-  assert (I : incl after (seq 0 64)).
+  assert (I : incl after (seq 0 128)).
   { unfold after, cold_probe. destruct same.
     - destruct (in_dec Nat.eq_dec page seen); cbn [snd]; auto using incl_cons.
     - apply incl_cons; [exact Fits|]. intros x Hx. inversion Hx. }
@@ -1109,3 +1109,33 @@ Print Assumptions occupied_history_exact.
 Print Assumptions displaced_header_visible.
 Print Assumptions header_triple_gap_exact.
 Print Assumptions packed_prefix_not_eof.
+
+(* The tail is empty for a triple, then eight or sixteen bytes. An
+   in-place replacement may never spend credit on a longer bitmap. *)
+Definition paid_tail old (wide : bool) := Nat.max old (if wide then 16 else 8).
+Theorem packed_tail_funded n unit old wide pool dataset :
+  (old = 0 \/ old = 8 \/ old = 16) ->
+  unit + (paid_tail old wide - old) <= Nat.min pool dataset ->
+  let delta := S n * unit + paid_tail old wide - (n * unit + old) in
+  delta = unit + (paid_tail old wide - old) /\ delta <= pool /\ delta <= dataset.
+Proof. cbn zeta. unfold paid_tail. rewrite Nat.mul_succ_l. destruct wide; lia. Qed.
+Theorem packed_tail_no_unpaid_widen old :
+  paid_tail old true = old -> 16 <= old.
+Proof. unfold paid_tail. lia. Qed.
+Theorem packed_tail_recovered n unit tail :
+  tail < unit -> (n * unit + tail) mod unit = tail.
+Proof.
+  intro H. rewrite Nat.add_comm, Nat.mod_add by lia. now apply Nat.mod_small.
+Qed.
+Theorem packed_insert_preserves_prefix (left right added tail : list nat) :
+  firstn (length left) (left ++ added ++ right ++ tail) = left /\
+  skipn (length left + length added) (left ++ added ++ right ++ tail) = right ++ tail.
+Proof.
+  rewrite firstn_app, firstn_all, Nat.sub_diag. simpl. rewrite app_nil_r.
+  rewrite skipn_app, skipn_all2 by lia. replace (length left + length added - length left)
+    with (length added) by lia. rewrite skipn_app, skipn_all, Nat.sub_diag. auto.
+Qed.
+Print Assumptions packed_tail_funded.
+Print Assumptions packed_tail_no_unpaid_widen.
+Print Assumptions packed_tail_recovered.
+Print Assumptions packed_insert_preserves_prefix.

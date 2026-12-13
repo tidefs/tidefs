@@ -873,6 +873,30 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Reading past 64 pages
+
+The owner served 3,120 of 3,120 warm reads from the cache, up from 208.
+Including warmup, the two runs took 435 ms instead of 2,047 ms. The
+OpenZFS runs alongside the new build took 43 ms. Both filesystems served
+warm data, but the TideFS reads still crossed the FUSE boundary.
+
+Repeat the [full-region comparison](#a-full-region-of-64-pages) with
+`warm-reads.py --cycle wide-before` at `tidefs/tidefs@78ba7d025` and
+`--cycle wide` on the new build. Read pages 96–160 in order twice, then
+run four batches of six laps. Repeat in reverse build order. The old
+owner retained 63 pages on pass two but held just three by the end of
+the first timed batch. The new owner kept all 65 through a scan of 192
+other pages. Both builds returned the changed contents after an overwrite
+at page 97 and again after reimport. `--cycle full` checks the same
+sequence over pages 96–223, with three laps per timed batch.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2046.619 | 40.596, 42.690, 41.280, 42.628 | 1621.0 | 708.0635 | 211.579, 239.851, 237.713, 241.347, 210.280, 241.881, 241.848, 254.925 | 1843, 1626, 1641, 1616, 1855, 1612, 1613, 1530 | 710.410, 670.601, 687.008, 713.695, 693.974, 705.717, 713.766, 820.024 |
+| Before | OpenZFS | 42.880 | 3.137, 1.111, 3.355, 0.830 | 93525.5 | 18.5140 | 4.493, 4.166, 4.065, 4.084, 4.174, 4.130, 5.112, 4.223 | 86797, 93616, 95946, 95501, 93435, 94437, 76287, 92359 | 18.829, 19.104, 9.563, 17.886, 19.954, 19.443, 18.199, 9.870 |
+| After | TideFS FUSE | 434.780 | 40.656, 42.224, 40.893, 41.512 | 11597.5 | 89.6790 | 35.813, 33.860, 33.446, 33.814, 32.403, 33.880, 32.915, 33.366 | 10890, 11518, 11661, 11534, 12036, 11511, 11849, 11689 | 99.922, 89.097, 89.681, 89.677, 83.583, 96.317, 88.069, 91.415 |
+| After | OpenZFS | 43.099 | 3.251, 0.900, 3.152, 0.859 | 90833.5 | 18.7385 | 4.485, 4.169, 4.319, 4.247, 4.268, 4.170, 4.881, 4.397 | 86962, 93546, 90293, 91837, 91374, 93529, 79897, 88691 | 17.819, 16.328, 20.048, 19.748, 18.732, 18.745, 19.435, 16.662 |
+
 ### A span starting at byte zero
 
 The loop over pages 0–63 went from 24 to 3,072 hits in 3,072 warm
