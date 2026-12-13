@@ -603,20 +603,29 @@ def compare_reopens(pool, other, mode):
         delta = inode_probes() - before
         print('inode probes for 64 warm reopens:', delta, flush=True)
         assert delta == (192 if mode == 'metadata-before' else 128), delta
-    for run in range(4):
-        for name, path in readers[::1 if run % 2 == 0 else -1]:
-            before = pool.activity() if name == 'fuse' else None
-            result = reopen_batch(path, 512)
-            if before is not None:
-                after = pool.activity()
-                reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
-                assert reads == (result['count'] if mode == 'owner' else 0), (before, after)
-                result['owner_reads'] = reads
-                current = pool.file.stat()
-                assert current.st_ino == initial.st_ino
-                assert current.st_atime_ns == initial.st_atime_ns
-                assert current.st_ctime_ns == initial.st_ctime_ns
-            print(json.dumps(dict(run=run, fs=name, **result)), flush=True)
+    with ExitStack() as held:
+        if mode == 'held':
+            # Separate opens (not dup) put one live handle per reader in
+            # the owner. Hold them outside the timed open/read/close loop.
+            for name, path in readers:
+                for _ in range(8192):
+                    reader = held.enter_context(path.open('rb', buffering=0))
+                assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+                print(f'{name}: holding 8192 readers', flush=True)
+        for run in range(4):
+            for name, path in readers[::1 if run % 2 == 0 else -1]:
+                before = pool.activity() if name == 'fuse' else None
+                result = reopen_batch(path, 512)
+                if before is not None:
+                    after = pool.activity()
+                    reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
+                    assert reads == (result['count'] if mode == 'owner' else 0), (before, after)
+                    result['owner_reads'] = reads
+                    current = pool.file.stat()
+                    assert current.st_ino == initial.st_ino
+                    assert current.st_atime_ns == initial.st_atime_ns
+                    assert current.st_ctime_ns == initial.st_ctime_ns
+                print(json.dumps(dict(run=run, fs=name, **result)), flush=True)
     pool.export()
 
     # A writable import must not reuse pages across clean reader closes.
@@ -695,7 +704,7 @@ if __name__ == '__main__':
                                           'rotate-distinct', 'rotate-group-before', 'rotate-group',
                                           'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
-    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr', 'metadata-before', 'metadata'),
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'attrs-before', 'attrs', 'getattr', 'metadata-before', 'metadata'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()

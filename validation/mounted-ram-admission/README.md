@@ -734,6 +734,33 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Reopen with 8,192 live readers
+
+With 8,192 handles open on the same file, the median rose from 1,417
+to 2,188.5 reopens/s on TideFS. The median batch p95 fell from 920 to
+572 µs. Linux served the data without another owner read on both builds.
+The adapter no longer scans the handle table to choose the page cache
+flags on a read-only import. Batch rates varied on both filesystems,
+so the size of the gain is uncertain. TideFS reached 10.2% of the
+paired OpenZFS throughput and took 7.9 times as long at p95.
+
+Follow the [read-only reopen procedure](#read-only-local-reopens) on
+Linux `6.8.0-147-generic` with OpenZFS `2.2.2-0ubuntu9.5`. Set
+`ulimit -Sn 32768`. Run `warm-reads.py` with `--reopen held` on the
+release CLI at `tidefs/tidefs@db8571b47`, then with the conditional
+writer check. Reverse the build order for the next four batches. After
+eight warmups, open the file 8,192 times on each mount before timing
+512 open, read and close cycles per batch. Leave those readers open
+through the last batch. Check the bytes, inode number, atime and ctime.
+The writable control checked owner reads, overwrite and truncation.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS | 1417.0 | 919.6730 | 722.208, 370.672, 465.817, 2771.064, 310.751, 302.995, 352.357, 300.522 | 709, 1381, 1099, 185, 1648, 1690, 1453, 1704 | 3030.574, 973.676, 1308.356, 18664.969, 800.798, 730.206, 865.670, 756.312 |
+| Before | OpenZFS | 22134.5 | 69.6215 | 26.176, 24.390, 50.624, 47.246, 21.996, 19.526, 20.690, 20.257 | 19560, 20992, 10114, 10837, 23277, 26222, 24746, 25276 | 106.326, 82.818, 132.519, 125.281, 56.425, 50.213, 53.571, 53.464 |
+| After | TideFS | 2188.5 | 572.1490 | 257.882, 300.539, 221.237, 241.234, 218.322, 227.013, 532.756, 225.973 | 1985, 1704, 2314, 2122, 2345, 2255, 961, 2266 | 666.339, 784.445, 562.269, 576.764, 538.821, 560.599, 1361.740, 567.534 |
+| After | OpenZFS | 21442.0 | 72.5160 | 24.140, 20.453, 23.281, 22.962, 23.856, 23.902, 27.921, 26.248 | 21210, 25033, 21992, 22298, 21463, 21421, 18337, 19506 | 67.413, 67.960, 63.756, 69.821, 75.211, 78.455, 90.594, 92.539 |
+
 ### Reply allocations on warm reopens
 
 The owner made six fewer allocations per warm reopen. Median throughput

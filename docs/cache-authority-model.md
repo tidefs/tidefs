@@ -436,6 +436,23 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Check for open writers only when they affect page retention
+
+At `tidefs/tidefs@db8571b47` the adapter inspected all live handles
+before replying to `OPEN`, even on a fixed read-only import. Keep the
+same page retention decision. On a buffered writeback reader, check for
+a writer only if the owner would otherwise drop pages for an access
+time update. For relatime, that means an update is pending. For other
+policies, use the existing active read-atime test. Stop at the first
+writable handle on the requested inode. Hold the handle table lock
+through the decision and registration, as before.
+
+Direct I/O never requests `FOPEN_KEEP_CACHE`. Outside writeback, use
+the fixed import rule without consulting writers or pending updates. Leave
+exclusive creation, permission checks, write dispatch and last-close
+handling unchanged. Compare reopens with thousands of held handles.
+Check that a writeback reader still keeps pages for a live writer.
+
 ### Reuse the inline sender for warm reopens
 
 At `tidefs/tidefs@073c919c3` the owner could serve every data read from

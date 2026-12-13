@@ -23608,10 +23608,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, skip unrelated handle scans for warm opens.**
-Check the FUSE open cache policy only against inputs that can affect it.
-Compare reopens with thousands of other live handles and verify writeback
-readers still see an existing writer when it matters.
+**FUSE opens skip handle scans when a writer cannot affect page retention.**
+With [8,192 live readers](../validation/mounted-ram-admission/README.md#reopen-with-8192-live-readers),
+median throughput rose from 1,417 to 2,188.5 reopens/s. OpenZFS reached
+21,442/s. Results varied. A writeback reader that needs an atime update
+can still scan all handles if it finds no writer on the inode.
 
 **Mounted attribute reads borrow the inode ARC record.** A lookup copies
 only the selected value, and listing names no longer copies the values.

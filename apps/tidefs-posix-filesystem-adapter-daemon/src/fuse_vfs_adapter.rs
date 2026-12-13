@@ -1451,6 +1451,7 @@ enum OpenLifecycleEvent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VfsOpenDispatch {
     pub(crate) adapter_fh: u64,
+    /// FUSE FOPEN_* reply bits. The engine handle holds the Linux O_* access mode.
     pub(crate) open_flags: u32,
 }
 
@@ -4120,48 +4121,36 @@ impl FuseVfsAdapter {
             .contains(&ino)
     }
 
-    fn writeback_open_should_keep_cache(
+    fn fuse_open_flags_with_read_state(
         &self,
         open_flags: u32,
-        existing_open_state: InodeOpenState,
-        relatime_read_atime_pending: bool,
-    ) -> bool {
-        if open_flags_allow_write(open_flags).unwrap_or(false) {
-            return true;
-        }
-        if !open_flags_allow_read(open_flags).unwrap_or(false) {
-            return true;
-        }
-        if existing_open_state.has_writable {
-            return true;
-        }
-        if self.writeback_cache_enabled && self.timestamp_policy == TimestampPolicy::RelativeAtime {
-            return !relatime_read_atime_pending;
-        }
-        !self.active_read_atime_policy()
-    }
-
-    fn fuse_open_flags_for_existing_state(
-        &self,
-        open_flags: u32,
-        existing_open_state: InodeOpenState,
-        relatime_read_atime_pending: bool,
+        relatime_pending: impl FnOnce() -> bool,
+        has_writer: impl FnOnce() -> bool,
     ) -> u32 {
         let mut reply_flags = fuse_open_reply_flags(open_flags);
         if self.force_direct_io {
             reply_flags |= fuser::consts::FOPEN_DIRECT_IO;
         }
-        let keep_pages = if self.writeback_cache_enabled {
-            (reply_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
-                && self.writeback_open_should_keep_cache(
-                    open_flags,
-                    existing_open_state,
-                    relatime_read_atime_pending,
-                )
-        } else {
+        if reply_flags & fuser::consts::FOPEN_DIRECT_IO != 0 {
+            return reply_flags;
+        }
+        let keep_pages = if !self.writeback_cache_enabled {
             self.local_read_retention == LocalReadRetention::ReadOnlyImport
                 && open_flags & libc::O_TRUNC as u32 == 0
                 && self.retains_local_buffered_read(open_flags, reply_flags)
+        } else if open_flags_allow_write(open_flags).unwrap_or(false)
+            || !open_flags_allow_read(open_flags).unwrap_or(false)
+        {
+            true
+        } else {
+            // A live writer matters only when a buffered writeback reader
+            // would otherwise drop pages to let the owner update atime.
+            let needs_atime = if self.timestamp_policy == TimestampPolicy::RelativeAtime {
+                relatime_pending()
+            } else {
+                self.active_read_atime_policy()
+            };
+            !needs_atime || has_writer()
         };
         if keep_pages {
             reply_flags |= fuser::consts::FOPEN_KEEP_CACHE;
@@ -4170,7 +4159,7 @@ impl FuseVfsAdapter {
     }
 
     fn fuse_open_flags_for_request(&self, open_flags: u32) -> u32 {
-        self.fuse_open_flags_for_existing_state(open_flags, InodeOpenState::default(), false)
+        self.fuse_open_flags_with_read_state(open_flags, || false, || false)
     }
 
     fn invalidate_inode_metadata_local(&self, ino: u64) {
@@ -9192,11 +9181,13 @@ impl FuseVfsAdapter {
         };
         let (adapter_fh, fuse_flags) = {
             let mut handles = self.file_handles.lock().unwrap();
-            let existing_open_state = handles.inode_open_state(ino);
-            let fuse_flags = self.fuse_open_flags_for_existing_state(
+            let fuse_flags = self.fuse_open_flags_with_read_state(
                 engine_open_flags,
-                existing_open_state,
-                self.has_relatime_read_atime_pending(ino),
+                || self.has_relatime_read_atime_pending(ino),
+                || handles.handles.values().any(|handle| {
+                    handle.inode == ino
+                        && open_flags_allow_write(handle.engine_handle.open_flags).unwrap_or(false)
+                }),
             );
             let adapter_fh = handles.allocate(ino, engine_open_flags, engine_fh);
             if let Some(handle) = handles.handles.get_mut(&adapter_fh) {
@@ -20384,7 +20375,7 @@ mod tests {
             .expect("open dispatch");
 
         assert_ne!(dispatch.adapter_fh, 0);
-        assert_eq!(dispatch.open_flags, libc::O_RDONLY as u32);
+        assert_eq!(dispatch.open_flags, 0);
         let resolved = fixture
             .adapter
             .resolve_file_handle(inode.get(), dispatch.adapter_fh, 700)
@@ -20636,8 +20627,8 @@ mod tests {
             .expect("second open");
 
         assert_ne!(dispatch1.adapter_fh, dispatch2.adapter_fh);
-        assert_eq!(dispatch1.open_flags, libc::O_RDONLY as u32);
-        assert_eq!(dispatch2.open_flags, libc::O_RDWR as u32);
+        assert_eq!(dispatch1.open_flags, 0);
+        assert_eq!(dispatch2.open_flags, 0);
 
         let resolved1 = fixture
             .adapter
@@ -20649,6 +20640,8 @@ mod tests {
             .expect("resolve second handle");
         assert_eq!(resolved1.inode_id, inode);
         assert_eq!(resolved2.inode_id, inode);
+        assert_eq!(resolved1.open_flags, libc::O_RDONLY as u32);
+        assert_eq!(resolved2.open_flags, libc::O_RDWR as u32);
         assert_eq!(resolved1.lock_owner, 100);
         assert_eq!(resolved2.lock_owner, 200);
     }
@@ -20671,7 +20664,7 @@ mod tests {
             .adapter
             .dispatch_open(&ctx, inode.get(), libc::O_RDONLY as u32)
             .expect("dispatch_open O_RDONLY");
-        assert_eq!(dispatch.open_flags, libc::O_RDONLY as u32);
+        assert_eq!(dispatch.open_flags, 0);
         assert!(dispatch.adapter_fh > 0);
 
         let resolved = fixture
@@ -20679,6 +20672,7 @@ mod tests {
             .resolve_file_handle(inode.get(), dispatch.adapter_fh, 0)
             .expect("resolve O_RDONLY handle");
         assert_eq!(resolved.inode_id, inode);
+        assert_eq!(resolved.open_flags, libc::O_RDONLY as u32);
     }
 
     #[test]
@@ -20699,7 +20693,7 @@ mod tests {
             .adapter
             .dispatch_open(&ctx, inode.get(), libc::O_WRONLY as u32)
             .expect("dispatch_open O_WRONLY");
-        assert_eq!(dispatch.open_flags, libc::O_WRONLY as u32);
+        assert_eq!(dispatch.open_flags, 0);
         assert!(dispatch.adapter_fh > 0);
 
         let resolved = fixture
@@ -20707,6 +20701,7 @@ mod tests {
             .resolve_file_handle(inode.get(), dispatch.adapter_fh, 0)
             .expect("resolve O_WRONLY handle");
         assert_eq!(resolved.inode_id, inode);
+        assert_eq!(resolved.open_flags, libc::O_WRONLY as u32);
     }
 
     #[test]
@@ -20727,7 +20722,7 @@ mod tests {
             .adapter
             .dispatch_open(&ctx, inode.get(), libc::O_RDWR as u32)
             .expect("dispatch_open O_RDWR");
-        assert_eq!(dispatch.open_flags, libc::O_RDWR as u32);
+        assert_eq!(dispatch.open_flags, 0);
         assert!(dispatch.adapter_fh > 0);
 
         let resolved = fixture
@@ -20735,6 +20730,7 @@ mod tests {
             .resolve_file_handle(inode.get(), dispatch.adapter_fh, 0)
             .expect("resolve O_RDWR handle");
         assert_eq!(resolved.inode_id, inode);
+        assert_eq!(resolved.open_flags, libc::O_RDWR as u32);
     }
 
     #[test]
@@ -20764,8 +20760,12 @@ mod tests {
             d1.adapter_fh, d2.adapter_fh,
             "duplicate open must return distinct handles"
         );
-        assert_eq!(d1.open_flags, libc::O_RDONLY as u32);
-        assert_eq!(d2.open_flags, libc::O_RDWR as u32);
+        assert_eq!(d1.open_flags, 0);
+        assert_eq!(d2.open_flags, 0);
+        for (fh, mode) in [(d1.adapter_fh, libc::O_RDONLY), (d2.adapter_fh, libc::O_RDWR)] {
+            let handle = fixture.adapter.resolve_file_handle(inode.get(), fh, 0).unwrap();
+            assert_eq!(handle.open_flags, mode as u32);
+        }
     }
 
     #[test]
@@ -20974,7 +20974,9 @@ mod tests {
             .expect("open dispatch");
 
         assert_ne!(dispatch.adapter_fh, 0);
-        assert_eq!(dispatch.open_flags, libc::O_RDWR as u32);
+        assert_eq!(dispatch.open_flags, 0);
+        let handle = fixture.adapter.resolve_file_handle(inode.get(), dispatch.adapter_fh, 0).unwrap();
+        assert_eq!(handle.open_flags, libc::O_RDWR as u32);
     }
 
     #[test]
@@ -21488,6 +21490,31 @@ mod tests {
             .dispatch_read(&ctx, inode.get(), adapter_fh, 0, size, None)
             .expect("second read");
         assert_eq!(data2, payload);
+    }
+
+    #[test]
+    fn vfs_adapter_cache_flags_consult_writers_only_to_protect_writeback_pages() {
+        let mut adapter = fresh_test_adapter().with_writeback_cache_disabled();
+        let read = libc::O_RDONLY as u32;
+        let keep = fuser::consts::FOPEN_KEEP_CACHE;
+        let no_pending = || panic!("unexpected relatime lookup");
+        let no_scan = || panic!("unexpected handle scan");
+        assert_eq!(adapter.fuse_open_flags_with_read_state(read, no_pending, no_scan) & keep, 0);
+
+        adapter = adapter.with_writeback_cache_enabled();
+        adapter.timestamp_policy = TimestampPolicy::RelativeAtime;
+        for flags in [libc::O_WRONLY, libc::O_RDWR] {
+            assert_ne!(adapter.fuse_open_flags_with_read_state(flags as u32, no_pending, no_scan) & keep, 0);
+        }
+        let direct = adapter.fuse_open_flags_with_read_state(libc::O_DIRECT as u32, no_pending, no_scan);
+        assert_eq!(direct, fuser::consts::FOPEN_DIRECT_IO);
+        assert_ne!(adapter.fuse_open_flags_with_read_state(read, || false, no_scan) & keep, 0);
+        for writer in [false, true] {
+            let flags = adapter.fuse_open_flags_with_read_state(read, || true, || writer);
+            assert_eq!(flags & keep != 0, writer);
+        }
+        adapter.timestamp_policy = TimestampPolicy::NoAtime;
+        assert_ne!(adapter.fuse_open_flags_with_read_state(read, no_pending, no_scan) & keep, 0);
     }
 
     #[test]
@@ -43561,7 +43588,7 @@ mod tests {
 
     #[test]
     fn writeback_readonly_open_preserves_kernel_page_cache_while_writer_open() {
-        let fixture = adapter_fixture_with_writeback_cache();
+        let fixture = adapter_fixture_with_writeback_cache_strict_atime();
         let ctx = root_ctx();
         let root = {
             let engine = fixture.adapter.engine.lock().unwrap();
@@ -43596,7 +43623,7 @@ mod tests {
 
     #[test]
     fn writeback_active_atime_readonly_reopen_drops_kernel_page_cache() {
-        let mut fixture = adapter_fixture_with_writeback_cache();
+        let mut fixture = adapter_fixture_with_writeback_cache_strict_atime();
         let ctx = root_ctx();
         let root = {
             let engine = fixture.adapter.engine.lock().unwrap();

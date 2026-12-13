@@ -68,3 +68,46 @@ Proof. intros [size| |] saved H; cbn in H; congruence. Qed.
 
 Print Assumptions removed_name_cannot_mask_live_attrs_or_io.
 Print Assumptions saved_attrs_are_only_for_absence.
+
+(* OPEN used to compute a full inode state and the pending bit before
+   selecting a reply. Only the presence of a writer can affect this
+   decision. Local includes the existing fixed-import eligibility test. *)
+Definition eager_keep (writeback direct local readable writable writer
+                       relative pending active : bool) :=
+  if writeback then
+    if direct then false else
+    if writable then true else
+    if readable then
+      if writer then true else if relative then negb pending else negb active
+    else true
+  else local.
+
+Inductive page_choice := Decided (keep : bool) | CheckWriter.
+Definition open_choice (writeback direct local readable writable
+                        relative pending active : bool) :=
+  if writeback then
+    if direct then Decided false else
+    if writable then Decided true else
+    if readable then
+      if (if relative then pending else active) then CheckWriter else Decided true
+    else Decided true
+  else Decided local.
+Definition resolve_choice choice (writer : bool) :=
+  match choice with Decided keep => keep | CheckWriter => writer end.
+Theorem same_open_pages w d l r a h t p u :
+  resolve_choice (open_choice w d l r a t p u) h = eager_keep w d l r a h t p u.
+Proof.
+  destruct w; [|reflexivity]. destruct d; [reflexivity|].
+  destruct a; [reflexivity|]. destruct r; [|reflexivity].
+  now destruct t, p, u, h.
+Qed.
+Theorem local_open_no_writer_check d l r a t p u :
+  open_choice false d l r a t p u = Decided l.
+Proof. reflexivity. Qed.
+Theorem writeback_reader_needs_writer_only_for_atime t p u :
+  open_choice true false false true false t p u = CheckWriter <->
+    (if t then p else u) = true.
+Proof. destruct t, p, u; simpl; intuition congruence. Qed.
+Print Assumptions same_open_pages.
+Print Assumptions local_open_no_writer_check.
+Print Assumptions writeback_reader_needs_writer_only_for_atime.
