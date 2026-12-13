@@ -13726,6 +13726,12 @@ retained bytes; fresh read-only import returns the exact live data and
 leaves the member unchanged. Live and offline send share the exclusive
 writer and passed their existing Linux checks with replication enabled.
 
+**Taken — snajpagent, complete snapshot output before publication.**
+Stage local snapshot extract and send bytes before assigning the requested
+output name. Exercise a partial write on a full destination filesystem and
+verify the final name is absent on failure. Keep the existing no-clobber rule,
+stdout, and transport unchanged.
+
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
 64 MiB source member to 1,068 bytes. Linux regression checks now reject the
