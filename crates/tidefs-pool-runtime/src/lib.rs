@@ -4584,6 +4584,9 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 .then(|| LocalExportBlockRead::Complete(vec![0; self.len])));
         };
         if defer_pair_receipt {
+            if large && overlapping_volume_spans(&spans, self.within, self.within + self.len).is_empty() {
+                return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
+            }
             if let Some(read) = self.volume.prepare_mapped_padding(pool, &spans, self.within, self.len)? {
                 return Ok(Some(LocalExportBlockRead::Detached(read)));
             }
@@ -12077,6 +12080,37 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_large_hole_in_a_present_leaf_needs_exact_coverage() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let blocks = u64::from(BLOCKS) / 2;
+        let start = 2;
+        volume.write_blocks(&pool, start - 1, &[7; BLOCK]).unwrap();
+        volume.write_blocks(&pool, start + blocks, &[8; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, start, blocks, false).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, start, blocks, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(map.leaves[0].is_some());
+        let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a verified hole within the mapped leaf");
+        };
+        assert_eq!(bytes, vec![0; blocks as usize * BLOCK]);
+        volume.write_blocks(&pool, start + blocks - 1, &[9; BLOCK]).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, start, blocks, true).unwrap().is_none());
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, blocks, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected the allocation reaching into the hole");
+        };
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, blocks).unwrap());
     }
 
     #[test]

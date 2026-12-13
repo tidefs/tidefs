@@ -1213,3 +1213,21 @@ Proof.
   - destruct (allocations <=? 2) eqn:E; try discriminate.
     apply Nat.leb_le in E. now right.
 Qed.
+
+(* A present leaf with no overlapping spans has the same coverage as a
+   verified absent leaf. No sibling leaf need be consulted. *)
+Theorem single_verified_hole_matches_guarded {Block : Type} (zero : Block)
+    (committed : nat -> option Block) blocks spans :
+  (spans = Some [] -> forall block, In block blocks -> committed block = None) ->
+  verified_hole spans = true ->
+  empty_export_read zero committed (fun _ => None) blocks = repeat zero (length blocks).
+Proof.
+  intros Hcoverage Hhole.
+  assert (Hempty : forall block, In block (@nil nat) -> committed block = None).
+  { simpl. tauto. }
+  assert (Hboth : verified_hole spans && verified_hole (Some []) = true).
+  { now rewrite Hhole. }
+  pose proof (full_verified_hole_matches_guarded zero committed blocks [] spans (Some [])
+    Hcoverage (fun _ => Hempty) Hboth) as Hread.
+  now rewrite app_nil_r, Nat.add_0_r in Hread.
+Qed.
