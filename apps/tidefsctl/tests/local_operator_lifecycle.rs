@@ -4143,6 +4143,18 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let claim = Path::new("/run/tidefs/import")
         .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let held = fs::read(&claim).unwrap();
+    let property = |operation: &str, operand: Option<&str>, path: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["pool", operation, &pool.name]).args(operand);
+        if let Some(path) = path {
+            command.arg("--devices").arg(path);
+        }
+        command
+    };
+    let get_workers = |path| json(&mut property("get", Some("perf.write-workers"), path));
+    let set_workers = |value, path| property("set", Some(value), path).output().unwrap();
+    success(set_workers("perf.write-workers=2", Some(&pool.member)));
+    assert_eq!(get_workers(None)["value"], 2);
     let unknown = "unsupported feature flags 0x8000000000000000";
     let layout = layout.unwrap();
     let refuse = |label, layout: &DeviceLayoutV1Bytes, reason: &str| {
@@ -4184,6 +4196,26 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             for report in [status, integrity] {
                 assert!(report["error"].as_str().unwrap().contains("unsupported feature flags 0x8000000000000000"), "{report}");
             }
+            let get = property("get", Some("perf.write-workers"), Some(&altered))
+                .arg("--json").output().unwrap();
+            let list = property("list-props", None, Some(&altered)).output().unwrap();
+            let set = set_workers("perf.write-workers=3", Some(&altered));
+            let value = get_workers(None)["value"].as_u64();
+            assert_eq!(
+                ([get.status.code(), list.status.code(), set.status.code()], value),
+                ([Some(1); 3], Some(2)),
+                "get={get:?}, list={list:?}, set={set:?}"
+            );
+            assert!(get.stderr.is_empty(), "{get:?}");
+            let report: Value = serde_json::from_slice(&get.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["operation"], "get", "{report}");
+            assert!(report.get("value").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(unknown), "{report}");
+            for output in [list, set] {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(unknown), "{output:?}");
+            }
             assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
             assert_eq!(fs::read(&claim).unwrap(), held);
         }
@@ -4224,7 +4256,12 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         let integrity = json(&mut inspect("integrity-check", path));
         assert_eq!(integrity["state_source"], "live-owner", "{integrity}");
         assert_eq!(integrity["pass"], true, "{integrity}");
+        assert_eq!(get_workers(path)["value"], 2);
+        let listed = success(property("list-props", None, path).output().unwrap());
+        assert!(String::from_utf8_lossy(&listed).contains("perf.write-workers"));
     }
+    success(set_workers("perf.write-workers=4", None));
+    assert_eq!(get_workers(Some(&pool.member))["value"], 4);
     assert_eq!(fs::read(payload).unwrap(), synced);
     assert_eq!(fs::read(&claim).unwrap(), held);
     assert_eq!(success(list_snapshots(&pool.member)), inventory);
@@ -4232,6 +4269,7 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     success(hold_snapshot(&pool.member));
     assert!(String::from_utf8_lossy(&holds()).contains("holds=1"));
     pool.export();
+    assert_eq!(get_workers(Some(&pool.member))["value"], 4);
 }
 
 #[test]
