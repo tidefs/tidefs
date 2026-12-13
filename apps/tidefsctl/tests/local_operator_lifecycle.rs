@@ -2095,6 +2095,7 @@ fn offline_dataset_rename_refuses_invalid_destinations_without_member_writes() {
     for (kind, source, destination, why) in [
         ("volume", "volume", "file", "already exists"),
         ("filesystem", "file", "missing/new", "parent"),
+        ("filesystem", "file", "volume/new", "parent dataset is not a filesystem"),
         ("volume", "volume", oversized_snapshot.as_str(), "invalid"),
     ] {
         let (output, writes) = rename(kind, source, destination);
@@ -2103,10 +2104,35 @@ fn offline_dataset_rename_refuses_invalid_destinations_without_member_writes() {
         assert!(writes.is_empty(), "refused {kind} rename wrote the member: {writes}");
     }
     // Verify that the same tracer sees member writes when a rename commits.
-    let (output, writes) = rename("volume", "volume", "approved");
+    let (output, writes) = rename("volume", "volume", "file/approved");
     success(output);
     assert!(!writes.is_empty());
-    assert_eq!(dataset_id("approved"), original);
+    assert_eq!(dataset_id("file/approved"), original);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_rename_requires_a_filesystem_destination_parent() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-rename-parent");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let target = |name| format!("{}/{name}", pool.name);
+    for name in ["fixed", "moving"] {
+        json(ctl().args(["volume", "create", &target(name), "--size", "1MiB"]));
+    }
+    json(ctl().args(["filesystem", "create", &target("directory"), "--no-mount"]));
+    let volume_id = |name| json(ctl().args(["volume", "get", &target(name), "identity.guid"]))["value"].clone();
+    let id = volume_id("moving");
+    let rename = |destination| ctl().args(["volume", "rename", &target("moving"), &target(destination)])
+        .output().unwrap();
+    let refused = rename("fixed/nested");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("parent dataset is not a filesystem"), "{refused:?}");
+    assert_eq!(volume_id("moving"), id);
+    success(rename("directory/nested"));
+    assert_eq!(volume_id("directory/nested"), id);
+    pool.export();
 }
 
 #[test]
