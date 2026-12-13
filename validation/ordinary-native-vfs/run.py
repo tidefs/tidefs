@@ -13,10 +13,11 @@ import sys
 from pathlib import Path
 
 cross_only = sys.argv[-1] == '--cross-rename-only'
-if cross_only:
+link_only = sys.argv[-1] == '--hard-link-only'
+if cross_only or link_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1033,14 +1034,15 @@ def selected_before_retirement(disk):
     arm.unlink()
 
 
-def native_cross_rename(fill, replace):
+def native_cross_rename(fill, replace, link=None):
     slots = (282624, 286720, 290816)
-    tag = f'cross{"-replace" if replace else ""}-fill{fill}'
+    tag = f'link-{link}-fill{fill}' if link else f'cross{"-replace" if replace else ""}-fill{fill}'
     seed = work / f'{tag}-seed.raw'
 
     def run(image, phase, label, fault=None):
         log = boot(image, 'inline', phase, f'{tag}-{label}', fault,
-                   extra=f'tidefs_create_fill={fill} tidefs_cross_replace={int(replace)}')
+                   extra=f'tidefs_create_fill={fill} tidefs_cross_replace={int(replace)}'
+                         + (f' tidefs_link={link}' if link else ''))
         return (re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE),
                 re.findall(r'^M3:cross-victim=(\d+)$', log, flags=re.MULTILINE),
                 log.splitlines().count('M3:cross-victim-pin-verified'))
@@ -1098,7 +1100,7 @@ def native_cross_rename(fill, replace):
 
 
 
-for shape in (() if cross_only else ('inline', 'indexed', 'sparse')):
+for shape in (() if cross_only or link_only else ('inline', 'indexed', 'sparse')):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
         f.truncate(96 << 20)
@@ -1163,7 +1165,13 @@ for shape in (() if cross_only else ('inline', 'indexed', 'sparse')):
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')
 
-for replace in (False, True):
-    for fill in (0, 20):
-        native_cross_rename(fill, replace)
-        print(f'PASS cross-directory {"replacement" if replace else "vacant"} rename fill={fill}')
+if not link_only:
+    for replace in (False, True):
+        for fill in (0, 20):
+            native_cross_rename(fill, replace)
+            print(f'PASS cross-directory {"replacement" if replace else "vacant"} rename fill={fill}')
+if not cross_only:
+    for link in ('same', 'cross'):
+        for fill in (0, 20):
+            native_cross_rename(fill, False, link)
+            print(f'PASS ordinary native hard link {link}-parent fill={fill}')

@@ -46,6 +46,10 @@ impl Attr {
         self.size
     }
 
+    pub(super) fn links(&self) -> u32 {
+        self.links
+    }
+
     pub(super) fn detach(&mut self, changed: i64) {
         self.links = 0;
         self.times[2] = changed.max(self.times[2].saturating_add(1));

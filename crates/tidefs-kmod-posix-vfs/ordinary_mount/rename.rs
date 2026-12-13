@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One durable move of a regular inode. Only same-parent moves may replace a last link.
+//! Durable regular-file moves, last-link replacement, and alias insertion.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
@@ -31,7 +31,8 @@ pub(super) struct Rename<'a> {
     pub(super) destination: u64,
     pub(super) child: u64,
     pub(super) victim: u64,
-    pub(super) from: &'a [u8],
+    // A move removes this component. Link insertion leaves every old edge alone.
+    pub(super) from: Option<&'a [u8]>,
     pub(super) to: &'a [u8],
     pub(super) stamp: i64,
 }
@@ -57,13 +58,19 @@ pub(super) fn plan(
     before: Option<u64>,
 ) -> Result<KVVec<NewObject>> {
     let cross = r.parent != r.destination;
-    if !valid(r.from) || !valid(r.to) || r.parent == r.child || r.destination == r.child
-        || (!cross && r.from == r.to) || r.child == 0
+    let alias = r.from.is_none();
+    if r.from.is_some_and(|from| !valid(from) || (!cross && from == r.to))
+        || !valid(r.to) || r.parent == r.child || r.destination == r.child
+        || (alias && (cross || r.victim != 0)) || r.child == 0
     {
         return Err(code::EINVAL);
     }
-    if state.namespace.lookup(r.parent, r.from)? != r.child {
-        return Err(code::ENOENT);
+    if let Some(from) = r.from {
+        if state.namespace.lookup(r.parent, from)? != r.child {
+            return Err(code::ENOENT);
+        }
+    } else {
+        state.namespace.check_directory_edge_budget()?;
     }
     if r.victim == r.child || r.victim == r.parent || r.victim == r.destination {
         return Err(unsupported());
@@ -171,20 +178,21 @@ pub(super) fn plan(
                 let owner = u64_at(&old, 12)?;
                 if owner == r.parent || (cross && owner == r.destination) {
                     let prior = directory_edit::page_edges(rows);
-                    let (slot, key, edit) = if owner != r.parent {
-                        (&mut new_directory, ndkey, directory_edit::insert(
+                    let (slot, key, edit) = if owner != r.parent || alias {
+                        let (slot, key) = if alias { (&mut directory, dkey) } else { (&mut new_directory, ndkey) };
+                        (slot, key, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, r.to, r.child, 2, r.victim, vacant,
                         )?)
                     } else if cross {
                         (&mut directory, dkey, directory_edit::unlink(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.from, r.child, vacant,
+                            tx, generation, r.from.ok_or_else(dirty)?, r.child, vacant,
                         )?)
                     } else {
                         (&mut directory, dkey, directory_edit::rename(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, r.from, r.to, r.child, r.victim, vacant,
+                            tx, generation, r.from.ok_or_else(dirty)?, r.to, r.child, r.victim, vacant,
                         )?)
                     };
                     let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
@@ -214,8 +222,13 @@ pub(super) fn plan(
     replace_edge(&mut manifest[at..at + ROW], skey, &sb);
     let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
     let (source_idx, mut source) = source.ok_or_else(unsupported)?;
-    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || u32_at(&source, 44)? != 1 {
+    let links = u32_at(&source, 44)?;
+    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || (!alias && links != 1) {
         return Err(unsupported());
+    }
+    if alias {
+        let count = links.checked_add(1).ok_or(code::EMLINK)?;
+        source[44..48].copy_from_slice(&count.to_le_bytes());
     }
     let mut changed = r.stamp
         .max((u64_at(&parent, MTIME_OFFSET)? as i64).saturating_add(1))
@@ -245,7 +258,7 @@ pub(super) fn plan(
         replace_edge(&mut manifest[at..at + ROW], k, bytes);
         Ok(())
     };
-    update(parent_idx, &mut parent, pkey, Some(if cross || r.victim != 0 { -1 } else { 0 }))?;
+    update(parent_idx, &mut parent, pkey, Some(if alias { 1 } else if cross || r.victim != 0 { -1 } else { 0 }))?;
     update(source_idx, &mut source, ikey, None)?;
     if let Some((at, target)) = destination.as_mut() {
         update(*at, target, npkey, Some(i64::from(r.victim == 0)))?;
@@ -344,7 +357,7 @@ fn recover_cross(
         }
     }
     let (to, b_pages) = directory_edit::prepared_entry(
-        &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child,
+        &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child, None,
     )?;
     let victim = state.namespace.lookup(destination, &to)?;
     let expected_count = old.inode_count.checked_sub(u64::from(victim != 0)).ok_or_else(dirty)?;
@@ -364,7 +377,7 @@ fn recover_cross(
         destination,
         child,
         victim,
-        from: from.ok_or_else(dirty)?,
+        from: Some(from.ok_or_else(dirty)?),
         to: &to,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
@@ -434,14 +447,23 @@ pub(super) fn recover(
     if parent_key != Some(metadata_key(id, &wire::inode_name(new.transaction, parent))) {
         return Ok(false);
     }
+    let old_links = state.namespace.attr(child)?.links();
+    let new_links = u32_at(&source, 44)?;
+    let alias = old_links.checked_add(1) == Some(new_links);
+    if !alias && new_links != old_links {
+        return Err(dirty());
+    }
     let mut prior = None;
-    for i in 0.. {
-        let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else {
-            break;
-        };
-        if child == target && prior.replace(entry).is_some() {
-            return Err(dirty());
+    if !alias {
+        for i in 0.. {
+            let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else {
+                break;
+            };
+            if child == target && prior.replace(entry).is_some() {
+                return Err(dirty());
+            }
         }
+        prior.ok_or_else(dirty)?;
     }
     let (to, pages) = directory_edit::prepared_entry(
         &table,
@@ -450,11 +472,12 @@ pub(super) fn recover(
         id,
         new.transaction,
         child,
+        alias.then_some(new.generation),
     )?;
     let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
     let victim = state.namespace.lookup(parent, &to)?;
     if new.inode_count != old.inode_count {
-        if victim == 0
+        if alias || victim == 0
             || unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim
         {
             return Err(dirty());
@@ -467,7 +490,7 @@ pub(super) fn recover(
         destination: parent,
         child,
         victim,
-        from: prior.ok_or_else(dirty)?,
+        from: prior,
         to: &to,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };

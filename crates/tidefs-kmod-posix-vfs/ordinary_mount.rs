@@ -815,7 +815,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                 destination,
                 child,
                 victim,
-                from: slice::from_raw_parts(from, from_len),
+                from: Some(slice::from_raw_parts(from, from_len)),
                 to: slice::from_raw_parts(to, to_len),
                 stamp,
             };
@@ -836,7 +836,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     member, target, &live.key, Mutation::Rename(&request),
                     &mut started, &mut live.frontier, resident,
                 )?;
-                if ns.lookup(destination, request.to)? != child || ns.lookup(parent, request.from)? != 0
+                if ns.lookup(destination, request.to)? != child || ns.lookup(parent, request.from.ok_or_else(ordinary::dirty)?)? != 0
                 {
                     return Err(ordinary::dirty());
                 }
@@ -853,6 +853,64 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     live.detached.insert(pin);
                     live.detached_bytes = total;
                 }
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.frontier = None;
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_link(
+    mount: *const c_void,
+    parent: u64,
+    child: u64,
+    name: *const u8,
+    len: usize,
+    stamp: i64,
+    child_attr: *mut namespace::Attr,
+    parent_attr: *mut namespace::Attr,
+) -> i32 {
+    // C owns both dentries, holds the I/O mutex and pins the linked inode.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let request = rename::Rename {
+                parent,
+                destination: parent,
+                child,
+                victim: 0,
+                from: None,
+                to: slice::from_raw_parts(name, len),
+                stamp,
+            };
+            let mut started = false;
+            let operation = (|| {
+                let resident = live.current.as_ref().unwrap_or(&state.namespace);
+                let links = resident.attr(child)?.links().checked_add(1).ok_or(code::EMLINK)?;
+                let (ns, writer) = mutate(
+                    member, target, &live.key, Mutation::Rename(&request),
+                    &mut started, &mut live.frontier, resident,
+                )?;
+                let attr = ns.attr(child)?;
+                if ns.lookup(parent, request.to)? != child || attr.links() != links {
+                    return Err(ordinary::dirty());
+                }
+                *child_attr = attr;
+                *parent_attr = ns.attr(parent)?;
                 live.current = Some(ns);
                 live.writer = writer;
                 Ok(())

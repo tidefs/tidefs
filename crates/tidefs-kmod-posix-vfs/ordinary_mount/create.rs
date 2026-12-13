@@ -454,6 +454,7 @@ pub(super) fn recover(
         id,
         requested.transaction,
         child,
+        None,
     )?;
     let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
     let request = Create {

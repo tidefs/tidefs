@@ -111,6 +111,7 @@ crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     replace=0
     if $bb grep -qw tidefs_cross_replace=1 /proc/cmdline; then replace=1; fi
+    link=$($bb sed -n 's/.* tidefs_link=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     access=read-only
     case "$phase" in crosslive|crossfault|crossrepair|crossrefuse) access=range-writes;; esac
@@ -123,8 +124,8 @@ crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
         $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
         case "$phase" in
-        crossrepair) /bin/check-cross crossnew /native "$replace";;
-        *) /bin/check-cross "$phase" /native "$replace";;
+        crossrepair) /bin/check-cross crossnew /native "$replace" ${link:+"$link"};;
+        *) /bin/check-cross "$phase" /native "$replace" ${link:+"$link"};;
         esac
         case "$phase" in
         crosslive|crossfault|crossrepair)
@@ -136,7 +137,7 @@ crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
     tidefsctl pool export "$p" --owner kernel
     if [ "$phase" = crossfuse ]; then
         import
-        /bin/check-cross crossnew /child "$replace"
+        /bin/check-cross crossnew /child "$replace" ${link:+"$link"}
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;

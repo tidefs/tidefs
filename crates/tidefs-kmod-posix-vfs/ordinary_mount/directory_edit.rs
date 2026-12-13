@@ -25,11 +25,15 @@ fn edge_key(row: &[u8]) -> Result<Key> {
         .map_err(|_| dirty())
 }
 
-fn lookup_row(mut rows: &[u8], child: u64) -> Result<Option<&[u8]>> {
+fn lookup_row(mut rows: &[u8], child: u64, birth: Option<u64>) -> Result<Option<&[u8]>> {
     let mut found = None;
     while !rows.is_empty() {
         let (entry, rest) = name(rows)?;
-        if u64_at(rest, 0)? == child && found.replace(entry).is_some() {
+        let edge_birth = u64_at(rest, 8)?;
+        if u64_at(rest, 0)? == child
+            && birth.is_none_or(|b| edge_birth == b)
+            && found.replace(entry).is_some()
+        {
             return Err(dirty());
         }
         rows = rest.get(20..).ok_or_else(dirty)?;
@@ -725,12 +729,13 @@ pub(super) fn prepared_entry(
     id: [u8; 16],
     tx: u64,
     child: u64,
+    birth: Option<u64>,
 ) -> Result<(KVVec<u8>, usize)> {
     let body = root.get(36..).ok_or_else(dirty)?;
     let (mut result, mut count) = (None, 0);
     match u16_at(root, 10)? {
         wire::DIRECTORY_INLINE if edges.is_empty() => {
-            result = lookup_row(body, child)?.map(alloc).transpose()?;
+            result = lookup_row(body, child, birth)?.map(alloc).transpose()?;
         }
         wire::DIRECTORY_INDEXED => {
             if edges.len() < ROW || body != edge_key(&edges[edges.len() - ROW..])? {
@@ -748,7 +753,7 @@ pub(super) fn prepared_entry(
                     return Err(unsupported());
                 }
                 if h.height == 1 {
-                    if let Some(entry) = lookup_row(&page[HEADER..], child)? {
+                    if let Some(entry) = lookup_row(&page[HEADER..], child, birth)? {
                         if result.replace(alloc(entry)?).is_some() {
                             return Err(dirty());
                         }

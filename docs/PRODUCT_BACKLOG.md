@@ -7405,12 +7405,26 @@ manifest SHA-256:
 The 71,843,289-byte transfer archive SHA-256 is
 `dda83af57db8096c5f14aa01013969a15a297fc6a81b417252696d0a7d650f9f`.
 
-**Taken — session b851, ordinary native hard-link creation.**
-Check the ordinary native `linkat(2)` refusal on the signed package. Add
-one regular-file alias and its link-count update in a single publication,
-without allocating a second inode. Check held inode identity, occupied-name
-refusal, old and new names across a selector cut, and FUSE readback. This
-slice does not claim general multiply linked mutations or a new format.
+**Ordinary native hard-link creation.** The signed `3e0701e86` package
+returned `EPERM` from `linkat(2)` for inline and indexed destinations. The
+eight cold boots preserved the source inode, its single link and bytes,
+and the entire member. Baseline manifest (`m3-offline-native-hard-link.EJzJUp`):
+`edfbe61ed7d8a8f73863955665921c41e720f3bcc9779fe108e198ba9f07360d`.
+
+The native mount now publishes a vacant regular-file alias and the link
+count together, without allocating an inode or changing its content.
+Recovery uses the new link count and edge birth to reconstruct the request,
+then verifies the exact graph and receipts before selecting it. The rebuilt
+module with the signed Linux 7.3.8 kernel and CLI passed 44 hard-link and
+44 rename boots. Same- and cross-directory links passed on inline and
+indexed directories, including occupied names, held identity, an injected
+selector fault, refusal of damaged staged bytes without media changes,
+and exact native and FUSE readback after recovery. `NativeHardLink.v`
+checks the publication and repair invariant. The rebuilt module is not a
+new signed install. General mutations of multiply linked files, packed
+inode edits, and native performance are still open.
+Evidence manifest (`m3-native-hard-link-candidate.xlfhVb`):
+`e85c7b1fd56b9a6491939ac88afbc5274e64ddff53aad16bc478385ebc3d33ec`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the

@@ -36,6 +36,10 @@ int tidefs_ordinary_rename(const void *mount, u64 parent, u64 destination, u64 c
                            struct tidefs_ordinary_attr *destination_attr,
                            struct tidefs_ordinary_attr *victim_attr);
 
+int tidefs_ordinary_link(const void *mount, u64 parent, u64 child,
+                         const u8 *name, size_t len, s64 stamp,
+                         struct tidefs_ordinary_attr *child_attr,
+                         struct tidefs_ordinary_attr *parent_attr);
 int tidefs_ordinary_unlink(const void *mount, u64 parent, u64 child,
                            const u8 *name, size_t len, s64 stamp, bool directory,
                            struct tidefs_ordinary_attr *child_attr,
@@ -527,11 +531,44 @@ static void tidefs_ordinary_evict(struct inode *inode)
 	}
 }
 
+static int tidefs_ordinary_link_inode(struct dentry *from, struct inode *dir,
+                                     struct dentry *to)
+{
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(dir->i_sb);
+	struct inode *inode = d_inode(from);
+	struct tidefs_ordinary_attr child, parent;
+	int rc;
+
+	if (!S_ISREG(inode->i_mode))
+		return -EOPNOTSUPP;
+	mutex_lock(&view->io);
+	if (!inode->i_nlink) {
+		rc = -ENOENT;
+		goto unlock;
+	}
+	rc = tidefs_ordinary_link(view->state, dir->i_ino, inode->i_ino,
+	                          to->d_name.name, to->d_name.len, ktime_get_real_ns(),
+	                          &child, &parent);
+	if (!rc) {
+		set_nlink(inode, child.links);
+		inode_set_ctime_to_ts(inode, ns_to_timespec64(child.times[2]));
+		i_size_write(dir, parent.size);
+		inode_set_mtime_to_ts(dir, ns_to_timespec64(parent.times[1]));
+		inode_set_ctime_to_ts(dir, ns_to_timespec64(parent.times[2]));
+		ihold(inode);
+		d_instantiate(to, inode);
+	}
+unlock:
+	mutex_unlock(&view->io);
+	return rc;
+}
+
 static const struct inode_operations ordinary_dir_iops = {
 	.create = tidefs_ordinary_create_file,
 	.mkdir = tidefs_ordinary_mkdir_inode,
 	.lookup = tidefs_ordinary_find,
 	.rename = tidefs_ordinary_rename_inode,
+	.link = tidefs_ordinary_link_inode,
 	.unlink = tidefs_ordinary_unlink_inode,
 	.rmdir = tidefs_ordinary_rmdir_inode,
 	.getattr = tidefs_ordinary_stat,
