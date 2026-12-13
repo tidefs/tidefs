@@ -2381,7 +2381,9 @@ impl PreparedMemberNodeWalk {
     /// span leaves, regardless of map depth.
     pub const MAX_PATH_LEVEL: u8 = 5;
     pub const MAX_PATH_INTERIOR: usize = 6;
-    pub const MAX_EDIT_PATH_INTERIOR: usize = Self::MAX_PATH_INTERIOR + 1;
+    /// One shared top interior node and two branches below it, each
+    /// bounded by the maximum depth. Root and leaf frames are separate.
+    pub const MAX_EDIT_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize - 1;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {

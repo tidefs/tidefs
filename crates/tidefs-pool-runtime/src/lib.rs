@@ -9107,11 +9107,13 @@ mod tests {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
-        let id = DatasetId::from_bytes([7; 16]);
-        for (name, id, level, split) in [("five", id, 4, 3), ("six", DatasetId::from_bytes([8; 16]), 5, 2)] {
+        for split in 2..=4_u8 {
+            let level = PreparedMemberNodeWalk::MAX_PATH_LEVEL;
             let capacity = ((1_u64 << (level * 8)) + 1) * u64::from(BLOCKS) * BLOCK as u64;
-            pool.create_volume(name, id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
-            let mut volume = pool.open_volume_export(name).unwrap();
+            let id = DatasetId::from_bytes([split; 16]);
+            let name = format!("split-{split}");
+            pool.create_volume(&name, id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+            let mut volume = pool.open_volume_export(&name).unwrap();
             let boundary = 1_u64 << (split * 8);
             let start = boundary * u64::from(BLOCKS) - 1;
             volume.write_blocks(&pool, start, &[1; 2 * BLOCK]).unwrap();
@@ -9121,17 +9123,12 @@ mod tests {
             assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
             let pair = volume.plan_local_write(start, write);
             let LocalVolumeLeafAdmission::Pinned(pinned) = pair.pin_standalone_fresh_leaves(&pool).unwrap()
-            else { panic!("expected the seventh standalone slot"); };
+            else { panic!("expected a pinned standalone path at split {split}"); };
             let read = pinned.read();
             let path = read.verified.as_ref().unwrap();
-            assert_eq!(path.branches.iter().flatten().count(), 7);
+            assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split));
             assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
             assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
-
-            let boundary = 1_u64 << ((split + 1) * 8);
-            assert_eq!(map_interior_bound(level, boundary - 1, Some(boundary)), 8);
-            let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1, write);
-            assert!(matches!(pair.pin_standalone_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
         }
     }
 
