@@ -60,6 +60,7 @@ PLAN_WIDE_DEEPEST_START = SIXTH_LEVEL_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
+                 'full': (PLAN_WIDE_START, BOUNDARY),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-branch-fresh': SCAN_WIDE,
@@ -362,7 +363,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             # Replace a committed block and stage data over a hole.
             block_io(fd, 3 * BLOCK, PAYLOAD[:2 * BLOCK], write=True)
         elif kind.startswith(('plan-discard-', 'plan-zeroout-')) and kind.rsplit('-', 1)[-1] in ZERO_CROSSING:
-            if not kind.endswith('-committed'):
+            if not kind.endswith(('-committed', '-full')):
                 start, _ = ZERO_CROSSING[kind.rsplit('-', 1)[-1]]
                 block_io(fd, start, DIRTY_BLOCK, write=True)
         elif kind.startswith('flush-discard-'):
@@ -1947,6 +1948,8 @@ if __name__ == '__main__':
                                              'plan-discard-committed-serial', 'plan-discard-committed-overlap',
                                              'plan-discard-committed-plain', 'plan-zeroout-committed-serial',
                                              'plan-zeroout-committed-overlap', 'plan-zeroout-committed-plain',
+                                             'plan-discard-full-serial', 'plan-discard-full-overlap',
+                                             'plan-zeroout-full-serial', 'plan-zeroout-full-overlap',
                                              'scan-serial', 'scan-overlap',
                                              'scan-wide-serial', 'scan-wide-overlap',
                                              'scan-oversized', 'scan-wide-plain'))
