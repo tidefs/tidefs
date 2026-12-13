@@ -5798,7 +5798,7 @@ impl PoolVolume {
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {
             pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
-        } else if standalone || (level == 0 && second_chunk.is_none()) {
+        } else if standalone || second_chunk.is_none() {
             pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         } else {
             None
@@ -12773,7 +12773,7 @@ mod tests {
         volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
-        assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
+        assert!(volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, false).unwrap().is_none());
         // No allocation covers either half; the verified map proves the hole.
         let missing = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true)
             .unwrap().unwrap().read().unwrap();
@@ -12781,20 +12781,28 @@ mod tests {
             panic!("expected a verified cross-leaf hole");
         };
         assert_eq!(bytes, vec![0; 2 * BLOCK]);
-        let map = volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().unwrap().read().unwrap();
+        let map = volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().unwrap().read().unwrap();
         assert_eq!(map.singleton_path().interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
-        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, false).unwrap() else {
             panic!("expected a pinned data read");
         };
         assert_eq!(read.read().unwrap().unwrap(), vec![2; BLOCK]);
-        let absence = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS), 1, true)
+        let absence = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS), 1, false)
             .unwrap().unwrap().read().unwrap();
-        let Some(LocalExportBlockRead::Complete(bytes)) = absence.finish(&pool, true).unwrap() else {
+        let Some(LocalExportBlockRead::Complete(bytes)) = absence.finish(&pool, false).unwrap() else {
             panic!("expected verified absence");
         };
         assert_eq!(bytes, vec![0; BLOCK]);
+        let absence = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS), 1, false)
+            .unwrap().unwrap().read().unwrap();
+        let level = volume.root.geometry.map_level();
+        let root = load_immutable_ref(pool.pool(), volume.root.map_root.unwrap()).unwrap();
+        let interior = select_volume_map_child(&root, level, 0).unwrap().unwrap();
+        let bytes = load_immutable_ref(pool.pool(), interior).unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, interior.object_key, &bytes).unwrap();
+        assert!(absence.finish(&pool, false).unwrap().is_none());
         volume.write_blocks(&pool, 3, &[3; BLOCK]).unwrap();
-        assert!(volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().is_none());
+        assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
     }
 
     #[test]

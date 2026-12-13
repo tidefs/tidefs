@@ -1199,6 +1199,21 @@ Proof.
   tauto.
 Qed.
 
+(* Mounted singleton admission keeps the one-leaf and request-size
+   limits, independently of the committed map's depth. *)
+Definition mounted_single_leaf_walk len cap level budget crosses root leaf interior :=
+  (len <=? cap) && negb crosses && bounded_volume_walk_current level budget root leaf interior.
+
+Theorem mounted_single_leaf_walk_requires_all_births len cap level budget crosses root leaf interior :
+  mounted_single_leaf_walk len cap level budget crosses root leaf interior = true ->
+  len <= cap /\ crosses = false /\ level <= budget /\ root = true /\ leaf = true /\
+  (forall node, In node interior -> node = true).
+Proof.
+  unfold mounted_single_leaf_walk.
+  rewrite !andb_true_iff, Nat.leb_le, negb_true_iff.
+  intros [[Hsize Hedge] Hwalk]. apply bounded_volume_walk_checks_all_observed_births in Hwalk. tauto.
+Qed.
+
 (* The two-path plan is a refinement only when both leaves and all their
    observed ancestors are current. Otherwise the guarded reader decides. *)
 Definition two_leaf_payload_admission used budget root interior left right :=
