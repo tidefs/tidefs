@@ -2773,16 +2773,28 @@ fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, writable TideFS runtime directories, and tidefs-local-object-store/distributed-repair"]
 fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
-    check_redundant_filesystem_snapshot_scrub(true);
+    check_redundant_filesystem_snapshot_scrub(
+        tidefs_local_object_store::PoolRedundancyPolicy::erasure(2, 1),
+    );
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn mirror_filesystem_snapshot_scrub_refuses_a_corrupt_metadata_copy() {
-    check_redundant_filesystem_snapshot_scrub(false);
+    check_redundant_filesystem_snapshot_scrub(
+        tidefs_local_object_store::PoolRedundancyPolicy::replicated(2),
+    );
 }
 
-fn check_redundant_filesystem_snapshot_scrub(erasure: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn three_copy_filesystem_snapshot_scrub_refuses_a_corrupt_metadata_replica() {
+    check_redundant_filesystem_snapshot_scrub(
+        tidefs_local_object_store::PoolRedundancyPolicy::replicated(3),
+    );
+}
+
+fn check_redundant_filesystem_snapshot_scrub(policy: tidefs_local_object_store::PoolRedundancyPolicy) {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey, transaction_superblock_object_key};
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
@@ -2790,14 +2802,18 @@ fn check_redundant_filesystem_snapshot_scrub(erasure: bool) {
     use tidefs_pool_runtime::{ROOT_DATASET_ID, filesystem_object_key};
 
     let work = tempfile::tempdir().unwrap();
-    let (label_policy, policy, damage_error) = if erasure {
-        ("erasure=2+1", PoolRedundancyPolicy::erasure(2, 1), "erasure placement target")
-    } else {
-        ("replicated=2", PoolRedundancyPolicy::Replicated { copies: 2 }, "corrupt target copy")
+    let (pool_name, label_policy, width, damage_error) = match policy {
+        PoolRedundancyPolicy::Erasure { data_shards: 2, parity_shards: 1 } =>
+            ("erasure-filesystem-scrub", "erasure=2+1", 3, "erasure placement target"),
+        PoolRedundancyPolicy::Replicated { copies: 2 } =>
+            ("mirror-filesystem-scrub", "replicated=2", 2, "corrupt target copy"),
+        PoolRedundancyPolicy::Replicated { copies: 3 } =>
+            ("three-copy-filesystem-scrub", "replicated=3", 3, "replicated placement target"),
+        _ => panic!("unsupported fixture policy: {policy:?}"),
     };
-    let mut pool = Pool::new(work.path(), if erasure { "erasure-filesystem-scrub" } else { "mirror-filesystem-scrub" });
+    let mut pool = Pool::new(work.path(), pool_name);
     let roster = [pool.member.clone(), work.path().join("member-1"), work.path().join("member-2")];
-    let members = &roster[..if erasure { 3 } else { 2 }];
+    let members = &roster[..width];
     for member in &members[1..] {
         File::create(member).unwrap().set_len(256 << 20).unwrap();
     }
@@ -2828,7 +2844,7 @@ fn check_redundant_filesystem_snapshot_scrub(erasure: bool) {
         (transaction, bytes, receipt)
     };
     assert_eq!(receipt.policy, policy);
-    let (key, stored_payload, damage_members) = if erasure {
+    let (key, stored_payload, damage_members) = if matches!(policy, PoolRedundancyPolicy::Erasure { .. }) {
         let target = receipt.targets.iter().find(|target| target.shard_index == 0).unwrap();
         let mut shard = superblock[..superblock.len().min(receipt.shard_len as usize)].to_vec();
         shard.resize(receipt.shard_len as usize, 0);
@@ -2841,7 +2857,7 @@ fn check_redundant_filesystem_snapshot_scrub(erasure: bool) {
         key[..8].copy_from_slice(b"TFSPSHRD");
         (key, shard, members)
     } else {
-        (receipt.object_key.as_bytes32(), superblock, &members[1..])
+        (receipt.object_key.as_bytes32(), superblock, &members[width - 1..])
     };
 
     let selector = format!("{}@saved", pool.name);
