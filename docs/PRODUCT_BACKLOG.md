@@ -30069,13 +30069,46 @@ overwrite into caller write and sync time. Check member I/O and reopen
 on the free-space control to guide the common publisher design. No
 standalone, low-space or runtime changes.
 
-**Taken — session three, two-barrier bounded singleton shared publication.**
-Use the existing checked prepared witness for a settled singleton prefix in
-its current placement epoch. The Pool owns this shared step; do not change
-filesystem sync admission, standalone routing, raw layout or mirrored
-selection. Verify both selector cuts, post-barrier witness recovery and
-near-full file/volume behavior through the normal mounted owner. This is
-separate from session six's read-only attribution run.
+**Landed — two barriers for bounded singleton shared publication.**
+The shared Pool publisher writes its existing receipt witness with the
+append and verifies that prefix before publishing the two ordinary
+selectors. It then syncs both selectors together and verifies all three
+copies before acknowledging. The optimization requires a settled
+predecessor in the current placement epoch, no pending deletion, and the
+existing bounded-prefix admission. Genesis, epoch changes, span turns,
+selector repair and mirrors keep their existing paths. The format is
+unchanged. `PreparedReceiptWitness.v` and `SharedSelectorCompletion.v`
+check the abstract selection and acknowledgement rules, not Rust or I/O.
+
+Linux 7.0.0-44 loop-backed FUSE/ublk runs in Strict and Writeback checked
+three process cuts: before either normal selector (exact predecessor),
+before the second (successor recovered from the live backing device),
+and after the second barrier but before selector readback (successor
+recovered after erasing both normal selectors). All cuts rejected the
+in-flight sync and reopened the entire 8 MiB volume and previously
+synced FUSE file and xattr on fresh attachments. The trace showed one
+barrier for the append plus witness and one for the two normal selectors.
+The matched 61-file cohort admitted all 192 durable named overwrites;
+the 72-file offer reached the same fill as the control and still refused
+the first named overwrite. Both cohorts reopened byte-exact. These are
+process cuts on a live guest, not physical power-loss tests.
+
+| Profile | Parent IOPS / p95 ms | Two-barrier IOPS / p95 ms | Separate OpenZFS rerun IOPS / p95 ms |
+| --- | ---: | ---: | ---: |
+| Strict | 562.67 / 2.027 | 690.74 / 1.602 | 1469.76 / 0.766 |
+| Writeback | 582.82 / 1.977 | 690.95 / 1.569 | 1622.01 / 0.673 |
+
+The TideFS columns alternate four same-source pairs at 192 direct
+4 KiB QD1 writes with `fsync` after each. Every arm reopened byte-exact.
+Strict had up to 15.39% deviation; the Writeback control reached 5.54%.
+In the separate matched OpenZFS rerun, TideFS reached 657.59 / 1.712 ms
+in Strict and 698.58 / 1.658 ms in Writeback. The OpenZFS performance
+requirement and sustained mixed refill remain open.
+Evidence: `2f93da06b83c9ac5204388a018bc611bc313c674f1949988ae4eba5906b7b520`
+and `cca7389dc1f21f2add5a48624c6c3f91c87d725878fc73a6f2590146fab6a81c`.
+The six cuts and four near-full cases passed again after incorporating
+`aefa6bf42`; integration evidence:
+`6c06a1891390f1eb1a14dce375bd8d8a6e76acc1ac589a8012ca3e0daa2e990c`.
 
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its

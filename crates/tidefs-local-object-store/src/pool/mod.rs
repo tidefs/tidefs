@@ -10502,8 +10502,19 @@ impl Pool {
         if let [(0, birth)] = prepared.as_slice() {
             let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
             let first = starts[&self.device_guid_for_index(0)];
-            self.devices[0].store_mut().sync_raw_checkpoint_prepare()?;
-            self.devices[0].store_mut().verify_raw_checkpoint_prefix(first, end)?;
+            // The bounded shared admission already excludes a span turn or
+            // receipt repair. With a settled predecessor in this label epoch,
+            // seal the disjoint witness with the same checked append prefix.
+            let witness = self.pending_deletions.is_empty()
+                && shared.root.predecessor.as_ref()
+                    .is_some_and(|prior| prior.epoch == self.placement_epoch);
+            let store = self.devices[0].store_mut();
+            if witness {
+                store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
+            } else {
+                store.sync_raw_checkpoint_prepare()?;
+            }
+            store.verify_raw_checkpoint_prefix(first, end)?;
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
                 return Err(StoreError::InvalidOptions {
