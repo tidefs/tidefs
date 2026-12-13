@@ -694,6 +694,12 @@ This does not reload live credentials, replace keys or rotate a CA.
 - Replacement (19 Linux boots): `e22057a182b8f4b0ee9c8a3426ab771b310fb5815fa3ad9dd2e00e14962eeebc`.
 - Live expiry (6 Linux boots): `67de1382069cf0737c10c4eef410dc67ddf2d6316b28ed48f0c23f7e92579e8c`.
 
+**Taken — session nine, restart a promoted block holder service with a same-key reissue:**
+Use the exact final replacement route and journal after its original service
+leaf expires. Keep the candidate's initial probe and joint phase exact, and
+qualify the renewed route with only one original survivor. This does not
+renew slot 4 consensus or introduce another membership transition.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
