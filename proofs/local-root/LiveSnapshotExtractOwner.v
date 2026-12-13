@@ -4,7 +4,7 @@ Import ListNotations.
 
 (* The resolver supplies the distinct reachable UUIDs for the requested
    name. Only a singleton authorizes these snapshot requests: create,
-   list, extract, and send. *)
+   list, extract, send, and bookmark edits. *)
 Definition snapshot_owner {Uuid : Type} (reachable : list Uuid) : option Uuid :=
   match reachable with
   | [owner] => Some owner

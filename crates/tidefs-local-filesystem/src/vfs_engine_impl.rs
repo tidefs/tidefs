@@ -1454,6 +1454,10 @@ impl VfsLocalFileSystem {
                         self.live_change_snapshot_hold(*command, &args)
                     }
                     LivePoolAdminCommand::SnapshotHolds => self.live_snapshot_holds(&args),
+                    LivePoolAdminCommand::SnapshotBookmarkCreate
+                    | LivePoolAdminCommand::SnapshotBookmarkDelete => {
+                        self.live_change_snapshot_bookmark(*command, &args)
+                    }
                     LivePoolAdminCommand::SnapshotCloneCreate => {
                         self.live_snapshot_clone_create(&args, wants_json, units)
                     }
@@ -1528,6 +1532,8 @@ impl VfsLocalFileSystem {
             | LivePoolAdminCommand::SnapshotHold
             | LivePoolAdminCommand::SnapshotRelease
             | LivePoolAdminCommand::SnapshotPrune
+            | LivePoolAdminCommand::SnapshotBookmarkCreate
+            | LivePoolAdminCommand::SnapshotBookmarkDelete
             | LivePoolAdminCommand::SnapshotCloneCreate
             | LivePoolAdminCommand::SnapshotCloneDelete
             | LivePoolAdminCommand::SnapshotClonePromote
@@ -2935,6 +2941,66 @@ impl VfsLocalFileSystem {
         match fs.prune_snapshots(policy) {
             Ok(report) => live_admin_ok_text(report.to_string()),
             Err(error) => live_admin_error(1, format!("snapshot prune: {error}")),
+        }
+    }
+
+    fn live_change_snapshot_bookmark(
+        &self,
+        command: LivePoolAdminCommand,
+        args: &Value,
+    ) -> LivePoolAdminResponse {
+        let create = command == LivePoolAdminCommand::SnapshotBookmarkCreate;
+        let operation = if create { "bookmark create" } else { "bookmark delete" };
+        if self.read_only {
+            return live_admin_error(
+                1,
+                format!("snapshot {operation}: mounted filesystem is read-only"),
+            );
+        }
+        let mut fs = self.fs.borrow_mut();
+        if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
+            return live_admin_error(
+                1,
+                format!("snapshot {operation}: the Pool root filesystem must be mounted"),
+            );
+        }
+        let name = match live_admin_arg(args, "bookmark") {
+            Ok(name) => name,
+            Err(error) => return live_admin_error(2, error),
+        };
+        if create {
+            let source = match live_admin_arg(args, "source") {
+                Ok(source) => source,
+                Err(error) => return live_admin_error(2, error),
+            };
+            match fs.create_bookmark(name, source) {
+                Ok(summary) => live_admin_ok_text(format!(
+                    "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
+                    summary.name,
+                    summary.source_snapshot,
+                    summary.source_transaction_id,
+                    summary.source_generation,
+                    summary.created_at_generation,
+                )),
+                Err(error) => live_admin_error(
+                    1,
+                    format!("snapshot {operation}: failed to create '{name}' from '{source}': {error}"),
+                ),
+            }
+        } else {
+            match fs.delete_bookmark(name) {
+                Ok(summary) => live_admin_ok_text(format!(
+                    "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
+                    summary.name,
+                    summary.source_transaction_id,
+                    summary.source_generation,
+                    summary.created_at_generation,
+                )),
+                Err(error) => live_admin_error(
+                    1,
+                    format!("snapshot {operation}: failed to delete '{name}': {error}"),
+                ),
+            }
         }
     }
 

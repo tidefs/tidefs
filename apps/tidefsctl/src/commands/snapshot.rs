@@ -2508,10 +2508,14 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
             |fs, admitted| create_admitted_bookmark(fs, &bookmark_name, &source_name, admitted)
                 .map_err(describe_error),
         )
+    } else if let Some(pool) = pool.as_deref() {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "bookmark create", pool, false, live_args,
+        );
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
-            pool.as_deref(),
+            None,
             None,
             "bookmark create",
             RecoveryPolicy::default(),
@@ -2563,10 +2567,14 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
             },
             |fs, admitted| delete_admitted_bookmark(fs, &bookmark_name, admitted).map_err(describe_error),
         )
+    } else if let Some(pool) = pool.as_deref() {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", "bookmark delete", pool, false, live_args,
+        );
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
-            pool.as_deref(),
+            None,
             None,
             "bookmark delete",
             RecoveryPolicy::default(),

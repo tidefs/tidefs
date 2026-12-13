@@ -2068,6 +2068,8 @@ pub enum LivePoolAdminCommand {
     VolumeDetach,
     VolumeScrub,
     BlockLocalPacks,
+    SnapshotBookmarkCreate,
+    SnapshotBookmarkDelete,
 }
 
 const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
@@ -2120,6 +2122,16 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
     (LivePoolAdminCommand::SnapshotPrune, "snapshot", "prune"),
     (LivePoolAdminCommand::SnapshotPruneScheduled, "snapshot", "prune-scheduled"),
     (
+        LivePoolAdminCommand::SnapshotBookmarkCreate,
+        "snapshot",
+        "bookmark-create",
+    ),
+    (
+        LivePoolAdminCommand::SnapshotBookmarkDelete,
+        "snapshot",
+        "bookmark-delete",
+    ),
+    (
         LivePoolAdminCommand::SnapshotCloneCreate,
         "snapshot",
         "clone-create",
@@ -2165,6 +2177,13 @@ const LIVE_POOL_ADMIN_COMMAND_ROUTES: &[(LivePoolAdminCommand, &str, &str)] = &[
 
 impl LivePoolAdminCommand {
     pub fn from_parts(command: &str, operation: &str) -> Result<Self, LivePoolAdminError> {
+        // The CLI uses these spellings in diagnostics. Keep the canonical
+        // route hyphenated to match the wire command decoder.
+        let operation = match (command, operation) {
+            ("snapshot", "bookmark create") => "bookmark-create",
+            ("snapshot", "bookmark delete") => "bookmark-delete",
+            _ => operation,
+        };
         LIVE_POOL_ADMIN_COMMAND_ROUTES
             .iter()
             .find_map(|(typed, route_command, route_operation)| {

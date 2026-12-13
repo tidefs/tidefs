@@ -1831,6 +1831,8 @@ fn dispatch_request(
         LivePoolAdminCommand::SnapshotCreate
         | LivePoolAdminCommand::SnapshotDestroy
         | LivePoolAdminCommand::SnapshotRollback
+        | LivePoolAdminCommand::SnapshotBookmarkCreate
+        | LivePoolAdminCommand::SnapshotBookmarkDelete
         | LivePoolAdminCommand::SnapshotPrune => snapshot_mutation(
             &request,
             admin,
@@ -2398,8 +2400,13 @@ fn snapshot_mutation(
     shutdown: &AtomicBool,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
-    let prune = request.command == LivePoolAdminCommand::SnapshotPrune;
-    let source = if prune {
+    let requires_mounted_root = matches!(
+        request.command,
+        LivePoolAdminCommand::SnapshotPrune
+            | LivePoolAdminCommand::SnapshotBookmarkCreate
+            | LivePoolAdminCommand::SnapshotBookmarkDelete
+    );
+    let source = if requires_mounted_root {
         if !matches!(admin, LiveOwnerAdmin::Fuse { .. }) {
             return filesystem_snapshot_unmounted("root");
         }
@@ -2442,7 +2449,7 @@ fn snapshot_mutation(
                 return primary_snapshot_mutation(request, admin);
             }
         }
-        if prune {
+        if requires_mounted_root {
             return filesystem_snapshot_unmounted(source);
         }
     }

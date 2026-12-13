@@ -1186,10 +1186,9 @@ impl LocalFileSystem {
         self.state.snapshots.insert(bookmark_bytes, record);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        let summary_snapshot = summary.clone();
-        self.commit_mutation(summary_snapshot)?;
-
-        Ok(bookmark_summary)
+        // Acknowledge the catalog edit only after publication, even on a
+        // mount that batches ordinary writes.
+        self.force_commit(bookmark_summary)
     }
 
     /// Validate bookmark deletion on the selected root without opening a writer.
@@ -1221,7 +1220,7 @@ impl LocalFileSystem {
         self.state.snapshots.remove(&name_bytes);
         self.mark_inode_metadata_dirty(ROOT_INODE_ID);
         self.mark_dir_dirty(ROOT_INODE_ID);
-        self.commit_mutation(summary)
+        self.force_commit(summary)
     }
 
     /// List all bookmarks in the snapshot catalog.
