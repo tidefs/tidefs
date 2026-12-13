@@ -47,15 +47,34 @@ Proof.
   - rewrite length_app, combined. cbn [outside slots]. lia.
 Qed.
 
+Local Lemma scale_total {A} (xs : list A) (f : A -> nat) k :
+  total xs (fun x => f x * k) = total xs f * k.
+Proof. induction xs; simpl; [reflexivity|rewrite IHxs, Nat.mul_add_distr_r; reflexivity]. Qed.
+
+(* A chunk and a map page need not have the same size. Deduct fixed
+   charges from each balance first. The price is a lower bound per copy
+   of this request, not the average size of the batch. *)
+Theorem priced_bound batch (price : request -> nat) capacity plan :
+  (forall r, In r batch -> legal 1 (policy r) (plan r) /\ length (plan r) = width r) ->
+  (forall d, total batch (fun r => uses (plan r) d * price r) <= capacity d) ->
+  total batch (fun r => unavoidable r * price r) <= total cut capacity.
+Proof.
+  intros P C. transitivity (total batch
+    (fun r => total cut (fun d => uses (plan r) d * price r))).
+  - apply monotone. intros r I. destruct (P r I) as [L W].
+    rewrite scale_total. apply Nat.mul_le_mono_r.
+    pose proof (crossing _ _ L). unfold unavoidable. lia.
+  - rewrite transpose. apply monotone. intros d _. apply C.
+Qed.
+
 (* A bad greedy order or an incomplete flow cannot certify failure. A
    strict deficit on this inequality rules out every legal assignment. *)
 Theorem batch_bound batch capacity plan : fits_batch batch capacity plan ->
   total batch unavoidable <= total cut capacity.
 Proof.
-  intros [P C]. transitivity (total batch (fun r => total cut (uses (plan r)))).
-  - apply monotone. intros r I. destruct (P r I) as [L W].
-    pose proof (crossing _ _ L). unfold unavoidable. lia.
-  - rewrite transpose. apply monotone. intros d _. apply C.
+  intros [P C]. pose proof (priced_bound batch (fun _ => 1) capacity plan P) as H.
+  cbv beta in H. rewrite scale_total, Nat.mul_1_r in H. apply H.
+  intro d. rewrite scale_total, Nat.mul_1_r. exact (C d).
 Qed.
 End Certificate.
 
@@ -82,6 +101,7 @@ Proof.
   change (2 <= capacity 0 + 0) in H. lia.
 Qed.
 
+Print Assumptions priced_bound.
 Print Assumptions batch_bound.
 Print Assumptions move_unissued_file.
 Print Assumptions unavoidable_site_shortage.

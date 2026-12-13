@@ -1241,9 +1241,12 @@ evidence that it used combined file preparation.
      peak on each member. Record the first forced switch and the actual
      space returned before each sync. Keep the 80 MiB grant, both copies
      and the sibling volume. Test a cut on either side of the switch.
-     **Taken — session six:** price a replacement for the two growing
-     lists against the saved per-member grants and measured reclaim work.
-     Give the Pool space test and failure cases, not a manifest prototype.
+     **[Charge the queue that retires the old map](design/pool-writeback-and-reuse.md#charge-the-queue-that-retires-the-old-map).**
+     The first 1,621 replacements copied 1,145,607 queue entries per
+     replica. Check the joint cost of changed paths, debt additions,
+     folds and export against each member. Reject the five-page example
+     even before adding the remaining queue work. Verify the replacement
+     through both sync orders and the full 5,120-sync fill with ublk live.
      **[Derive the transaction's chunk rows](design/bounded-metadata-publication.md#derive-transaction-chunk-rows-from-the-file-map).**
      Compare the shared file-map walk with the current ordered bytes for
      sparse files, named datasets, retained births and redirects. Fill a

@@ -737,6 +737,87 @@ work. Never shrink an existing grant. Repeat after import with the actual
 remaining range, retained pins and earlier placements. Do not rely on a
 future large sync or a specific file size to trigger paging.
 
+#### Charge the queue that retires the old map
+
+**A smaller map can still strand the grant if retiring it rewrites a
+large queue.** Compare consecutive [reclaim queue images](../../crates/tidefs-reclaim-queue-core/src/lib.rs)
+on the saved `3e9f6fc58` members. Match each `RCLM` image on A and C to
+its receipt on all three disks. Across the [three sync intervals](../../validation/local-volume-snapshot-identity/README.md#change-only-the-file-sync-interval)
+and [both orders](../../validation/local-volume-snapshot-identity/README.md#reverse-the-sync-intervals-on-the-same-grant),
+all 2,845 new decrements named superseded file content maps. The run with
+one final sync added two at once, including the intermediate map that no
+Pool root selected. Count replacements, not just selected roots.
+
+At one sync per 16 KiB, the first 1,621 replacements produced 1,641 queue
+images. After reaching 1,024 entries the queue shrank to 992 on 19
+occasions. The final drain took it from 1,013 to zero. Let `H` count all
+images, including drains, and `S` sum their entry counts. Each copy costs
+268 bytes plus 42 per entry. Here `S = 1145607`, so the queue cost
+`2 × (268 × H + 42 × S) + 3 × 569 × H = 99911751` bytes. A depth limit
+alone misses how often the same entry travels to disk.
+
+**Test a replacement against the same disks.** Start over from the saved
+grant. Keep the failed prefix's payload placements, gaps and all other
+measured costs through export except the two manifest types, queue images
+and their receipts. That leaves `(202937315, 141700314, 133537488)` bytes
+on A, B and C. After reserving the remaining 3,499 mirrored chunks and
+their receipts, **355,671,628 bytes total** must cover both manifests and
+the queue over all 5,120 syncs plus every other future cost. This is a
+comparison with fixed costs, not credit to reclaim those records in place.
+
+For example, continue adding one entry per sync. Drain 32 just before the
+next addition at depth 1,024, then drain to zero at close. This gives
+`H = 5249` and `S = 4782592`. Copying that queue would cost 413,511,235
+bytes, **57,839,607 more than available even with free manifests**. This
+projection holds the drain schedule fixed. Pressure can change it, and a
+new encoding can change which objects need retirement.
+
+To compare page designs, keep `H = 5249` but vary `S`. Price `p` new
+4 KiB bodies **in total** across the two manifests per sync. Let `k = 5120 × p`.
+Each page costs 4,320 bytes per copy plus a 569-byte receipt on each disk.
+Keep the queue on A and C. Allow any distinct pair for each page and
+remaining chunk. Ignore all other future work and assume no reuse.
+
+| Pages per sync | Maximum `S` from total bytes | Maximum `S` that fits all three disks | Limiting disks |
+| ---: | ---: | ---: | --- |
+| 0 | 4,094,025 | 3,027,455 | C |
+| 1 | 3,463,350 | 2,827,331 | A and C |
+| 2 | 2,832,676 | 2,494,652 | A and C |
+| 3 | 2,202,002 | 2,161,974 | A and C |
+| 4 | 1,571,328 | 1,571,328 | All |
+| 5 | 940,653 | 940,653 | All |
+| 6 | 309,979 | 309,979 | All |
+
+**How to reject a plan cheaply.** Subtract the queue headers, frame
+overhead and receipts for the queue and remaining chunks. From the result
+`(196552971, 136722702, 127153144)` subtract `569 × k` for page receipts
+on each disk to get `D`. Every pair needs at least one copy outside B. With
+`T = 3499 × 16652 + k × 4320` bytes for one copy of each object, require:
+
+```text
+42 × S         <= D[C]
+84 × S + T     <= D[A] + D[C]
+84 × S + 2 × T <= sum(D)
+```
+
+[`priced_bound`](../../proofs/local-root/TargetBatch.v) proves this kind
+of shortfall rules out every assignment. For a disk or site set, multiply
+each request's unavoidable copies there by its own minimum framed price,
+then sum. Group identical requests. Never accept based on these bounds
+alone. For the table, try all 6,126,750 splits of the remaining chunks
+among AB, AC and BC. Deduct each split and the queue rows. Reject any
+negative balance. Apply the [pair test](#fit-both-manifests-inside-one-grant)
+to the remaining page slots. Only five splits worked at the four-page
+maximum. None worked one row higher. Use enumeration as a test oracle,
+not in the write path.
+
+At five pages per sync the measured prefix alone already exceeds the
+queue allowance. Have the filesystem quote [selected debt additions and folds](foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
+alongside the changed paths. Charge the real page sizes, retirement of old
+pages, replay, fold and final drain. Pool must recheck the joint peak
+before switching. A fold does not free member bytes. Require the whole
+grant to survive the switch with an old view pinned and the volume attached.
+
 #### Spend equal grants after filling a named volume
 
 On the default Linux install of `67ef41f22`, the mounted filesystem still
