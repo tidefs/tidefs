@@ -10263,12 +10263,26 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
-**Taken — session b851, sample mounted native rename caller CPU.**
-Use the exact signed package and an equal-generation native mount comparison.
-Attribute caller CPU to verification, edit planning, and publication where
-kernel callchains and symbol boundaries permit. Keep cold cross-carrier
-readback and verify the sampling overhead in a matched uninstrumented run.
-This does not replace the required uninstrumented performance gate.
+**BLAKE3 dominates the sampled native rename caller CPU.**
+The exact installed `921ccfd9df` package ran 33 cross-directory renames
+per fresh member, three times with sampling and three without for each
+seed. All twelve runs started at generation 77, finished at 110 without
+rotation, recorded 99 device flush completions, and passed the held inode
+and cold FUSE byte and namespace checks.
+
+| Seed | Caller ms per move, sampling off | Caller ms per move, sampling on | Instruction samples in native BLAKE3 |
+| --- | ---: | ---: | ---: |
+| 0 extra files, 64 older moves | 1.080 | 1.478 | 423 / 727 (58%) |
+| 32 extra files, no older moves | 3.831 | 4.866 | 1,642 / 2,404 (68%) |
+
+The packaged Linux kernel guesses stack frames, so these counts use only
+the interrupted instruction, not the unwind. Sampling added 27–37% caller
+CPU. The result identifies hash work to bound; it does not allocate time
+to the predecessor, publisher or successor or establish a wall-time win.
+The next candidate needs to run the same uninstrumented comparison and
+account separately for the bytes hashed by each phase. Guest b851
+`m3-native-rename-sampling.v9XPOh`; profile evidence SHA-256:
+`1236e2bdc26318ac2c7b0e5aa262813c00f06fd34ce39291e9d4c3df709a4fbf`.
 
 **Checked the one-leaf case for a bounded native file move.**
 `NativeMoveLeaf.v` checks both names against one verified predecessor,

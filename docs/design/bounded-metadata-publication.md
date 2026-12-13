@@ -509,9 +509,16 @@ page and object reads, staged credit, and caller CPU on the successor.
 The signed `921ccfd9df` comparison separated these variables: 32 extra
 live files cost 3.51× as much caller CPU as an equal-generation
 predecessor with 64 extra moves of one unrelated binding. Those older
-moves alone changed the median little. Repeat the controlled comparison
-on the shared editor and across span rotation. Use larger seeds only when
-the exact test package admits and cold-verifies them.
+moves alone changed the median little. On the same package and those two
+seeds, 58% and 68% of task-scoped kernel CPU samples landed in native
+BLAKE3 code. The instrumented timing is not a gate and the kernel's
+approximate backtraces do not locate the hash cost within each phase.
+Account for hashed bytes separately in predecessor verification, staging
+and publication, and successor verification. Replace work proportional
+to unrelated live bytes rather than optimizing the compressor alone.
+Repeat the uninstrumented comparison on the shared editor and across
+span rotation. Use larger seeds only when the exact test package admits
+and cold-verifies them.
 
 [the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
 [name path model]: ../../proofs/local-namespace/NativeMovePaths.v
