@@ -3694,10 +3694,13 @@ either mirror member. The update after release survived exact offline
 readback and the Pool reported `EXPORTED`. Pool, volume and live setters
 are unchanged.
 
-**Taken — snajpagent deeb, nonwriting repeat offline filesystem property updates.**
-Skip writable recovery only when the persisted local property entry would
-not change. Preserve explicit overrides matching a default or inherited
-value, and leave volume properties and device routing unchanged.
+**Unchanged offline filesystem property updates do not write members.**
+Linux verified unchanged bytes and modification time when clearing an
+absent override or setting the same local value. Setting an inherited value
+explicitly still creates a local override, and clearing it restores the
+inherited source. Preflight still validates under the exact claim; actual
+changes recheck the selected filesystem. Volume properties and live routing
+are unchanged.
 
 **Offline filesystem property updates select the requested filesystem root.**
 On Linux, `filesystem set --devices` updated a named filesystem in an
