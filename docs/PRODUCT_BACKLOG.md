@@ -22739,11 +22739,33 @@ they do not qualify physical failure domains or power cuts.
 
 ### M5: clustered FUSE voter cuts on the signed host package
 
-**Taken — session b851, signed clustered FUSE overwrite under voter VM loss.**
-Use the unchanged `tidefs/tidefs@67e854024` install to run the raw-member
-warm-stream reply cut and minority recovery with separate Linux voter
-kernels. Check the original descriptor, committed edit count, and fresh
-host handback. This is a fixed-size overwrite, not the size diagnostic.
+The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
+package passed both raw-member clustered FUSE rows after import into an
+empty Nix store with no external network. The three voter VMs, original
+FUSE client and replacement booted the installed Linux 7.3.8 kernel.
+
+- **Committed reply lost on an active connection.** The fixture withheld
+  the second durable reply on the same TLS edit connection, then killed
+  the leader VM. The original FUSE descriptor recovered the exact overwrite
+  through a surviving quorum and after all voters rebooted. Each cold
+  member and journal verified exactly two committed edits, ending at index 4.
+- **Minority after an acknowledged edit.** With one voter still alive,
+  Linux refused reads, writes, file sync and directory sync. After all
+  voters rebooted, the retained descriptor and a fresh open agreed on
+  bytes and inode identity. Each cold member and journal verified just the
+  one acknowledged overwrite at index 3.
+
+Both rows verified committed grant return and exact replacement FUSE
+readback. The first attempt failed before boot: `nodev` prevented the
+fixture from opening its private loop-device alias to test an exclusive
+claim. With device nodes enabled only on the private test mount, both
+rows passed without fixture or binary changes.
+
+Evidence: `m5-exact-fuse-voter-cuts.PG6yR5`, manifest SHA-256
+`c6ed2ce219d3abca4d3f337db0c0b1cdaa63cb9606f6fed5dc3e8e765916c36c`.
+The VMs share one physical host. These checks cover fixed-size FUSE
+writes; they do not establish virtiofs behavior under voter VM cuts,
+physical fencing, clustered native access, or performance.
 
 ### M5: clustered FUSE on the installed mirror-rebuild candidate
 
