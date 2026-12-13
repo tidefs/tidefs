@@ -359,3 +359,31 @@ the receive loop and reply lifetime with a fixture, not a TideFS member
 operation or daemon routing. The daemon still runs `FLUSH` and `FSYNC`
 inline. It must preserve its own close errors and dirty-range settlement
 when it starts using deferred replies.
+
+## Hold an adapter reply after the storage barrier
+
+A test-only branch of the native adapter runs the real `fsync` storage
+barrier, settles the shared range tracker under the inode lock, then
+holds the reply and adapter mirror cleanup. A 4 KiB write to a second
+inode finished before the held reply in three Linux runs. A same-range
+write through a hard link did not finish in the 300 ms pre-reply window.
+Both later writes were synced; a read-only reopen verified all bytes.
+
+The direct adapter test forced the same-range overwrite before old
+mirror cleanup. A read-only open saw the first bytes even after the
+new write was accepted. Collecting the old result left the new range and
+cache page dirty. The later `fsync` made the new bytes visible on a fresh
+read-only open. Removing the newer-write check from the probe made the
+test fail: old cleanup deleted the later write's range from the adapter.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `659287d5c26d633ac124eb74c65155d3d6f393c3` |
+| Linux test executable | `833d34a1f4d042c0c6f5020e08b13decf3c744740385ef30c6f5692683254107` |
+| Three mounted repeats and the adapter test | `56cbfcba7daf07f122381f592c15d48ee10eb977d041a47e5900684f92052485` |
+| Control with the newer-write check removed | `7cf3fdee876f2ea1eebe6530f01f61fb19f8449dd572e568a849c2e4e171f028` |
+
+The probe covers normal buffered writes through one adapter. It does not
+establish same-inode kernel dispatch while `fsync` is pending, progress
+through a held storage barrier, or a guard against every inode mutation.
+The ordinary daemon does not enable deferred sync. No performance claim.

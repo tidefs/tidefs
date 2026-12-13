@@ -217,6 +217,15 @@ same-inode write and close ordering without holding the inode gate or
 engine mutex across the parked wait. A completion source may notify the
 receiver; it must not select roots or retire dirty ranges.
 
+A [real-adapter probe](../../validation/mounted-successor-ingress/README.md#hold-an-adapter-reply-after-the-storage-barrier)
+let a write to another inode finish while the first `fsync` reply was
+held. The member barrier had already finished. The same-range hard-link
+write did not finish before the reply in these mounted runs. A separate
+adapter test forced that order and showed why byte offsets alone cannot
+identify the dirty state that a completion may clear. Keep range
+settlement under the owning sync until it has an exact operation identity.
+Do not apply a delayed success or error to a later write by offset.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
