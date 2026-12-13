@@ -7,6 +7,7 @@ import ctypes
 import errno
 import json
 import os
+import re
 from pathlib import Path
 from queue import Empty, Queue
 import runpy
@@ -890,6 +891,7 @@ def main():
                             stopped = boundary(2)
                         first = end
                 elif args.journal_cut:
+                    first_route = leader
                     first, expected, last_edit = resolve_write(opened.fileno(), leader, survivors, term)
                     leader = next(s for s in survivors if reported(s, 'confirmed a fresh majority'))
                     term = boundary(leader)['committed']['leader_id']
@@ -988,6 +990,11 @@ def main():
                     require(all(boundary(s)['committed']['leader_id'] == term for s in SLOTS),
                             'leadership changed during the capacity run')
                     stop()
+                    if args.journal_cut:
+                        # Cause another EIO at preflight. It must not replace
+                        # the first failure or start an edit after refusal.
+                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'OTHER!', 7),
+                                  'accepted write without voters')
                     for slot in survivors:
                         start('full-pair', slot)
                     wait_for(lambda: ready(term, survivors), 'small follower could not restore quorum')
@@ -995,8 +1002,19 @@ def main():
                         'capacity run stranded reads or changed bytes')
                 require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'inode changed under capacity pressure')
                 os.fsync(opened.fileno())
+            marker = 'cluster filesystem-mount: first write EIO during '
+            require(marker not in log.read_text(), 'write diagnostic emitted before unmount')
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'full holder did not return: {log.read_text()}')
+            reports = [line for line in log.read_text().splitlines() if marker in line]
+            if args.journal_cut:
+                stage = 'edit; outcome pending at failure' if inject else 'inode check; edit not submitted'
+                prefix = f'{marker}{stage}; first failed route: voter {first_route} '
+                require(len(reports) == 1 and re.fullmatch(re.escape(prefix) + r'\([A-Za-z]+\)', reports[0]),
+                        'missing or incorrect first write failure summary')
+                print(reports[0], flush=True)
+            elif not args.exhaust_reply_cut:
+                require(not reports, 'confirmed ENOSPC reported as an uncertain write')
             stop()
             for i in SLOTS:
                 start('full-cold', i)
@@ -1283,6 +1301,13 @@ def main():
         for mount, client, _ in reversed(mounted):
             if mount.is_mount():
                 sp.run(['umount', '-l', mount], timeout=5, check=False)
+            if args.exhaust_overwrite and client.poll() is None:
+                # Let the holder report its first EIO after unmount, without
+                # retrying the workload or changing a failed result.
+                try:
+                    client.wait(timeout=15)
+                except sp.TimeoutExpired:
+                    pass
             if client.poll() is None:
                 client.kill()
                 client.wait(timeout=5)

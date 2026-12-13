@@ -534,3 +534,12 @@ without the old leader. After the third voter rejoins, check all three
 journals and mirrored apply cursors. Continue to 104 writes, require
 `ENOSPC` on write 105 and verify grant return and cold readback. These
 process cuts test recovery, not the cause of the earlier timing failures.
+
+After reaching the limit, each journal-cut case also tries a write with
+all voters stopped. Check that the holder reports only the **first**
+write `EIO`, including its step and first failed voter route, after
+unmount. A failed inode check means this request did not submit an edit.
+A pending outcome describes the moment of failure, even if a later sync
+succeeded. The line on standard error does not establish whether the
+grant returned. Check the command status and replacement mount separately.
+The ordinary capacity control expects no such line for `ENOSPC`.

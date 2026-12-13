@@ -39039,14 +39039,21 @@ mount had saved write 40 but no voter had published the journal entry,
 write 37 beyond the recorded commit, the new pair kept the original
 entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
-These checks do not explain the earlier `EIO` events. Distinguish the
-failed observation from an unresolved edit on the next occurrence.
+These checks do not explain the earlier `EIO` events.
 
-**Taken — session 6952, distinguish clustered FUSE write failures.**
-Give the mounted holder a bounded indication of whether a failed write
-stopped at the inode check or left an edit pending. Check the real
-`filesystem-mount` path, queue and `validation/clustered-filesystem`
-without weakening `EIO`, changing retries or exposing operands.
+**Clustered FUSE write failures.** After unmount and the grant-return
+attempt, `filesystem-mount` reports the first write `EIO` at the inode
+check or edit step. The [journal cuts](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
+showed `ConnectionRefused` before submission and `UnexpectedEof` with an
+edit pending. A later failure did not replace the first. A confirmed
+space refusal produced no report. A killed holder can lose the report.
+
+In one run the new majority recovered write 37, then `fsync` returned
+`EIO` after write 61. All three voters had applied 61 edits through
+index 67, and their vote terms exceeded the last committed term. The
+three final journal cuts and the 0, 24 and 96 missed-write controls
+completed. Trace the sync barrier during a leadership change before
+attributing this failure or comparing admission times.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
