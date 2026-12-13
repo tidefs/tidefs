@@ -752,6 +752,10 @@ evidence that it used combined file preparation.
      policy, rename, delete and recreation. Swap receipts for equal payloads
      in different scopes, then substitute an older receipt in the same scope.
      Both must fail verification.
+     **Taken — session six:** establish the installed mirror control for
+     equal bytes in an ordinary file and a named volume. Damage each
+     physical occurrence separately and check which scrub reports it.
+     Scope: shared FUSE/ublk validation, not a catalog or repair change.
      Repeat the supported [file](../validation/fuse-to-native/README.md) and
      [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
      before exposure where a mode cannot honor the policy.
