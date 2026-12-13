@@ -1096,8 +1096,6 @@ impl<'a> Request<'a> {
         Ok(None)
     }
 
-    /// Create a reply object for this request that can be passed to the filesystem
-    /// implementation and makes sure that a request is replied exactly once
     #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
     fn test_interruptible_reply<T: Reply + From<ReplyBuilder>>(&self, se: &mut DispatchState<impl Filesystem>) -> T {
         if !se.test_interrupt_parked_io {
@@ -1108,6 +1106,8 @@ impl<'a> Request<'a> {
         Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
     }
 
+    /// Create a reply object for this request that can be passed to the filesystem
+    /// implementation and makes sure that a request is replied exactly once
     fn reply<T: From<ReplyBuilder>>(&self) -> T {
         ReplyBuilder::from_request(self.request.unique(), self.ch.clone()).into()
     }

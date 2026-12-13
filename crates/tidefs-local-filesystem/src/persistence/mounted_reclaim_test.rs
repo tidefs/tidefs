@@ -260,7 +260,9 @@ fn parked_write_case(kernel: bool, cancel: bool) {
     };
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
     assert!(!cancel || (kernel && !fail));
-    let _signal_guard = cancel.then(parked_write_fuse::InterruptSignal::install);
+    if cancel {
+        assert_eq!(std::env::var("TIDEFS_TEST_INTERRUPT_HANDLER").as_deref(), Ok("armed"));
+    }
     let member = area.join("device.img");
     std::fs::File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
     let devices = std::slice::from_ref(&member);

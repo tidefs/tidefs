@@ -4,26 +4,6 @@ use crate::admission::{LocalAdmissionPermit, LocalWriteAdmission};
 use std::sync::Mutex;
 use tidefs_pool_runtime::{ParkedFileWrite, ParkedFileWriteSlot};
 
-pub(super) struct InterruptSignal(nix::sys::signal::SigAction);
-
-impl InterruptSignal {
-    pub(super) fn install() -> Self {
-        use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet};
-        extern "C" fn noop(_: libc::c_int) {}
-        let action = SigAction::new(SigHandler::Handler(noop), SaFlags::empty(), SigSet::empty());
-        // This ignored test runs in its own process. The C ABI handler does
-        // nothing and does not request automatic syscall restart.
-        Self(unsafe { sigaction(Signal::SIGUSR1, &action) }.unwrap())
-    }
-}
-
-impl Drop for InterruptSignal {
-    fn drop(&mut self) {
-        // Restore the exact previous handler after all signalled tasks joined.
-        let _ = unsafe { nix::sys::signal::sigaction(Signal::SIGUSR1, &self.0) };
-    }
-}
-
 pub(super) struct AcceptedWrite {
     pub(super) permit: LocalAdmissionPermit,
     pub(super) credit: ParkedFileWrite,
