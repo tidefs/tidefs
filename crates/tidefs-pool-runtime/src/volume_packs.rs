@@ -270,6 +270,42 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn coalescing_preserves_a_pack_named_by_a_snapshot_and_old_reader() {
+        let Some(mount) = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT") else {
+            eprintln!("skipped: supply a mounted fs-verity filesystem");
+            return;
+        };
+        let dir = tempfile::tempdir_in(mount).unwrap();
+        let packs = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::set_permissions(packs.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "volume", 11);
+        owner.configure_named_pack_directory(packs.path()).unwrap();
+        let mut writer = owner.open_volume("volume").unwrap();
+        let packed = (0..16).flat_map(|page| vec![0x40 + page; 4096]).collect::<Vec<u8>>();
+        writer.write_blocks(&owner, 0, &packed).unwrap();
+        writer.flush(&mut owner).unwrap();
+        assert!(writer.move_named_pack(&mut owner, 0).unwrap());
+        owner.create_volume_snapshot("volume@packed").unwrap();
+        let reader = owner.open_volume("volume").unwrap();
+        let old = owner.pool.named_pack_content_key(&packed);
+        let fresh = vec![0xc7; 8 * 4096];
+        writer.write_blocks(&owner, 0, &fresh).unwrap();
+        writer.flush(&mut owner).unwrap();
+        assert_eq!(writer.coalesce_named_packs(&mut owner, 0).unwrap(), [old]);
+        assert!(writer.coalesce_named_packs(&mut owner, 0).unwrap().is_empty());
+        assert_eq!(writer.read_blocks(&owner, 0, 8).unwrap(), fresh);
+        assert_eq!(writer.read_blocks(&owner, 8, 8).unwrap(), packed[8 * 4096..]);
+        assert_eq!(reader.read_blocks(&owner, 0, 16).unwrap(), packed);
+        assert!(owner.retire_named_pack(old).is_err());
+        drop(reader);
+        // The snapshot by itself still prevents physical retirement.
+        assert!(owner.retire_named_pack(old).is_err());
+        let pack = packs.path().join(".selected").join(old.to_string());
+        assert_eq!(std::fs::read(pack).unwrap(), packed);
+    }
+
+    #[test]
     fn detached_pack_reader_blocks_retirement_until_its_last_pin_closes() {
         let Some(mount) = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT") else {
             eprintln!("skipped: supply a mounted fs-verity filesystem");
