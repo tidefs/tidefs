@@ -523,6 +523,11 @@ evidence that it used combined file preparation.
   distinct-key control, and verified that read-only access rejected a wrong GUID
   suffix. The mounted check ran through `tidefsctl pool import`; the standalone
   check reached its Pool-admission boundary, not a Linux ublk queue.
+  **Taken — snajpagent 1c37, offline writable roster activation.** Check
+  whether the immediate label activation used by ordinary offline dataset
+  and snapshot commands can change a member before the writable roster
+  refusal. Verify through offline `volume create`; preserve plain read-only
+  inspection and leave unrelated property preflight and export work alone.
   **Ordinary Pool creation:** reserve every labelled member's replay key
   before assigning any new GUID. A blank member gets up to eight draws;
   exhaustion or a conflict between retained labels refuses before media
