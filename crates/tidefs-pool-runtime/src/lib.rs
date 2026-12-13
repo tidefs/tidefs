@@ -6412,8 +6412,7 @@ impl PoolVolume {
             }
             budget = match (standalone, paths[2].is_some()) {
                 (true, false) => PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS,
-                (true, true) => PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS,
-                (false, _) => 6,
+                _ => PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS,
             };
             if !self.local_flush_map_fits_budget(level, budget) {
                 return Ok(None);
@@ -12969,7 +12968,7 @@ mod tests {
 
     #[test]
     fn prepared_committed_two_branches_reread_a_changed_second_child_before_publication() {
-        for (level, split) in [(1, 1), (2, 2), (3, 1), (4, 1), (4, 2), (5, 1)] {
+        for (level, split) in [(1, 1), (2, 2), (3, 1), (4, 1), (4, 2), (5, 1), (5, 2), (5, 3)] {
             check_flush_after_bottom_replacement(level, split, false);
         }
     }
@@ -13000,7 +12999,7 @@ mod tests {
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
         let pinned = if standalone {
-            assert_eq!(volume.pin_local_flush_map(&owner).unwrap().is_some(), level + split <= 6);
+            assert_eq!(volume.pin_local_flush_map(&owner).unwrap().is_some(), level + split <= 8);
             volume.pin_standalone_flush_map(&owner)
         } else {
             volume.pin_local_flush_map(&owner)
@@ -13035,7 +13034,7 @@ mod tests {
             let mut owner = runtime(dir.path());
             let id = DatasetId::from_bytes([6; 16]);
             let capacity = ((1_u64 << (8 * level)) * u64::from(BLOCKS) + 1) * BLOCK as u64;
-            let second_prefix = 256 * 256 * 256 * u64::from(BLOCKS);
+            let second_prefix = (1_u64 << (8 * level.saturating_sub(1))) * u64::from(BLOCKS);
             owner.create_volume("vol", id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
             let mut volume = owner.open_volume("vol").unwrap();
             volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
@@ -13053,8 +13052,8 @@ mod tests {
             assert_eq!(owner.pool().raw_member_next_records(), frontier);
             assert_eq!(volume.dirty_ranges.len(), 1);
             volume.write_blocks(&owner, second_prefix, &[3; BLOCK]).unwrap();
-            assert!(volume.can_capture_local_flush_map());
-            assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+            assert_eq!(volume.can_capture_local_flush_map(), level == 4);
+            assert_eq!(volume.pin_local_flush_map(&owner).unwrap().is_some(), level == 4);
         }
     }
 

@@ -615,27 +615,17 @@ Theorem three_level_flush_uses_guarded_after_bottom_relocation
   (if three_level_edit_current root a b c (Some false) then detached else guarded) = guarded.
 Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
 
-(* Two four-level map paths have six descendants before sharing. Neither
-   absent nodes nor duplicate references can increase the admission budget. *)
-Theorem four_level_flush_map_budget shared :
-  shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
-Proof. lia. Qed.
+(* Mounted uses the same eight-descendant ceiling for capture under
+   the owner and for two detached paths. Count distinct prefixes even
+   where the committed tree has an absent edge. *)
+Definition mounted_flush_descendants := 8.
 
-(* The mounted pin covers one root plus up to six descendants. At
-   depth five, two paths fit only if all four possible descendants
-   are shared. Counting an absent edge cannot weaken this bound. *)
-Definition mounted_flush_descendants := 6.
-
-Theorem mounted_flush_one_path_fits depth :
-  depth <= 5 -> depth <= mounted_flush_descendants.
-Proof. unfold mounted_flush_descendants. auto. Qed.
-
-Theorem mounted_flush_five_level_two_paths shared :
-  (8 - shared <= mounted_flush_descendants <-> 2 <= shared).
+Theorem mounted_flush_paths_through_depth_four_fit depth shared :
+  depth <= 4 -> 2 * depth - shared <= mounted_flush_descendants.
 Proof. unfold mounted_flush_descendants. lia. Qed.
 
 Theorem mounted_flush_six_level_two_paths shared :
-  shared <= 4 -> (10 - shared <= mounted_flush_descendants <-> shared = 4).
+  (10 - shared <= mounted_flush_descendants <-> 2 <= shared).
 Proof. unfold mounted_flush_descendants. lia. Qed.
 
 (* The turn observes an event before checking the pin count. If the check
