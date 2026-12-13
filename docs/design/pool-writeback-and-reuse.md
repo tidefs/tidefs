@@ -783,6 +783,18 @@ for the first trial on disposable unreleased media.
 | Pool / Store | Quote and reserve body extents separately from a bounded selecting update and its next workspace. Bind the quote to the Pool view, member identity, placement generation and exact control frontier. Verify the staged bytes, select under the existing receipt protocols, and make only eligible retirements allocator-visible. |
 | Carrier | Translate requests and report the existing result. No physical range or selector policy in FUSE or ublk. |
 
+**Cut over the receipt and placement readers together.** The current
+userspace Store and native `ordinary::receipt` read the same receipt
+choice; both resolve the selected birth through the raw scan or inventory.
+With reusable extents, put the checked placement root locator under that
+same authenticated choice and check the exact canonical receipt through
+it. Share the locator, page, and range checks. Keep Store and native I/O
+separate, but do not let either reader treat a failed placement lookup as
+permission to consult the serial history. Prove the recovery and retirement
+conditions on the same selected graph before either writer reuses a range.
+The named and filesystem runtimes continue to supply exact dependencies
+and claims; they do not choose addresses or write a separate selector.
+
 **Keep space through the second turn.** Before accepting the first write,
 show that it and the following bounded publication have nonoverlapping
 physical placements while keeping the predecessor, any other admissible
@@ -818,7 +830,13 @@ unchanged six-pass 256 MiB Strict and Writeback FUSE test and an ordinary
 named ublk refill/flush journey; compare the actual bytes and p95 on an
 equal-durability OpenZFS baseline. Until then keep the layout private. Node
 width, bounded update charge, and sparse or fragmented input costs must
-come from the implementation and measurement, not from earlier frame prices.
+come from the implementation and measurement, not from earlier frame prices. The 256 MiB shared-owner fixture must first durably accept at
+least the same 257,687,552 file bytes and the same complete-file cohort as
+stock. A lower first fill must not buy a passing named overwrite or refill.
+Then keep the same live named handle across the second and later FUSE
+refills, with nonzero successfully flushed overlap on each pass. Cold
+verification compares the whole named volume, filesystem data, and guard;
+test throughput and latency separately at equivalent durability.
 
 ## Implementation order and gates
 

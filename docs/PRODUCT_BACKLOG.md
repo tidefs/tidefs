@@ -29914,6 +29914,39 @@ reopened with the original data. This does not fix that geometry, the
 mixed second refill, or qualify physical power loss or OpenZFS parity.
 Evidence: `cb07e63a4f57a9c452119fdd55723714d45eb8c51fab634015ceb2929cf6cb31`.
 
+**Measured — no stock append window fits the captured fuller pool.**
+On a trace-only build of `0695b160f`, Strict and Writeback both completed
+61 files and accepted 257,687,552 file bytes on a 256 MiB loop member.
+The first named 4 KiB overwrite needed 9,190 bytes, with no other claims
+and zero ordinary append credit. The Pool's object statistics reported
+9,876,024 bytes available, but the quiet owner had already tried the
+checkpoint. Before the refusal, all three captured projections at the
+same frontier had one 7,847,936-byte predecessor-free staging gap and
+needed 258,048 bytes for the next inventory. The best actual direct
+window was 7,589,888 bytes, smaller than the existing tail.
+
+An offline check tried every aligned window of the required size for
+those three retained sets. Even allowing copied records to split and
+ignoring the copy limit and pins, the largest possible window was
+7,593,984 bytes, below the 8,384,512-byte lower bound for the claim, stop
+header and unchanged recovery reserve. That rules out a different gap
+order at the captured frontier, not an earlier layout or stronger
+retirement evidence. Every synced file and the whole volume matched
+on fresh opens. Evidence:
+`a688a2abd618ee99971b5faca013b6bad497641d05f85488939b3afae6ce282d`.
+
+The private mapped publisher on the same input and carrier completed all
+192 overwrites and flushes in both profiles, with four exact retired
+volume pairs per flush. After owner loss, the ordinary operator import
+and a new shared ublk attachment verified the entire volume, files and
+guard; a subsequent standalone attachment and read-only FUSE import
+verified them again. However, the mapped first fill accepted 256,770,048
+bytes: 896 KiB less than stock. This is not a same-occupancy comparison,
+continued mixed refill, or native or equal-durability qualification. Keep
+the private layout off `master`; the [allocation cutover](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
+must preserve the stock fill before claiming the refusal fixed. Evidence:
+`69722230520dbdf9bd052146d0da423e1d042903a5e2bae98f02a08da8fdbed2`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
