@@ -476,6 +476,90 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
 }
 
 #[test]
+fn offline_snapshot_list_reads_exported_members_without_activation() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    for (suffix, mixed) in [("volume-snapshots", false), ("mixed-snapshots", true)] {
+        let pool = Pool::new(work.path(), suffix);
+        let mut members = vec![pool.member.clone()];
+        let mut create = pool.create();
+        if mixed {
+            let peer = work.path().join("snapshot-peer.img");
+            File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+            create.arg(&peer).args(["--redundancy", "replicated=2"]);
+            members.push(peer);
+        }
+        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let volume = format!("{}/vol", pool.name);
+        let snapshot = format!("{volume}@vol-saved");
+        success(ctl().args(["volume", "create", &volume, "--size", "1MiB", "--devices"])
+            .args(&members).output().unwrap());
+        success(ctl().args(["snapshot", "create", &snapshot, "--devices"])
+            .args(&members).output().unwrap());
+        if mixed {
+            // Prepare one authenticated root-filesystem snapshot without FUSE.
+            let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                work.path().join("filesystem-authority"),
+                &members,
+                &pool.name,
+                PoolRedundancyPolicy::Replicated { copies: 2 },
+                StoreOptions::default(),
+                RootAuthenticationKey::from_bytes32([0x42; 32]),
+                RecoveryPolicy::default(),
+            ).unwrap();
+            filesystem.create_snapshot("fs-saved").unwrap();
+            filesystem.close_mounted().unwrap();
+        }
+        let digest = || members.iter().map(|member| {
+            blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+        }).collect::<Vec<_>>();
+        let before = digest();
+        let list = || {
+            let mut command = ctl();
+            command.args(["snapshot", "list", &pool.name, "--devices"]).args(&members);
+            command
+        };
+        let text = String::from_utf8(success(list().output().unwrap())).unwrap();
+        assert!(text.contains("volume snapshot 'vol@vol-saved'"), "{text}");
+        assert_eq!(text.contains("snapshot entry 'fs-saved'"), mixed, "{text}");
+        assert_eq!(digest(), before);
+        let labels = json(ctl()
+            .args(["pool", "status", &pool.name, "--devices"])
+            .args(&members));
+        assert_eq!(labels["state"], "EXPORTED");
+        let uuid = labels["pool_uuid"].as_str().unwrap().replace('-', "");
+        let mut pool_guid = [0; 16];
+        for (index, pair) in uuid.as_bytes().chunks_exact(2).enumerate() {
+            pool_guid[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        tidefs_pool_import::with_exported_pool_inspection(
+            &members,
+            Path::new("/run/tidefs/import"),
+            pool_guid,
+            |_| {
+                // An absent live owner cannot satisfy a held offline claim.
+                let output = list().output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+            },
+        ).unwrap();
+        assert_eq!(digest(), before);
+
+        let wrong_key = list().env(KEY, "43".repeat(32)).output().unwrap();
+        if mixed {
+            assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+            assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+            assert!(String::from_utf8_lossy(&wrong_key.stderr).contains("read-only filesystem open failed"), "{wrong_key:?}");
+        } else {
+            assert_eq!(success(wrong_key), text.as_bytes());
+        }
+        assert_eq!(digest(), before);
+    }
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
