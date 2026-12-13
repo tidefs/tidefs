@@ -835,13 +835,18 @@ without instrumentation to check the full range after reopen.
 With `plan-wide`, use `plan-wide-committed-serial` on the single-leaf-only
 baseline and `plan-wide-committed-overlap` on the candidate. Both leaves
 start with committed data and no dirty edits. The write spans both leaves
-in one 256 KiB request; the 260 KiB control remains guarded. Use
-`plan-wide-committed-plain` for the uninstrumented reopen.
+in one 256 KiB request. The 260 KiB control was guarded before the
+1 MiB planner. Use `plan-wide-committed-plain` for the uninstrumented
+reopen. For the 1 MiB two-leaf write, use `plan-wide-committed-full-serial`
+on the baseline and `plan-wide-committed-full-overlap` on the candidate.
+Check the one full-range callback, no early block reply, and exact
+reopen of the FUSE file, written data and zero blocks, and both neighbors.
 
 Run the same committed 256 KiB pair with `instrument.py SOURCE span-decode`
 to hold sparse-span decoding rather than the edit scan. The baseline
 decodes under the Pool lock; only the candidate should let FUSE finish
-during the hold. `plan-wide-oversized` still waits with this gate.
+during the hold. `plan-wide-oversized` waited with this gate at the
+former 256 KiB preparation limit.
 
 For `plan-discard-serial` and `plan-zeroout-serial` on the baseline, and their
 `-overlap` counterparts on the candidate, instrument with `plan-zero`. The

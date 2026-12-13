@@ -43892,11 +43892,12 @@ manifest read; the matched baseline waited. The plan applies only to
 bounded whole-chunk replacements with unchanged EOF. The final barrier
 and publication path are unchanged.
 
-**Taken — prepare full-size ordinary writes on local mounted ublk (snajpagent).**
-Use the existing two-leaf local planner for an ordinary write up to 1 MiB.
-Hold preparation of a real two-leaf overwrite; verify unrelated FUSE
-sync, one exact block callback, and exact reopen. Keep clustered
-admission, space accounting and FLUSH ordering unchanged.
+**Mounted local ublk prepares ordinary writes up to 1 MiB outside the Pool owner.**
+A mounted Linux test held preparation of one 1 MiB overwrite spanning
+two committed leaves. An unrelated FUSE file synced on the candidate;
+the baseline waited. The write did not reply early, and the edited
+blocks, neighboring data and FUSE file reopened exactly. Clustered
+admission, space accounting and FLUSH ordering are unchanged.
 
 **Mounted local ublk prepares discard and zeroout up to 1 MiB outside the Pool owner.**
 The existing two-leaf path handles one request at the Linux queue limit.

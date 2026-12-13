@@ -359,10 +359,10 @@ below the root. Drop the pins before staging, then recheck the selected
 volume and both copies of every observed node under the owner. If any
 observation fails or changes, recapture all fresh leaves under the lock.
 The verified bytes do not grant capacity or permission to publish.
-Mounted local discard and zeroout use the same two-leaf bound as
-standalone, up to 1 MiB. Clustered admission and the existing space and
-FLUSH rules do not change. Standalone edits also drop both pins before waiting to rejoin checkpoint
-admission. The reserved checkpoint retry remains singleton-only.
+Mounted local writes, discard and zeroout use the same two-leaf bound
+as standalone, up to 1 MiB. Clustered admission and the existing space
+and FLUSH rules do not change. Standalone edits also drop both pins
+before waiting to rejoin checkpoint admission. The reserved checkpoint retry remains singleton-only.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both
