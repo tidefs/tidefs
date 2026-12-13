@@ -7823,6 +7823,12 @@ SHA-256 `c3c1f1c9e865267218165ae6cb5708026c85d2a2f9949e575bdc9d50970276b6`.
 The [physical NVMe test](../validation/power-cut/PHYSICAL.md) and on-board
 FPGA acceptance still require hardware.
 
+**Taken — session b851, native alias unlink after an acknowledged range write.**
+Compare the nonfinal hard-link removal on the signed native mount and ext4
+under the same Linux kernel. Separate data sync from a full file checkpoint,
+keep the writer open, and check cold bytes and links. Scope: the ordinary
+native VFS alias path, not writable orphans or the shared manifest layout.
+
 **Signed install passes native alias unlink with an open writer.**
 `tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
 installer checked the 28-path closure and rejected eight invalid bundles,
