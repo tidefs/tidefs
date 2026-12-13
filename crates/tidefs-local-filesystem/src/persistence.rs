@@ -2565,7 +2565,7 @@ mod prior_manifest_tests {
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
             try_select_and_install_file, ExactChunkSource, Grant, MoveCredit, PreparationLane, PreparationResult,
-            PreparedChunkMove, SignedSuccessor, Validated,
+            PreparedChunkMove, SignedSuccessor, SourceInode, Validated,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
@@ -2709,19 +2709,13 @@ mod prior_manifest_tests {
                     &devices[0], &locks, pool_guid, dir.path(), &options, |_| unreachable!(),
                 ), Err(ImportError::AlreadyImported { .. })));
                 let mut runtime = PoolRuntime::open(pool).unwrap();
-                let (state, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
-                let log = crate::intent_log::IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
-                assert!(!crate::intent_log::intent_log_requires_commit_after(
-                    &log, &crate::intent_log::IntentLogRootAnchor::from_committed_root_summary(&root.summary()),
-                ));
-                let inode_key = state.committed_inode_keys[&inode];
                 if file_backed {
                     std::fs::rename(&devices[0], &held).unwrap();
                     std::fs::write(&devices[0], b"not the held member").unwrap();
                 }
                 assert!(!runtime.pool().has_reserved_replacement_generation());
                 let captured = Arc::new(runtime.capture_filesystem_root_replacement(id).unwrap());
-                let credit = MoveCredit {
+                let credit = || MoveCredit {
                     reads: Grant {
                         metadata: ReplacementReadCredit { reads: 64, bytes: 2 << 20 },
                         content: ReplacementReadCredit { reads: 32, bytes: 4 << 20 },
@@ -2738,8 +2732,33 @@ mod prior_manifest_tests {
                     },
                 };
                 let cancelled = AtomicBool::new(false);
-                let prepared = ExactChunkSource::capture(&runtime, &captured, credit).unwrap()
-                    .prepare(auth, (&old_inode, inode_key), 1, &cancelled).unwrap();
+                let frontier = runtime.pool().raw_member_next_records();
+                let writes = runtime.pool().stats().total_write_ops;
+                let mut short = credit();
+                // Root, superblock, and manifest fit; the first inode row does not.
+                short.reads.metadata.reads = 3;
+                for (nomination, grant, reason) in [
+                    (inode, short, "source read unavailable within rebake grant"),
+                    (InodeId::new(inode.get() + 1), credit(), "rebake source inode is not in the signed predecessor"),
+                ] {
+                    let result = ExactChunkSource::capture(&runtime, &captured, grant).unwrap()
+                        .prepare(auth, SourceInode::Nomination(nomination), 1, &cancelled);
+                    assert!(matches!(result, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert_eq!(runtime.pool().stats().total_write_ops, writes);
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                }
+                let prepared = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
+                    .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled).unwrap();
+
+                // The existing fixture still checks full predecessor semantics
+                // and replay before any durable effect. The nominated source
+                // and its budget are independent of that compatibility check.
+                let (_, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
+                let log = crate::intent_log::IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
+                assert!(!crate::intent_log::intent_log_requires_commit_after(
+                    &log, &crate::intent_log::IntentLogRootAnchor::from_committed_root_summary(&root.summary()),
+                ));
                 let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
@@ -2860,7 +2879,7 @@ mod prior_manifest_tests {
                 (&old_inode, source.chunk_index, short, "source read unavailable within rebake grant"),
             ] {
                 let error = ExactChunkSource::capture(runtime, &before, diagnostic(reads)).unwrap()
-                    .prepare(auth, (record, inode_key), index, &std::sync::atomic::AtomicBool::new(false))
+                    .prepare(auth, SourceInode::Mounted(record, inode_key), index, &std::sync::atomic::AtomicBool::new(false))
                     .err().expect("unfit source must not stage");
                 assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -2875,7 +2894,7 @@ mod prior_manifest_tests {
             member.sync_data().unwrap();
             eprintln!("signed-rebake-source: damaged frame refusal begin");
             let refusal = ExactChunkSource::capture(runtime, &before, diagnostic(copy_only)).unwrap().prepare(
-                auth, (&old_inode, inode_key), source.chunk_index,
+                auth, SourceInode::Mounted(&old_inode, inode_key), source.chunk_index,
                 &std::sync::atomic::AtomicBool::new(false),
             );
             eprintln!("signed-rebake-source: damaged frame refusal end");
@@ -2963,7 +2982,7 @@ mod prior_manifest_tests {
         assert!(slot.start(|| reserve(&budget), move |cancelled| {
             worker_id.send(std::thread::current().id()).unwrap();
             eprintln!("signed-rebake-source: worker begin");
-            let result = read_source.prepare(auth, (&source_inode, inode_key), chunk_index, cancelled);
+            let result = read_source.prepare(auth, SourceInode::Mounted(&source_inode, inode_key), chunk_index, cancelled);
             eprintln!("signed-rebake-source: worker end");
             Ok(Prepared::Copy(result?))
         }));

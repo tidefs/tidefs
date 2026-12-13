@@ -22469,10 +22469,12 @@ blocking seal as mounted idle work. It specifies exact-member custody,
 uncertain-outcome recovery, and a separate release result. No command
 or serving path changed.
 
-**Taken — snajpagent, resolve the exported rebake inode within the signed read grant.**
-Use the authenticated inline manifest instead of loading the whole
-filesystem to obtain the source inode and object key. Keep mounted capture
-and intent-log admission separate.
+**The exported rebake fixture resolves the inode within its signed read grant.**
+On a Linux loop member, an inode ID found a unique signed inode row without
+a full filesystem load for nomination. A short metadata grant and a missing
+inode refused without writing. The funded move selected and reopened with
+the exact sparse file and retained snapshot. The fixture still checks full
+predecessor semantics and intent replay separately before writing.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

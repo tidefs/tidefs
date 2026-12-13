@@ -100,3 +100,27 @@ Proof.
 Qed.
 
 Print Assumptions authenticated_delta_preserves_other_rows.
+
+(* An inode ID is a nomination, not the physical address of its object.
+   This models the rows after the signed envelope and inode bodies have
+   been checked. The selected row must match uniquely. *)
+Definition nominate_inode (id : nat) (signed_rows : list (nat * nat)) :=
+  match filter (fun row => Nat.eqb (fst row) id) signed_rows with
+  | [row] => Some (snd row)
+  | _ => None
+  end.
+
+Theorem nomination_requires_one_signed_row id rows key :
+  nominate_inode id rows = Some key ->
+  filter (fun row => Nat.eqb (fst row) id) rows = [(id, key)].
+Proof.
+  unfold nominate_inode.
+  destruct (filter _ rows) as [|[found addr] rest] eqn:Rows; try discriminate.
+  destruct rest; try discriminate. intros [= <-].
+  assert (Member : In (found, addr) (filter (fun row => Nat.eqb (fst row) id) rows))
+    by (rewrite Rows; now left).
+  apply filter_In in Member. destruct Member as [_ Match]. simpl in Match.
+  now apply Nat.eqb_eq in Match; subst.
+Qed.
+
+Print Assumptions nomination_requires_one_signed_row.

@@ -282,6 +282,15 @@ filesystem, checks that its intent log needs no replay, then runs the move.
 The import helper reports release separately from the move result. The
 operator command still needs to enforce these checks and report both results.
 
+Nominate the source by inode ID, not an object key. The signed fixture
+finds one matching record in the bounded inline manifest using the same
+read balance as the copy. An inherited inode may keep a key from an older
+transaction. The resolver charges the actual signed rows it reads and
+rejects an absent or duplicate match. It does not need a full filesystem
+load to find the inode. The fixture still checks full predecessor semantics
+and intent replay before issuing a marker. A production entry point cannot
+claim bounded admission until those checks also have a bound.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained

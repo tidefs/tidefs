@@ -64,6 +64,11 @@ pub(crate) struct ExactChunkSource {
     transport: ReplacementReadSource,
 }
 
+pub(crate) enum SourceInode<'a> {
+    Mounted(&'a InodeRecord, ObjectKey),
+    Nomination(InodeId),
+}
+
 /// One copy derived from the exact capture and the worker's observed births.
 /// The result is not publication authority and cannot be rebound to a retry.
 pub(crate) struct PreparedChunkMove {
@@ -98,7 +103,7 @@ impl ExactChunkSource {
     pub(crate) fn prepare(
         self,
         auth: RootAuthenticationKey,
-        source_inode: (&InodeRecord, ObjectKey),
+        source_inode: SourceInode<'_>,
         chunk_index: u64,
         cancelled: &AtomicBool,
     ) -> Result<PreparedChunkMove> {
@@ -106,8 +111,7 @@ impl ExactChunkSource {
 
         let Self { captured, source, transport, mut credit } = self;
         let grant = &mut credit.reads;
-        let (inode, inode_key) = source_inode;
-        if inode.kind() != NodeKind::File {
+        if matches!(&source_inode, SourceInode::Mounted(inode, _) if inode.kind() != NodeKind::File) {
             return Err(refuse("rebake source is not a regular file"));
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
@@ -141,12 +145,39 @@ impl ExactChunkSource {
             signed.entries.iter().find(|row| row.object_key == key && row.role == role)
                 .ok_or_else(|| refuse("source row missing from signed rebake predecessor"))
         };
-        let expected = signed_row(inode_key, TransactionInode)?;
-        let (inode_bytes, _) = read(inode_key, true)?;
-        if checksum64(&inode_bytes) != expected.checksum
-            || !crate::transaction_inodes::decode_object(&inode_bytes)?.iter().any(|row| row == inode)
-        {
-            return Err(refuse("live inode differs from signed rebake source"));
+        let inode_rows = || signed.entries.iter().enumerate().filter(|(_, row)| row.role == TransactionInode);
+        let mut read_inodes = |row: &TransactionManifestEntry| {
+            let (bytes, _) = read(row.object_key, true)?;
+            if checksum64(&bytes) != row.checksum {
+                return Err(refuse("source inode checksum differs from signed rebake row"));
+            }
+            crate::transaction_inodes::decode_object(&bytes)
+        };
+        let (inode_position, inode) = match source_inode {
+            SourceInode::Mounted(inode, key) => {
+                let (position, row) = inode_rows().find(|(_, row)| row.object_key == key)
+                    .ok_or_else(|| refuse("source row missing from signed rebake predecessor"))?;
+                let signed_inode = read_inodes(row)?.into_iter().find(|row| row == inode)
+                    .ok_or_else(|| refuse("live inode differs from signed rebake source"))?;
+                (position, signed_inode)
+            }
+            SourceInode::Nomination(id) => {
+                // Inherited inode keys need not use the current transaction ID.
+                // Resolve exactly one row using the same read balance as the copy.
+                let mut selected = None;
+                for (position, row) in inode_rows() {
+                    for inode in read_inodes(row)?.into_iter().filter(|inode| inode.inode_id == id) {
+                        if selected.is_some() {
+                            return Err(refuse("rebake source inode appears more than once"));
+                        }
+                        selected = Some((position, inode));
+                    }
+                }
+                selected.ok_or_else(|| refuse("rebake source inode is not in the signed predecessor"))?
+            }
+        };
+        if inode.kind() != NodeKind::File || inode.size == 0 {
+            return Err(refuse("rebake source is not a nonempty regular file"));
         }
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
         let expected = signed_row(layout_key, VersionedContent)?;
@@ -159,7 +190,7 @@ impl ExactChunkSource {
             return Err(refuse("rebake source layout exceeds row cap"));
         }
         let layout = decode_content_manifest(&layout_bytes)?;
-        crate::content::validate_content_manifest(inode.inode_id, inode, &layout)?;
+        crate::content::validate_content_manifest(inode.inode_id, &inode, &layout)?;
         let row = layout.chunks.iter().find(|row| row.chunk_index == chunk_index && !row.is_hole())
             .ok_or_else(|| refuse("rebake source is a hole"))?;
         let old_key = keyspace.content_chunk(inode.inode_id, row.data_version, chunk_index);
@@ -172,8 +203,6 @@ impl ExactChunkSource {
             .ok_or_else(|| refuse("rebake source chunk is not an exact direct frame"))?;
         // A nonempty file has a standalone inode row. The signed layout
         // must account for its entire adjacent content span, in wire order.
-        let inode_position = signed.entries.iter().position(|row| row.object_key == inode_key)
-            .ok_or_else(|| refuse("source inode missing from signed rows"))?;
         let chunks = layout.chunks.iter().filter(|row| !row.is_hole());
         let start = inode_position.checked_sub(1 + chunks.clone().count())
             .ok_or_else(|| refuse("rebake source file span is incomplete"))?;
@@ -212,7 +241,7 @@ impl ExactChunkSource {
             return Err(refuse("rebake superblock row missing from signed rows"));
         }
         let predecessor = PredecessorRows { root, superblock, auth, entries: signed.entries, file_span, snapshots };
-        let mut next = inode.clone();
+        let mut next = inode;
         next.data_version = next.data_version.checked_add(1)
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;

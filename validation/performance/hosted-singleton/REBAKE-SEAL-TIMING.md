@@ -269,6 +269,24 @@ and removal control applied. Log SHA-256:
 The broader file-backed signed suite passed 14 cases; its injected
 staging-barrier error case was not run.
 
+## Resolve the exported source under the read grant
+
+Run `signed_serial_rebake_cold_quote_funds_both_seals_and_selection` on a
+fresh 64 MiB Linux loop member. The fixture enters under the ordinary
+exported Pool claim and receives only an inode ID for source resolution.
+A metadata grant for the signed envelope but not the inode rows, and a
+nomination absent from the manifest, both leave the selected root, append
+frontier, and write count unchanged. A funded nomination resolves the
+signed inode, then the fixture checks predecessor semantics and intent
+replay before writing. Cold reopen verifies the selected successor, sparse
+file bytes, and retained snapshot. Mounted dispatch and release CLI are
+unchanged.
+
+The loop test and the file-backed signed suite ran at
+`tidefs/tidefs@f310a545b` with the nomination change applied. The suite
+passed 14 cases; its injected staging-barrier error case was not run.
+Log SHA-256: `ebfc92dd896f498a355776567c5c14f48217d432db190bf4e04e15d286d80001`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
