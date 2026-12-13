@@ -326,6 +326,16 @@ read control to run on two raw members. Omit `--require-overlap` for the
 guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
 selector-failure and recovery check.
 
+For a bounded serial mirror FLUSH, run `--flush-primary --pair-mirror
+--flush-map-level 4 --flush-pair-boundary outer --hold-volume-map
+--write-sibling`. Add `--require-overlap` for the build that verifies both
+copies off-lock. On that build, repeat with `--short-mirror-map` to check
+guarded fallback. To pack during a held member sync before the map hold,
+replace `--hold-volume-map --write-sibling` with `--hold-serial-pack
+--pack-during-sync` and use the `flush-pack` instrumentation. In each
+comparison, check that the primary FLUSH doesn't publish or reply early
+and that both volumes and the adjacent holes reopen exactly.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to

@@ -188,16 +188,17 @@ without the expected independence. Use the existing guarded path for unchanged
 shapes. If state is already uncertain, require quiescence/reopen; do not attempt
 a live fallback that retries or runs the same mutation twice.
 
-For standalone ready FLUSH pairs on a complete raw mirror, pin both member
+For standalone FLUSH on a complete raw mirror, pin both member
 windows under the owner, then read each predecessor root and up to eight
 touched descendants without it. Select each child only from verified parent
 bytes. At each node the two receipt copies must agree, and both payloads
 must match the digest in the committed graph. Recheck both physical births
 under the selecting owner. If a pin or verification fails, use the existing
-mirror reader, including its healthy-copy fallback. Keep incomplete rosters
-and walks outside the ready-pair budget on the guarded path. There is no new
-worker or selector. While the pins are held, append credit remains subject
-to the existing checks and neither member can reuse a pinned window.
+mirror reader, including its healthy-copy fallback. The ready slot or serial
+preparation permit still funds the private pack; a pin grants no scratch
+credit. Keep incomplete rosters and larger walks on the guarded path. There
+is no new worker or selector. While the pins are held, neither member can
+reuse a pinned window, and append credit remains subject to the same checks.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both
