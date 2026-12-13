@@ -231,3 +231,43 @@ values were unchanged and the typed root receipts still named the Pool
 width. The scan counts exact bytes on fresh images, not selected payload
 receipts or independent recovery routes. It cannot certify protection
 after a member loss or distinguish stale copies after an overwrite.
+
+## Clone admission under a parent with placement text
+
+On Linux `7.0.0-44-generic`, build `tidefsctl` at `905054798` with
+`tidefsctl/block-volume` (Rust 1.88 dev build). Use two fresh 128 MiB
+files per Pool. Repeat each route with `single` and `replicated=2`.
+Use the [library setup](#edit-placement-after-an-ordinary-create) from
+the same revision. The CLI did **not** set the unsupported properties.
+
+Create an 8 MiB local-sync volume `src` and three filesystem parents
+`clean`, `one` and `two`. Flush `A` across the first 4 KiB, take `src@base`,
+reopen the volume handle and flush `B` over that page. Keep `clean`
+unchanged. Set `layout.placement=single` on `one` and `replicated=2` on
+`two` through the catalog, publishing each edit. Close and reopen. The
+Pool generation advanced from 8 to 10. The five IDs and typed roots did
+not change.
+
+**Direct owner.** Before the edits call `check_volume_clone_creation` for
+`copy` under each parent. After reopen take fresh admissions for `fresh`
+under each. Use `create_admitted_volume_clone` for both. All six clones
+per Pool published and reopened, including four under parents with text.
+This forces a change between library calls. It does not show that a
+competing writer can enter the offline CLI's import claim.
+
+**CLI.** Run `snapshot clone create POOL/PARENT/copy POOL/src@base`
+for all three parents. Use explicit `--devices` offline or import with
+foreground FUSE and omit the devices. All four runs reached generation
+13. All 12 clones read `A`, not the source's later `B`, and retained the
+expected snapshot lineage. Attach each through ublk. Write and sync the
+first 4,096 bytes of SHAKE256 over `measure:PARENT/copy` at offset 4,096.
+Detach, export, import and read all 8 MiB of the source and each clone.
+All bytes matched. Each page was absent from both images before writing
+and appeared on one member with `single` or both with `replicated=2`.
+The offsets stayed unchanged through the final export at generation 16.
+
+The clone rows contained no local placement value, and the generic
+inheritance query returned none. Typed root receipts named the Pool width.
+The byte search did not verify selected payload receipts or loss tolerance.
+The required refusal and typed cutover are specified in
+[Bind a clone to the destination parent's placement decision](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-a-clone-to-the-destination-parents-placement-decision).

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool Arith.PeanoNat.
 
 (* The adapter plans against the selected catalog and retains the same Pool
    claim. The writer compares the exact snapshot reference and, for nested
@@ -33,3 +33,38 @@ Theorem clone_change_needs_the_admitted_target claim valid same_clone same_linea
 Proof. destruct claim, valid, same_clone, same_lineage; cbn; intuition discriminate. Qed.
 
 Print Assumptions clone_change_needs_the_admitted_target.
+
+(* Proposed placement check in addition to the current identity gate.
+   None is a failed resolution, not an omitted request. Some p names an
+   authenticated decision scoped to its parent, including its revision.
+   A top-level clone resolves the root dataset, not a missing parent. *)
+Module DestinationPlacement.
+Definition approve (admitted current : option nat) :=
+  match admitted, current with
+  | Some a, Some c => Nat.eqb a c
+  | _, _ => false
+  end.
+
+Theorem publication_exact claim source destination snapshot parent admitted current :
+  (may_publish_clone claim source destination snapshot parent && approve admitted current) = true <->
+  may_publish_clone claim source destination snapshot parent = true /\
+  exists p, admitted = Some p /\ current = Some p.
+Proof.
+  rewrite andb_true_iff. apply and_iff_compat_l.
+  destruct admitted as [a|], current as [c|]; cbn [approve].
+  - rewrite Nat.eqb_eq. split.
+    + intro E. subst. now exists c.
+    + intros [p [A C]]. congruence.
+  - split; [discriminate|intros [p [_ C]]; discriminate].
+  - split; [discriminate|intros [p [A _]]; discriminate].
+  - split; [discriminate|intros [p [A _]]; discriminate].
+Qed.
+
+Example same_parent_is_not_enough :
+  may_publish_clone true true true true true = true /\
+  approve (Some 1) None = false /\ approve None None = false /\
+  approve (Some 1) (Some 2) = false.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions publication_exact.
+End DestinationPlacement.

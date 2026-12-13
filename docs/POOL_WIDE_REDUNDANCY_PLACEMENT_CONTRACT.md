@@ -307,6 +307,36 @@ see the selected row. On clean refusal remove only this edit's staged
 state. An unrelated sync must not publish the rejected edit or lose its
 own grant. If selection is uncertain, fence the owner and reopen.
 
+#### Bind a clone to the destination parent's placement decision
+
+The destination parent can keep its ID and typed root while its placement
+text changes. On `905054798` the [Linux clone check](../validation/local-dataset-identity/README.md#clone-admission-under-a-parent-with-placement-text)
+added unsupported text to two parents. Both live and offline clone creation
+succeeded. With `replicated=2` on the parent and `single` on the Pool,
+the new ublk page appeared on only one member image.
+
+In [PoolRuntime::prepare_volume_clone](../crates/tidefs-pool-runtime/src/lib.rs),
+use the ordinary create decision for the destination parent. For a top-level
+name use the root dataset. Before typed placement ships, [scan the original
+parent row](#reject-a-placement-string-without-a-binding). Refuse any
+reserved field, even one that agrees with the Pool. Do this at read-only
+admission and again after writable recovery, before writing dependencies.
+The live owner makes the same check in its single catalog transaction.
+
+At cutover, retain the authenticated parent ID and policy revision with
+the exact snapshot reference in `VolumeCloneAdmission`. Compare all three
+at publication. Refuse a changed revision even if the width stayed the
+same. An unrelated sibling edit need not invalidate this decision. Copy
+the resolved value and origin into the new clone's binding alongside its
+ID and lineage. Check [shared bytes](#keep-shared-bytes-protected-after-promotion-or-rollback)
+against that binding before selection. Never follow a later parent edit.
+
+[`DestinationPlacement.publication_exact`](../proofs/mount-admission/OfflineVolumeClone.v)
+checks that the proposed gate preserves the existing identity checks and
+requires two successful resolutions of the same decision. Two failures
+must not compare equal. The proof assumes authenticated resolution. It
+does not check the Rust decoder or whether the shared map qualifies.
+
 #### Which create won?
 
 A dataset ID identifies a selected dataset, not an attempt. At `d032e539e`
@@ -1754,7 +1784,7 @@ keep the following decisions in the catalog and [Pool runtime](../crates/tidefs-
 | Operation | Binding selected with the root |
 | --- | --- |
 | Snapshot | Retain the captured dataset ID and revision with the immutable graph. A later upgrade of the live dataset cannot change this promise. |
-| `create_volume_clone` | Give the clone a fresh ID. Resolve placement under the destination parent as for [ordinary creation](#create-and-inspect-the-same-dataset-online-and-offline). The source snapshot ID establishes lineage. Neither the source flags nor the copied sync guarantee chooses placement. Check the inherited map before publishing it. New map nodes and payloads use the clone's binding. |
+| `create_volume_clone` | Give the clone a fresh ID. Resolve placement under the destination parent as for [ordinary creation](#create-and-inspect-the-same-dataset-online-and-offline), and [retain that exact parent decision through recovery](#bind-a-clone-to-the-destination-parents-placement-decision). The source snapshot ID establishes lineage. Neither the source flags nor the copied sync guarantee chooses placement. Check the inherited map before publishing it. New map nodes and payloads use the clone's binding. |
 | `promote_volume_clone` | Keep the clone ID, revision and references. Remove the flag and lineage edge together. Preserve the [catalog's dependent check](../crates/tidefs-dataset-catalog/src/lib.rs) and the active export fence. Source deletion may release only what the remaining graph no longer needs. |
 | `restore_volume_snapshot` and [filesystem rollback](../crates/tidefs-local-filesystem/src/lib.rs) | Restore captured data under the live ID and **current** policy, with a new root generation. Check both obligations during an upgrade or refuse until it ends. Retaining the source map alone cannot justify publishing only a new root. Preserve the active export and writeback-cache refusals. |
 
