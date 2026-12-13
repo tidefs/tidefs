@@ -10267,6 +10267,12 @@ impl PoolDatasetOwner {
         self.finish_mounted_sync()
     }
 
+    /// Return the retired root carrier's derived inode ARC credit.
+    /// Call only after joining that carrier and finishing its final drain.
+    pub fn release_joined_root_inode_cache(&self) {
+        self.filesystem.inode_cache.borrow_mut().clear();
+    }
+
     /// Drain the joined root carrier without closing its shared Pool owner.
     /// A clean underwidth owner can sync already selected state, but must
     /// neither commit dirty state nor drain reclaim without the required width.
