@@ -577,6 +577,12 @@ RAM with one slot and RXE with zero slots. The charge must be zero after
 the exact reader return. The membership change itself still requires
 all prior grants to drain.
 
+Add `--peer-cache-mismatch` to try the opposite slot count on the promoted
+voter's existing journal before the correct restart. The guest checks that
+all journal file bytes are unchanged, and the host compares the whole
+member device. The live reader still refuses I/O and both status roles
+report `unknown` until the original configuration restores the majority.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's

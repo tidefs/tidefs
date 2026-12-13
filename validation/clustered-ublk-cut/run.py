@@ -263,6 +263,12 @@ def stage(opts, report, tmp):
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
+        if opts.peer_cache_mismatch and slot == 6:
+            config = deployment.read_text()
+            expected = f'peer_cache_slots = {opts.peer_cache_slots}'
+            other = f'peer_cache_slots = {1 - opts.peer_cache_slots}'
+            require(config.splitlines().count(expected) == 1, 'deployment did not encode its budget once')
+            (role / 'peer-cache-mismatch.toml').write_text(config.replace(expected + '\n', other + '\n', 1))
         if slot <= 3:
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
@@ -460,6 +466,8 @@ class Lab:
     def spawn(self, slot, mode, source=0, journal='', *, log_label=None):
         require(slot not in self.vm, 'a disk already has a running VM')
         successor_probe = mode == 'after-issue-cut' and self.opts.successor_read_probe_cut
+        # Keep the deliberate EIO in dmesg without splitting test markers on the serial console.
+        loglevel = 3 if mode == 'read-replacement' and self.opts.peer_cache_mismatch else 4
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with guest:
             self.wire[slot] = self.stack.enter_context(switch)
@@ -469,7 +477,7 @@ class Lab:
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
-                    f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
+                    f'console=ttyS0 rdinit=/init loglevel={loglevel} panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
                     + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
                        if self.guest_expiry_window is not None else ''),
@@ -490,7 +498,7 @@ class Lab:
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
-                'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority')
+                'write-zeroout', 'learner-peer-cache-mismatch', 'operator-reissued-minority', 'operator-reissued-majority')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
             serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
@@ -1379,8 +1387,10 @@ def replacement_reader(lab):
     lab.wait('source grant in successor majority', lambda: lab.has(1, 'cluster frame source: grant '), 90)
     lab.spawn(7, 'read-replacement', 1)
     lab.wait('exact cold ublk read with promoted voter', lambda: lab.has(7, 'CUT-REPLACEMENT-COLD'), 90)
-    require(lab.roce[1, 7] and lab.roce[7, 1] and lab.traffic[6, 7],
-            'missing cross-kernel RXE or promoted voter traffic')
+    # Either member of the only successor majority may answer holder RPCs.
+    # The promoted voter must vote, but need not serve this reader directly.
+    require(lab.roce[1, 7] and lab.roce[7, 1] and any(lab.traffic[s, 7] for s in (1, 6)),
+            'missing cross-kernel RXE or successor quorum traffic')
     status = lab.opts.peer_cache_status
     def status_ready(phase):
         return lab.has(7, f'CUT-PEER-STATUS {phase} operator ')
@@ -1408,11 +1418,29 @@ def replacement_reader(lab):
     if status:
         journal, = [line for line in lab.lines[6] if line.startswith('cluster learner 4: journal ID ')]
         lab.take_down(6, cut=True)
+        if lab.opts.peer_cache_mismatch:
+            member = lab.opts.out / 'pool-6.raw'
+            with member.open('rb') as f:
+                member_digest = hashlib.file_digest(f, 'sha256').digest()
+            lab.spawn(6, 'learner-peer-cache-mismatch')
+            lab.wait('wrong peer RAM budget refused on existing journal',
+                     lambda: lab.has(6, 'CUT-PEER-BUDGET-MISMATCH'), 60, holders=(6, 7))
+            require(not lab.has(6, 'holder service on') and not lab.has(6, 'journal ID '),
+                    'the wrong deployment started serving the promoted voter')
         before = lab.roce.copy()
         send(b'READ-MINORITY')
         lab.wait('successor minority rejected status and direct read', lambda: status_ready('minority'), 90)
         require(lab.has(7, 'CUT-REPLACEMENT-MINORITY') and lab.roce == before,
                 'a lone surviving voter did not block the read before transport')
+        if lab.opts.peer_cache_mismatch:
+            serial = lab.vm[6].stdin
+            serial.write(b'WRONG-BUDGET-CHECKED\n')
+            serial.flush()
+            lab.wait('refused voter shut down without serving', lambda: 6 not in lab.vm, 30, holders=(6, 7))
+            with member.open('rb') as f:
+                require(hashlib.file_digest(f, 'sha256').digest() == member_digest,
+                        'wrong budget changed the promoted voter member')
+            print('Wrong budget left promoted voter journal and member unchanged', flush=True)
         prior = len(lab.lines[1])
         lab.spawn(6, 'learner-final', log_label='peer-cache-reopened')
         lab.wait('promoted voter reopened with a fresh successor majority',
@@ -3070,6 +3098,8 @@ def main():
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--peer-cache-status', action='store_true',
                         help='check confirmed cache charges through a minority, restored quorum and clean return')
+    parser.add_argument('--peer-cache-mismatch', action='store_true',
+                        help='refuse the opposite budget on the existing promoted journal')
     parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
                         help='compare zero and one committed slots on the same RXE reader workload')
     parser.add_argument('--reader-host-ram',
@@ -3307,6 +3337,9 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
+    require(not opts.peer_cache_mismatch or (opts.replacement_reader and opts.peer_cache_status and
+                                             opts.peer_cache_slots is not None),
+            '--peer-cache-mismatch requires --replacement-reader, --peer-cache-status and a cap')
     if opts.peer_cache_status:
         require(opts.replacement_reader or (opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free'), '--peer-cache-status requires a direct warm/minority fixture')
@@ -3399,7 +3432,7 @@ def main():
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
-                   'live_block_promotion', 'peer_cache_status'} if selected == 'block_replace' else {selected}
+                   'live_block_promotion', 'peer_cache_status', 'peer_cache_mismatch'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and

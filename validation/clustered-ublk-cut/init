@@ -287,16 +287,38 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
         fi
         peer_address=192.0.2.6:19201
         [ "$mode" != learner-wrong-consensus-route ] || peer_address=192.0.2.6:19211
-        serve() { exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
+        serve() { deployment=$1; shift; exec tidefsctl cluster volume-learner --deployment "$deployment" serve \
             --address "$peer_address" --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
+        if [ "$mode" = learner-peer-cache-mismatch ]; then
+            journal_files() (
+                cd /state/private/learner || exit 1
+                [ -f entries ] && [ -f owner ] || exit 1
+                busybox find . -type f > /journal-files || exit 1
+                busybox sort /journal-files | while IFS= read -r path; do
+                    busybox sha256sum "$path" || exit 1
+                done
+            )
+            journal_files >/journal-before || fail 'snapshot promoted journal'
+            rc=0
+            (serve /peer-cache-mismatch.toml "$@") >/learner.log 2>&1 || rc=$?
+            cat /learner.log
+            [ "$rc" = 1 ] && grep -Fq 'invalid pool log or voter identity' /learner.log ||
+                fail 'wrong peer RAM budget did not reach journal refusal'
+            journal_files >/journal-after && busybox cmp /journal-before /journal-after ||
+                fail 'wrong peer RAM budget changed journal files'
+            echo 'CUT-PEER-BUDGET-MISMATCH'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = WRONG-BUDGET-CHECKED ] ||
+                fail 'missing peer RAM wrong-budget minority check'
+            poweroff -f
+        fi
         case "$mode" in
         learner-no-service|learner-wrong-service|learner-wrong-consensus-route)
             case "$mode" in
                 learner-wrong-consensus-route) expected='committed learner consensus identity';;
                 *) expected='committed holder-service identity';;
             esac
-            (serve "$@") >/learner-reopen.log 2>&1 &
+            (serve /deployment.toml "$@") >/learner-reopen.log 2>&1 &
             pid=$!
             attempts=0
             while kill -0 "$pid" && ! grep -Fq 'listening on' /learner-reopen.log; do
@@ -319,7 +341,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
         esac
         if [ "$mode" = probe-expired-replacement-service ]; then
             rc=0
-            (serve "$@") >/expiry.log 2>&1 || rc=$?
+            (serve /deployment.toml "$@") >/expiry.log 2>&1 || rc=$?
             cat /expiry.log
             [ "$rc" = 1 ] && grep -iq 'certificate expired' /expiry.log || fail 'missing local replacement expiry refusal'
             ! grep -Eq 'listening on|holder service on|journal ID' /expiry.log || fail 'expired replacement went live'
@@ -327,7 +349,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             poweroff -f
             exit 0
         fi
-        (serve "$@") || fail learner-serve
+        (serve /deployment.toml "$@") || fail learner-serve
         fail 'learner stopped unexpectedly'
         ;;
     esac
