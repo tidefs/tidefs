@@ -9573,6 +9573,57 @@ fn offline_dataset_list_refuses_a_different_name_after_discovery() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "dataset-first");
+    let mut second = Pool::new(work.path(), "dataset-second");
+    second.name.clone_from(&first.name);
+    let volume = format!("{}/vol", first.name);
+    let new_volume = format!("{}/new", first.name);
+    let prepare = |pool: &Pool<'_>, size: &str| {
+        let created = json(pool.create().arg("--no-mount"));
+        json(ctl().args(["volume", "create", &volume, "--size", size, "--devices"]).arg(&pool.member));
+        json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+        created["pool_guid"].as_str().unwrap().replace('-', "")
+    };
+    let list = ["dataset", "list", "--pool", &first.name];
+    let get = ["volume", "get", &volume, "space.capacity"];
+    let first_uuid = prepare(&first, "1MiB");
+    assert_eq!(json(ctl().args(get))["value"], 1 << 20);
+    let second_uuid = prepare(&second, "2MiB");
+    assert_ne!(first_uuid, second_uuid);
+    let inventory = |pool: &Pool<'_>| json(ctl().args(list).arg("--devices").arg(&pool.member))["items"].clone();
+    let before = [inventory(&first), inventory(&second)];
+    for (operation, args) in [
+        ("list", list.as_slice()),
+        ("get", get.as_slice()),
+        ("create", &["volume", "create", &new_volume, "--size", "1MiB"]),
+        ("resize", &["volume", "resize", &volume, "--size", "4MiB"]),
+        ("destroy", &["volume", "destroy", &volume]),
+    ] {
+        let output = ctl().args(args).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{operation}: {output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains("ambiguous live-owner identity"), "{report}");
+        assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
+    }
+    assert_eq!([inventory(&first), inventory(&second)], before);
+    for (pool, size) in [(&first, 1 << 20), (&second, 2 << 20)] {
+        assert_eq!(json(ctl().args(get).arg("--devices").arg(&pool.member))["value"], size);
+    }
+    success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    assert_eq!(json(ctl().args(get))["value"], 2 << 20);
+    json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
+    assert!(inventory(&second).as_array().unwrap().iter().any(|row| row["name"] == new_volume));
+    second.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_dataset_commands_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "dataset-roster");
