@@ -8823,6 +8823,79 @@ fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_extract_refuses_two_owners_with_the_same_name() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut first = Pool::new(work.path(), "extract-first");
+    let mut second = Pool::new(work.path(), "extract-second");
+    second.name.clone_from(&first.name);
+    let prepare = |pool: &Pool<'_>, witness: &[u8]| {
+        let created = json(pool.create().arg("--no-mount"));
+        assert_eq!(created["state"], "EXPORTED");
+        let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            pool.member.with_extension("fixture"), std::slice::from_ref(&pool.member),
+            &pool.name, PoolRedundancyPolicy::default(), StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        filesystem.create_file("/file", 0o600).unwrap();
+        filesystem.write_file("/file", 0, witness).unwrap();
+        filesystem.create_snapshot("saved").unwrap();
+        filesystem.close_mounted().unwrap();
+        created["pool_guid"].as_str().unwrap().replace('-', "")
+    };
+    let first_bytes = b"first Pool's snapshot";
+    let second_bytes = b"second Pool's snapshot";
+    let first_uuid = prepare(&first, first_bytes);
+    let second_uuid = prepare(&second, second_bytes);
+    assert_ne!(first_uuid, second_uuid);
+    let mount = |pool: &mut Pool<'_>, uuid: &str, witness: &[u8]| {
+        pool.mount_again(&["--read-only"]);
+        // Name-only status may observe the first owner during the second
+        // import. Wait for this owner to publish and serve its own file.
+        let manifest = Path::new("/run/tidefs/pools").join(uuid).join("owner.json");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !manifest.exists() || !fs::read(pool.mount.join("file")).is_ok_and(|bytes| bytes == witness) {
+            assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "read-only mount {} did not serve its witness: {}", pool.mount.display(),
+                fs::read_to_string(work.path().join("remount.log")).unwrap());
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    let export = |pool: &mut Pool<'_>| {
+        success(ctl().args(["pool", "export", &pool.name, "--devices"]).arg(&pool.member).output().unwrap());
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+    };
+    let target = format!("{}@saved", first.name);
+    let extract = || {
+        let mut command = ctl();
+        command.args(["snapshot", "extract", &target, "file"]);
+        command
+    };
+    mount(&mut first, &first_uuid, first_bytes);
+    assert_eq!(success(extract().output().unwrap()), first_bytes);
+    mount(&mut second, &second_uuid, second_bytes);
+    let destination = work.path().join("ambiguous-output");
+    for path in [None, Some(destination.as_path())] {
+        let mut command = extract();
+        if let Some(path) = path {
+            command.arg("--output").arg(path);
+        }
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty() && !destination.exists(), "{result:?}");
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
+        assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+    }
+    export(&mut first);
+    assert_eq!(success(extract().output().unwrap()), second_bytes);
+    export(&mut second);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_leaves_no_output_when_host_space_runs_out() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "extract-no-space");
