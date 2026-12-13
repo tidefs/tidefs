@@ -4482,7 +4482,7 @@ pub struct PreparedVolumeMapRead<'a> {
 pub struct ResolvedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
     map: ObservedMemberNode,
-    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
+    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_READ_PATH_INTERIOR],
     within: usize,
     len: usize,
     leaves: [Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>; 2],
@@ -4504,7 +4504,7 @@ impl<'a> PreparedVolumeMapRead<'a> {
                 .map(|(root, leaf)| (root, std::array::from_fn(|_| None), [leaf, None]))
         } else {
             let chunks = [Some(self.chunk), self.second_chunk];
-            self.read.read_two_paths(self.level, |bytes, level, active, _| {
+            self.read.read_standalone_paths(self.level, |bytes, level, active, _| {
                 let mut children = [None; 2];
                 for ((child, chunk), active) in children.iter_mut().zip(chunks).zip(active) {
                     if let Some(chunk) = chunk.filter(|_| active) {
@@ -5183,7 +5183,6 @@ impl PoolVolume {
             || (!standalone && second_chunk.is_some())
             || self.dirty_ranges.contains_key(&chunk)
             || second_chunk.is_some_and(|second| self.dirty_ranges.contains_key(&second))
-            || map_interior_bound(level, chunk, second_chunk) > PreparedMemberNodeWalk::MAX_PATH_INTERIOR
             || pool.mutation_requires_reopen()
         {
             return Ok(None);
@@ -11945,6 +11944,41 @@ mod tests {
         assert_eq!(bytes, vec![0; BLOCK]);
         volume.write_blocks(&pool, 3, &[3; BLOCK]).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_checks_both_paths_at_the_top_split() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let boundary = 1_u64 << 60;
+        pool.create_volume("vol", DatasetId::from_bytes([5; 16]), boundary + 2 * BLOCK as u64,
+                           Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let start = boundary / BLOCK as u64 - 1;
+        let bytes = [[3; BLOCK], [4; BLOCK]].concat();
+        volume.write_blocks(&pool, start, &bytes).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, start, 2, false).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        assert_eq!(map.interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_READ_PATH_INTERIOR);
+        assert!(map.leaves.iter().all(Option::is_some));
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected data from both verified leaves");
+        };
+        assert_eq!(read.read().unwrap().unwrap(), bytes);
+
+        let level = volume.root.geometry.map_level();
+        let mut right = volume.root.map_root.unwrap();
+        for depth in (1..=level).rev() {
+            let node = load_immutable_ref(pool.pool(), right).unwrap();
+            right = select_volume_map_child(&node, depth, u8::from(depth == level)).unwrap().unwrap();
+        }
+        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, right.object_key, b"other bytes").unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
     }
 
     #[test]

@@ -2377,13 +2377,13 @@ impl ObservedMemberNode {
 }
 
 impl PreparedMemberNodeWalk {
-    /// Two paths share six interior slots in addition to the root and two
-    /// span leaves, regardless of map depth.
     pub const MAX_PATH_LEVEL: u8 = 5;
+    /// Interior slots for the existing FLUSH and mounted edit walks.
     pub const MAX_PATH_INTERIOR: usize = 6;
-    /// One shared top interior node and two branches below it, each
-    /// bounded by the maximum depth. Root and leaf frames are separate.
-    pub const MAX_EDIT_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize - 1;
+    /// A clean standalone read can follow two disjoint interior paths.
+    pub const MAX_READ_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
+    /// The detached edit path retains its existing bound.
+    pub const MAX_EDIT_PATH_INTERIOR: usize = Self::MAX_READ_PATH_INTERIOR - 1;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
@@ -2491,7 +2491,16 @@ impl PreparedMemberNodeWalk {
         self.read_two_paths_bounded(level, Self::MAX_PATH_INTERIOR, select)
     }
 
-    /// Only standalone edit capture can retain one additional observation.
+    /// Verify both paths of a clean standalone read under one pin.
+    pub fn read_standalone_paths(
+        self,
+        level: u8,
+        select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_READ_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        self.read_two_paths_bounded(level, Self::MAX_READ_PATH_INTERIOR, select)
+    }
+
+    /// Apply the mounted or standalone edit budget to the verified walk.
     pub fn read_edit_paths(
         self,
         level: u8,

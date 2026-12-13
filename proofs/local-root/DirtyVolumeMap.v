@@ -1253,3 +1253,24 @@ Proof.
   repeat split; auto.
   intros birth Hin. apply in_app_or in Hin as [Hin|Hin]; auto.
 Qed.
+
+(* The two read paths share the root, but need not share any interior
+   nodes. Every observation must still match after the pin is released. *)
+Definition clean_read_map_budget (standalone : bool) := if standalone then 10 else 0.
+
+Theorem standalone_clean_read_paths_fit depth right_path :
+  right_path <= depth -> depth <= 5 -> depth + right_path <= clean_read_map_budget true.
+Proof. simpl. lia. Qed.
+
+Theorem full_clean_read_walk_requires_current_nodes standalone used root branches leaves :
+  (6 <? used) && (used <=? clean_read_map_budget standalone) && root &&
+    forallb (fun live => live) branches && forallb (fun live => live) leaves = true ->
+  standalone = true /\ used <= 10 /\ root = true /\
+  (forall birth, In birth (branches ++ leaves) -> birth = true).
+Proof.
+  rewrite !andb_true_iff, Nat.ltb_lt, Nat.leb_le, !forallb_forall.
+  intros [[[[Hused Hbudget] Hroot] Hbranches] Hleaves].
+  destruct standalone; simpl in Hbudget; try lia.
+  repeat split; auto.
+  intros birth Hin. apply in_app_or in Hin as [Hin|Hin]; auto.
+Qed.
