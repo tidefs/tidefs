@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.
+From Stdlib Require Import List.
 
 (* Rows are collected only while the matching exported roster is retained
    under the import claim. The callback has read authority, not activation. *)
@@ -20,3 +21,32 @@ Proof. destruct claimed, exported, roster; cbn; intuition discriminate. Qed.
 
 Print Assumptions listing_leaves_media_unchanged.
 Print Assumptions reported_rows_require_claim_and_exact_exported_roster.
+
+(* Collect each selected dataset's verified inventory before printing any rows. *)
+Fixpoint collect {Dataset Row : Type} (read : Dataset -> option (list Row))
+    (datasets : list Dataset) : option (list Row) :=
+  match datasets with
+  | nil => Some nil
+  | dataset :: remaining =>
+      match read dataset, collect read remaining with
+      | Some rows, Some rest => Some (rows ++ rest)
+      | _, _ => None
+      end
+  end.
+
+Theorem complete_inventory_requires_every_read {Dataset Row : Type}
+    (read : Dataset -> option (list Row)) datasets rows :
+  collect read datasets = Some rows ->
+  forall dataset, In dataset datasets -> exists verified, read dataset = Some verified.
+Proof.
+  revert rows.
+  induction datasets as [|first rest IH]; intros rows verified dataset membership.
+  - inversion membership.
+  - cbn in verified. destruct (read first) as [first_rows|] eqn:first_read;
+      destruct (collect read rest) as [rest_rows|] eqn:rest_read; try discriminate.
+    destruct membership as [same|later].
+    + subst. eauto.
+    + eapply IH; eauto.
+Qed.
+
+Print Assumptions complete_inventory_requires_every_read.

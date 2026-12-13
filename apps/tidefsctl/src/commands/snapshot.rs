@@ -2014,20 +2014,49 @@ fn list_exported_pool_snapshots(
             if read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
-            let runtime = PoolRuntime::open(read_only)
+            let mut runtime = PoolRuntime::open(read_only)
                 .map_err(|error| format!("read-only Pool open failed: {error}"))?;
-            if runtime.dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID).is_some_and(|root| {
-                root.kind == tidefs_pool_runtime::DatasetRootKind::Filesystem
-            }) {
-                let key = super::required_root_authentication_key("snapshot list")?;
-                let fs = LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
-                    .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-                list_filesystem_pool_snapshots(&fs)
-            } else {
-                runtime.list_volume_snapshots()
-                    .map(|volumes| (Vec::new(), volumes))
-                    .map_err(|error| format!("failed to list volume snapshots: {error}"))
+            let has_root = runtime
+                .dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID)
+                .is_some_and(|root| root.kind == tidefs_pool_runtime::DatasetRootKind::Filesystem);
+            let named: Vec<_> = runtime
+                .dataset_catalog()
+                .list_all()
+                .into_iter()
+                .filter(|(path, _, kind, _, _, _)| {
+                    path != "root" && *kind == tidefs_dataset_lifecycle::DatasetType::Filesystem
+                })
+                .map(|(path, ..)| path)
+                .collect();
+            let volumes = runtime
+                .list_volume_snapshots()
+                .map_err(|error| format!("failed to list volume snapshots: {error}"))?;
+            if !has_root && named.is_empty() {
+                return Ok((Vec::new(), volumes));
             }
+            let key = super::required_root_authentication_key("snapshot list")?;
+            let mut filesystems = Vec::new();
+            for path in named {
+                filesystems.extend(
+                    LocalFileSystem::inspect_named_filesystem_snapshots(&mut runtime, &path, key)
+                        .map_err(|error| {
+                        format!("failed to inspect filesystem '{path}' snapshots: {error}")
+                    })?,
+                );
+            }
+            if has_root {
+                let fs = LocalFileSystem::inspect_read_only_pool(
+                    runtime.into_pool(),
+                    options.clone(),
+                    key,
+                )
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+                filesystems
+                    .extend(fs.list_snapshots_extended_checked().map_err(|error| {
+                        format!("failed to list filesystem snapshots: {error}")
+                    })?);
+            }
+            Ok((filesystems, volumes))
         },
     );
     match inspected {
@@ -2035,10 +2064,19 @@ fn list_exported_pool_snapshots(
         Ok(Err(error)) => volume_snapshot_exit("list", error, false),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
-                "snapshot", "list", pool, pool_uuid, false, LivePoolAdminArgs::default(),
+                "snapshot",
+                "list",
+                pool,
+                pool_uuid,
+                false,
+                LivePoolAdminArgs::default(),
             )
         }
-        Err(error) => volume_snapshot_exit("list", format!("offline Pool inspection refused: {error}"), false),
+        Err(error) => volume_snapshot_exit(
+            "list",
+            format!("offline Pool inspection refused: {error}"),
+            false,
+        ),
     }
 }
 

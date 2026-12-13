@@ -407,54 +407,12 @@ pub(crate) fn remove_snapshot_record_catalog_entry(
 
 impl LocalFileSystem {
     pub(crate) fn ensure_snapshot_authority_consistent(&self) -> Result<()> {
-        let source_dataset_path = self.mounted_dataset_path();
-        let source_dataset_id = DatasetId::from_bytes(self.mounted_dataset_id());
-        let mut expected_catalog_names = Vec::new();
-
-        for record in self.state.snapshots.values() {
-            if !snapshot_record_retains_data(record) {
-                continue;
-            }
-
-            if !snapshot_catalog_entry_matches(
-                self.dataset_catalog(),
-                record,
-                source_dataset_path,
-                source_dataset_id,
-            ) {
-                return Err(FileSystemError::CorruptState {
-                    reason: "snapshot authority catalog entry does not match snapshot state",
-                });
-            }
-            self.ensure_snapshot_record_typed_root(record)?;
-
-            expected_catalog_names.push(snapshot_record_catalog_name_for_dataset(
-                record,
-                source_dataset_path,
-            ));
-        }
-
-        expected_catalog_names.sort();
-        for (entry_name, _dataset_id, dataset_type, _txg, _flags, _state) in
-            self.dataset_catalog().list_all()
-        {
-            if dataset_type == DatasetType::Snapshot
-                && self
-                    .dataset_catalog()
-                    .lineage_parent(&entry_name)
-                    .map_err(|_| FileSystemError::CorruptState {
-                        reason: "snapshot authority lineage could not be inspected",
-                    })?
-                    == Some(source_dataset_id)
-                && expected_catalog_names.binary_search(&entry_name).is_err()
-            {
-                return Err(FileSystemError::CorruptState {
-                    reason: "snapshot authority catalog contains an orphan snapshot entry",
-                });
-            }
-        }
-
-        Ok(())
+        ensure_snapshot_authority_consistent(
+            &self.store,
+            &self.state,
+            self.mounted_dataset_path(),
+            DatasetId::from_bytes(self.mounted_dataset_id()),
+        )
     }
 
     pub(crate) fn ensure_snapshot_record_authority(&self, record: &SnapshotRecord) -> Result<()> {
@@ -479,32 +437,9 @@ impl LocalFileSystem {
     }
 
     fn ensure_snapshot_record_typed_root(&self, record: &SnapshotRecord) -> Result<()> {
-        let source_dataset_id = DatasetId::from_bytes(self.mounted_dataset_id());
-        let expected = snapshot_record_typed_root_for_dataset(record, source_dataset_id)?;
-        let stored = self
-            .store
-            .load_snapshot_root(snapshot_record_dataset_id_for_dataset(
-                record,
-                source_dataset_id,
-            ))?;
-        if stored != expected {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot authority typed root does not match snapshot record",
-            });
-        }
-        let source_bytes = self.store.load_root_reference(stored.source_reference)?;
-        if tidefs_pool_runtime::PoolRuntime::dataset_root_reference(
-            stored.source_reference.dataset_id,
-            stored.source_reference.kind,
-            stored.source_reference.semantic_generation,
-            &source_bytes,
-        ) != stored.source_reference
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot authority source object does not match its exact reference",
-            });
-        }
-        Ok(())
+        ensure_snapshot_record_typed_root(
+            &self.store, record, DatasetId::from_bytes(self.mounted_dataset_id()),
+        )
     }
 
     /// Drop only derived state, after the catalog removal has committed.
@@ -1382,25 +1317,150 @@ pub struct SnapshotDescriptor {
     pub created_at_generation: u64,
 }
 
+fn ensure_snapshot_authority_consistent(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    state: &crate::FileSystemState,
+    source_dataset_path: &str,
+    source_dataset_id: DatasetId,
+) -> Result<()> {
+    let catalog = runtime.dataset_catalog();
+    let mut expected_catalog_names = Vec::new();
+
+    for record in state.snapshots.values() {
+        if !snapshot_record_retains_data(record) {
+            continue;
+        }
+
+        if !snapshot_catalog_entry_matches(catalog, record, source_dataset_path, source_dataset_id)
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot authority catalog entry does not match snapshot state",
+            });
+        }
+        ensure_snapshot_record_typed_root(runtime, record, source_dataset_id)?;
+
+        expected_catalog_names.push(snapshot_record_catalog_name_for_dataset(
+            record,
+            source_dataset_path,
+        ));
+    }
+
+    expected_catalog_names.sort();
+    for (entry_name, _dataset_id, dataset_type, _txg, _flags, _state) in catalog.list_all() {
+        if dataset_type == DatasetType::Snapshot
+            && catalog
+                .lineage_parent(&entry_name)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "snapshot authority lineage could not be inspected",
+                })?
+                == Some(source_dataset_id)
+            && expected_catalog_names.binary_search(&entry_name).is_err()
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot authority catalog contains an orphan snapshot entry",
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn ensure_snapshot_record_typed_root(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    record: &SnapshotRecord,
+    source_dataset_id: DatasetId,
+) -> Result<()> {
+    let expected = snapshot_record_typed_root_for_dataset(record, source_dataset_id)?;
+    let stored = runtime.load_snapshot_root(snapshot_record_dataset_id_for_dataset(
+        record,
+        source_dataset_id,
+    ))?;
+    if stored != expected {
+        return Err(FileSystemError::CorruptState {
+            reason: "snapshot authority typed root does not match snapshot record",
+        });
+    }
+    let source_bytes = runtime.load_root_reference(stored.source_reference)?;
+    if tidefs_pool_runtime::PoolRuntime::dataset_root_reference(
+        stored.source_reference.dataset_id,
+        stored.source_reference.kind,
+        stored.source_reference.semantic_generation,
+        &source_bytes,
+    ) != stored.source_reference
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "snapshot authority source object does not match its exact reference",
+        });
+    }
+    Ok(())
+}
+
+fn snapshot_descriptor(record: &SnapshotRecord) -> SnapshotDescriptor {
+    SnapshotDescriptor {
+        name: snapshot_record_display_name(record),
+        kind: record.kind,
+        origin: record
+            .origin
+            .as_ref()
+            .map(|origin| String::from_utf8_lossy(origin).into_owned()),
+        hold_count: record.hold_count,
+        source_transaction_id: record.root.transaction_id,
+        source_generation: record.root.generation,
+        created_at_generation: record.created_at_generation,
+    }
+}
+
 impl LocalFileSystem {
     /// List all snapshot catalog entries with kind, origin, and hold metadata.
     pub fn list_snapshots_extended(&self) -> Vec<SnapshotDescriptor> {
         self.state
             .snapshots
             .values()
-            .map(|r| SnapshotDescriptor {
-                name: String::from_utf8_lossy(&r.name).into_owned(),
-                kind: r.kind,
-                origin: r
-                    .origin
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(o).into_owned()),
-                hold_count: r.hold_count,
-                source_transaction_id: r.root.transaction_id,
-                source_generation: r.root.generation,
-                created_at_generation: r.created_at_generation,
-            })
+            .map(snapshot_descriptor)
             .collect()
+    }
+
+    /// Read a named filesystem's inventory from the selected, authenticated
+    /// root of a retained read-only Pool, without attaching a mounted engine.
+    pub fn inspect_named_filesystem_snapshots(
+        runtime: &mut tidefs_pool_runtime::PoolRuntime,
+        path: &str,
+        key: crate::RootAuthenticationKey,
+    ) -> Result<Vec<SnapshotDescriptor>> {
+        if !runtime.pool().is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "offline snapshot inspection requires a read-only Pool",
+            });
+        }
+        let catalog = runtime.dataset_catalog();
+        let id = catalog
+            .mount_lookup(path)
+            .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+        if catalog.dataset_type(path).ok() != Some(DatasetType::Filesystem)
+            || catalog
+                .lifecycle_state(path)
+                .map(|state| state.to_u8())
+                .ok()
+                != Some(0)
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot inventory requires an active filesystem",
+            });
+        }
+        let (state, _, _) = crate::recovery::recover_canonical_committed_state_for_dataset_admitting_pending_replicated_repair(
+            runtime, id, key, crate::RecoveryPolicy::ReadOnly,
+        )?;
+        ensure_snapshot_authority_consistent(runtime, &state, path, id)?;
+        Ok(state
+            .snapshots
+            .values()
+            .map(|record| {
+                let mut row = snapshot_descriptor(record);
+                row.name = snapshot_record_catalog_name_for_dataset(record, path);
+                row.origin = row.origin.map(|origin| format!("{path}@{origin}"));
+                row
+            })
+            .collect())
     }
 
     /// List snapshot metadata only after validating the Pool catalog and
