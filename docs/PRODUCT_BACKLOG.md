@@ -4723,6 +4723,11 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
+**Taken — snajpagent deeb, live label-agreement regression and owner-owned writes.**
+Stop treating background writes on the genuine mounted members as effects of
+refused requests against detached copies. Preserve the request-input, claim,
+catalog, property, snapshot, data and export assertions.
+
 **Explicit operator routing checks the selected label's committed-root extent.**
 On Linux, `block attach` previously forwarded a validly checksummed label
 whose committed-root extent lay outside the declared system area. The
