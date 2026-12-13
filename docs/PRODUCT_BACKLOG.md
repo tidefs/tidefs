@@ -20289,6 +20289,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show larger read windows in Pool status.**
+Report the number and payload bytes of windows larger than 4 KiB.
+Check the totals on mixed mounts without adding work to read hits.
+
 **Larger buffered reads survive local reopens.** On a writable import,
 the [64 KiB comparison](../validation/mounted-ram-admission/README.md#larger-reads-across-opens)
 went from zero to 2,048 warm hits. A packed entry holds at most 1 MiB
