@@ -3063,6 +3063,11 @@ retained snapshot, offline scrub refused it while the same-named snapshot on
 the child filesystem still passed. The member image and exported labels stayed
 unchanged. This mode does not repair or verify offline volume snapshots.
 
+**Taken — session e384, retained volume snapshot scrub on exported Pools.**
+Scrub the exact retained volume root and its authenticated placement with
+`snapshot scrub --devices`. Check that a bad mirror copy cannot pass through
+the healthy peer and that inspection never writes the exported members.
+
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
 import claim. Linux FUSE now verifies refusal under that claim and with a
