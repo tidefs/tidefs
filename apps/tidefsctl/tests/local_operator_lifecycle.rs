@@ -3939,6 +3939,84 @@ fn list_props_selects_root_and_nested_filesystem_live_and_offline() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn offline_filesystem_properties_use_the_selected_named_root() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "named-properties");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}/selected", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    json(&mut offline(&[
+        "filesystem",
+        "create",
+        &target,
+        "--property",
+        "access.readonly=on",
+    ]));
+    json(&mut offline(&["filesystem", "create", &sibling]));
+    let property = "access.readonly";
+    let get = |name: &str| offline(&["filesystem", "get", name, property]);
+    let list = || offline(&["filesystem", "list-props", &target, "--family", "access"]);
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let row = json(&mut get(&target));
+    assert_eq!(row["name"], "selected");
+    assert_eq!(row["value"], true);
+    assert_eq!(row["source"], "local");
+    assert_eq!(json(&mut get(&sibling))["value"], false);
+    let rows = String::from_utf8(success(list().output().unwrap())).unwrap();
+    let row = rows
+        .lines()
+        .find(|line| line.starts_with(property))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(1), Some("on"));
+    assert_eq!(row.split_whitespace().last(), Some("local"));
+
+    for output in [
+        get(&pool.name).output().unwrap(),
+        get(&target).env(KEY, "43".repeat(32)).output().unwrap(),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    let members = std::slice::from_ref(&pool.member);
+    let config = tidefs_pool_scan::PoolAssembler::assemble(
+        &tidefs_pool_scan::scan_labels(members).unwrap(),
+        None,
+    )
+    .unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            for output in [get(&target).output().unwrap(), list().output().unwrap()] {
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("no reachable live owner interface"),
+                    "{output:?}"
+                );
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(json(&mut get(&target))["value"], true);
+    assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_properties_need_no_filesystem_root() {
     let work = tempfile::tempdir().unwrap();
     for mirrored in [false, true] {
