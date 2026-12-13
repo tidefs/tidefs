@@ -233,6 +233,18 @@ fn capture(
 #[test]
 #[ignore = "requires a gated Linux raw member on disposable media"]
 fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
+    parked_write_case(false);
+}
+
+mod parked_write_fuse;
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and a gated Linux member"]
+fn fuse_write_reaches_the_successor_while_the_member_barrier_waits() {
+    parked_write_case(true);
+}
+
+fn parked_write_case(kernel: bool) {
     use crate::{admission::LocalAdmissionUsage, write_buffer_space::BufferedClaim, AdmittedBufferedWrite};
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").unwrap());
     let fail = match std::env::var("TIDEFS_PARK_RESULT").as_deref() {
@@ -286,7 +298,70 @@ fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
         .unwrap().expect("fund staged row and one successor together");
     assert_eq!(fs.store.generation(), selected);
     std::fs::File::create_new(area.join("arm")).unwrap();
-    let (result, permit, taken) = thread::scope(|scope| {
+    let mut replies = None;
+    let (result, permit, taken, admitted_bytes) = if kernel {
+        use self::parked_write_fuse::{Carrier, Intake};
+        let mount = area.join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        // Move the existing issuer to the receiver for this exclusive turn.
+        // The closing group cannot access either issuer while the Pool waits.
+        let unused = crate::admission::LocalWriteAdmission::new(fs.filesystem.write_admission.config()).unwrap();
+        let issuer = std::mem::replace(&mut fs.filesystem.write_admission, unused);
+        let intake = Arc::new(std::sync::Mutex::new(Some(Intake {
+            issuer, slot: Some(slot), cost, gate_observed: false,
+        })));
+        let (sync, received_sync) = mpsc::sync_channel(1);
+        let (writes, received_write) = mpsc::sync_channel(1);
+        let session = fuser::spawn_mount2(Carrier {
+            intake: Arc::clone(&intake), sync, writes, opened: [false; 2],
+        }, &mount, &[fuser::MountOption::DefaultPermissions]).unwrap();
+        assert!(session.wait_until_initialized(WAIT).unwrap());
+        let earlier = std::fs::OpenOptions::new().write(true).open(mount.join("earlier")).unwrap();
+        let later = std::fs::OpenOptions::new().write(true).open(mount.join("later")).unwrap();
+        let (earlier_done, earlier_returned) = mpsc::sync_channel(1);
+        let earlier_client = thread::spawn(move || earlier_done.send(earlier.sync_all()).unwrap());
+        let (ino, first_reply) = received_sync.recv_timeout(WAIT).unwrap();
+        assert_eq!(ino, SYNC);
+        let later_payload = [0x67; NEW.len()];
+        let (write_done, write_returned) = mpsc::sync_channel(1);
+        let (sync_done, sync_returned) = mpsc::sync_channel(1);
+        let (sync_later, sync_later_client) = mpsc::sync_channel(1);
+        let (result, accepted, later_client) = thread::scope(|scope| {
+            let store = &mut fs.store;
+            let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
+            let deadline = Instant::now() + WAIT;
+            while !area.join("entered").exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(area.join("entered").exists() && !publisher.is_finished());
+            intake.lock().unwrap().as_mut().unwrap().gate_observed = true;
+            let later_client = thread::spawn(move || {
+                let written = later.write_at(&later_payload, 0);
+                write_done.send(written).unwrap();
+                if sync_later_client.recv().unwrap_or(false) {
+                    sync_done.send(later.sync_all()).unwrap();
+                }
+            });
+            let accepted = received_write.recv_timeout(WAIT);
+            let waiting = !publisher.is_finished() && earlier_returned.try_recv().is_err()
+                && write_returned.try_recv().is_err();
+            std::fs::write(area.join("release"), b"release").unwrap();
+            let result = publisher.join().unwrap();
+            assert!(waiting, "neither kernel syscall may return while the seal is held");
+            (result, accepted.expect("the kernel WRITE crossed the held member boundary"), later_client)
+        });
+        let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply } = accepted;
+        assert_eq!(bytes, later_payload);
+        let issuer = intake.lock().unwrap().take().unwrap().issuer;
+        let usage = issuer.usage();
+        assert_eq!(usage.dirty_bytes, initial_usage.dirty_bytes + NEW.len() as u64);
+        assert_eq!(usage.dirty_ops, initial_usage.dirty_ops + 1);
+        assert_eq!(usage.outstanding_permits, initial_usage.outstanding_permits + 1);
+        fs.filesystem.write_admission = issuer;
+        replies = Some((session, first_reply, earlier_returned, earlier_client, reply, write_returned,
+            sync_later, received_sync, sync_returned, later_client));
+        (result, permit, credit, bytes)
+    } else { thread::scope(|scope| {
         let store = &mut fs.store;
         let publishing = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
         let deadline = Instant::now() + WAIT;
@@ -304,8 +379,8 @@ fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
         assert_eq!(usage.dirty_bytes, initial_usage.dirty_bytes + NEW.len() as u64);
         assert_eq!(usage.dirty_ops, initial_usage.dirty_ops + 1);
         assert_eq!(usage.outstanding_permits, initial_usage.outstanding_permits + 1);
-        (result, permit.unwrap(), taken.expect("accept exact slot while publisher is held"))
-    });
+        (result, permit.unwrap(), taken.expect("accept exact slot while publisher is held"), NEW)
+    }) };
     assert!(!fs.filesystem.pending_permits.contains_key(&later));
     assert!(!fs.filesystem.write_buffers.contains_key(&later));
     let prepared = prepared.checkpoint.expect("sealed accounting image");
@@ -318,6 +393,16 @@ fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
         let outcome = fs.complete_mounted_selection(&mut attempt, previous, result.map(|_| checkpoint.publication).map_err(Into::into));
         fs.settle_mounted_commit(attempt, outcome).unwrap_err();
         assert!(fs.mutation_requires_reopen());
+        if let Some((session, first, earlier, earlier_client, reply, write, sync_later, _, _, later_client)) = replies {
+            first.error(libc::EIO);
+            assert_eq!(earlier.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+            reply.error(libc::EIO);
+            assert_eq!(write.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+            sync_later.send(false).unwrap();
+            earlier_client.join().unwrap();
+            later_client.join().unwrap();
+            session.join().unwrap();
+        }
     } else {
         assert!(result.unwrap());
         *fs.filesystem.reclaim_queue.lock().unwrap() = checkpoint.candidate;
@@ -325,6 +410,12 @@ fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
         fs.finish_mounted_commit(false, false).unwrap();
         fs.settle_mounted_commit(attempt, Ok(())).unwrap();
         fs.finish_inode_sync_barrier(Some(boundary)).unwrap();
+        let later_reply = replies.map(|(session, first, earlier, earlier_client, reply, write, sync_later, sync, done, later_client)| {
+            first.ok();
+            earlier.recv_timeout(WAIT).unwrap().unwrap();
+            earlier_client.join().unwrap();
+            (session, reply, write, sync_later, sync, done, later_client)
+        });
         assert_eq!(fs.filesystem.write_admission.usage().dirty_bytes, NEW.len() as u64);
         assert_eq!(fs.filesystem.write_admission.usage().dirty_ops, 1);
         assert_eq!(fs.read_file("/later").unwrap(), OLD);
@@ -333,20 +424,33 @@ fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
         let mut admitted = Some(AdmittedBufferedWrite { permit, claim: BufferedClaim { claim, grain } });
         assert_eq!(fs.committed_inode_record(later).unwrap(), base);
         let ancestors = fs.quota_ancestors_for_inode(later);
-        fs.write_file_by_inode_with_ancestors(later, &ancestors, "/later", 0, &NEW, None, &mut admitted).unwrap();
+        fs.write_file_by_inode_with_ancestors(later, &ancestors, "/later", 0, &admitted_bytes, None, &mut admitted).unwrap();
         assert!(admitted.is_none());
         assert_eq!(fs.filesystem.pending_permits[&later].id(), id);
         assert_eq!(fs.filesystem.write_admission.usage().outstanding_permits, 1);
         assert_eq!(fs.store.generation(), selected + 1, "the buffered successor is not yet selected");
-        fs.fsync_file("/later").unwrap();
+        if let Some((session, reply, write, sync_later, sync, done, later_client)) = later_reply {
+            reply.written(admitted_bytes.len() as u32);
+            assert_eq!(write.recv_timeout(WAIT).unwrap().unwrap(), admitted_bytes.len());
+            sync_later.send(true).unwrap();
+            let (ino, reply) = sync.recv_timeout(WAIT).unwrap();
+            assert_eq!(ino, MAPPED);
+            fs.fsync_file("/later").unwrap();
+            reply.ok();
+            done.recv_timeout(WAIT).unwrap().unwrap();
+            later_client.join().unwrap();
+            session.join().unwrap();
+        } else {
+            fs.fsync_file("/later").unwrap();
+        }
         assert_eq!(fs.filesystem.write_admission.usage(), LocalAdmissionUsage::default());
     }
     drop(fs);
     let recovered = LocalFileSystem::open_with_block_devices_and_recovery_policy(
         &area, devices, "tidefs", Default::default(), options, auth, RecoveryPolicy::ReadOnly,
     ).unwrap();
-    let expected = if fail { &OLD } else { &NEW };
-    for path in ["/earlier", "/later"] { assert_eq!(recovered.read_file(path).unwrap(), *expected); }
+    assert_eq!(recovered.read_file("/earlier").unwrap(), if fail { OLD } else { NEW });
+    assert_eq!(recovered.read_file("/later").unwrap(), if fail { OLD } else { admitted_bytes });
 }
 
 fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
