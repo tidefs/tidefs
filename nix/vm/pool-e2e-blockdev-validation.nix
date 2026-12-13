@@ -267,7 +267,7 @@ if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
         umount "$MNT" 2>/dev/null || true
         if [ "$ROOT_BOOTSTRAP_RC" -eq 0 ] \
             && ! mountpoint -q "$MNT" 2>/dev/null \
-            && grep -q 'pool ".*" imported' /tmp/root-bootstrap.log; then
+            && grep -Fq ': import claim acquired; starting owner' /tmp/root-bootstrap.log; then
             pass "root_bootstrap"
             ROOT_BOOTSTRAP_OK=1
         else
@@ -335,11 +335,11 @@ if [ "$FUSE_OK" -eq 1 ] && [ "$DATASET_CREATED" -eq 1 ]; then
 
     if [ "$MOUNTED" -eq 1 ]; then
         pass "pool_mount"
-        if grep -q 'pool ".*" imported' /tmp/mount.log; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/mount.log; then
             pass "pool_import"
             IMPORT_OK=1
         else
-            fail "pool_import" "mount did not report import ownership: $(tail -20 /tmp/mount.log 2>/dev/null)"
+            fail "pool_import" "mount did not report acquiring the import claim: $(tail -20 /tmp/mount.log 2>/dev/null)"
         fi
 
         if tidefsctl pool status "$POOL_NAME" --devices "$DEV0" "$DEV1" --json \
@@ -468,11 +468,11 @@ if [ "$EXPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
     done
 
     if [ "$REMOUNTED" -eq 1 ]; then
-        if grep -q 'pool ".*" imported' /tmp/remount.log; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/remount.log; then
             pass "reimport"
             REIMPORT_OK=1
         else
-            fail "reimport" "remount did not report import ownership: $(tail -20 /tmp/remount.log 2>/dev/null)"
+            fail "reimport" "remount did not report acquiring the import claim: $(tail -20 /tmp/remount.log 2>/dev/null)"
         fi
         pass "remount"
         PB=$(cat "$PF" 2>/dev/null || true)

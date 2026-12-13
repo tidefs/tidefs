@@ -1317,11 +1317,11 @@ fn start_userspace(
     let imported = import_owner.imported();
     let cfg = &imported.config;
     let stats = &imported.stats;
-    println!("pool \"{}\" imported", cfg.pool_name);
+    println!("pool \"{}\": import claim acquired; starting owner", cfg.pool_name);
     println!("  pool uuid:   {}", hex_uuid(&cfg.pool_uuid));
-    println!("  state:       {}", cfg.state);
+    println!("  admitted label state: {}", cfg.state);
     println!("  devices:     {}", cfg.device_count);
-    println!("  import time: {} ms", stats.import_time_ms);
+    println!("  admission time: {} ms", stats.import_time_ms);
     if stats.encrypted {
         println!("  encrypted:   yes");
         if let Some(ref fp) = stats.key_fingerprint {

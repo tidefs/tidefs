@@ -298,7 +298,9 @@ if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
         STARTUP_FAILURE_RC=$?
     fi
     if [ "$STARTUP_FAILURE_RC" -ne 0 ] \
-        && grep -q 'pool ".*" imported' /tmp/startup_failure.log \
+        && grep -Fq ': import claim acquired; starting owner' /tmp/startup_failure.log \
+        && ! grep -Eq '^pool ".*" imported$|^Mounted TideFS' /tmp/startup_failure.log \
+        && ! mountpoint -q /mnt/tidefs \
         && grep -q 'root authentication key is required' /tmp/startup_failure.log \
         && grep -q 'pool import unwound after mount startup failure' /tmp/startup_failure.log; then
         pass "startup_failure_unwind"
@@ -316,7 +318,7 @@ if [ "$POOL_CREATED" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
         sleep 1
     done
     if [ "$STARTUP_RETRY_OK" -eq 1 ] \
-        && grep -q 'pool ".*" imported' /tmp/startup_retry.log; then
+        && grep -Fq ': import claim acquired; starting owner' /tmp/startup_retry.log; then
         pass "startup_retry_mount"
     else
         fail "startup_retry_mount" "$(tail -20 /tmp/startup_retry.log 2>/dev/null)"
@@ -510,10 +512,10 @@ if [ "$REIMPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
     done
 
     if [ "$REMOUNTED" -eq 1 ]; then
-        if grep -q 'pool ".*" imported' /tmp/remount.log; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/remount.log; then
             pass "reimport"
         else
-            fail "reimport" "remount did not report import ownership"
+            fail "reimport" "remount did not report acquiring the import claim"
         fi
         pass "remount"
     else
@@ -855,10 +857,10 @@ if [ "$CRASH_CYCLE_IMPORT_OK" -eq 1 ] && [ "$FUSE_OK" -eq 1 ]; then
         sleep 1
     done
     if [ "$CRASH_CYCLE_MOUNTED" -eq 1 ]; then
-        if grep -q 'pool ".*" imported' /tmp/crash_mount.log; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/crash_mount.log; then
             pass "crash_cycle_preimport"
         else
-            fail "crash_cycle_preimport" "mount did not report import ownership"
+            fail "crash_cycle_preimport" "mount did not report acquiring the import claim"
         fi
         pass "crash_cycle_premount"
     else
@@ -960,10 +962,10 @@ if [ "$FUSE_OK" -eq 1 ]; then
         sleep 1
     done
     if [ "$CRASH_RECOVERY_MOUNTED" -eq 1 ]; then
-        if grep -q 'pool ".*" imported' /tmp/crash_recovery_mount.log; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/crash_recovery_mount.log; then
             pass "crash_cycle_reimport_no_export"
         else
-            fail "crash_cycle_reimport_no_export" "recovery mount did not report import ownership"
+            fail "crash_cycle_reimport_no_export" "recovery mount did not report acquiring the import claim"
         fi
         pass "crash_cycle_recovery_remount"
     else

@@ -432,10 +432,10 @@ if [ "$EXPORTED" -eq 1 ] && [ "$FUSE_READY" -eq 1 ]; then
         sleep 1
     done
     if [ "$REMOUNTED" -eq 1 ]; then
-        if grep -q 'pool ".*" imported' /tmp/remount.log 2>/dev/null; then
+        if grep -Fq ': import claim acquired; starting owner' /tmp/remount.log 2>/dev/null; then
             pass "pool_reimport"
         else
-            fail "pool_reimport" "mount became ready without import record: $(tail -20 /tmp/remount.log 2>/dev/null)"
+            fail "pool_reimport" "mount became ready without import claim report: $(tail -20 /tmp/remount.log 2>/dev/null)"
         fi
         pass "remount"
     else

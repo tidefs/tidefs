@@ -13559,11 +13559,15 @@ admits initialization only without a selection or raw slot evidence.
 The mounted receipt-cut harness is unchanged; this does not qualify
 physical power loss or the recovery of legacy formats.
 
-**Taken — snajpagent ba0690, foreground import reporting.** Distinguish
-acquiring the import claim from a ready owner. Verify the foreground
-CLI's startup refusal and successful FUSE retry, and update the VM
-checks that consume the provisional message. No change to custody,
-background import, or mount readiness.
+**Foreground import reports the claim, not a ready owner.** In the Linux
+FUSE startup test, the previous command printed `imported` before
+refusing a missing root authentication key. The new command reports the
+import claim and the admitted label state, then gives the original error.
+Both refusals left the entire member unchanged and did not mount it. A
+retry with the key mounted, synced a file, and exported cleanly. The VM
+scripts now check the claim message separately from the actual mount;
+their guest shell syntax was checked, not the full VM suites. Custody,
+background import, and mount readiness are unchanged.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,

@@ -68,3 +68,24 @@ Theorem selected_pack_leaves_member_unclaimed rest_valid :
   admit (Some DirectoryPack) rest_valid = Available.
 Proof. destruct rest_valid; reflexivity. Qed.
 End NativeOwner.
+
+(* The foreground CLI can print progress as soon as the import claim is
+   acquired. This happens before the owner startup result is available. *)
+Module ForegroundImportReport.
+Inductive progress := ImportClaimAcquired | OwnerReady.
+
+Definition claim_progress (claim_acquired : bool) : option progress :=
+  if claim_acquired then Some ImportClaimAcquired else None.
+
+Theorem claim_report_requires_custody claim_acquired :
+  claim_progress claim_acquired = Some ImportClaimAcquired <->
+  claim_acquired = true.
+Proof. destruct claim_acquired; simpl; intuition discriminate. Qed.
+
+Theorem claim_report_does_not_assert_readiness claim_acquired :
+  claim_progress claim_acquired <> Some OwnerReady.
+Proof. destruct claim_acquired; discriminate. Qed.
+
+Print Assumptions claim_report_requires_custody.
+Print Assumptions claim_report_does_not_assert_readiness.
+End ForegroundImportReport.
