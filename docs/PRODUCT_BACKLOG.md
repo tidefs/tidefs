@@ -44613,12 +44613,26 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
-**Taken — session b851, M2 correspondence on the signed native hard-link package.**
-Use the retained `928cef72c` bundle for the external-boot VM rehearsal
-and ordinary FUSE/ublk recovery rows. Check the rotation, receipt and
-frame correspondence from its exact source, including the scheduled
-software/circuit replay. Retain the VM history without claiming an
-actual NVMe power cut or on-board qualification.
+**M2 recovery and software–circuit correspondence on `tidefs/tidefs@928cef72c`.**
+The retained signed bundle reinstalled into an empty disconnected store.
+The installed Linux 7.3.8 runtime passed the external-boot two-cut rehearsal
+on emulated NVMe, ordinary FUSE predecessor and first-publication cuts,
+FUSE damaged-receipt refusal, and ublk receipt-witness recovery and refusal.
+The evidence retains both external post-cut images and the ublk image
+between selectors.
+
+From the same source archive and checked vendor input, Coq checked rotation
+and the acknowledgement floor, Verus rejected both guard mutants, and the
+generated producer, batch, receipt and software Join blocks matched. The
+scheduled Kôika replay and `coqchk` passed. Clocked checks covered 186 frame
+cases, 24 full hashes, 29 LiteDRAM transactions and 2,189 clock edges.
+This does not qualify physical power loss or the target FPGA.
+
+| Artifact (`m2-signed-hard-link-correspondence.Bt1LlE`, guest b851) | SHA-256 |
+| --- | --- |
+| Signed runtime transfer | `e55fbce15bff2db89f2df54b8dc562ed5303dbffe0a4815b2fe02fe5118a160a` |
+| Proof and replay log | `f6c5ea83d41e6e78d8e454e49f9f4ace46a98c90995df24ae626b08bce506bdd` |
+| Evidence manifest | `4a10fa3d0c38358f822d647fc8a857428f1de06069089b396cb50cf0e64c6e76` |
 
 **Installed recovery and software–circuit correspondence passed on
 `tidefs/tidefs@67e854024` (Linux 7.3.8).** The offline Nix build and signed
