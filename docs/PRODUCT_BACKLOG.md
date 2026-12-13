@@ -24510,6 +24510,10 @@ On a Linux loop member, `Clear`, `Preparing`, and `Armed` had distinct
 refusals. Missing, torn, foreign-member, and wrong-offset guards also
 refused without changing the image. Replay, bootstrap and writes stay disabled.
 
+**Taken — snajpagent, retain one raw Store data end for replay and reads.**
+Separate the log bound from carrier size so later reads cannot rederive a
+bound that includes the guard. Keep guarded admission disabled.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
