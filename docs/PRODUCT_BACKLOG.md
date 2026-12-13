@@ -2898,6 +2898,11 @@ inventory in text or JSON or changing either image. Restoring the version
 restores the same inventory. This uses synthetic version bytes; it does
 not qualify a future format or change base-label checksum fallback.
 
+**Taken — snajpagent ba0690, corrupt topology-roster evidence in ordinary scan.**
+Stop discovery on recognized malformed or checksum-invalid topology roster
+evidence rather than skipping the copy. Verify the path, byte offset, and
+diagnostic in text and JSON, and keep base-label checksum fallback.
+
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.
 The [carrier check](../validation/pool-label-read/README.md) now reports
