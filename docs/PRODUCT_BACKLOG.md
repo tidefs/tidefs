@@ -15745,6 +15745,11 @@ the selected copy, the backup, and a witnessed retry; each refusal leaves
 the image unchanged and releases the claim. All five interrupted-destroy
 recovery cases still pass. This does not qualify power-loss behavior.
 
+**Taken — snajpagent ba0690, device-layout records before offline Pool destroy.**
+Validate the optional layout on every valid discovery copy before tombstone
+publication or witness-based zeroing. Keep ordinary destroy and interrupted
+recovery working.
+
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
 Pool, topology, and member roster. The import test checks that a Pool or
