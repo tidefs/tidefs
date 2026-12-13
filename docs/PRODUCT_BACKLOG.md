@@ -22588,6 +22588,10 @@ In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an
 the second reader hit the cache after unlink. Closing it released all
 65,724 bytes, including the tables. The old owner kept the full charge.
 
+**Taken — session 1550, retain longer rotations of returning files.**
+Check 1,024 small files on a writable mount. Keep single scans at the
+initial slot count and fund each extra slot from spare Pool credit.
+
 **A managed mount can retain up to 512 returning files.**
 In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),
 the first pass kept 256 files. The second pass used spare Pool credit
