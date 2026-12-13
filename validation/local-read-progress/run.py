@@ -58,6 +58,7 @@ APPEND_ADMISSION = {
     "append-buffered-small": MANIFEST_PATCH[:2048],
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
+MIRROR_APPEND_CONTROLS = ("append-admission", "append-unaligned", "append-buffered")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
@@ -1349,8 +1350,8 @@ if __name__ == "__main__":
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
-        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE):
-            parser.error("--mirror requires a clean overwrite or a staged overwrite sync")
+        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE, *MIRROR_APPEND_CONTROLS):
+            parser.error("--mirror requires a supported overwrite, sync or append case")
         if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:
             parser.error("staged overwrite sync requires --mirror")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
