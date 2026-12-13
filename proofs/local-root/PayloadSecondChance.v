@@ -154,3 +154,33 @@ Proof. reflexivity. Qed.
 Print Assumptions scan_bypasses_are_refusals.
 Print Assumptions ordinary_refusal_preserves_bypasses.
 Print Assumptions scan_bypass_counts_once.
+
+(* Whole-file scan protection starts after pricing the funded tables
+   and the copy. The queue length, not the configured entry maximum,
+   bounds the number of skipped fills in the same resident set. *)
+Definition pressured_scan (xs : list entry) slots limit tables bytes skipped again :=
+  if ((slots <=? length xs) || (limit <? weight xs + tables + bytes))%bool
+  then scan_step xs skipped again else None.
+Theorem spare_room_admits_normally xs slots limit tables bytes skipped again :
+  length xs < slots -> weight xs + tables + bytes <= limit ->
+  pressured_scan xs slots limit tables bytes skipped again = None.
+Proof.
+  intros L W. unfold pressured_scan.
+  now rewrite (proj2 (Nat.leb_gt _ _) L), (proj2 (Nat.ltb_ge _ _) W).
+Qed.
+Theorem byte_pressure_uses_resident_count xs slots limit tables bytes skipped :
+  limit < weight xs + tables + bytes -> skipped < length xs ->
+  pressured_scan xs slots limit tables bytes skipped false = Some (xs, S skipped).
+Proof.
+  intros W L. unfold pressured_scan, scan_step, skip_cold.
+  now rewrite (proj2 (Nat.ltb_lt _ _) W), Bool.orb_true_r, (proj2 (Nat.ltb_lt _ _) L).
+Qed.
+Theorem scan_ends_at_resident_count xs slots limit tables bytes skipped again :
+  length xs <= skipped -> pressured_scan xs slots limit tables bytes skipped again = None.
+Proof.
+  intro H. unfold pressured_scan. rewrite (cold_scan_ends xs skipped again H).
+  now destruct ((_ <=? _) || (_ <? _))%bool.
+Qed.
+Print Assumptions spare_room_admits_normally.
+Print Assumptions byte_pressure_uses_resident_count.
+Print Assumptions scan_ends_at_resident_count.

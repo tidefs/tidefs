@@ -1602,6 +1602,28 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Scan at the byte limit
+
+A scan of 127 new files evicted all 127 hot files at
+`tidefs/tidefs@059740f07`. With byte-limit protection, the owner kept
+the hot set and served all 127 original reads from cache. On the next
+pass the owner admitted all 127 competing files. The Pool and dataset
+reported 127 scan bypasses and the charge stayed at 16,657,680 bytes.
+
+Use the [full hot set procedure](#scan-a-full-hot-set) with
+`run.py --replacement byte-scan-before` on the old build and
+`run.py --replacement byte-scan` on the new build. Each set has 127
+files of 128 KiB. The next file would put the payload and tables over
+the mount's 16 MiB limit with 128 entry slots still free after insertion.
+Run the builds in reverse order for the second pair.
+
+| Build | Run | Fill ms | First reuse ms | Second reuse ms | Scan ms | Original set ms | New set ms | New reuse ms | Total ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before | 1 | 185.359 | 97.696 | 83.921 | 182.966 | 201.136 | 210.239 | 111.351 | 1072.668 |
+| After | 1 | 218.553 | 93.160 | 101.819 | 186.819 | 101.445 | 221.630 | 88.964 | 1012.391 |
+| Before | 2 | 196.545 | 90.015 | 171.785 | 223.014 | 190.044 | 205.349 | 101.950 | 1178.702 |
+| After | 2 | 216.163 | 99.055 | 111.474 | 182.737 | 101.548 | 189.770 | 92.284 | 993.032 |
+
 ### Scan a full hot set
 
 With `run.py --replacement hot-scan-before` at `tidefs/tidefs@735270a5d`,

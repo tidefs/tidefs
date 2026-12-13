@@ -1650,16 +1650,16 @@ impl ReadCache {
     // A cold fill would spend both chances on the entire queue. Allow
     // one scan to pass through without replacing the hot working set.
     fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize) -> bool {
-        if self.data.len() < self.bound || self.budget.is_none() || self.data.contains_key(&ino) {
+        if self.budget.is_none() || self.data.contains_key(&ino) {
             return false;
         }
         let candidate = (ino, generation, len);
         let scan = &mut self.hot_scan;
-        if scan.skipped == self.bound || scan.last == Some(candidate) {
+        if scan.skipped >= self.data.len() || scan.last == Some(candidate) {
             return false;
         }
-        // Hits can only increase chances. Discarding any resident ends
-        // the scan, so only the first bypass needs to inspect the set.
+        // Hits can only increase chances. A membership change ends the
+        // scan, so only the first bypass needs to inspect the set.
         if scan.skipped == 0 && !self.data.values().all(|entry| entry.chances == MAX_CHANCES) {
             return false;
         }
@@ -1683,9 +1683,6 @@ impl ReadCache {
             if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
                 return funded;
             }
-        } else if self.bypass_cold_file(ino, generation, entry_len) {
-            self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
-            return false;
         }
         let tables = if self.budget.is_some() {
             let Some(tables) = self.prepare_tables(ino) else { return false };
@@ -1695,6 +1692,15 @@ impl ReadCache {
         };
         let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
         let Some(remaining) = self.max_bytes.checked_sub(table_bytes + entry_len) else { return false };
+        // A byte-limited mount can need victims before running out of
+        // entry slots. Include any table growth in the pressure test.
+        if window.is_none()
+            && (self.data.len() >= self.bound || self.current_bytes > remaining)
+            && self.bypass_cold_file(ino, generation, entry_len)
+        {
+            self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
+            return false;
+        }
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
         let old_tables = tables.as_ref().map_or(0, |_| self.table_bytes());
@@ -1779,6 +1785,7 @@ impl ReadCache {
         );
         self.current_bytes += entry_len;
         self.order.push_back(ino);
+        self.hot_scan = HotScan::default();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
         self.release(before.saturating_sub(after));
         true
@@ -3725,6 +3732,43 @@ mod tests {
             }
         }
         (cache, governor)
+    }
+
+    #[test]
+    fn byte_pressure_limits_scan_to_resident_count_including_table_growth() {
+        let (mut cache, governor) = hot_mounted_set();
+        cache.bound = 16;
+        let tables = cache.prepare_tables(5).unwrap().bytes;
+        cache.max_bytes = tables + cache.current_bytes + 1;
+        let charge = governor.total_used();
+        for ino in 5..=8 {
+            cache.insert(ino, b"new", 7);
+            assert_eq!(governor.total_used(), charge);
+            assert_eq!(cache.order, [1, 2, 3, 4]);
+        }
+        assert_eq!(cache.stats.scan_bypasses, 4);
+        cache.insert(9, b"new", 7);
+        assert_eq!(cache.order, [2, 3, 4, 9]);
+        assert_eq!(cache.stats.evictions, 1);
+        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(governor.total_used(), (tables + 12) as u64);
+    }
+
+    #[test]
+    fn small_admission_ends_byte_scan_but_oversize_is_not_a_bypass() {
+        let (mut cache, _) = hot_mounted_set();
+        cache.bound = 16;
+        let tables = cache.prepare_tables(5).unwrap().bytes;
+        cache.max_bytes = tables + cache.current_bytes + 1;
+        cache.insert(5, b"new", 7);
+        cache.insert(6, &[0; 14], 7);
+        assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (2, 1));
+        cache.insert(7, b"x", 7);
+        assert_eq!(cache.order, [1, 2, 3, 4, 7]);
+        assert_eq!(cache.hot_scan.skipped, 0);
+        cache.insert(8, b"y", 7);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+        assert!(cache.get(8).is_some());
     }
 
     #[test]

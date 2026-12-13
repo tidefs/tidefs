@@ -509,7 +509,8 @@ def trim_pressure(cli, scratch, control):
 
 
 def hot_scan(pool, paths, contents, bound, mode):
-    protect = mode != 'hot-scan-before'
+    protect = not mode.endswith('-before')
+    check_stats = mode in ('hot-scan-stats', 'byte-scan', 'byte-scan-before')
     # Keep both sets open. Send each read through the owner, not the
     # kernel page cache. Include the cost of dropping clean pages.
     size = len(contents(0))
@@ -518,10 +519,13 @@ def hot_scan(pool, paths, contents, bound, mode):
         expected = [contents(i) for i in range(len(paths))]
 
         def check_skips(count):
-            if mode != 'hot-scan-stats':
+            if not check_stats:
                 return
             cache = pool.status()['mounted_read_cache']
             [row] = cache['datasets']
+            if mode.startswith('byte-scan'):
+                assert cache['retained_bytes'] == charged, cache
+                assert row['mount_residency'] == cache['residency'], row
             for counters in (cache['activity'], row['mount_activity']):
                 assert counters['scan_bypasses'] == counters['refused_fills'] == count, counters
             text = pool.status(text=True).splitlines()
@@ -551,6 +555,10 @@ def hot_scan(pool, paths, contents, bound, mode):
         read_set('first reuse', 0, bound, 0, 0)
         hot = read_set('second reuse', 0, bound, 0, 0)
         assert hot['two_chance_bytes'] == bound * size, hot
+        if mode.startswith('byte-scan'):
+            charged = hot['table_bytes'] + bound * size
+            assert charged <= PAYLOAD_LIMIT // 2 < charged + size, (charged, size)
+            print('Byte pressure: files, bytes with tables:', bound, charged, flush=True)
         check_skips(0)
         keep = bound if protect else 0
         scanned = read_set('scan', bound, 0, keep, bound - keep)
@@ -563,7 +571,7 @@ def hot_scan(pool, paths, contents, bound, mode):
         check_skips(keep)
     pool.export()
     pool.mount('reopen')
-    if mode == 'hot-scan-stats':
+    if check_stats:
         pool.activity(scan_bypasses=0, refused_fills=0)
     pool.payload_residency()
     for i in [0, bound, 2 * bound - 1]:
@@ -577,7 +585,12 @@ def replacement(cli, scratch, expected):
     # probing (and potentially refilling) either of the eviction candidates.
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
-    cold_scan = expected in ('hot-scan-before', 'hot-scan', 'hot-scan-stats')
+    byte_scan = expected in ('byte-scan', 'byte-scan-before')
+    cold_scan = byte_scan or expected in ('hot-scan-before', 'hot-scan', 'hot-scan-stats')
+    if byte_scan:
+        regular = 128 << 10
+        bound = PAYLOAD_LIMIT // 2 // regular - 1
+        assert bound == 127
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -2333,7 +2346,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances',
                                                 'trim', 'trim-before', 'hot-scan-before', 'hot-scan',
-                                                'hot-scan-stats'],
+                                                'hot-scan-stats', 'byte-scan', 'byte-scan-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

@@ -21005,9 +21005,10 @@ In the [mounted check](../validation/mounted-ram-admission/README.md#count-scan-
 the Pool and dataset each showed 256 bypasses. A refusal at the Pool's
 memory limit added no bypasses.
 
-**Taken — session 1550, guard hot reads at the mounted byte limit.**
-Check cold scans of larger files before the entry bound. Keep bypasses
-bounded and let a new working set compete at the same Pool charge.
+**Scan protection also applies at the byte limit.**
+After a [scan of 127 files](../validation/mounted-ram-admission/README.md#scan-at-the-byte-limit),
+the owner served all 127 original files from cache, up from zero. The
+next pass admitted all 127 competing files at the same charge.
 
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),

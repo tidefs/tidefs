@@ -535,6 +535,25 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Keep a hot set at the byte limit
+
+At `tidefs/tidefs@059740f07` a managed mount with 127 hot files of
+128 KiB each could lose the entire set to a scan. The next file and
+the tables together exceeded the local byte limit before the mount
+reached 256 entries.
+
+Use the projected table size and the incoming file length to decide
+whether the fill needs a victim. Protect a two-chance set at either
+limit. Count at most one bypass per resident entry in total, even if
+there are free entry slots. Keep the existing repeat exception. An
+incoming file that still fits needs no victim. Admit it as usual and
+end the scan when membership changes. A file that cannot fit even by
+itself does not qualify as a scan bypass.
+
+Compare 127-file scans on a writable mount. Check Pool and dataset
+charges, bypass counts and exact reads on the next two passes. Keep
+the entry-limit scan and mixed-pressure trim as controls.
+
 ### Count skipped scan fills
 
 At `tidefs/tidefs@fbb6603ec`, 256 skipped fills protecting a hot set

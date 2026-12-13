@@ -525,12 +525,14 @@ that the queue can evict on its next visit. `one_chance_bytes` and
 Both halves of a paired entry share the same count. These three values
 add up to `whole_file_bytes` plus `window_bytes`. They exclude tables.
 
-If a managed mount reaches its entry limit and each entry has two
-chances, the owner can serve up to 256 new whole files without caching
-them. These reads count as misses and `refused_fills`. A repeat of the
-last skipped file at the same generation and length can compete for
-space. After one pass, the owner resumes normal replacement. A skipped
-fill cannot take credit from another mount.
+If a whole-file fill would exceed a managed mount's entry or byte
+limit and each entry has two chances, the owner can skip the fill.
+The owner skips at most as many fills as it has resident entries.
+For example, a mount with 127 hot files can skip 127 fills before
+normal replacement resumes. These reads count as misses and
+`refused_fills`. A repeat of the last skipped file at the same
+generation and length can compete for space. A skipped fill cannot
+take credit from another mount.
 
 To see how many fills the owner skipped to protect the hot set, check
 `mounted_read_cache.activity.scan_bypasses`. For an active dataset,
