@@ -404,6 +404,40 @@ during replacement, physical power loss or a new publisher. CLI SHA-256:
 Console and result manifest SHA-256:
 `09cee1102c1e0ed08b80687df6fc1716c6fc10c761c8e30515a8ad42b4fc1fa0`.
 
+### Rebuild from either member before ublk selection
+
+After a prepare-only VM cut, either member can rebuild the previous
+volume, not the unacknowledged overwrite. The stock CLI from `57280bf7c`
+imported the first isolated member read-only but verified only 175 of
+176 objects during rebuild: the new unselected append hid the selected
+canonical root. The Pool now checks the exact earlier root against the
+survivor's selected receipt. It restores those same bytes on the survivor
+and verifies both copies before publishing the replacement receipt.
+Ordinary data objects still use their existing allocations.
+
+The release CLI from `05eb807920cfb618d3f1b73217bddb1ae02b7b01` ran on Linux `7.0.0-44-generic`
+under KVM. The cut hook observed successful syncs for both complete
+prepares. It held each member before its normal selector write, and the
+host killed QEMU before acknowledgement. The host then checked both
+normal copies on each disk byte for byte: both remained at generation 38,
+receipt birth 433. Each disjoint witness had generation 39, birth 444.
+
+Each original member passed read-only inspection without changing its
+image, then rebuilt onto a blank disk without its original mate. On a
+fresh boot, each rebuilt pair matched the prior live volume and the
+separate empty snapshot, all 64 MiB apiece. A separate control cut after
+64 successful ublk syncs and rebuilt the exact acknowledged bytes and
+saved snapshot from either original member. Eight focused Store tests
+passed. `MissingRebuildRead.v` checked the birth constraint and publication
+order, assuming authenticated reads and durable barriers. This does not
+qualify physical power loss or a change to write performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `4403765b2b9e734f39fd93a303311958dae9e61a832494ba831c4b610898b81e` |
+| Cut and focused Store test log | `7f72996eb7ea96e9680d19043467dfeb68bf2ac4e5598e869165df3c5383cf60` |
+| Rocq check log | `8db3e81732d515abab798133f40d3c5ea295d93b28c775967858741788c89649` |
+
 ### One missing member and one erased selector after mixed syncs
 
 **Both intact controls and all four damaged survivors passed.** The
