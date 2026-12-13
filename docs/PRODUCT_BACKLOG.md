@@ -14218,10 +14218,13 @@ same-mount stream matched the external control byte-for-byte, an attempt to
 reuse its name refused, and a read-only reopen recovered both the stream and
 its source file. Offline send and transport are unchanged.
 
-**Taken — snajpagent, caller-relative live snapshot output.**
-Resolve relative extract and send destinations from the calling CLI, not
-from the live owner's working directory. Check both directories and the
-no-clobber behavior; leave genuinely offline paths and stream formats alone.
+**Live snapshot output resolves relative paths from the calling CLI.** The
+old Linux CLI reported success but left the extract and stream in the
+owner's working directory. With separate owner and caller directories,
+extract and both live send routes now write only in the caller's directory
+and refuse to overwrite those files. Live output refuses a non-UTF-8 path
+rather than changing its spelling; offline send still accepts a native byte
+path. This assumes the CLI and owner share a filesystem namespace.
 
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
