@@ -498,6 +498,11 @@ evidence that it used combined file preparation.
   mounted or standalone Pool import can change a member. Verify both orders,
   exact read-only identity where admissible, and a valid control. Creation,
   add, and replacement are outside this claim.
+  **Taken — snajpagent ba0690, ordinary Pool creation:** ensure generated
+  member GUIDs have distinct replay keys before `pool create` writes any
+  member, including with `--zero`. Exercise a generated collision and
+  bounded refusal through the Pool creation carrier. Import, add, and
+  replacement stay outside this slice.
   Extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
   to creation, writable import, add and replacement before mutation. Use
   two different device GUIDs with equal first eight bytes. Try a one-copy
