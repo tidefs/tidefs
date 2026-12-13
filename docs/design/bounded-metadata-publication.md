@@ -99,6 +99,95 @@ Once the row does the same work, use its matched timings and a bound on
 unchanged-namespace reads to choose between verified incremental admission
 and full revalidation; do not lower the durability boundary to gain speed.
 
+## Keep native foreground work proportional to the change
+
+**Measured limit.** On Linux 7.3.8, the native writer at `dcbcb972e`
+passed the unchanged `generic/001` on a fresh 2 GiB member in 140.88 s.
+Matched ext4 took 19.01 s. The row's 1.25× ceiling would be 23.76 s at
+that reference time. The 141.39 s counter build measured 62.09 s in
+filesystem envelope and namespace checks, 23.94 s in Pool admission,
+19.11 s in planning, and 15.06 s in publication (including 7.91 s in 18
+span rotations). These buckets exclude nested counters. Neither run
+establishes a three-run median or OpenZFS parity.
+
+Each ordinary mutation walks the selected raw inventory and namespace,
+plans a successor, publishes it, then does another whole admission before
+exposing the result. Unchanged payload reuse cuts hashing but not that
+work. Even removing the entire 62.09 s verification bucket would leave
+more than three times the current row budget. Another decoded-body cache
+is not the chosen design. Nor is removing a selector check, delaying an
+acknowledgement's durability, or returning success with unverified bytes.
+
+**Chosen sequence.** The native writable owner keeps one verified committed
+view, tied to the exact member, filesystem, Pool receipt, raw span, stop
+and range-head state that it acquired. Under its existing I/O mutex:
+
+1. Recheck exact selected authority and the append boundary before preparing
+   another publication. Keep the reservation and placement keys separate
+   from the retained filesystem view. A same-name member, another epoch,
+   an unrecognized append, or a fractured selector is not a cache miss to
+   paper over. Refuse uncertain writes and fence; cold recovery still
+   resolves the durable receipts.
+2. Describe the request as an exact edit to that view. Bind removed or
+   retained edges to the old authenticated scope and version, and validate
+   new objects, names, link counts, ranges and byte charges locally. Derive
+   the edit from those checks, not a caller's dirty set. Start with the
+   existing one-parent operations, including replacement and `rmdir`, and
+   chunked EOF growth. A shared scoped page may be carried forward only
+   when its authenticated reference and interval are unchanged. Retain the
+   earlier full graph rules for initial admission and prepared recovery.
+3. Check and reserve the candidate in memory before first write. The
+   existing publisher must still read back staged bytes, witness and both
+   normal selectors. Install the checked filesystem update and the exact
+   new raw cursor together only after that succeeds. Until then, the live
+   view is the predecessor. An allocation or validation refusal before
+   writing changes neither view; a failed write or readback does not
+   expose the tentative view and fences further operations. Unlinked open
+   handles have separate bounded pins. A selected successor after an
+   ambiguous error is resolved only by cold recovery, not by returning the
+   stale view to that caller.
+4. Account for work the owner cannot carry forward. Until the range-log
+   appender contributes the exact delta, a range append leaves this lane;
+   folding and retirement use full admission. After a rollover, accept its
+   verified new frontier and any replacement index only after both span
+   selectors agree. Bound staged entries, bytes, live graph, pinned bytes
+   and reservation generation. Quote the space before publication. Do not
+   keep an unbounded chain of old views or import warm state from disk.
+
+The first integration should replace the duplicate post-publish admission
+with a checked successor built against the publisher's exact proposed
+index overlay. No new wire format or different selector protocol is needed
+for that handoff. The current flat signed manifest still costs a full
+serialization and scan. Until it becomes a scoped authenticated edit,
+prepare must traverse its entire admitted closure; do not infer graph
+completeness from the set of object writes alone. The target removes those
+full scans from each ordinary mutation by updating authenticated pages
+for changed paths and retaining the admitted raw frontier. Any on-media
+layout change must update native and userspace writers, readers and replay
+in one coherent switch, without another parser for retired encodings.
+
+This moves full verification to admission, recovery and checked span or
+checkpoint transitions. It does not remove scrub. On a small host, bound
+peak old plus staged view and let allocation refusal occur before media
+writes. Under churn, a fragmented raw index or rollovers can consume the
+budget even when the working directory is small. A single mutex still
+serializes one native owner; this design alone does not establish clustered
+or high-concurrency throughput.
+
+**What rejects the design.** Use the same `generic/001` script, disposable
+member size, kernel, timing boundary and matched ext4. Count manifest rows,
+raw records checked and lower reads per foreground operation as the
+unrelated live set and suffix grow. Include rotation and final drain in
+the wall time. Compare warm success with cold native and FUSE readback at
+ACK and at each selector cut. A changed predecessor, placement or range
+head, a damaged prepared object, or exhausted credit must not let an
+unrelated in-memory successor escape. If ordinary edits still walk the
+unrelated graph or repeat raw admission, or a completed architecture still
+misses the three-pair median target, revisit the mechanism. Independently
+run the representative namespace workload against OpenZFS at equal
+persistence and compare throughput and p95. No timer improvement replaces
+these checks.
+
 ## Reuse a verified payload without reusing placement authority
 
 Native warm mutations under the mount I/O mutex may reuse an immutable
