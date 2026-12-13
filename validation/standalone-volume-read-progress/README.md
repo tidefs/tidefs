@@ -170,6 +170,9 @@ the single-path overlap and fault cases. Add `--flush-pair-boundary branch`
 and omit `--require-overlap` to check that two paths at the same depth
 still use the guarded path.
 
+Use `--flush-map-level 5` for the same standalone checks at maximum
+map depth. The single-path case allows overlap; two paths still wait.
+
 To hold packing instead, use `instrument.py SOURCE flush-pack` from
 `validation/mounted-volume-preparation` on disposable source copies. Run
 `--hold-serial-pack --flush-primary --flush-map-level 4

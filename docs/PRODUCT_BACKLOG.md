@@ -37036,11 +37036,12 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — detach the deepest single-path standalone FLUSH map (snajpagent).**
-Use the existing pinned walk for one path at root level five. The live
-owner still checks every predecessor record and selects the successor.
-Check sibling progress, corruption refusal and exact reopen; keep the
-deep two-path and mounted cases guarded.
+**Standalone FLUSH can read one path at maximum map depth outside the Pool lock.**
+On Linux, a sibling write synced while the bottom node was held. The
+baseline and the two-path control waited. A damaged node caused `EIO`
+without changing the selector; restoring it let the same descriptor
+flush its staged edit. Both volumes reopened byte-for-byte. Mounted
+admission and final publication checks are unchanged.
 
 **Standalone ublk FLUSH can read a single path in a five-level map outside
 the Pool lock.** The root and four descendants fill the five-object cap.
@@ -37048,7 +37049,7 @@ On Linux, a sibling wrote and synced during the held bottom-node read;
 the baseline and same-depth two-path control waited. A damaged node
 returned `EIO` without advancing the selector. Restoring it let the same
 descriptor flush without restaging, and both volumes reopened byte-for-byte.
-Six-level walks remain guarded.
+At that revision, six-level walks remained guarded.
 
 **Standalone ublk FLUSH can read four-level maps within the same five-object
 cap.** Count shared prefixes before pinning. On Linux, a sibling wrote and
