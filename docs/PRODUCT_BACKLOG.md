@@ -890,6 +890,10 @@ evidence that it used combined file preparation.
      snapshot, reopen with a volume writer and spend the rest. Check
      actual slot returns before increasing batch width. Compare scan
      and tree costs including update work, import time and sync p95.
+     **Taken — session six:** check equal contiguous and scattered FUSE
+     reservations on an installed two-copy Pool with and without a named
+     ublk writer filling it. Record recovered data and errors in the
+     Pool writeback design. No runtime changes.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a
