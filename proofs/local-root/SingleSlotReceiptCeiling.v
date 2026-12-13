@@ -65,8 +65,16 @@ Section SingleSlot.
   Definition full_generation_consistency rows :=
     forall a b, In a rows -> In b rows -> generation a = generation b -> a = b.
 
-  Theorem generation_set_preserves_full_check rows :
-    single_slot rows -> NoDup (map generation rows) <-> full_generation_consistency rows.
+  Lemma distinct_rows rows : single_slot rows -> NoDup rows.
+  Proof.
+    unfold single_slot. induction rows as [|a rest IH]; simpl; [constructor|].
+    intro H. inversion H as [| ? ? Absent Tail]; subst. constructor.
+    - intro Present. apply Absent. now apply in_map.
+    - now apply IH.
+  Qed.
+
+  Lemma distinct_check rows :
+    NoDup rows -> NoDup (map generation rows) <-> full_generation_consistency rows.
   Proof.
     intros Unique; split.
     - intros NoRepeat a b A B Same.
@@ -76,10 +84,75 @@ Section SingleSlot.
       constructor.
       + intros Seen. apply in_map_iff in Seen as [b [Same InTail]].
         assert (b = a) by (apply Check; [now right|now left|exact Same]).
-        subst b. apply Absent. now apply in_map.
+        subst b. now apply Absent.
       + apply IH; [exact Tail|]. unfold full_generation_consistency in *.
         intros x y X Y. apply Check; now right.
   Qed.
+  Theorem generation_set_preserves_full_check rows :
+    single_slot rows -> NoDup (map generation rows) <-> full_generation_consistency rows.
+  Proof. intros Unique. now apply distinct_check, distinct_rows. Qed.
+
+  (* For the ceiling check only, discard an identical second copy. The
+     matching slot is sufficient for comparison, but matching keys alone
+     are not evidence of full receipt equality. *)
+  Section Mirror.
+    Variable equal : forall x y : receipt, {x = y} + {x <> y}.
+    Variables (first : list receipt) (at_key : physical_key -> option receipt).
+    Hypothesis lookup : forall k r,
+      at_key k = Some r <-> In r first /\ location r = k.
+
+    Definition keep_second r :=
+      match at_key (location r) with
+      | None => true
+      | Some a => if equal a r then false else true
+      end.
+
+    Lemma keep_exact r : keep_second r = true <-> ~ In r first.
+    Proof.
+      assert (E : at_key (location r) = Some r <-> In r first).
+      { rewrite lookup. tauto. }
+      unfold keep_second. rewrite <- E. destruct (at_key (location r)) as [a|].
+      - destruct (equal a r); subst; split; intros; congruence.
+      - split; intros; congruence.
+    Qed.
+
+    Definition representatives second := first ++ filter keep_second second.
+
+    Lemma same_membership second r :
+      In r (representatives second) <-> In r (first ++ second).
+    Proof.
+      unfold representatives. rewrite !in_app_iff, filter_In, keep_exact.
+      destruct (in_dec equal r first); tauto.
+    Qed.
+
+    Lemma distinct_representatives second :
+      single_slot first -> single_slot second -> NoDup (representatives second).
+    Proof.
+      intros A B. unfold representatives.
+      pose proof (distinct_rows first A) as Unique.
+      pose proof (NoDup_filter keep_second (distinct_rows second B)) as Tail.
+      assert (Disjoint : forall x, In x first -> ~ In x (filter keep_second second)).
+      { intros x H. rewrite filter_In, keep_exact. tauto. }
+      clear lookup A. induction Unique as [|x xs Absent Rest IH]; simpl; auto.
+      constructor.
+      - rewrite in_app_iff. specialize (Disjoint x (or_introl eq_refl)). tauto.
+      - apply IH. intros y Y. apply Disjoint. now right.
+    Qed.
+
+    (* Second may be any prefix. Thus a generation conflict becomes visible
+       at the same second-member position, not at a new sort position. *)
+    Theorem compact_mirror_ceiling second :
+      single_slot first -> single_slot second ->
+      (NoDup (map generation (representatives second)) <->
+       full_generation_consistency (first ++ second)).
+    Proof.
+      intros A B. rewrite distinct_check by now apply distinct_representatives.
+      unfold full_generation_consistency. split; intros H x y X Y.
+      - apply H; now apply same_membership.
+      - apply H; now apply same_membership.
+    Qed.
+  End Mirror.
 End SingleSlot.
 
 Print Assumptions deletion_successor_from_one_slot.
+Print Assumptions compact_mirror_ceiling.

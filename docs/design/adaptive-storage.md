@@ -560,6 +560,69 @@ device or traversal order before changing scheduling. If bounded reads
 still miss readiness, measure the cost of the repeated passes before
 sharing any evidence across them.
 
+### Check a mirror ceiling without two maps of receipts
+
+**Memory alternative for the same task.** The earlier buffer-only trial
+(`72cb7fdbe`) found no useful memory saving on a small mirror. On the
+[re-exported two-writer pair](../../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
+the owner peaked near 409 MiB. That is not a map measurement. Charge
+the two indexes, candidate buffers, decoded receipts, worker scratch and
+allocator overhead separately before deciding which change to keep.
+
+`max_valid_placement_receipt_generation` needs the maximum without the
+resulting object map. For **two direct, single-slot members** compare
+the general reduction above with this alternative. Do not change callers
+that need all winners, or assume this works for three or more versions.
+
+1. Merge the two immutable index ranges by physical receipt key, retaining
+   the original member and key ordinal. Verify both frames independently.
+   Equal objects must bind to the same key; equal keys need not identify
+   the same object. After checking binding, each object can occur at most
+   once per member. For a common object, apply `receipt_supersedes` to the
+   two versions here. There is no third version to compare later.
+2. Emit `(generation, original rank)` for every decoded row except an
+   **identical full receipt** already present on the first member. Never
+   drop a row just because its generation, digest or physical key matches.
+   Sort the pairs in place by generation then rank. Equal generations now
+   conflict. The second rank in each run is the first offending position
+   for that generation. Retain the earliest conflict and the maximum.
+3. Merging changes read order. Return the earliest error by original
+   member, then frame errors before semantic errors, then key ordinal.
+   At one ordinal check binding and decoding before generation conflict,
+   then epoch order. Compare against the ceiling only after success.
+   Neither stream may publish partial results. Use the ordered reader
+   instead if immutable input or out-of-order inspection is not assured.
+
+Count `R` indexed slots across both members before allocating. Reserve
+the peak through writable open before label activation. Recheck counts on
+each pass. Two checked 64-bit fields need at most `16R` bytes of pair
+storage (2,362,304 bytes for 73,822 slots on each member). Charge actual
+capacity plus both read windows and sort scratch. If this fits, one pass
+over the frames and `O(R log R)` comparisons suffice. Do not allocate a
+bitmap up to the largest reserved generation.
+
+If only `K` pairs fit, a bounded fallback can sort the next `K` emitted
+pairs, check internal runs, then binary-search the rest of the stream
+against that window. For a match, take the later of the incoming rank and
+the window's **least** rank for that generation. Keep the earliest such
+error across all windows. Repeat from the next window on the same pinned
+input. This compares every conflicting group, even across a window boundary.
+Budget up to `ceil(R/K)` passes; do not allow unbounded rereads or mix
+observations after a failed read or authority change. If no pair fits or
+the pass budget fails, use another funded exact path or refuse for lack
+of resources before mutation. Never discard a generation to make room.
+An ordinary supported import hitting that refusal fails acceptance.
+
+[`compact_mirror_ceiling`](../../proofs/local-root/SingleSlotReceiptCeiling.v)
+proves that after exact duplicate removal, generation uniqueness is
+equivalent to checking full receipt equality on generation reuse. It
+assumes a complete first-member lookup and distinct slots within each
+member. It does not prove the merge, error ranking, memory use or Rust.
+Compare those against the existing reducer, including colliding keys,
+unequal copies, missing rows, a conflict straddling a window and a frame
+failure after an earlier semantic error. Reject a smaller allocation that
+loses the gain to extra reads or delays first verified access.
+
 ### Reuse verification within one import
 
 **Proposal.** Keep the read-only access check. Avoid repeating a pure
