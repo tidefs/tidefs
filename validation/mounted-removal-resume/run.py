@@ -102,20 +102,23 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
                 return hashlib.file_digest(f, 'sha256').digest()
         return [digest(path) for path in members]
 
+    def label_copies():
+        label_size = 256 << 10
+        for path in members:
+            with path.open('rb') as member:
+                yield member.read(label_size)
+                member.seek(-label_size, os.SEEK_END)
+                yield member.read(label_size)
+
     def removal_markers():
         markers = []
         magic = b'TFSDRM3\0'
-        for path in members:
-            with path.open('rb') as member:
-                primary = member.read(256 << 10)
-                member.seek(-(256 << 10), os.SEEK_END)
-                backup = member.read(256 << 10)
-            for label in (primary, backup):
-                start = label.index(magic)
-                path_len = int.from_bytes(label[start + 52:start + 56], 'little')
-                encoded = label[start:start + 56 + path_len + 32]
-                assert encoded[56:-32] == os.fsencode(target)
-                markers.append(encoded)
+        for label in label_copies():
+            start = label.index(magic)
+            path_len = int.from_bytes(label[start + 52:start + 56], 'little')
+            encoded = label[start:start + 56 + path_len + 32]
+            assert encoded[56:-32] == os.fsencode(target)
+            markers.append(encoded)
         return markers
 
     try:
@@ -134,12 +137,15 @@ with tempfile.TemporaryDirectory(prefix='tidefs-move-wave-') as scratch:
         start = time.monotonic()
         if args.live:
             def refuse(needle):
-                before = media()
+                # The owner remains live and can reclaim raw objects. The
+                # removal intent and roster changes belong to the labels.
+                before = list(label_copies())
                 p = sp.run([ctl, 'device', 'remove', name, target], env=env,
                            text=True, capture_output=True, timeout=30)
                 assert p.returncode == 1 and needle in p.stderr, p
                 assert 'refusing to fall back' in p.stderr, p
-                assert media() == before and child.poll() is None
+                assert list(label_copies()) == before, 'refused removal changed a member label'
+                assert child.poll() is None, 'owner exited after refusing removal'
 
             cli('filesystem', 'umount', name)
             assert not mounted()

@@ -2522,10 +2522,17 @@ neither image. Removing either member and reopening the survivor read-only
 preserved the 5 MiB file and passed the file and snapshot scrub checks.
 This changes reporting, not topology selection, import admission, or repair.
 
-**Taken — snajpagent bb61, mounted device removal refusal.** Attribute the
-member-image change observed around a refused removal with the root detached.
-Check whether the removal request, a prior carrier close, or independent owner
-work changed either member. Keep the sole-writable-root admission rule.
+**Mounted removal refusal checks label authority, not a live image hash.**
+On Linux `6.8.0-147-generic`, the old fixture's whole-member hash check
+failed three times after the root detached. In a separate syscall trace,
+the live owner wrote member records during the initial hash, before the
+remove command started. No member writes appeared between command launch
+and refusal. The [fixture](../validation/mounted-removal-resume/README.md)
+now checks all four label copies, the refusal without fallback, and that
+the owner stays alive. Four live runs (two for each retirement direction),
+an interrupted removal, and the label-scan control all recovered the exact
+5 MiB file and passed the snapshot scrub on read-only reopen. No admission
+or runtime behavior changed.
 
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline

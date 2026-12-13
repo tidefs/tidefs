@@ -24,9 +24,10 @@ Pass `--retire 0` to retire the primary member. Add `--cut-projection` to
 kill the owner after the survivor has synced the exact root usage record
 but before it writes the space-accounting manifest. The test checks for both
 physical record headers at the cut, then checks the same refusal and recovery
-paths. Use `--live` to verify that removal leaves both members unchanged
-when the root is detached or a second filesystem is mounted, then succeeds
-with only the writable root mounted. Use `--check-label-scan` to run a
+paths. Use `--live` to verify that removal leaves both label copies on each
+member unchanged when the root is detached or a second filesystem is mounted.
+The live owner can still reclaim storage outside those labels. Removal then
+succeeds with only the writable root mounted. Use `--check-label-scan` to run a
 separate uninterrupted removal. After export, the label scan must report
 the retired member as excluded without publishing its old identity. The
 surviving label remains selected, and the scan changes neither image.
