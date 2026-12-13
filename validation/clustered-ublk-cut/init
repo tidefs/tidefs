@@ -1847,6 +1847,26 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             cat /conflict
             [ "$rc" = 3 ] || fail 'conflicting replacement was not rejected'
             echo 'CUT-REPLACEMENT-COMMITTED'
+            if [ "$live_block_promotion" = 1 ]; then
+                action REPLACEMENT-CHECK-LIVE
+                retry_unconfirmed maintain status >/live-before.log 2>&1 || { cat /live-before.log; fail 'no confirmed live replacement'; }
+                cat /live-before.log
+                leader=$(busybox sed -n "s/^maintenance confirmed: .*hold=$hold applied=[0-9][0-9]* voter=\([12]\) replacement=committed intent=$receipt retired=3 incoming=4$/\1/p" /live-before.log)
+                [ -n "$leader" ] || fail 'original did not confirm the exact final replacement'
+                echo "CUT-REPLACEMENT-LIVE-LEADER $leader"
+                action REPLACEMENT-RESUME-LIVE
+                retry_unconfirmed maintain status >/live-after.log 2>&1 || { cat /live-after.log; fail 'no confirmed live successor status'; }
+                cat /live-after.log
+                grep -Fq "hold=$hold " /live-after.log &&
+                    grep -Fq "voter=4 replacement=committed intent=$receipt retired=3 incoming=4" /live-after.log || fail 'promoted leader lost the exact hold or replacement'
+                retry_unconfirmed maintain resume --hold "$hold" >/live-resume.log 2>&1 || { cat /live-resume.log; fail 'no confirmed resume via promoted leader'; }
+                cat /live-resume.log
+                grep -Eq '^maintenance resumed: revision=[0-9]+ voter=4$' /live-resume.log || fail 'resume did not use slot 4'
+                echo CUT-REPLACEMENT-RESUMED
+                echo "CUT-HOLDER-DONE $mode"
+                poweroff -f
+                exit 0
+            fi
             if [ "$saved_successor_route" = 1 ]; then
                 action REPLACEMENT-SAVE-ROUTE
                 save_route() { tidefsctl cluster volume-learner --deployment "$saved_deployment" save-route --private-key /cert/operator.key; }

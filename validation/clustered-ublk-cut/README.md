@@ -537,6 +537,11 @@ writer. The promoted leader must confirm the held status and exact resume
 using the saved route and serve exact Linux ublk reads, writes and grant
 return. After cutting Raft connectivity, fresh status must be unconfirmed.
 
+Use `--live-block-promotion` instead to cut the original leader after final
+commit, leaving the promoted process running with one surviving voter. Slot
+4 must confirm the same intent and hold, resume it, and serve exact ublk
+reads, a synced write and grant return without restarting.
+
 Add `--check-promoted-service --member-mib 192` to restart the promoted
 voter first without its holder-service arguments, then with a different
 service address. Neither attempt may start a listener. Restart the same

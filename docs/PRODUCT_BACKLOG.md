@@ -599,11 +599,13 @@ a synced write and grant return. Loss of the live majority still refused
 fresh status. This does not discover an unsaved route without any original
 service, proxy a follower to the leader or renew credentials.
 
-**Taken — session nine, live block promotion:** verify that the same slot 4
-process can lead once the final replacement commits and the old leader is
-lost, without restarting the promoted kernel or counting it as a candidate
-before final. Scope: canonical block election lifecycle and installed ublk
-replacement/failover.
+**A running block learner can lead after the final replacement.** The
+installed `--block-replace --live-block-promotion` test killed the original
+leader after final commit. The same slot 4 process led with one original
+voter, confirmed and resumed the exact hold, and served exact ublk reads, a
+synced write and grant return. No runtime change or restart of the promoted
+slot was needed. This requires a live successor majority; it does not
+qualify physical network or host loss.
 
 ### Shared storage implementation
 
