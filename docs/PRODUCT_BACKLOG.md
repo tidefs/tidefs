@@ -19531,6 +19531,11 @@ TideFS owner cache. Ordinary warm reads were faster on TideFS but did
 not enter the owner. Reduce the cost of a FUSE hit before adding more
 retention to this path.
 
+**Taken — session 1550, keep unmapped bytes out of mounted cache fills.**
+The block-volume read path treated an empty extent lookup as proof of a
+hole. Reproduce the zero reply on the parent and check that the first
+read and cached reread use the engine's data and EOF.
+
 **A mounted read can span two adjacent windows.** In the
 [mounted check](../validation/mounted-ram-admission/README.md), a single
 8 KiB read across two warm pages hit instead of missing as it did on
