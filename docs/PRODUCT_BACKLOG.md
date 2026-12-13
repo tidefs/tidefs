@@ -32109,6 +32109,18 @@ both open modes. This tests the volume runtime, not an operator read-only
 attach through ublk, and it does not change the durable reply.
 Evidence SHA-256: `3f1af3e783af893b8eed21bf31ca893611dd4809dc82ede019b2aa7a8fbf105b`.
 
+On the private Linux prototype, `tidefsctl` created the Pool and volume;
+the foreground FUSE owner served the ublk device. In both Strict and
+Writeback, one acknowledged 4 KiB overwrite had two exact 8 KiB writes,
+a member `fdatasync`, and two full readbacks before ordinary publication.
+After killing the owner, fresh read-only and writable imports each
+returned the exact 8 MiB through new ublk devices. The FUSE guard kept its
+bytes, inode, mode, and xattr; the read-only run left the whole member
+unchanged. This is a cut after acknowledgement, not a mounted cut before
+checkpoint or an equal-durability performance result. The production
+layout and early acknowledgement remain out of `master`.
+Evidence SHA-256: `060ace423340031cb00fc0c5a36aea249e6b561ca05083db1df16f7fd12d2ade`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
