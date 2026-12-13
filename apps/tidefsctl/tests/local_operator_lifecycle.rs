@@ -9222,7 +9222,7 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, PoolLabelV1, POOL_LABEL_SIZE,
+        features, DeviceClass, PoolLabelV1, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -9295,9 +9295,12 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
     write_second_label(PoolLabelV1 {
         features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED,
-        ..label
+        ..label.clone()
     });
     refuse("feature_flags");
+    assert_eq!(label.device_class, DeviceClass::Hdd);
+    write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label });
+    refuse("device_class");
     json(create().args(["--devices"]).args(members));
     let exact = json(list().args(["--devices"]).args(members));
     assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
