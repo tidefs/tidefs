@@ -13161,10 +13161,12 @@ walk remain. Import and snapshot changes still use the full projection.
 The [SSD-backed archive comparison](../validation/source-tree-slice/ssd-archive-comparison.md)
 measured 13.176 s through explicit sync on the hosted trial, 10.880 s on
 stock TideFS, and 0.711 s on OpenZFS. An earlier hosted run returned
-`EBUSY` on `fsync`. Keep the trial off `master`. Attribute the ordinary
-publication barriers and distinguish contention before transfer from
-unsettled write custody. Existing carrier, allocator, repair and
-membership claims keep their current owners.
+`EBUSY` on `fsync`. A mounted follow-up reproduced the error at both
+speculative owner acquisitions. The fix uses ordinary sync before a
+transfer starts and preserves errors once the worker has custody
+(tidefs/tidefs@6f7999c0). Keep the trial off `master`. Attribute the
+ordinary publication barriers separately. Existing carrier, allocator,
+repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

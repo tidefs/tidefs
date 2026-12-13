@@ -35,8 +35,13 @@ returned `EBUSY`. The runner stopped without claiming recovery for that
 arm. In the complete run, no arm retried a failed sync. The candidate's
 optional hosted `fsync` path can return `EBUSY` on contention before it
 posts a transfer. The failed run did not trace which branch supplied the
-error. Distinguish that case from a transfer with unsettled custody before
-changing fallback behavior.
+error. A mounted follow-up held the real owner lock at each of the two
+speculative acquisitions. The original build returned `EBUSY` at both;
+the fixed build used ordinary sync and recovered the acknowledged bytes
+after owner loss. After a transfer started, a timeout still returned
+`EIO` and import refused while the old worker had custody
+(tidefs/tidefs@6f7999c0). These controlled tests do not identify which
+branch failed in the original archive run.
 
 ## Reproduce the comparison
 
