@@ -8242,6 +8242,12 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
+**Taken — session b851, full M3 host handoffs on the signed pending-alias package.**
+Use the exact signed `tidefs/tidefs@149c5fa8f` closure for the full ordinary
+native VFS matrix, the native-block-to-ublk flush and cold reopen, and FUSE
+and ublk failure and reattach after owner loss. Keep the matched performance
+gate separate. This does not claim changes to the manifest or publishers.
+
 **Signed install passes native alias unlink with an acknowledged overwrite.**
 The exact `tidefs/tidefs@149c5fa8f` package installed all 28 closure
 paths into an empty disconnected receiver and rejected eight invalid
