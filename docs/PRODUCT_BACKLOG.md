@@ -4057,6 +4057,11 @@ labels. The mirror images stay unchanged and the claim is released. Export
 with both members and degraded status with one member still work. Live
 owner export is unchanged.
 
+**Taken — snajpagent ba0690, unsupported label features before offline Pool export.**
+Apply the existing compatibility check to the opened labels selected for
+explicit offline export, before returning success or rewriting labels.
+Keep owner-managed export and selection of redundant predecessors unchanged.
+
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down
 the mounted owner. Normal and forced export now refuse the extra path,
