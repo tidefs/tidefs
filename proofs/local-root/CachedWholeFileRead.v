@@ -1281,3 +1281,20 @@ Print Assumptions header_cluster_width.
 Print Assumptions header_cluster_rank.
 Print Assumptions header_cluster_trim.
 Print Assumptions header_cluster_large.
+
+(* Each ordinary reply owns its own request id. Sending, including a
+   failed transport attempt, cannot consume the next reply's target. *)
+Definition reopen_attempts first second one two :=
+  read_attempts (Some first) one ++ read_attempts (Some second) two.
+Theorem reopen_targets_independent first second one two :
+  map fst (reopen_attempts first second one two) = [first; second].
+Proof.
+  unfold reopen_attempts. destruct one, two; simpl;
+    repeat rewrite consumed_sender_stays_silent; reflexivity.
+Qed.
+Theorem failed_reopen_no_retry first second event rest :
+  reopen_attempts first second (event :: rest) [] =
+  snd (attempt (Some first) event) ++ [(second, SendError 5)].
+Proof. unfold reopen_attempts. simpl. now rewrite consumed_sender_stays_silent. Qed.
+Print Assumptions reopen_targets_independent.
+Print Assumptions failed_reopen_no_retry.

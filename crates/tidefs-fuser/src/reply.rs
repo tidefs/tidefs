@@ -105,6 +105,13 @@ impl Reply for ReplyBuilder {
 }
 
 impl ReplyBuilder {
+    pub(crate) fn from_request(unique: ll::RequestId, sender: RequestSender) -> Self {
+        Self {
+            unique,
+            sender: Some(ReplyTarget::Request(sender)),
+        }
+    }
+
     fn take_sender(&mut self) -> ReplyTarget {
         self.sender.take().unwrap_or_else(|| {
             panic!("BUG: double reply detected for request {}", self.unique.0)
@@ -182,13 +189,25 @@ pub struct ReplyEmpty {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyEmpty {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyEmpty {
-        ReplyEmpty {
-            reply: Reply::new(unique, sender),
+// A request already has a builder with an inline channel. Custom senders
+// still use Reply::new, including senders that clear a pending lock wait.
+macro_rules! wrap_reply {
+    ($ty:ident) => {
+        impl From<ReplyBuilder> for $ty {
+            fn from(reply: ReplyBuilder) -> Self {
+                Self { reply }
+            }
         }
-    }
+
+        impl Reply for $ty {
+            fn new<S: ReplySender>(unique: u64, sender: S) -> Self {
+                Self::from(ReplyBuilder::new(unique, sender))
+            }
+        }
+    };
 }
+
+wrap_reply!(ReplyEmpty);
 
 impl ReplyEmpty {
     /// Reply to a request with nothing
@@ -210,24 +229,9 @@ pub struct ReplyData {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyData {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyData {
-        ReplyData {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyData);
 
 impl ReplyData {
-    pub(crate) fn from_request(unique: ll::RequestId, sender: RequestSender) -> Self {
-        Self {
-            reply: ReplyBuilder {
-                unique,
-                sender: Some(ReplyTarget::Request(sender)),
-            },
-        }
-    }
-
     /// Reply to a request with the given data
     pub fn data(mut self, data: &[u8]) {
         self.reply.reply_ok(data);
@@ -247,13 +251,7 @@ pub struct ReplyEntry {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyEntry {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyEntry {
-        ReplyEntry {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyEntry);
 
 impl ReplyEntry {
     /// Reply to a request with the given entry
@@ -330,13 +328,7 @@ pub struct ReplyAttr {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyAttr {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyAttr {
-        ReplyAttr {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyAttr);
 
 impl ReplyAttr {
     /// Deliver attributes and propagate the kernel delivery error to the filesystem.
@@ -367,13 +359,7 @@ pub struct ReplyXTimes {
 }
 
 #[cfg(target_os = "macos")]
-impl Reply for ReplyXTimes {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyXTimes {
-        ReplyXTimes {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyXTimes);
 
 #[cfg(target_os = "macos")]
 impl ReplyXTimes {
@@ -397,13 +383,7 @@ pub struct ReplyOpen {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyOpen {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyOpen {
-        ReplyOpen {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyOpen);
 
 impl ReplyOpen {
     /// Deliver an open reply and propagate the kernel delivery error.
@@ -432,13 +412,7 @@ pub struct ReplyWrite {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyWrite {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyWrite {
-        ReplyWrite {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyWrite);
 
 impl ReplyWrite {
     /// Deliver the write count and propagate the kernel delivery error.
@@ -465,13 +439,7 @@ pub struct ReplyStatfs {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyStatfs {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyStatfs {
-        ReplyStatfs {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyStatfs);
 
 impl ReplyStatfs {
     /// Reply to a request with the given open result
@@ -508,13 +476,7 @@ pub struct ReplyStatx {
 }
 
 #[cfg(feature = "abi-7-30")]
-impl Reply for ReplyStatx {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyStatx {
-        ReplyStatx {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyStatx);
 
 #[cfg(feature = "abi-7-30")]
 impl ReplyStatx {
@@ -537,13 +499,7 @@ pub struct ReplyCreate {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyCreate {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyCreate {
-        ReplyCreate {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyCreate);
 
 impl ReplyCreate {
     /// Reply to a request with the given entry
@@ -610,13 +566,7 @@ pub struct ReplyLock {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyLock {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyLock {
-        ReplyLock {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyLock);
 
 impl ReplyLock {
     /// Reply to a request with the given open result
@@ -642,13 +592,7 @@ pub struct ReplyBmap {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyBmap {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyBmap {
-        ReplyBmap {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyBmap);
 
 impl ReplyBmap {
     /// Reply to a request with the given open result
@@ -670,13 +614,7 @@ pub struct ReplyIoctl {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyIoctl {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyIoctl {
-        ReplyIoctl {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyIoctl);
 
 impl ReplyIoctl {
     /// Reply to a request with the given open result
@@ -701,13 +639,7 @@ pub struct ReplyPoll {
 }
 
 #[cfg(feature = "abi-7-11")]
-impl Reply for ReplyPoll {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyPoll {
-        ReplyPoll {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyPoll);
 
 #[cfg(feature = "abi-7-11")]
 impl ReplyPoll {
@@ -875,13 +807,7 @@ pub struct ReplyXattr {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyXattr {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyXattr {
-        ReplyXattr {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyXattr);
 
 impl ReplyXattr {
     /// Reply to a request with the size of the xattr.
@@ -908,13 +834,7 @@ pub struct ReplyLseek {
     reply: ReplyBuilder,
 }
 
-impl Reply for ReplyLseek {
-    fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyLseek {
-        ReplyLseek {
-            reply: Reply::new(unique, sender),
-        }
-    }
-}
+wrap_reply!(ReplyLseek);
 
 impl ReplyLseek {
     /// Reply to a request with seeked offset
@@ -1096,13 +1016,48 @@ mod test {
         use std::fs::File;
 
         let channel = Channel::new(Arc::new(File::open("/dev/null").unwrap()));
-        let mut reply = ReplyData::from_request(
+        let mut reply: ReplyData = ReplyBuilder::from_request(
             ll::RequestId(17),
             RequestSender::Host(channel.sender()),
-        );
+        ).into();
         // A write to the read-only fd must not arm a second attempt on drop.
         assert!(reply.reply.try_send_ll(&ll::Response::new_empty()).is_err());
         assert!(reply.reply.sender.is_none());
+    }
+
+    #[test]
+    fn deferred_reopen_targets_preserve_distinct_request_ids() {
+        use crate::channel::Channel;
+        use std::convert::TryInto;
+        use std::fs::File;
+        use std::io::Read;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(writer))));
+        let builder = |id| ReplyBuilder::from_request(ll::RequestId(id), RequestSender::Host(channel.sender()));
+        let attr = ReplyAttr::from(builder(21));
+        let open = ReplyOpen::from(builder(22));
+        let flush = ReplyEmpty::from(builder(23));
+        let release = ReplyEmpty::from(builder(24));
+        for reply in [&attr.reply, &open.reply, &flush.reply, &release.reply] {
+            assert!(matches!(reply.sender, Some(ReplyTarget::Request(_))));
+        }
+        drop(channel);
+        thread::spawn(move || {
+            open.error(libc::EACCES);
+            drop(attr);
+            flush.ok();
+            release.ok();
+        }).join().unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 4 * 16);
+        let replies: Vec<_> = bytes.chunks_exact(16).map(|h| {
+            (u64::from_ne_bytes(h[8..].try_into().unwrap()), i32::from_ne_bytes(h[4..8].try_into().unwrap()))
+        }).collect();
+        assert_eq!(replies, [(22, -libc::EACCES), (21, -libc::EIO), (23, 0), (24, 0)]);
     }
 
     #[test]
@@ -1120,10 +1075,10 @@ mod test {
         ] {
             let (mut reader, writer) = UnixStream::pair().unwrap();
             let channel = Channel::new(Arc::new(File::from(OwnedFd::from(writer))));
-            let reply = ReplyData::from_request(
+            let reply: ReplyData = ReplyBuilder::from_request(
                 ll::RequestId(17),
                 RequestSender::Host(channel.sender()),
-            );
+            ).into();
             drop(channel);
             assert!(matches!(reply.reply.sender, Some(ReplyTarget::Request(_))));
             thread::spawn(move || {

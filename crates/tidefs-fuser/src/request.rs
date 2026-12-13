@@ -23,7 +23,7 @@ use crate::channel::ChannelSender;
 use crate::ll::Request as _;
 #[cfg(feature = "abi-7-21")]
 use crate::reply::ReplyDirectoryPlus;
-use crate::reply::{Reply, ReplyDirectory, ReplySender};
+use crate::reply::{Reply, ReplyBuilder, ReplyDirectory, ReplySender};
 use crate::session::{DispatchState, SessionACL};
 use crate::Filesystem;
 use crate::{ll, KernelConfig};
@@ -732,7 +732,7 @@ impl<'a> Request<'a> {
                     x.size(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    crate::ReplyData::from_request(self.request.unique(), self.ch.clone()),
+                    self.reply(),
                 );
             }
             ll::Operation::Write(x) => {
@@ -1103,8 +1103,8 @@ impl<'a> Request<'a> {
 
     /// Create a reply object for this request that can be passed to the filesystem
     /// implementation and makes sure that a request is replied exactly once
-    fn reply<T: Reply>(&self) -> T {
-        Reply::new(self.request.unique().into(), self.ch.clone())
+    fn reply<T: From<ReplyBuilder>>(&self) -> T {
+        ReplyBuilder::from_request(self.request.unique(), self.ch.clone()).into()
     }
 
     /// Returns the unique identifier of this request

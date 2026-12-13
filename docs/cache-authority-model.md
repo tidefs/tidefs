@@ -405,6 +405,20 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Reuse the inline sender for warm reopens
+
+At `tidefs/tidefs@073c919c3` the owner could serve every data read from
+cache and still allocate a sender for each ordinary request around it.
+Wrap the same inline builder for `GETATTR`, `OPEN`, `FLUSH`, `RELEASE`
+and other fixed reply types that take the request's own sender. Keep
+custom senders, including interrupt cleanup, on their public constructor.
+Directory buffers keep their separate sized constructors.
+
+Each request owns a distinct attempt. A failed send consumes its sender.
+Dropping an unused reply must report `EIO` for that request alone. Test
+deferred replies and compare allocation counts over mounted reopens
+without changing the requests or skipping any lock cleanup.
+
 ### Keep the read sender in the reply
 
 At `tidefs/tidefs@666af2264`, dispatching a FUSE READ still allocated

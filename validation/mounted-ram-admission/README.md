@@ -704,6 +704,43 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Reply allocations on warm reopens
+
+The owner made six fewer allocations per warm reopen. Median throughput
+changed little: 2,961 to 2,964.5 reopens/s alongside OpenZFS and 2,917
+to 2,955.5 in the paired TideFS runs. Neither build needed another owner
+data read during the timed batches.
+
+Repeat the [read-only reopen comparison](#read-only-local-reopens) with
+`warm-reads.py --reopen kernel` at `tidefs/tidefs@073c919c3` and on the
+new build. Reverse build order for the second set. For the paired check,
+keep both owners mounted and alternate which runs first for eight batches
+of 512 reopens. Check file contents, inode number, access time and change
+time on both builds.
+
+For a separate allocation check, use the [sender probe](#inline-read-sender)
+on the owner and warm the file with eight reopens. Count 16-byte requests
+and all positive allocation requests in separate runs. Allow 100 ms before
+and after each batch for deferred releases. Keep status calls outside the
+count. Tracing 64 reopens on each build showed 192 `GETATTR` requests and
+64 each of `OPEN`, `FLUSH` and `RELEASE`. Both builds kept the same inode
+and access time.
+
+| Reopens | 16 bytes before | 16 bytes after | All before | All after |
+|---:|---:|---:|---:|---:|
+| 64 | 384 | 0 | 768 | 384 |
+| 512 | 3,072 | 0 | 6,144 | 3,072 |
+| 1,024 | 6,144 | 0 | 12,288 | 6,144 |
+
+| Build | Filesystem | Total ms | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1395.369 | 2961.0 | 368.3785 | 165.288, 169.439, 185.639, 168.680, 181.459, 179.028, 174.369, 171.465 | 3098, 3022, 2758, 3035, 2822, 2860, 2936, 2986 | 349.687, 364.064, 459.144, 357.575, 389.852, 379.107, 372.693, 361.745 |
+| Before | OpenZFS | 140.310 | 29207.5 | 48.4425 | 17.731, 16.194, 18.651, 18.675, 18.030, 16.903, 17.333, 16.793 | 28876, 31617, 27451, 27417, 28397, 30290, 29539, 30489 | 51.076, 41.378, 52.184, 48.469, 52.190, 42.018, 48.416, 44.855 |
+| Before | TideFS paired | 1445.785 | 2917.0 | 375.9100 | 193.362, 173.636, 199.034, 171.403, 182.624, 174.618, 174.712, 176.397 | 2648, 2949, 2572, 2987, 2804, 2932, 2931, 2903 | 457.817, 355.075, 463.548, 363.998, 393.593, 375.496, 373.449, 376.324 |
+| After | TideFS FUSE | 1387.997 | 2964.5 | 367.8655 | 172.288, 173.152, 161.023, 163.791, 174.960, 176.721, 196.131, 169.930 | 2972, 2957, 3180, 3126, 2926, 2897, 2611, 3013 | 365.416, 364.965, 333.863, 345.296, 375.524, 370.315, 457.717, 383.179 |
+| After | OpenZFS | 158.975 | 27706.0 | 56.7545 | 17.957, 16.373, 17.172, 16.580, 28.403, 22.661, 20.794, 19.034 | 28513, 31271, 29816, 30880, 18026, 22594, 24622, 26899 | 55.543, 41.317, 47.162, 42.640, 148.417, 75.540, 65.177, 57.966 |
+| After | TideFS paired | 1398.165 | 2955.5 | 365.8085 | 179.188, 171.839, 184.135, 183.493, 173.248, 173.232, 166.942, 166.087 | 2857, 2980, 2781, 2790, 2955, 2956, 3067, 3083 | 389.069, 363.342, 389.180, 381.748, 365.242, 366.375, 349.223, 342.791 |
+
 ### Read-only local reopens
 
 An explicit read-only local import can keep warm Linux pages across

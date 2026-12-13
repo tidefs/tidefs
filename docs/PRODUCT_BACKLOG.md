@@ -20399,9 +20399,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, remove reply sender allocations on warm reopens.**
-Use the inline request sender for ordinary FUSE replies around cached
-reads. Check allocation counts, reply ownership and failure handling.
+**The owner keeps ordinary FUSE reply senders inline.** The
+[warm reopen check](../validation/mounted-ram-admission/README.md#reply-allocations-on-warm-reopens)
+counted six allocations per cycle instead of twelve. The request mix
+stayed the same. Median throughput changed by less than one percent
+in the comparison alongside OpenZFS.
 
 **A header can stay with several larger ranges.** In the
 [grouped reopen comparison](../validation/mounted-ram-admission/README.md#a-header-and-eight-larger-reads),
