@@ -1170,13 +1170,13 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
-**Taken — session 926a, coalesce surviving ranges from local named packs.**
-Use the original ordinary standalone ublk writer. Compact a bounded chunk
-into a sealed pack through the existing Pool publisher, preserving selected
-snapshots and held readers. Retire only old packs excluded by the existing
-live graph check. Test a new allocation from the returned backing space on
-the original descriptor and check separate cold live and snapshot images.
-Excludes auxiliary pack banks, native, mirror, S3 and cluster.
+**Shipped bounded coalescing of surviving ranges from local named packs.**
+The named singleton ublk owner compacts a chunk without replacing the
+attachment. The Pool checks its selected root and retained readers again
+before separate retirement. The real carrier reclaimed backing space to
+satisfy an allocation that had returned `ENOSPC`, then repeated three
+cycles at the same backing usage. [Live and cold evidence](../validation/pack-power/README.md#coalesce-sparse-ranges-and-reclaim-backing-space-on-ublk).
+Native, S3, automatic scheduling and cluster remain open.
 
 **Retire an unreachable named local pack through an open ublk attachment.**
 The Pool refuses while a selected root or open reader names the pack, or

@@ -271,6 +271,33 @@ packs may retire. These are isolated whole-guest kills, not physical power
 cuts. The separate fs-verity runtime test keeps both a snapshot and a reader
 on a source pack to check that coalescing does not invalidate either reference.
 
+The installed release CLI from `tidefs/tidefs@1328aa4f99061063bc4a2b32e03526faa510da0a` ran
+all seven live-owner modes on Linux `7.0.0-44-generic` in KVM. The first
+allocation at backing `ENOSPC` succeeded after retirement released 36
+4 KiB filesystem blocks (`663 → 699 → 681` free). Three more cycles each
+ended at 681 free blocks while the original descriptor stayed open
+(disk sequence 12). A separate boot matched the full 64 MiB volume and
+snapshot after each cut. The runtime's mounted ext4 fs-verity tests passed
+three cases; the separate raw-extent pressure case was not run here.
+
+The first coalescing-cut trials recovered live bytes but could not retire
+unreachable backing. The repaired path settles recoverable selector
+copies under the same Pool owner, then checks the exact selected receipt,
+root and receipt-generation marker. If a newer unselected append hides
+the root, it checks only the exact predecessor birth of the selected
+receipt. No alternate root can authorize unlink.
+
+`VolumeHandleRetirement.v` compiled and passed independent checking. Its
+slice lemma assumes authenticated input and checked byte coordinates; it
+does not model BLAKE3, fs-verity or Linux allocation. The generated Rust
+slice expression matched the compiled proof output.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `6671e8286a98e38f0d21c7e014bd7d2bda500860a79baa921b65aa10ac090b2c` |
+| Carrier and ext4 runtime log | `36838587517bfb5e6df1bef7a257f7a9a4b0cbd7910555cc5eaa7a366b9780e0` |
+| Narrow Rocq check log | `028c8f49fbae48ce3d2157c4fc70e7365ec811a36aa2f6ea05708feed1750ce6` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
