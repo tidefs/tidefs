@@ -927,6 +927,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.
     The earlier buffer-only experiment remains unshipped.
+    **Taken — session six:** measure generation density on this pair and
+    check how a bounded direct table would select the first conflict in
+    the compact ceiling design. No change to Pool imports.
     [Four more boots](../validation/sustained-mirror-zvol/README.md#file-cache-pressure-during-mirror-import)
     found file refaults only at 1 GiB. Their byte counts matched the extra
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
