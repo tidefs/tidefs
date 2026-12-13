@@ -739,7 +739,7 @@ pub(crate) use crate::recovery::*;
 use crate::repair::{RepairLog, RepairOutcome};
 #[cfg(feature = "replication-io")]
 pub(crate) use crate::send_receive::*;
-pub use crate::export::write_new_snapshot_output;
+pub use crate::export::{check_new_snapshot_output, write_new_snapshot_output};
 
 // Public fuzz-target entrypoints (not part of the product API).
 #[doc(hidden)]

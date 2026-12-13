@@ -3193,6 +3193,16 @@ fn handle_send(args: SnapshotSendArgs) {
         None
     };
 
+    match &destination {
+        SnapshotSendDestination::File(path) => {
+            tidefs_local_filesystem::check_new_snapshot_output(path).unwrap_or_else(|error| {
+                volume_snapshot_exit("send", format!("output {}: {error}", path.display()), false)
+            });
+        }
+        #[cfg(feature = "remote-snapshot")]
+        SnapshotSendDestination::Remote { .. } => {}
+    }
+
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
         encode_exported_pool_send(&args, &header_ids, base_key, pool, devices)
     } else {

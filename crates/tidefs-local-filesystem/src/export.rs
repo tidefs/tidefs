@@ -15,21 +15,28 @@ use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
 
+fn occupied_snapshot_output() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "requires a new output file; this path already exists",
+    )
+}
+
+/// Refuse an occupied snapshot output path without opening it for writing.
+/// Success does not reserve the path; publication must still refuse replacement.
+pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(occupied_snapshot_output()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Publish a complete snapshot output without replacing an existing path.
 /// An existing path could name the source member.
 pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind, Write};
-    let occupied = || {
-        Error::new(
-            ErrorKind::AlreadyExists,
-            "requires a new output file; this path already exists",
-        )
-    };
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => return Err(occupied()),
-        Err(error) if error.kind() == ErrorKind::NotFound => (),
-        Err(error) => return Err(error),
-    }
+    use std::io::Write;
+    check_new_snapshot_output(path)?;
 
     let parent = path
         .parent()
@@ -50,8 +57,8 @@ pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<(
     output.write_all(bytes)?;
     output.as_file().sync_all()?;
     output.persist_noclobber(path).map(|_| ()).map_err(|error| {
-        if error.error.kind() == ErrorKind::AlreadyExists {
-            occupied()
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            occupied_snapshot_output()
         } else {
             error.error
         }
