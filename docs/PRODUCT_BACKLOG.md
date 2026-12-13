@@ -40526,10 +40526,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — verify bounded mirror FLUSH map paths without the Pool lock (snajpagent).**
-Use the existing ready-pair budget and verify both copies of each node.
-Hold a real bottom read on a five-level two-path edit; an unrelated sync
-must finish before release. Preserve healthy-copy fallback and fencing.
+**Ready mirror FLUSH pairs verify bounded predecessor paths outside the Pool lock.**
+On Linux, a third export synced while the second bottom node at the 64 GiB
+split was held; the baseline waited. The pair still selected one generation
+on both members, and all three volumes reopened byte-for-byte. The existing
+node limit, short-read fallback, and selector-failure fencing are unchanged.
 
 **Ready mirror FLUSH pairs verify flat predecessor maps outside the Pool lock.**
 On Linux, a third export synced during a held map read; it waited on the

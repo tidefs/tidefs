@@ -672,8 +672,14 @@ returns. On the baseline, use `keep` and omit `--require-overlap`. Both
 builds must select one generation per member and reopen byte-for-byte.
 Add `--short-mirror-map` on the candidate to shorten the exact peer copy
 after the held read. The existing guarded reader must still let both
-requests finish. Use `--pair-map-level 4 --packed-pair-owner keep` without
-`--require-overlap` for the deeper mirror, which still reads under the lock.
+requests finish.
+
+Add `--pair-map-level 4 --pair-map-split outer` to hold the second bottom
+node of a five-level mirror map at the 64 GiB split. On the flat-only
+baseline, use `--packed-pair-owner keep` without `--require-overlap`.
+The newer build must let the third export sync during the hold. After
+reopen, check both allocations and the adjacent hole. Repeat with
+`--short-mirror-map` to check guarded fallback on the deeper map.
 
 Run `--flush-pair fault --pair-mirror --packed-pair-owner relock` without a
 map hold to check that both requests are fenced and reopen the exact
