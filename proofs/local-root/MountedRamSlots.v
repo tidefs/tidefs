@@ -373,7 +373,7 @@ Definition guarded_initialize mounted peer ready visible count roster :=
 Theorem unconfigured_cache_refuses_initialization mounted peer ready count roster :
   mounted = true \/ peer = true ->
   guarded_initialize mounted peer ready None count roster = None.
-Proof. destruct mounted, peer; simpl; intuition. Qed.
+Proof. intros [-> | ->]; [reflexivity | now destruct mounted]. Qed.
 
 Theorem final_guard_drain_allows_complete_initialization count roster :
   guarded_initialize false false true None count roster = Some (count, roster).
