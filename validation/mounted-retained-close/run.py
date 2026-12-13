@@ -5,6 +5,7 @@
 import argparse
 import errno
 import hashlib
+import mmap
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +17,36 @@ MARKER = b's8-raw-member-fail-this-one-append-only'
 DATA = MARKER + hashlib.shake_256(b'new').digest(4096 - len(MARKER))
 GUARD = hashlib.shake_256(b'committed').digest(4096)
 PEER = hashlib.shake_256(b'peer').digest(4096)
+DIRTY_PERMITS = 2048  # Pinned LocalAdmissionConfig::default, not a byte limit.
+
+
+def fill_dirty_permits(paths, member, log, mode):
+    with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        for path, data in list(paths.items())[:-1]:
+            path.write_bytes(data)
+        assert media.find(MARKER) == -1, 'dirty permit fill already materialized the first file'
+        assert 'S8_INJECTED_' not in log.read_text()
+        print(f'{DIRTY_PERMITS} linked files closed without materializing first file', flush=True)
+        successor, data = list(paths.items())[-1]
+        if mode == 'pressure-before':
+            return
+        fd = os.open(successor, os.O_WRONLY)
+        if mode == 'pressure-error':
+            # Keep the descriptor open through owner loss. RELEASE is
+            # not the operation responsible for the predecessor drain.
+            expect_eio(lambda: os.write(fd, data))
+            assert log.read_text().count('S8_INJECTED_MEMBER_BARRIER') == 1
+            expect_eio(lambda: os.fsync(fd))
+            print('successor WRITE hit the prior group barrier and was refused', flush=True)
+            return fd
+        try:
+            assert os.write(fd, data) == len(data)
+            assert media.find(MARKER) >= 0, 'successor WRITE did not drain the earlier group'
+            assert os.fstat(fd).st_size == len(data)
+        finally:
+            os.close(fd)
+        print('successor WRITE drained the full prior group and accepted new bytes', flush=True)
+
 
 
 def sync(path, *, directory=False):
@@ -50,6 +81,10 @@ def run(args, mode):
         env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '43' * 32
         guard, target, peer = (point / f for f in ('guard', 'target', 'peer'))
         cross_file_sync = mode.startswith('peer-')
+        pressure = mode.startswith('pressure-')
+        paths = {point / f'credit-{i:04}': DATA if i == 0 else
+                 hashlib.shake_256(f'credit-{i}'.encode()).digest(4096)
+                 for i in range(DIRTY_PERMITS + 1)} if pressure else {}
         owner = None
         live = []
 
@@ -103,6 +138,9 @@ def run(args, mode):
             files = {guard: GUARD, target: expected}
             if cross_file_sync:
                 files[peer] = PEER if mode == 'peer-sync' else b''
+            for i, (path, data) in enumerate(paths.items()):
+                selected = mode == 'pressure-export' or (mode == 'pressure-drain' and i < DIRTY_PERMITS)
+                files[path] = data if selected else b''
             for _ in range(2):
                 assert set(point.iterdir()) == set(files)
                 for path, data in files.items():
@@ -113,6 +151,8 @@ def run(args, mode):
             mount('seed')
             guard.write_bytes(GUARD)
             target.touch(exist_ok=False)
+            for path in paths:
+                path.touch(exist_ok=False)
             if cross_file_sync:
                 peer.touch(exist_ok=False)
                 sync(peer)
@@ -121,50 +161,55 @@ def run(args, mode):
             sync(point, directory=True)
             export()
             mount('live', retain=mode != 'stock-error', fault=mode.endswith('error'))
-            fd = os.open(target, os.O_WRONLY)
-            assert os.write(fd, DATA) == len(DATA)
-            if mode == 'stock-error':
-                expect_eio(lambda: os.close(fd))
+            if pressure:
+                descriptor = fill_dirty_permits(paths, member, base / 'live.log', mode)
+                if descriptor is not None:
+                    live.append(descriptor)
             else:
-                os.close(fd)
-                assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault before close completed'
-                if cross_file_sync:
-                    declared_clean = os.open(guard, os.O_RDONLY)
-                    live.append(declared_clean)
-                    rd = os.open(target, os.O_RDONLY)
-                    live.append(rd)
-                    assert os.pread(rd, len(DATA), 0) == DATA
-                    os.fsync(declared_clean)
-                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'clean guard sync ran target barrier'
-                    peer_fd = os.open(peer, os.O_RDWR)
-                    live.append(peer_fd)
-                    assert os.write(peer_fd, PEER) == len(PEER)
-                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'peer write ran target barrier'
-                    if mode == 'peer-sync-error':
-                        expect_eio(lambda: os.fsync(peer_fd))
-                        assert (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER') == 1
-                        expect_eio(lambda: os.fsync(rd))
-                        expect_eio(lambda: os.fsync(peer_fd))
-                        print('clean guard sync succeeded; dirty peer sync hit target barrier and fenced both files', flush=True)
-                    else:
-                        os.fsync(peer_fd)
-                        print('dirty peer sync completed; checking which files reached the selected root', flush=True)
-                elif not mode.startswith('export'):
-                    # Keep the new read handle open. Its close would otherwise use
-                    # the ordinary path and could materialize this dirty inode.
-                    rd = os.open(target, os.O_RDONLY)
-                    live.append(rd)
-                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault while opening reader'
-                    if mode != 'sync-error':
+                fd = os.open(target, os.O_WRONLY)
+                assert os.write(fd, DATA) == len(DATA)
+                if mode == 'stock-error':
+                    expect_eio(lambda: os.close(fd))
+                else:
+                    os.close(fd)
+                    assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault before close completed'
+                    if cross_file_sync:
+                        declared_clean = os.open(guard, os.O_RDONLY)
+                        live.append(declared_clean)
+                        rd = os.open(target, os.O_RDONLY)
+                        live.append(rd)
                         assert os.pread(rd, len(DATA), 0) == DATA
-                    if mode == 'after-sync':
-                        os.fsync(rd)
-                        sync(point, directory=True)
-                    elif mode == 'sync-error':
-                        expect_eio(lambda: os.fsync(rd))
-                        expect_eio(lambda: os.fsync(rd))
-                        expect_eio(lambda: sync(point, directory=True))
-            if mode.startswith('export'):
+                        os.fsync(declared_clean)
+                        assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'clean guard sync ran target barrier'
+                        peer_fd = os.open(peer, os.O_RDWR)
+                        live.append(peer_fd)
+                        assert os.write(peer_fd, PEER) == len(PEER)
+                        assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'peer write ran target barrier'
+                        if mode == 'peer-sync-error':
+                            expect_eio(lambda: os.fsync(peer_fd))
+                            assert (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER') == 1
+                            expect_eio(lambda: os.fsync(rd))
+                            expect_eio(lambda: os.fsync(peer_fd))
+                            print('clean guard sync succeeded; dirty peer sync hit target barrier and fenced both files', flush=True)
+                        else:
+                            os.fsync(peer_fd)
+                            print('dirty peer sync completed; checking which files reached the selected root', flush=True)
+                    elif not mode.startswith('export'):
+                        # Keep the new read handle open. Its close would otherwise use
+                        # the ordinary path and could materialize this dirty inode.
+                        rd = os.open(target, os.O_RDONLY)
+                        live.append(rd)
+                        assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault while opening reader'
+                        if mode != 'sync-error':
+                            assert os.pread(rd, len(DATA), 0) == DATA
+                        if mode == 'after-sync':
+                            os.fsync(rd)
+                            sync(point, directory=True)
+                        elif mode == 'sync-error':
+                            expect_eio(lambda: os.fsync(rd))
+                            expect_eio(lambda: os.fsync(rd))
+                            expect_eio(lambda: sync(point, directory=True))
+            if mode.startswith('export') or mode == 'pressure-export':
                 assert not live
                 export(fail=mode == 'export-error')
             else:
@@ -180,7 +225,7 @@ def run(args, mode):
             verify(expected)
             if mode == 'export-error':
                 export(preserve_active=True)
-            elif mode == 'export':
+            elif mode in ('export', 'pressure-export'):
                 export()
             else:
                 ctl('export', name)
@@ -214,7 +259,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 for name in ('cli', 'scratch', 'fault'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
 parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error', 'export', 'export-error',
-                              'peer-sync', 'peer-sync-error'))
+                              'peer-sync', 'peer-sync-error', 'pressure-before', 'pressure-drain',
+                              'pressure-export', 'pressure-error'))
 args = parser.parse_args()
 if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
         or not args.scratch.is_mount() or any(Path('/run/tidefs').iterdir())

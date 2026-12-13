@@ -64,10 +64,32 @@ error. Keep the trial off by default. A supported policy must define
 which callers can observe a failed group and how the failure stays
 observable after the original handle has closed.
 
+## Exhaust the file permit limit
+
+The fixture precreates 2,049 empty files and syncs their directory. It
+then writes and closes 2,048 distinct 4 KiB files without explicit sync.
+The first file's marker does not appear on the member during that fill.
+This reaches the pinned build's 2,048-permit ceiling at 8 MiB of payload,
+below its dirty-byte limit. The next write must drain the prior group
+before taking a permit.
+
+| Mode | Verified result |
+| --- | --- |
+| `pressure-before` | An owner kill at the limit recovered all 2,049 empty files and the synced guard. |
+| `pressure-drain` | The next write drained the prior group. An owner kill recovered exactly the first 2,048 writes, but not the new unsynced write. |
+| `pressure-export` | Writable export after the next write persisted all 2,049 writes. |
+| `pressure-error` | A member sync fault in the prior group made the next write return `EIO` without accepting its bytes. Sync retry also returned `EIO`; recovery found all files empty with the synced guard intact. |
+
+Both repetitions of each mode passed. The test covers local permit
+pressure, not the dirty-byte ceiling, physical out-of-space, or
+cross-dataset credit sharing.
+
 To reproduce, build the trial CLI and the member-error interposer in
 `validation/mounted-close-member-write-failure/fail.c`. Use the usual
 private mount namespace and dedicated ext4 scratch: run `run.py` with
 `CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error export export-error peer-sync peer-sync-error`.
+Add `pressure-before pressure-drain pressure-export pressure-error` to
+run the permit checks.
 For the archive use `../source-tree-slice/compare.py` with the trial CLI
 as the stock executable and `--retained-close-pairs --owner-cuts`.
 
@@ -80,3 +102,4 @@ as the stock executable and `--retained-close-pairs --owner-cuts`.
 | Rocq assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 | Linux export cases and close/sync regressions | `f5ac8a35ae57c6679614e8996efb9a8f6032a61ffb673330ec1bcc1367216796` |
 | Linux peer sync and full focused regression run | `8dfa94c1b37a1f1a7a215f520c12ab0ba57d0edfdad830ffb6c36cdca7beeef9` |
+| Linux permit saturation and full regression | `275a764c947d75ec2256f32872298082a23ab3dd144d9a11e28e6a7a34532ce6` |
