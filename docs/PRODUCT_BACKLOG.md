@@ -3474,11 +3474,11 @@ partial inventory. The `with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
-**Taken — snajpagent 841f, named selectors in mounted snapshot list.**
-Qualify filesystem snapshot rows from a named FUSE owner with that
-filesystem’s catalog path, so equal names on separate filesystems remain
-distinguishable before and after export. Keep the mounted list’s existing
-scope and the root, volume, offline, and canonical outputs unchanged.
+**Mounted snapshot lists qualify named filesystem entries.** On Linux FUSE,
+name-only and explicit-device listing printed `first@saved` and
+`second@saved` through their respective owners. Both selectors matched the
+exported inventory. The mounted list still covers the same datasets; root
+names, volume rows, and canonical listing are unchanged.
 
 **Offline snapshot listing includes named filesystems without a root dataset.**
 On Linux, two named FUSE filesystems each created a snapshot named `saved`.
