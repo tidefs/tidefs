@@ -1204,6 +1204,10 @@ fn live_snapshot_send_refuses_existing_destinations() {
         "snapshot", "send", &pool.name, "--output",
     ]).arg(&bad_format_output), &bad_format_output);
     assert_missing_snapshot_send_destination(ctl().args(["snapshot", "send", &pool.name]));
+    assert_invalid_snapshot_send_base(
+        ctl().args(["snapshot", "send", &pool.name, "--output"]).arg(&bad_format_output),
+        &bad_format_output,
+    );
 
     let on_mount = pool.mount.join("same-pool.vfs");
     let send_on_mount = || {
@@ -1250,6 +1254,27 @@ fn assert_missing_snapshot_send_destination(command: &mut Command) {
 }
 
 #[cfg(feature = "replication-io")]
+fn assert_invalid_snapshot_send_base(command: &mut Command, destination: &Path) {
+    command.arg("--incremental");
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "tidefsctl snapshot send: --from-root required for incremental send"
+    );
+    assert!(!destination.exists());
+
+    command.args(["--from-root", "0000"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "tidefsctl snapshot send: invalid --from-root: expected 48 hex chars (24 bytes), got 4 hex chars"
+    );
+    assert!(!destination.exists());
+}
+
+#[cfg(feature = "replication-io")]
 #[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
@@ -1260,6 +1285,13 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     assert_missing_snapshot_send_destination(
         ctl().args(["snapshot", "send", &pool.name, "--devices"])
             .arg(work.path().join("missing-member")),
+    );
+    let invalid_base_output = work.path().join("invalid-base.vfs");
+    assert_invalid_snapshot_send_base(
+        ctl().args(["snapshot", "send", &pool.name, "--output"])
+            .arg(&invalid_base_output)
+            .arg("--devices").arg(work.path().join("missing-member")),
+        &invalid_base_output,
     );
     #[cfg(feature = "remote-snapshot")]
     {
@@ -1313,7 +1345,11 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     let key = [base.transaction_id, base.generation, base.superblock_checksum.get()]
         .into_iter().flat_map(u64::to_le_bytes).map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    refuse(send().args(["--incremental", "--from-root", "xyz"]).output().unwrap(), "hex string must have even length");
+    let non_hex_key = format!("g{}", "0".repeat(47));
+    refuse(
+        send().args(["--incremental", "--from-root", &non_hex_key]).output().unwrap(),
+        "invalid --from-root: expected only hexadecimal digits",
+    );
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
     tidefs_pool_import::with_exported_pool_inspection(
