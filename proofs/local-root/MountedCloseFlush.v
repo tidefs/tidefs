@@ -44,3 +44,20 @@ Print Assumptions no_invalidation_only_for_unchanged.
 Print Assumptions materialized_or_unknown_invalidates.
 Print Assumptions flush_error_takes_precedence.
 Print Assumptions close_preserves_dirty_owners.
+
+(* Joined close can drop the root's derived cache even when sync fails.
+   Neither sibling credit nor the host reservation belongs to this carrier. *)
+Definition joined_root_credit (joined : bool) (sync_error : option nat)
+    (root_charge sibling_charge : nat) (host_slot : bool) :=
+  (sync_error, (if joined then 0 else root_charge), sibling_charge, host_slot).
+
+Theorem joined_close_returns_only_root_credit e root sibling slot :
+  joined_root_credit true e root sibling slot = (e, 0, sibling, slot).
+Proof. reflexivity. Qed.
+
+Theorem pending_join_keeps_root_credit e root sibling slot :
+  joined_root_credit false e root sibling slot = (e, root, sibling, slot).
+Proof. reflexivity. Qed.
+
+Print Assumptions joined_close_returns_only_root_credit.
+Print Assumptions pending_join_keeps_root_credit.

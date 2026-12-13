@@ -1693,6 +1693,82 @@ def rebuild_budget(cli, scratch, control):
           'exact read-only reads, fresh admission, receipt-backed rebuild and exact reopen', flush=True)
 
 
+def joined_root_inode_credit(cli, scratch, mode):
+    work = Path(tempfile.mkdtemp(prefix='joined-root-credit-', dir=scratch))
+    with ExitStack() as stack:
+        pool = Pool(cli, work / 'pool', b'r')
+        stack.callback(pool.close)
+        pool.seed()
+        pool.mount('seed-child', '--options', 'noatime')
+        target = pool.name + '/child'
+        child = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+        child_id = UUID(child['id']).hex
+        child_mount = Path(child['mountpoint'])
+        assert child_mount == pool.mnt / 'child' and mounted(child_mount), child
+        side = work / 'side'
+        side.mkdir()
+        attribute = 'user.cache-credit'
+        values = {pool.file: b'r' * 32768, child_mount / 'child-file': b'c' * 32768}
+        (child_mount / 'child-file').write_bytes(b'sibling')
+        for path, value in values.items():
+            os.setxattr(path, attribute, value)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=60)
+        pool.export()
+
+        slot = configure('one') / 'slot-0'
+        read_only = mode.endswith('-ro')
+        pool.mount('warm', '--options', 'noatime', *(['--read-only'] if read_only else []))
+        if mounted(child_mount):
+            pool.ctl('filesystem', 'umount', target)
+        pool.ctl('filesystem', 'mount', target, side, *(['--read-only'] if read_only else []))
+        sibling = side / 'child-file'
+        stack.callback(lambda: mounted(side) and sp.run(
+            ['umount', '--lazy', '--no-canonicalize', side], check=True, timeout=10))
+        with sibling.open('rb', buffering=0) as live:
+            def exact_sibling():
+                assert os.pread(live.fileno(), 7, 0) == b'sibling'
+                assert os.getxattr(live.fileno(), attribute) == b'c' * 32768
+
+            exact_sibling()
+            with pool.file.open('rb', buffering=0) as root_file:
+                assert root_file.read() == pool.payload
+                before_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+                assert before_payload[ROOT] >= len(pool.payload), before_payload
+            assert os.getxattr(pool.file, attribute) == b'r' * 32768
+            before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+            assert set(before) == {ROOT, child_id} and min(before.values()) > 32768, before
+            old = pool.mnt
+            pid = pool.owner.pid
+            sp.run(['umount', '--no-canonicalize', old], check=True, timeout=15)
+            pool.ctl('filesystem', 'umount', pool.name + '/root')
+            assert not mounted(old) and mounted(side) and pool.owner.poll() is None
+            assert pool.status()['pid'] == pid
+            assert_locked(slot, True)
+            after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+            after_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+            print(json.dumps(dict(mode=mode, before=before, after=after,
+                                  before_payload=before_payload, after_payload=after_payload)), flush=True)
+            assert after[child_id] == before[child_id], (before, after)
+            assert after_payload.get(child_id, 0) == before_payload.get(child_id, 0), (before_payload, after_payload)
+            if mode.startswith('control'):
+                assert after.get(ROOT, 0) > 32768, after
+            else:
+                assert after == {child_id: before[child_id]}, after
+                assert ROOT not in after_payload, after_payload
+            exact_sibling()
+            pool.ctl('filesystem', 'mount', pool.name, old, *(['--read-only'] if read_only else []))
+            assert mounted(old) and pool.status()['pid'] == pid
+            assert pool.file.read_bytes() == pool.payload
+            assert os.getxattr(pool.file, attribute) == b'r' * 32768
+            exact_sibling()
+            refilled = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+            assert refilled[ROOT] > 32768 and refilled[child_id] == before[child_id], refilled
+        pool.export()
+        assert not mounted(side)
+        assert_locked(slot, False)
+    print(f'PASS: joined root inode credit {mode}; sibling exact and same owner reopened root', flush=True)
+
+
 def strict_root_remount(cli, scratch, control):
     work = Path(tempfile.mkdtemp(prefix='strict-root-remount-', dir=scratch))
     with ExitStack() as stack:
@@ -1814,8 +1890,11 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
          root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None, pressure=None,
-         separate_pools=False):
+         separate_pools=False, joined_root_credit=None):
     require_private_runtime()
+    if joined_root_credit:
+        joined_root_inode_credit(cli, scratch, joined_root_credit)
+        return
     if separate_pools:
         isolated_activity(cli, scratch)
         return
@@ -2066,6 +2145,8 @@ if __name__ == '__main__':
                       help='check host cache admission while a mirror is degraded')
     mode.add_argument('--strict-root-remount', choices=('preserved', 'control'),
                       help='check payload retention and host RAM across a strict root remount')
+    mode.add_argument('--joined-root-credit', choices=('released-rw', 'released-ro', 'control-rw', 'control-ro'),
+                      help='check inode credit after joining one root mount with a live sibling')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
@@ -2074,4 +2155,4 @@ if __name__ == '__main__':
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
          args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window,
-         args.window_pressure, args.separate_pools)
+         args.window_pressure, args.separate_pools, args.joined_root_credit)
