@@ -2057,6 +2057,15 @@ fn pool_export_live_args(force: bool) -> LivePoolAdminArgs {
 // Pool property handlers
 // ---------------------------------------------------------------------------
 
+fn exit_pool_property_error(operation: &str, json: bool, error: &str) -> ! {
+    if json {
+        println!("{}", serde_json::json!({"ok": false, "operation": operation, "error": error}));
+    } else {
+        eprintln!("tidefsctl pool {operation}: {error}");
+    }
+    process::exit(1);
+}
+
 fn route_pool_property_devices<'a>(
     pool: &str,
     devices: Option<&'a [PathBuf]>,
@@ -2068,17 +2077,11 @@ fn route_pool_property_devices<'a>(
         super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args.clone());
     };
 
-    let config = assemble_device_pool_config(devs, operation);
-    ensure_device_pool_name(pool, operation, &config);
+    let config = named_device_pool_config(devs, pool)
+        .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error));
     // The owner handles the property request, not the supplied device list.
     if config.device_tree.leaf_count() != devs.len() {
-        let error = "every supplied device must be a selected Pool member";
-        if json {
-            println!("{}", serde_json::json!({"ok": false, "operation": operation, "error": error}));
-        } else {
-            eprintln!("tidefsctl pool {operation}: {error}");
-        }
-        process::exit(1);
+        exit_pool_property_error(operation, json, "every supplied device must be a selected Pool member");
     }
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "pool",
@@ -2212,8 +2215,7 @@ fn read_offline_pool_properties(
         }
         Err(error) => format!("offline Pool inspection refused: {error}"),
     };
-    eprintln!("tidefsctl pool {operation}: {error}");
-    process::exit(1);
+    exit_pool_property_error(operation, json, &error);
 }
 
 fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str, json: bool) {
