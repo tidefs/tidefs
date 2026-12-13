@@ -18582,6 +18582,75 @@ impl Pool {
         Ok(self.raw_data_append_credit()?.is_some_and(|credit| credit >= demand))
     }
 
+    /// Reopen a pressured singleton append window by omitting exact pairs
+    /// nominated by the selected volume release plan. The owner must have
+    /// excluded live roots and held reads. The plan and cursor stay selected;
+    /// the caller must still publish any acknowledgement separately.
+    pub fn checkpoint_released_volume_pairs(
+        &mut self, keys: &[ObjectKey], current_digest: [u8; 32], protected_data: u64,
+    ) -> Result<bool> {
+        if keys.is_empty() || keys.len() > 1024 || !self.has_single_raw_checkpoint_inventory()
+            || !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen()
+            || !self.pending_deletions.is_empty() || self.properties.low_watermark_bytes != 0
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+        {
+            return Ok(false);
+        }
+        let store = self.devices[0].store();
+        let mut demand = protected_data.checked_add(self.placement_receipt_record_bytes()?)
+            .ok_or(StoreError::NoSpace)?;
+        if self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through {
+            demand = demand.checked_add(store.receipt_generation_append_cost(
+                RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+            )).ok_or(StoreError::NoSpace)?;
+        }
+        let mut identity = blake3::Hasher::new_derive_key("TideFS volume release inventory v1");
+        identity.update(&current_digest);
+        identity.update(&demand.to_le_bytes());
+        for key in keys {
+            identity.update(key.as_bytes());
+        }
+        let Some(attempt) = self.devices[0].store_mut()
+            .begin_raw_grant_checkpoint(*identity.finalize().as_bytes(), demand)
+        else { return Ok(false); };
+        let quote = (|| {
+            if self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
+                digest32(bytes) == current_digest
+            })?.is_none() {
+                return Ok(None);
+            }
+            let mut candidates = Vec::new();
+            for &key in keys {
+                if key == Self::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+                    || crate::store::is_pool_pending_deletion_key(key)
+                {
+                    return Ok(None);
+                }
+                if self.raw_retirement_slots_empty(key) { continue; }
+                if self.plan_raw_pool_checkpoint_projection(key)?.is_none() { return Ok(None); }
+                candidates.push((key, placement_receipt_object_key(key)));
+            }
+            if candidates.is_empty() { return Ok(None); }
+            let store = self.devices[0].store();
+            let Some(plan) = store.plan_raw_checkpoint_with_omissions(
+                &[], true, &[], &candidates, None, false, store.raw_mirror_omissions().clone(),
+                &BTreeMap::new(), Some(demand),
+            )? else { return Ok(None); };
+            if plan.omitted_keys().len() != candidates.len() { return Ok(None); }
+            Ok(Some(plan))
+        })();
+        let plan = match quote {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
+                return Err(error);
+            }
+        };
+        let (bytes, _) = self.devices[0].store_mut().install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
+        Ok(bytes != 0)
+    }
+
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
         self.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| true)
             .map(|report| report.0)

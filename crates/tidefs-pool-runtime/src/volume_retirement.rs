@@ -75,6 +75,7 @@ pub(super) fn resume_protected_release(
     for (index, cursor) in runtime.root.volume_reclaim_cursors.iter().copied().enumerate() {
         let complete = cursor.next_index == cursor.candidate_count;
         let mut keys = Vec::new();
+        let mut release_plan = None;
         let advanced = if complete {
             // A completed cursor no longer depends on the plan body. Both its
             // deletion and the subsequent cursor removal are replayable.
@@ -102,6 +103,7 @@ pub(super) fn resume_protected_release(
             if advanced == 0 {
                 continue;
             }
+            release_plan = Some(plan);
             advanced
         };
         let mut next = runtime.root.clone();
@@ -118,7 +120,18 @@ pub(super) fn resume_protected_release(
         if !keys.is_empty()
             && !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
         {
-            return Ok(0);
+            let Some(plan) = release_plan else { return Ok(0); };
+            let candidates: Vec<_> = plan.into_iter().skip(cursor.next_index as usize)
+                .take_while(|key| protection.selected.contains(key) || !protection.held.contains(key))
+                .filter(|key| !protection.selected.contains(key)).collect();
+            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+            let demand = credit.checked_add(runtime.pool.data_object_append_cost(root_len as u64)?)
+                .ok_or(StoreError::NoSpace)?;
+            if !runtime.pool.checkpoint_released_volume_pairs(&candidates, expected, demand)?
+                || !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
+            {
+                return Ok(0);
+            }
         }
         if let Err(error) = runtime.publish_root_with_required_dependencies(next, &[], Some(credit)) {
             if keys.is_empty() && matches!(error, PoolRuntimeError::Store(StoreError::NoSpace)) {

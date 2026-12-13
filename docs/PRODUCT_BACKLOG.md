@@ -35161,13 +35161,31 @@ import verified the full original victim. Do not ship smaller batches:
 retirement counts did not restore supported writes. Evidence bundle:
 `44820b6d971ecd9f9820c8779d21a6f3814fc27c8c75b4a8bfacade52382cff6`.
 
-**Taken — session three, recover singleton append space from a selected release plan.**
-Use an exact authenticated release plan as input to the existing inventory
-checkpoint when its funded append batch cannot fit. Keep held and selected
-objects and retain the cursor until ordinary publication can acknowledge
-strictly verified absences. Require a real sync into the previously
-refused reservation, exact cold FUSE and ublk bytes, and fail-closed
-recovery around inventory selection. See the [design](design/foreground-storage-redesign.md#recover-space-from-a-selected-volume-release-plan).
+**Landed — recover singleton append space from a selected release plan.**
+After a funded append batch refuses, a raw singleton can select an
+inventory that omits verified, unreachable pairs from its existing release
+plan. The larger append window preserves the file-grant floor. Only the
+ordinary root can acknowledge the durable absences. Mirror retirement and
+the on-disk format are unchanged. See the [design](design/foreground-storage-redesign.md#recover-space-from-a-selected-volume-release-plan).
+
+On the 16 MiB Linux loop fixture, the stock control left all 138 rows
+pending and refused the reserved FUSE sync. Strict and Writeback with
+the inventory change retired all 138, synced the same reserved write,
+and verified it after a cold mount. Both also verified the retained
+volume, guard, snapshot rollback and the recreated volume with a new
+2 MiB payload and zero tail. At the higher reservation, destroy still
+refused and the original victim was readable byte for byte.
+
+Three Strict process cuts left inventory selectors at `2/2`, `2/3` and
+`3/3` with the original 138-row debt. Read-only import did not write the
+member. Writable recovery completed the reserved write and drained the
+cursor; the `2/3` arm needed a later reopen to finish acknowledging the
+rows. In both profiles a paused scrub left the old inventory and all
+138 rows intact, then verified all 128 payloads before writable recovery.
+[Rocq](../proofs/local-root/FundedVolumeReleaseCursor.v) checks the abstract
+omission and acknowledgment rules, not Rust or hardware writes. This is
+not a sustained refill, power-loss, or OpenZFS performance qualification.
+Evidence bundle: `d059db6a2448e195a0e1032e975df2ec4014c44f38ef400760275fa22a2d7be3`.
 
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private

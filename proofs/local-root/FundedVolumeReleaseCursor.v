@@ -57,9 +57,40 @@ Proof.
   apply Nat.add_le_mono_l, bound.
 Qed.
 
+(* The inventory may omit only an exact unreachable pair. Its selection
+   does not advance the cursor: the independently selected root does. *)
+Definition omit (rows : list reachability) (i : nat) exact selected :=
+  match nth_error rows i with
+  | Some Unreachable => exact && selected
+  | _ => false
+  end.
+
+Theorem no_omission_of_a_held_or_selected_row rows i r exact selected :
+  nth_error rows i = Some r -> r <> Unreachable ->
+  omit rows i exact selected = false.
+Proof. unfold omit; intros H Hsafe; rewrite H; destruct r; tauto. Qed.
+
+Theorem no_omission_on_inventory_refusal rows i exact :
+  omit rows i exact false = false.
+Proof. unfold omit. destruct (nth_error rows i) as [[]|]; simpl;
+  try reflexivity; now rewrite andb_false_r. Qed.
+
+Theorem inventory_alone_does_not_acknowledge old done inventory_selected :
+  published_cursor old done true inventory_selected false = old.
+Proof. apply refusal_keeps_cursor. Qed.
+
+Theorem exact_absent_replay_after_inventory_selection old done :
+  published_cursor (published_cursor old done true true false) done true true true =
+  old + length done.
+Proof. apply retry_after_durable_absence_advances_once. Qed.
+
 Print Assumptions no_advance_past_held.
 Print Assumptions retires_only_unreachable.
 Print Assumptions refusal_keeps_cursor.
 Print Assumptions no_advance_with_partial_retirement.
 Print Assumptions retry_after_durable_absence_advances_once.
 Print Assumptions exact_membership_progress_bound.
+Print Assumptions no_omission_of_a_held_or_selected_row.
+Print Assumptions no_omission_on_inventory_refusal.
+Print Assumptions inventory_alone_does_not_acknowledge.
+Print Assumptions exact_absent_replay_after_inventory_selection.
