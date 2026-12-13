@@ -69,6 +69,10 @@ def compare(args, arm, pair, cut=False):
                 options.update(TIDEFS_QA_DETACHED_FILE_ROOT='1', TIDEFS_QA_DETACHED_FILE_SLOTS='4096')
                 if arm == 'hosted':
                     options['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(root / 'lane')
+            if args.trace and not readonly:
+                options.update(LD_PRELOAD=str(args.trace), TIDEFS_QA_MEMBER=str(member),
+                               TIDEFS_QA_TRACE=str(args.trace_dir / 'events.bin'),
+                               TIDEFS_QA_SYNC_STACKS=str(args.trace_dir / 'sync-stacks.bin'))
             owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                               '-o', 'noatime', *flags, '--devices', member], stdout=log, stderr=log,
                              env=options, stdin=sp.DEVNULL)
@@ -81,7 +85,11 @@ def compare(args, arm, pair, cut=False):
 
         def checker(action, *extra):
             source = args.archive if action == 'extract' else args.oracle
-            for line in command(sys.executable, CHECK, action, source, point, *extra, timeout=620).splitlines():
+            begin = time.monotonic_ns()
+            output = command(sys.executable, CHECK, action, source, point, *extra, timeout=620)
+            if args.trace:
+                print(json.dumps(dict(action=action, window=[begin, time.monotonic_ns()])), flush=True)
+            for line in output.splitlines():
                 print(json.dumps(dict(pair=pair, arm=arm, cut=cut, **json.loads(line))), flush=True)
 
         try:
@@ -177,6 +185,9 @@ def main():
     parser.add_argument('--member-mib', type=int, default=2048)
     parser.add_argument('--pairs', type=int, choices=range(1, 4), default=3)
     parser.add_argument('--owner-cuts', action='store_true', help='also kill the stock and hosted TideFS owners after sync')
+    parser.add_argument('--trace', type=lambda s: Path(s).resolve(strict=True),
+                        help='trace one stock owner-cut run with hosted-singleton/trace.c')
+    parser.add_argument('--trace-dir', type=lambda s: Path(s).resolve(strict=True))
     args = parser.parse_args()
     if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
             or not args.scratch.is_mount() or command('findmnt', '-rn', '-M', args.scratch, '-o', 'FSTYPE') != 'ext4'
@@ -187,6 +198,12 @@ def main():
         parser.error('TideFS runtime directory is not empty')
     if any(p.is_relative_to(args.scratch) for p in (args.archive, args.oracle, args.stock, args.candidate, args.writer)):
         parser.error('inputs and binaries must be outside scratch')
+    if args.trace or args.trace_dir:
+        if (not args.trace or not args.trace_dir or args.trace_dir.is_relative_to(args.scratch)
+                or not args.trace_dir.is_dir() or any(args.trace_dir.iterdir())):
+            parser.error('trace requires the compiled interposer and an empty output directory outside scratch')
+        compare(args, 'stock', 0, cut=True)
+        return 0
     failures = 0
     tests = [(pair, arm, False) for pair, order in enumerate(ORDERS[:args.pairs], 1) for arm in order]
     if args.owner_cuts:

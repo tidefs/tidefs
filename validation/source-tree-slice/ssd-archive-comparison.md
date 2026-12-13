@@ -88,3 +88,48 @@ python3 validation/source-tree-slice/compare.py "$SCRATCH" \
 | Complete comparison runner | `5a8b93a550a627b28fc04edb63010b2ed19bbef5365323a066d7a2ce42166f20` |
 | First run with hosted sync refusal | `f2a1753bf35644a6686074d33d5f2198a1df6d222bb26c32a71001979564706a` |
 | Complete matrix and owner cuts | `dabbb0f3c03466e9a32caee057bcec60c1fd85d3eaa38f328d32182680d08d5b` |
+
+## Attribute the stock close barrier
+
+A separate owner-cut run on stock `tidefs/tidefs@1fdea4732` used the same
+archive and SSD-backed guest. The release executable includes the
+bounded shared-checkpoint change in `tidefs/tidefs@8c39c6c74`. GNU tar
+extracted the archive in 10.297 s. Both passes after the owner kill
+matched all paths, attributes and bytes. Use this trace for attribution,
+not for comparing extraction speed with another build.
+
+| Application phase | FUSE callback | Member sync calls | Time inside member sync (s) |
+| --- | --- | ---: | ---: |
+| Extract | `FLUSH`, sparse content and manifest batch | 2,495 | 3.699 |
+| Extract | `WRITE`, other paths | 14 | 0.023 |
+| Explicit file and directory sync | `FSYNC`, canonical publication and dependencies | 5 | 0.010 |
+
+The release stack identifies `publish_sparse_patch_batch` calling the
+Pool prepublication path. That path writes a content batch, syncs it,
+and verifies readback before materializing the file for close. Matched
+FUSE request and reply windows locate the calls inside `FLUSH`. The
+trace joins each timed member sync to one enclosing callback. Guest
+block counters separately recorded 2,514 flushes through explicit sync;
+that count does not identify individual physical SSD commands.
+
+Optimize the file-seal path before the final checkpoint. Sharing a seal
+among already concurrent closes cannot remove the serial wait when tar
+issues the next request only after the current close. A replacement
+must preserve write-error reporting and file visibility, and distinguish
+close from an explicit durability promise. The test does not authorize
+removing the barrier or acknowledging an unverified write.
+
+To reproduce, build the existing interposer and rerun the comparison
+with `--trace "$TRACE_SO" --trace-dir "$TRACE_DIR"`. Pass an empty trace
+directory outside scratch. Trace mode runs stock TideFS only, including
+the explicit sync and owner cut. Capture stdout in a log and run:
+
+```sh
+python3 validation/source-tree-slice/attribute-sync.py "$TRACE_DIR" "$STOCK" "$RUN_LOG"
+```
+
+| Item | SHA-256 |
+| --- | --- |
+| Stock CLI | `f79d9b8cfa93e6e482c26264e0f32a036006777c006165559952dbceb074a1e5` |
+| Trace and exact recovery log | `fbc0edea7d48f2a6b095e1eedde7f4d6675d343d4712f3fa13cb6c4cd03c3e60` |
+| Joined attribution rows | `4c55621e504423a6623f1f31f948a1b87931d4c48a0f6ee74795cdf9cd77707d` |

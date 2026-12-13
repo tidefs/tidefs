@@ -13179,9 +13179,12 @@ stock TideFS, and 0.711 s on OpenZFS. An earlier hosted run returned
 `EBUSY` on `fsync`. A mounted follow-up reproduced the error at both
 speculative owner acquisitions. The fix uses ordinary sync before a
 transfer starts and preserves errors once the worker has custody
-(tidefs/tidefs@6f7999c0). Keep the trial off `master`. Attribute the
-ordinary publication barriers separately. Existing carrier, allocator,
-repair and membership claims keep their current owners.
+(tidefs/tidefs@6f7999c0). Keep the trial off `master`. A stock archive
+[trace](../validation/source-tree-slice/ssd-archive-comparison.md#attribute-the-stock-close-barrier)
+joined 2,495 member sync calls to the content and manifest seal inside
+`FLUSH`. The explicit sync phase issued five member sync calls. Target
+the file seal instead of the final checkpoint. Existing carrier,
+allocator, repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
