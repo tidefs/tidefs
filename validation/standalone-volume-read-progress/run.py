@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -638,6 +638,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     os.mkfifo(encoding / 'release.queued', 0o600)
                     queued_gate = os.open(encoding / 'release.queued', os.O_RDWR | os.O_NONBLOCK)
                 probed_env['TIDEFS_QA_VOLUME_PREPARE'] = str(encoding)
+            if packed_pair_owner:
+                probed_env['TIDEFS_QA_PACKED_PAIR'] = str(row)
             fault = flush_pair != 'success'
             fault_both = pair_mirror and flush_pair == 'fault'
             peer_failure = row / 'peer-selector-refused'
@@ -675,12 +677,23 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if encode_during_sync or overflow_during_sync or pair_in_flight:
                 (encoding / 'arm').touch(exist_ok=False)
             start(first)
+            if packed_pair_owner:
+                deadline = time.monotonic() + 5
+                while not (row / 'leader-packed').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (row / 'leader-packed').exists(), 'leader did not pack during the held member sync'
             if serial and not (overflow_during_sync or pair_in_flight):
                 assert not select([first.stdout], [], [], .15)[0], 'early primary FLUSH reply'
                 start(serial)
                 assert not select([serial.stdout], [], [], .15)[0], 'early wide FLUSH reply'
             start(second)
             assert not select([first.stdout, second.stdout], [], [], .25)[0], 'early FLUSH reply'
+            if packed_pair_owner:
+                deadline = time.monotonic() + 5
+                while not (row / 'follower-offered').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (row / 'follower-offered').exists(), 'follower did not offer before sync release'
+                assert [max(pool_root_generations(path)) for path in images] == before
             if overflow_during_sync:
                 deadline = time.monotonic() + 5
                 while not (encoding / 'paired').exists() and time.monotonic() < deadline:
@@ -870,6 +883,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         synced(serial)
                     if queued:
                         synced(queued)
+            if packed_pair_owner:
+                released = (row / 'owner-released').exists()
+                assert released == (packed_pair_owner == 'relock'), 'unexpected packed-pair owner handoff'
+                print('packed pair ' + ('released and reacquired the owner' if released else 'kept the owner'), flush=True)
             published = [sorted(n for n in pool_root_generations(path) if n > previous)
                          for path, previous in zip(images, before)]
             print('Pool generations written by ready requests, per member:', published, flush=True)
@@ -1391,6 +1408,8 @@ if __name__ == "__main__":
                             help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
                             help='stage a second primary edit on a distinct bottom path')
+        parser.add_argument('--packed-pair-owner', choices=('relock', 'keep'),
+                            help='check owner handoff after both mirror FLUSHes pack')
         parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap'),
                             help='hold a clean member sync through the standalone checkpoint timeout')
         args = parser.parse_args()
@@ -1469,6 +1488,11 @@ if __name__ == "__main__":
             parser.error('right member probes require --pair-mirror')
         if args.flush_pair and args.cold_receipts:
             parser.error('--flush-pair and --cold-receipts are separate probes')
+        if args.packed_pair_owner and (not args.pair_mirror or args.flush_pair not in ('success', 'fault')
+                                       or args.first_flush_pair or args.hold_pair_map or args.hold_pair_encoding
+                                       or args.encode_during_sync or args.overflow_during_sync
+                                       or args.pair_in_flight or args.wide_flush_map):
+            parser.error('--packed-pair-owner needs a mirror FLUSH pair without other holds')
         if args.expired_turn and (args.zeroout != 'timeout' or not args.hold_volume_leaf
                                   or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly):
             parser.error('--expired-turn needs a leaf hold and --zeroout timeout without another hold')
@@ -1532,4 +1556,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner)

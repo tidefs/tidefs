@@ -4,6 +4,32 @@
 from pathlib import Path
 import sys
 
+if sys.argv[2:] == ['packed-pair-owner']:
+    backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    for statement, marker, condition in (
+        ('let owner = lock_pool_runtime(runtime);', 'leader-packed', 'early.is_some()'),
+        ('*state = VolumeFlushHandoff::Offered(volume);', 'follower-offered', 'runtime.pack_populated_before_wait'),
+        ('let pinned = left.is_some() || right.is_some();', 'owner-released', 'true'),
+    ):
+        start = text.index('fn flush_ready_volume(')
+        statement_start = text.index(statement, start)
+        indent = text[text.rfind('\n', 0, statement_start) + 1:statement_start]
+        # The leader marker must precede the owner wait. The follower's
+        # marker follows handoff while its mutex still protects the offer.
+        position = statement_start if marker == 'leader-packed' else statement_start + len(statement)
+        hook = f'''if let Some(dir) = std::env::var_os("TIDEFS_QA_PACKED_PAIR") {{
+    assert!({condition}, "QA mirror pair preparation");
+    std::fs::File::create(std::path::Path::new(&dir).join("{marker}")).expect("QA pair marker");
+}}'''
+        hook = '\n'.join(indent + line for line in hook.splitlines())
+        if marker == 'leader-packed':
+            text = text[:position - len(indent)] + hook + '\n' + text[position - len(indent):]
+        else:
+            text = text[:position] + '\n' + hook + text[position:]
+    backend.write_text(text)
+    sys.exit(0)
+
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]
