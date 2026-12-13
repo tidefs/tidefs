@@ -1283,6 +1283,75 @@ mod tests {
     }
 
     #[test]
+    fn create_pool_retries_a_generated_replay_key_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [
+            temp_device(&dir, "dev0", MIN_DEVICE_BYTES),
+            temp_device(&dir, "dev1", MIN_DEVICE_BYTES),
+        ];
+        let config = PoolCreateConfig {
+            pool_name: "replay-key-retry".into(),
+            pool_guid: Some([0xA1; 16]),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        let first = [1; 16];
+        let mut collision = first;
+        collision[15] = 2;
+        let replacement = [3; 16];
+        let mut draws = [first, collision, replacement].into_iter();
+        let created = PoolCreator::create_pool_inner(&devices, &config, false, || {
+            Ok(draws.next().expect("only three GUID draws needed"))
+        })
+        .unwrap();
+        assert_eq!(created.device_guids, [first, replacement]);
+        for (index, (path, guid)) in devices.iter().zip([first, replacement]).enumerate() {
+            let mut handle = CreationDevice::open(path, index as u32).unwrap();
+            for offset in [0, MIN_DEVICE_BYTES - POOL_LABEL_SIZE as u64] {
+                assert_eq!(handle.read_label_at(offset).unwrap().device_guid, guid);
+            }
+        }
+    }
+
+    #[test]
+    fn create_pool_refuses_exhausted_replay_keys_before_label_or_zero_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [
+            temp_device(&dir, "dev0", MIN_DEVICE_BYTES),
+            temp_device(&dir, "dev1", MIN_DEVICE_BYTES),
+        ];
+        let config = PoolCreateConfig {
+            pool_name: "replay-key-exhausted".into(),
+            pool_guid: Some([0xA2; 16]),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        for path in &devices {
+            let mut file = OpenOptions::new().write(true).open(path).unwrap();
+            file.seek(SeekFrom::Start(MIN_DEVICE_BYTES / 2)).unwrap();
+            file.write_all(b"leave unused media alone").unwrap();
+        }
+        let device_hash = |path: &PathBuf| blake3::hash(&std::fs::read(path).unwrap());
+        let before: Vec<_> = devices.iter().map(device_hash).collect();
+        for zero in [false, true] {
+            let mut attempts = 0;
+            let result = PoolCreator::create_pool_inner(&devices, &config, zero, || {
+                let mut guid = [1; 16];
+                guid[15] = attempts as u8;
+                attempts += 1;
+                Ok(guid)
+            });
+            assert!(
+                matches!(result, Err(CreateError::ReplayKeyConflict { device_path, .. }) if device_path == devices[1])
+            );
+            assert_eq!(attempts, 1 + DEVICE_GUID_ATTEMPTS);
+            assert_eq!(devices.iter().map(device_hash).collect::<Vec<_>>(), before);
+        }
+    }
+
+    #[test]
     fn create_pool_auto_generated_guid() {
         let (_dir, dev) = setup_single_device(MIN_DEVICE_BYTES);
         let config = PoolCreateConfig {
@@ -1950,11 +2019,11 @@ mod tests {
         let first = PoolCreator::create_pool(&[dev0.clone(), dev1.clone()], &config).unwrap();
 
         let (leading, trailing) = {
-            let mut member0 = CreationDevice::open(&dev0, 0).unwrap();
-            let trailing_offset = member0.capacity_bytes - POOL_LABEL_SIZE as u64;
+            let mut member1 = CreationDevice::open(&dev1, 1).unwrap();
+            let trailing_offset = member1.capacity_bytes - POOL_LABEL_SIZE as u64;
             (
-                read_raw_label_at(&mut member0, 0),
-                read_raw_label_at(&mut member0, trailing_offset),
+                read_raw_label_at(&mut member1, 0),
+                read_raw_label_at(&mut member1, trailing_offset),
             )
         };
         for path in [&dev0, &dev1] {
@@ -1963,22 +2032,29 @@ mod tests {
             file.set_len(MIN_DEVICE_BYTES).unwrap();
             file.sync_all().unwrap();
         }
-        let mut member0 = OpenOptions::new().write(true).open(&dev0).unwrap();
-        member0
+        let mut member1 = OpenOptions::new().write(true).open(&dev1).unwrap();
+        member1
             .write_all(&leading[..POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE])
             .unwrap();
-        member0
+        member1
             .seek(SeekFrom::Start(MIN_DEVICE_BYTES - POOL_LABEL_SIZE as u64))
             .unwrap();
-        member0
+        member1
             .write_all(&trailing[..POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE])
             .unwrap();
-        member0.sync_all().unwrap();
+        member1.sync_all().unwrap();
 
-        let retried = PoolCreator::create_pool(&[dev0.clone(), dev1.clone()], &config).unwrap();
+        // The blank first member cannot take the key of the durable second one.
+        let mut collision = first.device_guids[1];
+        collision[15] ^= 1;
+        let mut draws = [collision, first.device_guids[0]].into_iter();
+        let retried =
+            PoolCreator::create_pool_inner(&[dev0.clone(), dev1.clone()], &config, false, || {
+                Ok(draws.next().expect("only two GUID draws needed"))
+            })
+            .unwrap();
         assert_eq!(retried.pool_guid, first.pool_guid);
-        assert_eq!(retried.device_guids[0], first.device_guids[0]);
-        assert_ne!(retried.device_guids[1], [0; 16]);
+        assert_eq!(retried.device_guids, first.device_guids);
 
         let converged = PoolCreator::create_pool(&[dev0, dev1], &config).unwrap();
         assert_eq!(converged.pool_guid, retried.pool_guid);
