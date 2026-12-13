@@ -41772,6 +41772,13 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
+**Taken — Pool cache delivery: bound auxiliary S3 retry memory.**
+Keep at most eight explicit failed pack starts per installed cut. If an
+outage exceeds that bound, retry through the current installed map rather
+than dropping failed work. Validate exact readback after gateway recovery,
+continued ublk service, stale-cut and shutdown refusal, and the extra
+verification cost. Do not change remote authority, deletion, or placement.
+
 **Shipped — retry every failed auxiliary S3 pack on the installed cut.**
 The worker records the starting ordinal of each failed upload, bounded by
 that map's pack count. It reconstructs at most one exact pinned receipt per
