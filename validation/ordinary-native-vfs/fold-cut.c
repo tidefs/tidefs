@@ -28,10 +28,10 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             if (stat("/dev/vda", &d) || fstat(fd, &f) || !S_ISBLK(f.st_mode) ||
                 d.st_rdev != f.st_rdev) _exit(81);
             static const char marker[] = "M3:ordinary-fold-before-head-retire\n";
-            int console = open("/dev/console", O_WRONLY | O_CLOEXEC);
-            if (console < 0 || write(console, marker, sizeof marker - 1) != sizeof marker - 1)
+            int signal = open("/dev/ttyS1", O_WRONLY | O_CLOEXEC);
+            if (signal < 0 || write(signal, marker, sizeof marker - 1) != sizeof marker - 1)
                 _exit(82);
-            close(console);
+            close(signal);
             for (;;) pause();
         }
     }

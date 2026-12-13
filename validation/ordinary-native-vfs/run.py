@@ -44,15 +44,17 @@ with archive.open('xb') as f:
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
 def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None):
+    prefix = '' if shape == 'inline' else f'{shape}-'
+    console = evidence / f'{prefix}{evidence_name or phase}.console'
+    signal = console.with_suffix('.signal')
+    signal.touch(exist_ok=False)
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
-            '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
+            '-serial', 'stdio', '-serial', f'file:{signal}', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
             '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0 '
                        f'tidefs_phase={phase} tidefs_shape={shape} {extra}',
             '-drive', f'if=none,id=member,format=raw,file={fault or disk},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
-    prefix = '' if shape == 'inline' else f'{shape}-'
-    console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
               'blockwrite': 'M3:ordinary-block-write-ack',
               'publishfault': 'M3:ordinary-block-publication-fenced',
@@ -89,7 +91,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                 try:
                     deadline = time.monotonic() + seconds
                     while time.monotonic() < deadline and vm.poll() is None:
-                        if b'M3:frontier-ready\r\n' in console.read_bytes():
+                        if b'M3:frontier-ready\r\n' in signal.read_bytes().splitlines(keepends=True):
                             break
                         time.sleep(0.02)
                     else:
@@ -108,7 +110,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                 try:
                     deadline = time.monotonic() + seconds
                     while time.monotonic() < deadline and vm.poll() is None:
-                        if (marker + '\r\n').encode() in console.read_bytes():
+                        if (marker + '\r\n').encode() in signal.read_bytes().splitlines(keepends=True):
                             break
                         time.sleep(0.02)
                     else:
@@ -117,15 +119,22 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                     vm.kill()
                     vm.wait(timeout=10)
     output = console.read_text(errors='replace')
+    signals = signal.read_text().splitlines()
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
-        assert output.splitlines().count(marker) == 1, output[-6000:]
+        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault',
+                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault'}
+        if phase in faults:
+            assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
+            output += '\n' + signals.pop(0) + '\n'
+        assert signals == [marker], (signals, output[-6000:])
         if phase in ('fault', 'partial'):
-            assert 'M3:ordinary-native-write-ack' not in output, output[-6000:]
             assert 'I/O error, dev vda' in output, output[-6000:]
         assert 'M3:exit=' not in output, output[-6000:]
     else:
+        assert signals == (['M3:frontier-ready'] if intervene is not None else
+                           ['M3:ordinary-native-write-ack'] if phase == 'write' else []), (signals, output[-6000:])
         assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
         assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]

@@ -7,7 +7,26 @@ bb=/bin/busybox
 # Fixed public test key, never for a real deployment.
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$($bb printf '%064d' 0 | $bb tr '0' '4' | $bb sed 's/44/42/g')
 $bb mount -t devtmpfs dev /dev
+# Keep synchronization markers separate from delayed kernel diagnostics.
 exec </dev/console >/dev/console 2>&1
+signal() {
+    case "$1" in
+        M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
+        M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
+        M3:ordinary-metasyncfault-cut|M3:ordinary-livefault-cut|\
+        M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
+        M3:ordinary-foldretirefault-cut)
+            # Record the same kernel error before permitting the host to cut.
+            # Kernel logging can lag the failed syscall.
+            tries=0
+            until $bb dmesg | $bb grep -m 1 -F 'I/O error, dev vda' >/fault-observed; do
+                tries=$((tries+1)); [ "$tries" -lt 100 ] || return 1
+                $bb sleep 0.01
+            done
+            $bb cat /fault-observed >/dev/ttyS1;;
+    esac
+    printf '%s\n' "$1" >/dev/ttyS1
+}
 trap 'rc=$?; echo "M3:exit=$rc"; $bb poweroff -f' EXIT
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
@@ -158,7 +177,7 @@ blockwrite|blockchecked)
         exec 9<&-
         $bb dd if=/first of=/dev/tidefs bs=4096 count=1 oflag=direct conv=notrunc,fsync
         $bb dd if=/second of=/dev/tidefs bs=4096 count=1 seek=1 oflag=direct conv=notrunc,fsync
-        echo M3:ordinary-block-write-ack
+        signal M3:ordinary-block-write-ack
         while :; do $bb sleep 1; done
     fi
     $bb sha256sum "$f" >/before
@@ -177,16 +196,13 @@ blockwrite|blockchecked)
     $bb sha256sum -c /before
     echo M3:ordinary-named-blockchecked-verified;;
 publishfault)
-    # Report the failed I/O before the cut marker without asynchronous
-    # printk interrupting that marker on the shared serial console.
     $bb dmesg -n 1
     $bb yes Z | $bb head -c 4096 >/data
     exec 9<"$f"
     $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume" ordinary_write=1
     exec 9<&-
     if $bb dd if=/data of=/dev/tidefs bs=4096 count=1 oflag=direct conv=notrunc,fsync; then exit 13; fi
-    $bb dmesg
-    echo M3:ordinary-block-publication-fenced
+    signal M3:ordinary-block-publication-fenced
     while :; do $bb sleep 1; done;;
 prepareold)
     $bb sha256sum "$f" >/before
@@ -228,10 +244,10 @@ frontier|dirsync)
     exec 8</native
     if [ "$phase" = dirsync ]; then
         /bin/check-directory dirsync ready
-        echo M3:ordinary-dirsync-cut
+        signal M3:ordinary-dirsync-cut
         while :; do $bb sleep 1; done
     fi
-    echo M3:frontier-ready
+    signal M3:frontier-ready
     read -r go
     [ "$go" = damaged ]
     # The disposable backing member was altered outside this VM. Drop its
@@ -273,11 +289,11 @@ write|cut|fault|partial)
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 8; fi
         $bb grep -F 'Structure needs cleaning' /refusal
-        echo M3:ordinary-native-write-fenced
+        signal M3:ordinary-native-write-fenced
         while :; do $bb sleep 1; done
     fi
     /bin/check-write write /native/subdir/ordinary
-    echo M3:ordinary-native-write-ack
+    signal M3:ordinary-native-write-ack
     if [ "$phase" = cut ]; then
         while :; do $bb sleep 1; done
     fi
@@ -311,7 +327,7 @@ resumezero|resumeone)
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     $bb grep -E ' /native rw.* - tidefs .* rw([, ]|$)' /proc/self/mountinfo
     /bin/check-write "$phase" /native/subdir/ordinary
-    echo M3:ordinary-native-resume-ack
+    signal M3:ordinary-native-resume-ack
     while :; do $bb sleep 1; done;;
 checkzero|checkone)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
@@ -384,9 +400,8 @@ dircreate|dirfault)
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 36; fi
         $bb grep -F 'Structure needs cleaning' /refusal
-        $bb dmesg
     fi
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 dirold|dirrepair|dirhandoff|dirinvalid)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
@@ -403,7 +418,7 @@ dirold|dirrepair|dirhandoff|dirinvalid)
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
         /bin/check-directory "$phase" /native "$create_kind" "$create_fill"
         if [ "$phase" = dirrepair ]; then
-            echo M3:ordinary-dirrepair-cut
+            signal M3:ordinary-dirrepair-cut
             while :; do $bb sleep 1; done
         fi
         $bb umount /native
@@ -444,12 +459,11 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
                 $bb umount /native
                 if tidefsctl filesystem mount "$target" /native --owner kernel "--$access" >/refusal 2>&1; then exit 38; fi
                 $bb grep -F 'Structure needs cleaning' /refusal
-            fi
-            $bb dmesg;;
+            fi;;
         esac
         case "$phase" in
         growlive|growfault|growrepair)
-            echo "M3:ordinary-$phase-cut"
+            signal "M3:ordinary-$phase-cut"
             while :; do $bb sleep 1; done;;
         esac
         $bb umount /native
@@ -477,8 +491,7 @@ metasync|metasyncfault)
         $bb grep -F 'Structure needs cleaning' /refusal
     fi
     $bb cat /meta-observation
-    $bb dmesg
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 metacold|metarepair|metahandoff)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
@@ -490,7 +503,7 @@ metacold|metarepair|metahandoff)
     /bin/check-write metaverify /native/subdir/ordinary
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
     if [ "$phase" = metarepair ]; then
-        echo M3:ordinary-metarepair-cut
+        signal M3:ordinary-metarepair-cut
         while :; do $bb sleep 1; done
     fi
     $bb umount /native
@@ -514,7 +527,7 @@ live|livefault)
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 33; fi
         $bb grep -F 'Structure needs cleaning' /refusal
     fi
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 partfault|partnext)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
@@ -527,7 +540,7 @@ partfault|partnext)
         tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
         /bin/check-write partnext /native/subdir/ordinary
     fi
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 partcheck)
     $bb sha256sum "$f" >/before
@@ -558,7 +571,7 @@ whole|wholefold|wholefault)
             /bin/check-write wholecheck /native/subdir/ordinary
         fi
     fi
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 repairbad)
     $bb sha256sum "$f" >/before
@@ -574,14 +587,14 @@ repairseal)
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     /bin/check-write wholecheck /native/subdir/ordinary
-    echo M3:ordinary-repairseal-cut
+    signal M3:ordinary-repairseal-cut
     while :; do $bb sleep 1; done;;
 repairwrite)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     /bin/check-write repairwrite /native/subdir/ordinary
-    echo M3:ordinary-repairwrite-cut
+    signal M3:ordinary-repairwrite-cut
     while :; do $bb sleep 1; done;;
 repaircheck)
     $bb sha256sum "$f" >/before
@@ -619,11 +632,8 @@ foldretire|foldretirefault)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
-    # As in publishfault, keep kernel diagnostics out of the cut marker.
-    $bb dmesg -n 1
     /bin/check-write "$phase" /native/subdir/ordinary
-    if [ "$phase" = foldretirefault ]; then $bb dmesg; fi
-    echo "M3:ordinary-$phase-cut"
+    signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 foldretirenew)
     $bb sha256sum "$f" >/before

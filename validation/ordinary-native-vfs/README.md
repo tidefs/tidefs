@@ -150,3 +150,20 @@ Rocq 9.0.1 rechecked [`NativeRetainedFrontier.v`](../../proofs/local-namespace/N
 before the run. The two damage cases used the unchanged fixture with only
 its outer case list restricted. This result is not a full native run or a
 performance qualification.
+
+### VM cut signal
+
+The runner captures guest cut markers on a second serial port. Kernel logs
+and command output stay on the main console. Before a fault-injected cut,
+the guest also waits for and records the expected device I/O error. That
+keeps a delayed kernel message from splitting the cut marker or disappearing
+when the host stops QEMU.
+
+The full 264-boot suite passed with this harness and the two native modules
+built from `tidefs/tidefs@efba223d7`, using the Linux 7.3.8 fixture kernel and
+its earlier fixture CLI. Before the harness change, kernel output split the
+partial-fold cut marker and the run stopped without making that cut. The
+rerun reached the same fault and verified the selector state and cold
+readback. Evidence manifest SHA-256:
+`fc2269b87f8fb149b3ae13a3fbd03bde5af0cae8934f664b26d3ff3a2753f92a`.
+This is VM recovery evidence, not an installed-package or physical-power gate.
