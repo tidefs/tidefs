@@ -510,6 +510,32 @@ legal placements and report debt removed after selection. Do not equate
 an available worker, an extent-only drain, or a wider read allowance
 with progress on metadata debt.
 
+Count the retirement turn's **net change in verification work**. A turn
+can remove some rows and still add debt for the metadata it replaces.
+For each hard limit (selected pages, verification bytes, and replay
+budget), derive the charge from the complete selected successor, then
+add the next write's worst-case increase and outstanding grants. Do not
+infer fewer pages from fewer rows. At the limit, the turn must remove
+at least as much work as it creates plus what the next write can add.
+For example, removing eight selected pages and adding seven leaves room
+for one more, not two. A prepared but unselected turn buys no headroom;
+an uncertain publication requires recovery before admission resumes.
+This headroom is a work budget, not evidence that the Pool can reuse
+the underlying addresses.
+
+[ReclaimFoldAdmission.v](../../proofs/local-root/ReclaimFoldAdmission.v)
+checks this rule per charge dimension. It assumes exact charges for the
+selected successor, not a row-to-page estimate. In the mounted trial,
+record the peak and net change in those charges as well as append-window
+use. At the hard limit, run the exact-fit and one-short cases with and
+without a retained root. If one turn cannot make enough room, require a
+bounded, funded sequence or refuse the overwrite. Reprice after each
+selection; never credit unselected future turns. This avoids speculative
+I/O on a cheap singleton. At scale, make the same check per Pool and
+reserve legal placements on each required member. Compare accepted work,
+refusals, and drain cost with matched OpenZFS and Ceph workloads before
+changing the default.
+
 First trial one sync: check its captured pages and receipts on an
 existing host lane without holding the mounted owner. Before selection,
 match the predecessor, member and receipt lifetimes, and admitted

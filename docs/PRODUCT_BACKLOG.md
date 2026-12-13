@@ -13962,6 +13962,9 @@ control completed 48 writes; the trial completed at most seven. At the
 stall, the remaining rows were filesystem metadata and the raw
 checkpoint was not due. Keep the trial off `master`. The next path needs
 funded progress for metadata debt while the append span still has room.
+The [admission rule](design/foreground-storage-redesign.md#preserve-file-sync-damage-refusal)
+counts the selected successor's net verification cost, including debt
+created by retirement. Unselected work cannot make room for a write.
 
 **Idle turns did not keep mounted reclaim under the trial bound.**
 On a [strict Linux FUSE singleton](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),

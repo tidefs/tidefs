@@ -121,6 +121,41 @@ Theorem uncertain_fold_holds_replay_charge folded :
   release_replay NeedsRecovery folded = 0.
 Proof. reflexivity. Qed.
 
+(* One hard-bound coordinate (e.g. selected verification bytes). Count
+   the complete successor, including metadata the turn itself displaces.
+   A quoted decrease buys no admission until the Pool selects that root. *)
+Definition admits_after_retirement outcome limit before removed created incoming :=
+  match outcome with
+  | NoWrite => before + incoming <=? limit
+  | Selected => (removed <=? before) && (before - removed + created + incoming <=? limit)
+  | NeedsRecovery => false
+  end.
+
+Theorem retirement_at_limit_needs_net_relief limit removed created incoming :
+  admits_after_retirement Selected limit limit removed created incoming = true <->
+  removed <= limit /\ created + incoming <= removed.
+Proof. unfold admits_after_retirement. rewrite andb_true_iff, !Nat.leb_le. lia. Qed.
+
+Theorem retirement_admission_covers_selected_successor limit before removed created incoming :
+  admits_after_retirement Selected limit before removed created incoming = true ->
+  before - removed + created + incoming <= limit.
+Proof. unfold admits_after_retirement. rewrite andb_true_iff, !Nat.leb_le. tauto. Qed.
+
+Theorem unselected_retirement_cannot_buy_headroom limit before removed created incoming :
+  limit < before + incoming ->
+  admits_after_retirement NoWrite limit before removed created incoming = false.
+Proof. unfold admits_after_retirement. apply Nat.leb_gt. Qed.
+
+Theorem uncertain_retirement_cannot_admit limit before removed created incoming :
+  admits_after_retirement NeedsRecovery limit before removed created incoming = false.
+Proof. reflexivity. Qed.
+
+Example gross_retirement_does_not_buy_the_next_write :
+  admits_after_retirement Selected 32 32 8 7 2 = false /\
+  admits_after_retirement Selected 32 32 8 6 2 = true /\
+  admits_after_retirement NoWrite 32 32 8 6 2 = false.
+Proof. repeat split; reflexivity. Qed.
+
 (* The owner applies an optional fence only to requests that would add
    debt for the exact key. Shared capacity and all normal conflicts are
    charged before this test. The fence grants no right to retire a row. *)
@@ -147,5 +182,9 @@ Print Assumptions selected_turn_reduces_frozen_rank.
 Print Assumptions installed_fold_is_a_selected_turn.
 Print Assumptions enough_successful_turns_clear_the_frozen_batch.
 Print Assumptions uncertain_fold_holds_replay_charge.
+Print Assumptions retirement_at_limit_needs_net_relief.
+Print Assumptions retirement_admission_covers_selected_successor.
+Print Assumptions unselected_retirement_cannot_buy_headroom.
+Print Assumptions uncertain_retirement_cannot_admit.
 Print Assumptions hot_key_alone_is_deferred.
 Print Assumptions unrelated_key_keeps_its_admission.
