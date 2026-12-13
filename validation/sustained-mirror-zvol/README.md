@@ -1122,6 +1122,44 @@ change but does not qualify performance, repeatability or cold readiness.
 | Three untraced pairs | `bb54d28b3024c4eaf5612fe4237af091c7bfa2155733059cf98f79c049865244` |
 | Write and cold recovery console manifest | `72b5e3862162b8f0376b38b2e002729ec7ea7089dfa9e3eae98e665ebbee1e63` |
 
+#### Time inside mounted volume sync
+
+One diagnostic run on the signed `6c4eb1c3` install paired all 12,289
+volume `fsync` calls with their mounted callbacks. The run exported and
+reopened with the exact live file, live volume, saved file, clone, and
+rollback. After the last file sync, 11,044 volume syncs took 63.452 s.
+These exclusive totals sum to that interval:
+
+| Phase | Wall seconds |
+| --- | ---: |
+| Pool checkpoint preparation | 31.585 |
+| Receipt selection inside checkpoint selection | 16.036 |
+| Other work in the Pool shared checkpoint | 8.737 |
+| Outside the mounted callback | 2.848 |
+| Volume Runtime outside the shared checkpoint | 1.670 |
+| Mounted callback outside the Volume Runtime flush | 1.220 |
+| Canonical roster verification in selection | 0.682 |
+| Other work in checkpoint selection | 0.673 |
+| Separate full-member sync inside selection | 0 |
+
+The prepare and receipt-selection frames include their own member work.
+No separate full-member sync frame inside selection does not mean there
+was no barrier. The trace measures elapsed time, not CPU use or a causal
+speedup. It does not qualify performance or authorize skipping readbacks
+or barriers. The Rocq model checks accounting for ordered, nested spans;
+the runner checks the actual binary's call frames, timestamp windows,
+and absence of lost records. An earlier capture used a Runtime frame
+that was inlined on this path and was rejected by the parser.
+
+| Sync trace evidence | SHA-256 |
+| --- | --- |
+| ROCQ check log | `44db039f8ca3ecbcb46d9984ac1f4963a55c880a761ecc3ddef4b2aed6c65d57` |
+| Parser refusal checks | `c294fa96fe535bf76edeb3bb5904e4c21005af83817c6a5ff32015a27b162d40` |
+| Diagnostic result | `7458f78ca4903561fada1a2a764c93a3cc82930e003d3962ba8b22581688ffa6` |
+| Compressed trace | `3041a060af061ba0abe513624f4a4eafc24c2a98e8ac5c8cf278f970498e493d` |
+| Write console | `20e553b351bf88d8eb089c016ad478437223a7ac92038227d90823ee78df6a01` |
+| Cold recovery console | `5f319fabd65fd41f61160ee4cfe78b5f6e7f8cc126dd54ac7ce335d4bd71a46f` |
+
 | Published install evidence | SHA-256 |
 | --- | --- |
 | Signed transfer manifest | `2718838ea91c06f03d91907ab57995bfa38286769ffd9248757c5b91d4574a6a` |
