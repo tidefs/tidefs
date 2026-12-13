@@ -2141,11 +2141,22 @@ in the same four-source window from being cleaned. The
 reused the freed space for a 256 KiB allocation on the original
 attachment and recovered both full images.
 
-**Taken — Pool cache delivery: per-page verification in a named pack move.**
-Try placing independently checked 4 KiB ranges in one sealed pack using the
-existing leaf codec. Keep the ordinary source receipt and full-allocation
-checks, the publication order, and default moves unchanged. Compare small
-and wide direct reads, metadata cost, and cold live and snapshot recovery.
+**Not shipped — per-page verification in a named pack move.**
+The experiment at `tidefs/tidefs@c52d08829` splits moved spans into 4 KiB
+ranges in one sealed pack after the ordinary full-source receipt checks.
+The existing leaf codec still binds each range to the pack; the default
+move and the publication order are unchanged. Linux ublk read 4 KiB
+instead of 64 KiB for a sampled 4 KiB reply. A 64 KiB request read the
+same bytes in sixteen calls instead of one. A split 64 KiB span adds
+1,080 bytes of leaf rows before framing. Both layouts recovered exact
+live and snapshot images after a guest cut and refused the stale instance.
+
+Six rotated runs per arm returned 147,456 exact direct reads across two
+sizes. Page ranges reached 69% of zvol throughput at 1.44× its p95 for
+4 KiB reads and 31% at 2.79× p95 for 64 KiB reads. The reference exceeded
+the 5% variation allowance at both sizes. Keep the runtime and fixtures
+on `experiment/named-pack-page-ranges`. This does not qualify per-page
+layout as the default or establish a physical-media performance result.
 
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
