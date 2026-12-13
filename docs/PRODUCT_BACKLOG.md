@@ -24919,6 +24919,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, independent retries for mounted read-cache space.**
+Keep other files' refusal records when a sibling funds a repeated read.
+Check that separate windows qualify in one pass without extra donor
+losses. Preserve generation checks, invalidation and the four-group bound.
+
 **Pool status shows remembered refusals before the first payload charge.**
 [Mounted checks](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
 showed eight whole files in one group on the child and two windows in
