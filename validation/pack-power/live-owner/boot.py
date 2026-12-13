@@ -1,0 +1,43 @@
+import re, subprocess as sp, sys, time
+from pathlib import Path
+
+def start(mode):
+    name = Path(f'{mode}.console')
+    with name.open('xb') as log:
+        vm = sp.Popen(['qemu-system-x86_64', '-nodefaults', '-no-reboot', '-display', 'none',
+            '-serial', 'stdio', '-monitor', 'none', '-nic', 'none', '-m', '1536', '-smp', '2',
+            '-accel', 'kvm', '-kernel', sys.argv[1], '-initrd', 'boot.gz', '-append',
+            f'console=ttyS0 panic=-1 quiet rdinit=/init mode={mode}',
+            '-drive', 'file=member.raw,format=raw,if=none,id=member,cache=none',
+            '-device', 'virtio-blk-pci,drive=member,serial=tidefs-pack-live',
+            '-drive', 'file=backing.raw,format=raw,if=none,id=backing,cache=none',
+            '-device', 'virtio-blk-pci,drive=backing,serial=tidefs-pack-verity'],
+            stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+    return vm, name
+
+vm, file = start('write')
+try:
+    deadline = time.monotonic() + 180
+    while vm.poll() is None and time.monotonic() < deadline:
+        log = file.read_text(errors='replace')
+        if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
+            assert 'PACK-LIVE-EXIT' not in log and 'PACK-LIVE-STATUS' in log
+            vm.kill()
+            assert vm.wait(10) == -9
+            print(f'Killed guest with original descriptor open at diskseq {m[1]}', flush=True)
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError(file.read_text(errors='replace')[-6000:])
+finally:
+    if vm.poll() is None:
+        vm.kill(); vm.wait(10)
+vm, file = start('cold')
+try:
+    rc = vm.wait(90)
+    log = file.read_text(errors='replace').splitlines()
+    assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
+    print('Exact cold live and snapshot images; retired instance refused', flush=True)
+finally:
+    if vm.poll() is None:
+        vm.kill(); vm.wait(10)

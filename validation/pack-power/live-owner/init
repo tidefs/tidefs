@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+export PATH=/bin LC_ALL=C HOME=/root
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; test ! -f /client.log || cat /client.log; echo "PACK-LIVE-EXIT $rc"; poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t ext4 /dev/vdb /backing
+[ "$(cat /sys/block/vda/serial)" = tidefs-pack-live ]
+[ "$(cat /sys/block/vdb/serial)" = tidefs-pack-verity ]
+[ -b /dev/vda1 ] && [ "$(cat /sys/block/vda/vda1/size)" = 524288 ]
+insmod /ublk.ko
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
+mode=
+for word in $(cat /proc/cmdline); do case "$word" in mode=*) mode=${word#*=};; esac; done
+pool=packtest
+target=$pool/data
+ctl() { /bin/tidefsctl "$@"; }
+packs() { ctl block local-packs "$target" --json "$@"; }
+attach() {
+    ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & owner=$!
+    i=0
+    until [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /client.log; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 400 ]; sleep .05
+    done
+}
+detach() { ctl pool export "$pool"; wait "$owner"; [ ! -e /dev/ublkb0 ]; }
+instance() { sed -n 's/.*"instance":[[:space:]]*"\([0-9a-f]*\)".*/\1/p'; }
+case "$mode" in
+write)
+    mkdir -m 700 /backing/packs
+    ctl pool create "$pool" --no-mount --devices /dev/vda1
+    ctl volume create "$target" --size 67108864 --devices /dev/vda1
+    attach
+    exec 3<>/dev/ublkb0
+    head -c 65536 /dev/urandom >/tmp/first
+    fd-check write 1048576 /tmp/first
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/snapshot.sha
+    exec 3>&-
+    detach
+    # Seed the snapshot before the continuously attached operation begins.
+    ctl snapshot create "$target@saved" --devices /dev/vda1
+    attach
+    exec 3<>/dev/ublkb0
+    seq1=$(cat /sys/block/ublkb0/diskseq)
+    statline=$(packs status); echo "PACK-LIVE-STATUS $statline"
+    echo "$statline" | grep -q '"directory":[[:space:]]*null'
+    echo "$statline" | grep -q '"publication_requires_reopen":[[:space:]]*false'
+    inst=$(printf '%s\n' "$statline" | instance); [ "${#inst}" = 32 ]
+    if packs configure /backing/packs --instance 00000000000000000000000000000000 >/tmp/refused 2>&1; then exit 31; fi
+    grep -q 'stale attachment instance' /tmp/refused; [ -z "$(ls -A /backing/packs)" ]
+    if ctl block local-packs "$pool/other" status >/tmp/refused 2>&1; then exit 32; fi
+    grep -q 'original attachment only' /tmp/refused
+    packs configure /backing/packs --instance "$inst" | tee /tmp/configured
+    grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
+    # Birth unique to the live graph so this turn has a distinct packed allocation.
+    head -c 65536 /dev/urandom >/tmp/second
+    fd-check write 2097152 /tmp/second
+    packs move 2 --instance "$inst" | tee /tmp/moved
+    grep -q '"moved":[[:space:]]*true' /tmp/moved
+    packs move 2 --instance "$inst" | tee /tmp/noop
+    grep -q '"moved":[[:space:]]*false' /tmp/noop
+    [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    fd-check read 2097152 /tmp/second
+    fd-check read 1048576 /tmp/first
+    head -c 4096 /dev/urandom >/tmp/third
+    fd-check write 3145728 /tmp/third
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    sync
+    echo "PACK-LIVE-CUT diskseq=$seq1"
+    while :; do sleep 60; done;;
+cold)
+    attach
+    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
+    [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
+    if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
+    grep -q 'stale attachment instance' /tmp/refused
+    detach
+    # Independent cold snapshot oracle, not the live move/reuse mechanism.
+    ctl snapshot rollback "$target@saved" --devices /dev/vda1
+    attach
+    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/snapshot.sha)" ]
+    detach
+    echo PACK-LIVE-COLD-OK;;
+*) exit 12;;
+esac
