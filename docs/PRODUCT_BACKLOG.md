@@ -2579,11 +2579,14 @@ an interrupted removal, and the label-scan control all recovered the exact
 5 MiB file and passed the snapshot scrub on read-only reopen. No admission
 or runtime behavior changed.
 
-**Taken — snajpagent bb61, nonwriting offline dataset listing.** Make
-`dataset list`, `filesystem list`, and `volume list` with explicit members
-read an exported Pool without activating or rewriting it. Retain the live
-owner route and local import exclusion. Offline properties, snapshot listing,
-and mutation commands are outside this slice.
+**Offline dataset listing opens exported members read-only.** On Linux
+`6.8.0-147-generic`, the previous `dataset list --devices` opened members
+writable. The [carrier check](../validation/offline-dataset-list/README.md)
+now verifies exact dataset, filesystem, and volume names on a singleton
+and a mirror, with read-only member opens and unchanged images. An imported
+read-only owner supplies the live mountpoint. Hiding its endpoint leaves the
+import claim intact and causes refusal rather than an offline reopen.
+Offline properties, snapshot listing, and mutation commands are unchanged.
 
 **Taken — snajpagent deeb, nonwriting offline snapshot listing.** Make
 `snapshot list --devices` read an exported Pool without activating or rewriting
