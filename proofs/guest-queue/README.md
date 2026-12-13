@@ -159,6 +159,12 @@ probe even if its writable open could advance the generation. These checks
 assume the caller retains the returned floor and the selected Pool has a
 single history. They don't detect forks at the same generation.
 
+`FileAccess.restricted_file_grant` combines the session restriction with
+resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)
+allows neither a writable reopen nor label writes on export. Correct catalog
+resolution and FUSE error handling are assumptions. The [Linux test](../../gateware/frame/README.md#boot-linux-against-the-litex-card)
+checks the two restrictions separately on the same child filesystem.
+
 `successor_requires_return` checks the [supervisor's replacement rule](../../gateware/frame/linux/storage.py).
 Advancing the session requires drain, successful worker exit and a complete
 return with a generation at least as new as the opening pin. Each worker

@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.Bool Arith.PeanoNat Lia.
+From TideMount Require MountLabelActivation.
 
 (* One stop-and-wait lane in one installed session. A tag names the
    authenticated request, including domain, direction and ordinal. The
@@ -129,3 +130,26 @@ Proof.
   repeat rewrite andb_true_iff in H. rewrite Nat.leb_le in H.
   intros [= E F]. subst floor next. intuition.
 Qed.
+
+(* The card names a dataset, not a FUSE opcode allowlist. The ordinary
+   mount resolves the effective catalog property, including inheritance.
+   [opened] includes successful policy resolution and runtime admission. *)
+Module FileAccess.
+Import MountLabelActivation.
+
+Definition select_access requested catalog :=
+  if requested || catalog then ReadOnly else Writable.
+
+Theorem restricted_file_grant requested catalog exact opened :
+  requested = true \/ catalog = true ->
+  let access := select_access requested catalog in
+  serve_carrier access exact opened <> Some ReopenWritable /\
+  writes_on_export (after_probe (claim requested) access exact) = false.
+Proof.
+  intros H. assert (select_access requested catalog = ReadOnly) as E.
+  { unfold select_access. now rewrite (proj2 (orb_true_iff _ _) H). }
+  rewrite E. split.
+  - apply (proj1 (no_writable_effects_for_readonly_carrier exact opened)).
+  - apply resolved_readonly_cannot_touch_labels.
+Qed.
+End FileAccess.

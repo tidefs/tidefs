@@ -40,13 +40,14 @@ int main(int argc, char **argv) {
     static unsigned char result[4096] __attribute__((aligned(4096)));
     unsigned long long bytes = 0;
     CHECK(getppid() == 1 && getpid() != 1);
-    int readback = argc == 2 && !strcmp(argv[1], "readback");
+    int restricted = argc == 2 && !strcmp(argv[1], "restricted");
+    int readback = restricted || (argc == 2 && !strcmp(argv[1], "inherited"));
     CHECK(argc == 1 || readback);
     int disk = open("/dev/vda", (readback ? O_RDONLY : O_RDWR) | O_DIRECT);
     CHECK(disk >= 0);
     int ro = -1;
     CHECK(ioctl(disk, BLKROGET, &ro) == 0 && ro == readback);
-    if (readback) {
+    if (restricted) {
         // Linux can defer refusal until the first write to the block device.
         int writer = open("/dev/vda", O_RDWR | O_DIRECT);
         if (writer >= 0) {
@@ -80,7 +81,7 @@ int main(int argc, char **argv) {
     CHECK(memcmp(page, result, sizeof page) == 0);
     CHECK(pread(disk, result, 512, bytes - 512) == 512 && !memcmp(page, result, 512));
     CHECK(pread(disk, result, 512, bytes) == 0);
-    if (readback) {
+    if (restricted) {
         static unsigned char volume[128 * 1024] __attribute__((aligned(4096)));
         static unsigned char expected[sizeof volume];
         memcpy(expected + 4096, page, sizeof page);
@@ -118,6 +119,12 @@ int main(int argc, char **argv) {
         CHECK(fd >= 0 && close(fd) == 0 && unlink(tmp) == 0);
         int dir = open("/mnt/work", O_RDONLY | O_DIRECTORY);
         CHECK(dir >= 0 && fsync(dir) == 0 && syncfs(dir) == 0 && close(dir) == 0);
+    } else {
+        CHECK(open(path, O_WRONLY | O_TRUNC) == -1 && errno == EROFS);
+        CHECK(open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EROFS);
+        CHECK(unlink(path) == -1 && errno == EROFS);
+        CHECK(stat(tmp, &st) == -1 && errno == ENOENT);
+        printf("Linux: %s read-only filesystem refused truncate, create and unlink\n", argv[1]);
     }
     CHECK(stat(path, &st) == 0 && st.st_nlink == 1 && (st.st_mode & 0777) == 0640);
     CHECK(st.st_size == sizeof payload);

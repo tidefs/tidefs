@@ -27,9 +27,14 @@ reprobe() {
     echo "${1##*/}" >"$driver/bind"
     [ -L "$1/driver" ]
 }
-reprobe 1
-$bb mount -t virtiofs -o rw tidefs /mnt
-reprobe 0
-/bin/probe readback
-$bb umount /mnt
+# Neither restriction comes from a read-only Linux mount. Leave the
+# second block driver attached across the last filesystem handoff.
+for mode in restricted inherited; do
+    reprobe 1
+    $bb mount -t virtiofs -o rw tidefs /mnt
+    $bb grep '^tidefs /mnt virtiofs rw,' /proc/mounts
+    if [ "$mode" = restricted ]; then reprobe 0; fi
+    /bin/probe "$mode"
+    $bb umount /mnt
+done
 echo 'PASSED Linux virtio-blk and virtio-fs'

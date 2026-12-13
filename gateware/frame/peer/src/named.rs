@@ -211,22 +211,27 @@ impl Target<'_> {
         link: Link<'_>,
         key: RootAuthenticationKey,
         persona: (u32, u32),
+        read_only: bool,
         ready: impl FnOnce(u64) -> io::Result<Grant>,
         mut observe: impl FnMut(u32, bool, bool),
     ) -> io::Result<u64> {
         let mut owner = pool_import_owned_for_filesystem_mount(
             self.devices,
             self.locks,
-            false,
+            read_only,
             Some(self.pool),
         )
         .map_err(error)?;
+        // An explicitly restricted claim can only open a read-only view.
+        // Otherwise defer writer activation until the adapter has resolved
+        // the dataset's effective (possibly inherited) access policy.
+        let view = if read_only {
+            AdmittedPoolOpen::ReadOnly
+        } else {
+            AdmittedPoolOpen::MountAccessProbe
+        };
         let probe = owner
-            .open_mounted_pool(
-                self.metadata,
-                &StoreOptions::default(),
-                AdmittedPoolOpen::MountAccessProbe,
-            )
+            .open_mounted_pool(self.metadata, &StoreOptions::default(), view)
             .map_err(error)
             .and_then(|pool| PoolRuntime::open(pool).map_err(error))
             .and_then(|runtime| self.check(&runtime));
@@ -249,7 +254,7 @@ impl Target<'_> {
                 ),
             foreground: true,
             debug: false,
-            read_only: false,
+            read_only,
             rebuild_only: false,
             writeback_cache: false,
             coherency_profile: Default::default(),

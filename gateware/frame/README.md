@@ -344,7 +344,7 @@ Look for `PASSED identical terminal write retries on both MACs`.
   member. A stale writer must fail before grant. Linux checks `BLKROGET`,
   attempts a direct write and compares all 128 KiB. The read-only session
   must leave the generation, member digest and modification time unchanged.
-- Filesystem exports `cardfs/home` as `tidefs`. Linux creates a directory
+- Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates a directory
   and file, writes 8,193 bytes, renames the open file, adds and removes a
   hard link and deletes a second inode to exercise the priority queue.
   The test requires successful file, directory and filesystem sync replies.
@@ -365,13 +365,22 @@ The [board model](linux/card.cpp) replaces each storage session after its
 driver resets the device. The manager waits for the worker to export the
 Pool and exit before starting another process. Before remounting, it
 substitutes an older clean copy of the same Pool and filesystem. A new
-worker must refuse that generation before offering a grant. Another worker
-then serves the current copy. The guest checks the surviving name,
-mode, link count, size, missing temporary name and both payloads. Neither
-replacement may dispatch a write. Both mounts must finish `DESTROY`.
-The board must report that both MACs drained. A dropped connection without that confirmation
-is an error. Expect `PASSED Linux` from both owners and the guest, and a
-zero exit status.
+worker must refuse that generation before offering a grant.
+
+Linux mounts the current copy twice more. Both mounts are `rw` in the
+**guest**. First the manager requests a read-only session on a writable
+dataset. Then it sets `access.readonly=on` on `cardfs/parent` and opens
+its child without the session restriction. The block driver stays attached
+across this last filesystem replacement.
+
+In each case Linux must get `EROFS` on truncate, create and unlink. The
+board checks for the errors on the filesystem link. Linux reads the synced
+file and disk and checks the file name, mode, link count, size and missing
+temporary name. The manager compares the member digest, modification time
+and generation across each read-only session. All three mounts must finish
+`DESTROY`. The board must report that both MACs drained. A dropped connection
+without that confirmation is an error. Expect `PASSED Linux` from both
+owners and the guest, and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
@@ -399,8 +408,11 @@ allocate session numbers or expose a management command.
    volume and an expected `read_only` value. The worker checks the effective
    property before and after opening the serving view. A read-only session
    doesn't activate writer labels. `serve_filesystem` takes a root
-   authentication key and a fixed local UID and GID. Each call owns one
-   standalone Pool import for one session. These aren't clustered exports.
+   authentication key, a fixed local UID and GID, and a `read_only` request.
+   For files this flag can restrict a mount but can't grant write access.
+   Pass `false` to follow the effective dataset policy, including inheritance.
+   Each call owns one standalone Pool import for one session. These aren't
+   clustered exports.
 3. In `ready`, use the checked generation and, for block, the exact
    capacity, serial and access mode. [Program the card](#provision-the-card-from-litex)
    over a trusted path. Return the matching `Grant` with a fresh key,
@@ -430,7 +442,9 @@ to stderr. The [test manager](linux/storage.py) shows the startup sequence:
 - Wait for a 37-byte ready record: two little-endian 64-bit values for
   generation and sector count, the 20-byte serial and a byte for read-only
   block access (1 for read-only, 0 for writable). The filesystem leaves the
-  last 29 bytes zero. Only then can the manager install the grant.
+  last 29 bytes zero: the mounted owner enforces access through the normal
+  FUSE dispatcher, not a feature bit on the card. Only after receiving the
+  whole record can the manager install the grant.
 - After `D`, read six little-endian 64-bit values: closing generation and
   five dispatch counts. Block counts reads, writes and flushes followed by
   two zeros. File counts successful `WRITE`, `FSYNC`, `FSYNCDIR`, `SYNCFS`

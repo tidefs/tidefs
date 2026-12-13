@@ -32,31 +32,35 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def command(cli, member, root, *args):
+    env = dict(os.environ, TMPDIR=str(member.parent))
+    if root:
+        env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = root.hex()
+    argv = [cli, *args, '--json', '--devices', member]
+    return json.loads(sp.check_output(argv, env=env, stdin=sp.DEVNULL, timeout=120))
+
+
 def provision(cli, directory, files):
     member = directory / 'member'
     with member.open('xb') as disk:
         disk.truncate(128 << 20)
     root = os.urandom(32) if files else b''
-    pool, name, kind, base = (('cardfs', 'home', 'filesystem', 3) if files else
+    pool, name, kind, base = (('cardfs', 'parent/home', 'filesystem', 3) if files else
                               ('cardblk', 'disk', 'volume', 1))
 
-    def create(obj, target, *options):
-        env = dict(os.environ, TMPDIR=str(directory))
-        if files:
-            env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = root.hex()
-        command = [cli, obj, 'create', target, *options, '--json', '--devices', member]
-        return json.loads(sp.check_output(command, env=env, stdin=sp.DEVNULL, timeout=120))
-
-    label = create('pool', pool, '--file-devices', '--no-mount')
+    label = command(cli, member, root, 'pool', 'create', pool, '--file-devices', '--no-mount')
     require(label['state'] == 'EXPORTED' and label['pool_name'] == pool, 'bad Pool export')
-    dataset = create(kind, pool + '/' + name, *([] if files else ['--size', '128KiB']))
+    if files:
+        command(cli, member, root, 'filesystem', 'create', pool + '/parent', '--no-mount')
+    options = ['--no-mount'] if files else ['--size', '128KiB']
+    dataset = command(cli, member, root, kind, 'create', pool + '/' + name, *options)
     require(dataset['ok'] and dataset['name'] == name and dataset['pool'] == pool
             and dataset['type'] == kind, 'bad dataset selection')
+    export = {'Filesystem': dict(uid=0, gid=0, read_only=False)} if files else {'Volume': dict(read_only=False)}
     selection = dict(devices=[str(member)], pool=list(UUID(label['pool_guid']).bytes),
                      name=name, dataset=list(UUID(dataset['id']).bytes), minimum_generation=1,
                      card=[2, 0, 0, 0, 0, base], owner=[2, 0, 0, 0, 0, base + 1],
-                     attachment=0x42 + files,
-                     export={'Filesystem': dict(uid=0, gid=0)} if files else {'Volume': dict(read_only=False)})
+                     attachment=0x42 + files, export=export)
     # Both admission probes need the supervisor's runtime directory before
     # writable activation. Never reuse another test's metadata directory.
     runtime = Path('/run/tidefs/pools') / UUID(label['pool_guid']).hex
@@ -107,16 +111,19 @@ def manage(peer, cli, directory, kind):
         shutil.copyfile(member, older)
     counts = [0] * 5
     with socket.socket(fileno=1) as board:
-        for session in (1, 2):
-            read_only = not files and session == 2
-            if read_only:
-                # No worker holds the Pool while the operator changes access.
-                command = [cli, 'volume', 'set', 'cardblk/disk', 'access.readonly=on',
-                           '--json', '--devices', member]
-                result = json.loads(sp.check_output(command, stdin=sp.DEVNULL, timeout=120,
-                                                    env=dict(os.environ, TMPDIR=str(directory))))
-                require(result['ok'], 'failed to make volume read-only')
+        for session in range(1, 4 if files else 3):
+            # Both second owners are restricted. In the third file session
+            # *only* the parent property prevents a writable mount.
+            if files:
+                selection['export']['Filesystem']['read_only'] = session == 2
+            if files and session == 3:
+                command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
+            block_ro = not files and session == 2
+            if block_ro:
+                command(cli, member, root, 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
+            if session > 1:
                 before = member_state(member)
+            if block_ro:
                 with worker(peer, selection, root, session) as (child, control, _, errors):
                     require(not control.recv(1), 'granted a stale writer')
                     refusal(child, errors, b'wrong volume access mode')
@@ -140,7 +147,7 @@ def manage(peer, cli, directory, kind):
                     sys.stderr.buffer.write(errors.read())
                     raise SystemExit('missing ready record')
                 opened, sectors = struct.unpack_from('<QQ', ready)
-                require(ready[36] == read_only and opened >= selection['minimum_generation'] and
+                require(ready[36] == block_ro and opened >= selection['minimum_generation'] and
                         sectors == (0 if files else 256), 'bad attachment')
                 board.sendall(ready + key)
                 # Worker EOF or output before D is a failure, never a new grant.
@@ -162,10 +169,10 @@ def manage(peer, cli, directory, kind):
                 writes = ops[0 if files else 1]
                 require(session == 1 or writes == 0, 'replacement replayed a write')
                 counts = [a + b for a, b in zip(counts, ops)]
-                if read_only:
+                if session > 1:
                     require(opened == closed and before == member_state(member),
                             'read-only service changed the Pool')
-                    print('PASSED stale writer refused, read-only member unchanged', file=sys.stderr)
+                    print(f'PASSED {kind} session {session} read-only member unchanged', file=sys.stderr)
                 selection['minimum_generation'] = closed
             print(f'{kind} worker {child.pid}: session {session} generation {opened} -> {closed}, '
                   f'writes {writes}', file=sys.stderr)

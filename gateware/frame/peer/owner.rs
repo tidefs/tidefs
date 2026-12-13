@@ -41,7 +41,7 @@ fn main() -> std::io::Result<()> {
     #[serde(deny_unknown_fields)]
     enum Export {
         Volume { read_only: bool },
-        Filesystem { uid: u32, gid: u32 },
+        Filesystem { uid: u32, gid: u32, read_only: bool },
     }
     if std::env::args_os().len() != 1 {
         return Err(io::Error::other("expected inherited ports only"));
@@ -103,7 +103,11 @@ fn main() -> std::io::Result<()> {
             |geometry, generation| ready(&mut manager, generation, Some(geometry)),
             |op, _, _| counts[op as usize] += 1,
         )?,
-        Export::Filesystem { uid, gid } => {
+        Export::Filesystem {
+            uid,
+            gid,
+            read_only,
+        } => {
             let mut root = [0; 32];
             // Read only from this worker's private socket, never the MAC.
             manager.read_exact(&mut root)?;
@@ -111,6 +115,7 @@ fn main() -> std::io::Result<()> {
                 link,
                 RootAuthenticationKey::from_bytes32(root),
                 (uid, gid),
+                read_only,
                 |generation| ready(&mut manager, generation, None),
                 |op, priority, success| {
                     if priority {

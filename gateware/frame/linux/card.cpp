@@ -43,6 +43,8 @@ struct Mac {
 
     void grant(bool files, uint64_t &generation, uint64_t &sectors, array<uint32_t, 5> &serial,
                bool initial) {
+        first_packet = packets;
+        refusals = 0;
         // Test harness only: little-endian generation, sectors, serial, mode, session key.
         uint8_t bytes[69];
         for (size_t i = 0; i < sizeof bytes;) {
@@ -105,6 +107,12 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
+        // Observe FUSE errors in the first reply sector, not upload ACKs.
+        if (files && !request[62] && !request[60] && !request[61] && n == 672) {
+            int32_t error;
+            memcpy(&error, reply.data()+132, sizeof error);
+            if (error == -EROFS) ++refusals;
+        }
         uint64_t sector;
         memcpy(&sector, request.data()+48, sizeof sector);
         // Count only part zero and don't count a withheld reply's retry.
@@ -148,7 +156,7 @@ struct Mac {
     vector<uint8_t> request;
     deque<vector<uint8_t>> replies;
     size_t cursor = 0;
-    unsigned packets = 0;
+    unsigned packets = 0, first_packet = 0, refusals = 0;
 
     bool drained() const {
         return request.empty() && sent.empty() && replies.empty() && delayed_sync.empty() && !cursor;
@@ -437,8 +445,8 @@ struct Board {
             require(net.packets == block_at_fence, "block transmission after fence");
         }
     }
-    // Diskless test policy: obtain a fresh grant on the first driver
-    // removal after I/O. There is no guest BAR for these controls.
+    // A reprobe can reset more than once. Only replace after actual I/O.
+    // The test manager, not the guest, selects the next grant.
     void replace(bool files) {
         if (!files) {
             require(net.writes == 4 && !net.need_flush && !net.need_read, "missing block sequence");
@@ -454,6 +462,7 @@ struct Board {
         require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
         require((files ? file : net).drained(), "MAC still active at replacement");
         auto &port = files ? file : net;
+        if (files && session[1] == 2) require(file.refusals >= 3, "missing restricted EROFS replies");
         port.drain();
         ++session[files];
         port.grant(files, generation[files], sectors, serial, false);
@@ -468,13 +477,14 @@ struct Board {
         c.bar_address = at & ~3u;
         c.bar_enable = ((1u << n)-1) << (at % 4);
         c.bar_data = value << shift;
-        bool released = write && at == 20 && n == 1 && value == 0 && (function ? file : net).packets;
+        auto &port = function ? file : net;
+        bool released = write && at == 20 && n == 1 && value == 0 && port.packets > port.first_packet;
         if (function && released) resetting_file = true;
         for (int i = 0; i < 128; ++i) {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
-            if (released && session[function] == 1) replace(function);
+            if (released && session[function] < (function ? 3 : 2)) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
@@ -508,7 +518,8 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
-        require(session[1] == 2 && session[0] == 2, "missing driver replacement");
+        require(session[1] == 3 && session[0] == 2, "missing driver replacement");
+        require(file.refusals >= 3, "missing inherited EROFS replies");
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");
         require(block.interrupts && fs.interrupts && net.packets && file.packets,
                 "missing interrupt or storage traffic");

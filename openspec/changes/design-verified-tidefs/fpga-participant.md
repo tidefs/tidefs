@@ -622,6 +622,26 @@ and after read-only service. Separately post an OUT below the driver and
 try a write at the peer boundary. A guest `BLKROGET` check alone tests
 neither. Keep the mounted file device available throughout the switch.
 
+### Restrict a named filesystem session
+
+A trusted manager can restrict a new filesystem session to read-only.
+Pass that request to both the Pool claim and the ordinary mounted owner.
+Use a read-only view for the identity and generation check on such a
+claim. Otherwise probe without label activation and let the ordinary
+mount path resolve the effective dataset policy before admitting writes.
+Neither the guest's mount flags nor a new session may override an
+inherited read-only property. A failed open must not retry with more
+access. Keep the existing authenticated FUSE request and error paths:
+the card need not replicate the catalog or classify filesystem mutations.
+
+Test both restrictions independently. First remount a writable dataset
+through a restricted owner. Then restrict only the parent and remount
+without the operator restriction. Keep Linux mounted `rw` each time.
+Check that mutation attempts return `EROFS`, the guest can read the
+synced file and disk, and the filesystem member and generation don't
+change from admission to clean export. Retain the block session across
+the second filesystem replacement.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of

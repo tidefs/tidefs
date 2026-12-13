@@ -3,13 +3,15 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-mkdir "$work/root" "$work/guest"
+mkdir "$work/root" "$work/guest" "$work/mount"
+cp "$here/../mount-admission/MountLabelActivation.v" "$work/mount/"
 cp "$here/../local-root/RootPublication.v" "$work/root/"
 for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow CardPeer WriterReservation PortReservation; do cp "$here/$unit.v" "$work/guest/"; done
-cd "$work"; set -- -q -Q root TideRoot -Q guest TideGuest
+cd "$work"; set -- -q -Q root TideRoot -Q guest TideGuest -Q mount TideMount
 rocq compile "$@" root/RootPublication.v
+rocq compile "$@" mount/MountLabelActivation.v
 for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow CardPeer WriterReservation PortReservation; do rocq compile "$@" "guest/$unit.v"; done
-rocq check -silent -Q root TideRoot -Q guest TideGuest TideGuest.StableWrite TideGuest.SectorWindow TideGuest.CardPeer TideGuest.WriterReservation TideGuest.PortReservation
+rocq check -silent -Q root TideRoot -Q guest TideGuest -Q mount TideMount TideGuest.StableWrite TideGuest.SectorWindow TideGuest.CardPeer TideGuest.WriterReservation TideGuest.PortReservation
 cat > guest/Audit.v <<'END'
 From Stdlib Require Import Strings.String.
 From TideGuest Require Import StableWrite SectorWindow CardPeer WriterReservation PortReservation.
@@ -26,6 +28,7 @@ Print Assumptions failed_dispatch_terminal.
 Print Assumptions file_successor_floor.
 Print Assumptions old_file_copy_refused.
 Print Assumptions successor_requires_return.
+Print Assumptions FileAccess.restricted_file_grant.
 Print Assumptions stale_before_bind.
 Print Assumptions bound_selected.
 Print Assumptions refused_port_drops.
@@ -44,7 +47,7 @@ Print Assumptions error_can_hide_commit.
 Print Assumptions lost_ring_cut_never_reenters.
 END
 rocq compile "$@" -output-directory . guest/Audit.v >audit.log
-[ "$(grep -cx 'Closed under the global context' audit.log)" = 25 ]
+[ "$(grep -cx 'Closed under the global context' audit.log)" = 26 ]
 for inc in write_address stable_reply; do
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$inc.out" > "$inc.inc"
     cmp "$inc.inc" "$here/../../crates/tidefs-guest-volume/src/$inc.inc"
