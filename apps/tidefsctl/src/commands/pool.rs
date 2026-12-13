@@ -533,6 +533,9 @@ pub fn handle_pool(cmd: PoolCommand) {
                     check_append_space,
                     json,
                 ) {
+                    if json {
+                        exit_offline_status_error(&pool_name, None, true, &e);
+                    }
                     eprintln!("tidefsctl pool status: {e}");
                     process::exit(1);
                 }
