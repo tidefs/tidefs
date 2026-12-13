@@ -13248,11 +13248,13 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
-**Taken — snajpagent deeb, offline snapshot send destination.** Require a
-fresh file for local output from the offline explicit-member sender. This
-prevents an output path or link from truncating existing member media. Check
-plain paths, hard links and symlinks; ordinary new output, live routing, and
-stream encoding stay unchanged.
+**Offline snapshot send creates a new output file.** The previous
+`snapshot send --devices` followed a hard link and truncated a disposable
+64 MiB source member to 1,068 bytes. Linux regression checks now reject the
+member path, a hard link, a symlink, and a preexisting stream destination
+without changing any of them. Use a new output path for each offline send.
+Full and incremental streams still write successfully to new files. Live
+routing and stream encoding are unchanged.
 
 **Offline snapshot send no longer opens its selected source writable.** The
 old `snapshot send --devices` could initialize a fresh root and emit a stream.
