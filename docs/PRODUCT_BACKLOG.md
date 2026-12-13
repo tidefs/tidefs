@@ -7431,10 +7431,25 @@ inode edits, and native performance are still open.
 Evidence manifest (`m3-native-hard-link-candidate.xlfhVb`):
 `e85c7b1fd56b9a6491939ac88afbc5274e64ddff53aad16bc478385ebc3d33ec`.
 
-**Taken — session b851, signed package for native hard links.**
-Build and install `928cef72c` into an empty disconnected store. Use its
-own CLI, kernel and modules for the ordinary native hard-link and rename
-recovery rows, without mixing staged kernel modules into the package.
+**Signed package: ordinary native hard links.** The offline build of
+`tidefs/tidefs@928cef72c` installed its signed 28-path closure into an
+empty disconnected store. The installer rejected all eight invalid bundle
+cases. The receiver verified the CLI, virtiofs worker, Linux 7.3.8 kernel
+and native modules; its FUSE/ublk two-cut and corrupt-read check, FUSE to
+native VFS handoff, and native block pending-intent recovery passed.
+
+The installed CLI, kernel and modules passed 44 hard-link and 44 rename
+boots. Cold native and FUSE readback confirmed unchanged inode identity
+and data, including after repair of an intact prepare. Recovery refused
+the damaged prepare without changing the member. These are VM tests;
+physical power-loss and timed parity remain open.
+
+Guest b851 `m3-offline-hard-link.4OCCSZ` retains `runtime.export.zst`, its
+signed manifest and public test signer, installed file digests and guest
+logs. Archive (71,860,579 bytes) SHA-256:
+`e55fbce15bff2db89f2df54b8dc562ed5303dbffe0a4815b2fe02fe5118a160a`.
+Evidence manifest SHA-256:
+`494ff3fc6e27f9d938644eb4c9bbd3cc81ff6ecf147e4eedcb9c4e864b4bb810`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
