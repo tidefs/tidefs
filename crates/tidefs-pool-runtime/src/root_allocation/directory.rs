@@ -12,6 +12,8 @@ const LIVE: u8 = 1;
 const RETAINED: u8 = 2;
 type Digest = [u8; 32];
 
+type PreparedDirectory = (Directory, Digest, Vec<(ObjectKey, Vec<u8>)>);
+
 #[derive(Debug)]
 pub(crate) struct Directory {
     index_witness: Option<RawReceiptIdentity>,
@@ -22,7 +24,7 @@ pub(crate) struct Directory {
 struct Group {
     digest: Digest,
     witness: Option<RawReceiptIdentity>,
-    rows: Vec<Row>,
+    rows: Arc<[Row]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,7 +72,7 @@ impl Directory {
                 if row.ownership & LIVE != 0 { page.live.insert(slot, row.body); }
                 if row.ownership & RETAINED != 0 { page.retained.insert(slot, row.body); }
             }
-            groups.insert(index, Group { digest, rows, witness: witness(pool, digest) });
+            groups.insert(index, Group { digest, rows: rows.into(), witness: witness(pool, digest) });
         }
         // Validate aliases across pages before a caller can admit reuse.
         page.occupied()?;
@@ -79,7 +81,7 @@ impl Directory {
     }
 
     pub(super) fn prepare(pool: &Pool, page: &Page, prior: Option<&Self>, prior_digest: Option<Digest>)
-        -> Result<(Self, Digest, Vec<(ObjectKey, Vec<u8>)>)>
+        -> Result<PreparedDirectory>
     {
         let mut rows_by_group = BTreeMap::<u16, Vec<Row>>::new();
         for (slot, body) in page.occupied()? {
@@ -88,6 +90,32 @@ impl Directory {
                 | u8::from(page.retained.contains_key(&key)) * RETAINED;
             rows_by_group.entry(slot / GROUP_SLOTS).or_default().push(Row { body, ownership });
         }
+        Self::prepare_groups(pool, page, prior, prior_digest, rows_by_group, false)
+    }
+
+    pub(super) fn prepare_live_edits(&self, pool: &Pool, page: &Page, prior_digest: Digest,
+        edits: &[(Body, bool)],
+    ) -> Result<PreparedDirectory> {
+        let mut changed = BTreeMap::<u16, Vec<Row>>::new();
+        for &(body, live) in edits {
+            let group = body.slot / GROUP_SLOTS;
+            let rows = changed.entry(group).or_insert_with(|| self.groups.get(&group)
+                .map_or_else(Vec::new, |old| old.rows.to_vec()));
+            match rows.binary_search_by_key(&body.slot, |row| row.body.slot) {
+                Ok(i) if rows[i] == (Row { body, ownership: LIVE }) => {
+                    if !live { rows.remove(i); }
+                }
+                Err(i) if live => rows.insert(i, Row { body, ownership: LIVE }),
+                Err(_) => (), // A pending body absent from the new root is discarded.
+                _ => return Err(invalid()),
+            }
+        }
+        Self::prepare_groups(pool, page, Some(self), Some(prior_digest), changed, true)
+    }
+
+    fn prepare_groups(pool: &Pool, page: &Page, prior: Option<&Self>, prior_digest: Option<Digest>,
+        mut rows_by_group: BTreeMap<u16, Vec<Row>>, delta: bool,
+    ) -> Result<PreparedDirectory> {
         let mut index = Vec::with_capacity(HEADER + usize::from(page.slots / GROUP_SLOTS) * 32);
         index.extend_from_slice(MAGIC);
         index.extend_from_slice(&page.pool);
@@ -97,19 +125,27 @@ impl Directory {
         let mut groups = BTreeMap::new();
         let mut entries = Vec::new();
         for group in 0..page.slots / GROUP_SLOTS {
-            let Some(rows) = rows_by_group.remove(&group) else {
-                index.extend_from_slice(&[0; 32]);
-                continue;
-            };
-            let (digest, evidence) = if let Some(old) = prior.and_then(|p| p.groups.get(&group)).filter(|old| old.rows == rows) {
-                let current = check_inherited(pool, old.digest, old.witness)?;
-                (old.digest, current)
-            } else {
-                let bytes = encode_group(group, &rows);
-                let digest = *blake3::hash(&bytes).as_bytes();
-                if digest == [0; 32] { return Err(invalid()); }
-                entries.push((page_key(&digest), bytes));
-                (digest, None)
+            let old = prior.and_then(|p| p.groups.get(&group));
+            let (digest, evidence, rows) = match rows_by_group.remove(&group) {
+                None if delta && old.is_some() => {
+                    let old = old.unwrap();
+                    (old.digest, check_inherited(pool, old.digest, old.witness)?, Arc::clone(&old.rows))
+                }
+                Some(rows) if old.is_some_and(|old| &*old.rows == rows.as_slice()) => {
+                    let old = old.unwrap();
+                    (old.digest, check_inherited(pool, old.digest, old.witness)?, Arc::clone(&old.rows))
+                }
+                Some(rows) if !rows.is_empty() => {
+                    let bytes = encode_group(group, &rows);
+                    let digest = *blake3::hash(&bytes).as_bytes();
+                    if digest == [0; 32] { return Err(invalid()); }
+                    entries.push((page_key(&digest), bytes));
+                    (digest, None, rows.into())
+                }
+                _ => {
+                    index.extend_from_slice(&[0; 32]);
+                    continue;
+                }
             };
             index.extend_from_slice(&digest);
             groups.insert(group, Group { digest, witness: evidence, rows });

@@ -686,6 +686,8 @@ pub struct PoolRuntime {
     root: CanonicalPoolRoot,
     #[cfg(feature = "root-bound-allocation-trial")]
     allocation_directory: Option<root_allocation::Directory>,
+    #[cfg(feature = "root-bound-allocation-trial")]
+    allocation_live_base: Option<(DatasetRootRef, [u8; 32], u64)>,
     pending_metadata: Option<PoolMetadataCandidate>,
     publication_requires_reopen: bool,
     #[cfg(feature = "root-sync-fault")]
@@ -773,6 +775,8 @@ impl PoolRuntime {
             root,
             #[cfg(feature = "root-bound-allocation-trial")]
             allocation_directory,
+            #[cfg(feature = "root-bound-allocation-trial")]
+            allocation_live_base: None,
             pending_metadata: None,
             publication_requires_reopen: false,
             #[cfg(feature = "root-sync-fault")]

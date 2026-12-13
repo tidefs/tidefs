@@ -84,6 +84,36 @@ pub(super) fn project(
     Ok(protection)
 }
 
+/// Compare associations in the two authenticated manifests. The unchanged
+/// selected rows need no projection; a changed parent still requires the
+/// same strict verification, even if it names an unchanged child key.
+pub(super) fn project_live_edits(
+    pool: &Pool,
+    dataset: DatasetId,
+    prior: &IndexedTransactionManifest,
+    successor: &IndexedTransactionManifest,
+    evidence: &mut ParentEvidence,
+) -> Result<(BTreeSet<ObjectKey>, BTreeSet<ObjectKey>)> {
+    let chunk = TransactionManifestObjectRole::VersionedContentChunk;
+    let mut tracked = pool.trial_pending_file_bodies()
+        .map(|body| (body.key, body.file_leaf())).collect::<BTreeMap<_, _>>();
+    let mut add = |key| {
+        if let Some(body) = pool.trial_file_body(key) { tracked.insert(key, body.file_leaf()); }
+    };
+    for entry in &prior.manifest().entries {
+        if entry.role == chunk && successor.entry(entry.object_key).is_none_or(|next| next.role != chunk) {
+            add(entry.object_key);
+        }
+    }
+    for entry in &successor.manifest().entries {
+        if entry.role == chunk && (prior.entry(entry.object_key) != Some(entry)
+            || prior.content_parent(entry.object_key) != successor.content_parent(entry.object_key))
+        { add(entry.object_key); }
+    }
+    let live = protected_births(pool, FilesystemObjectKeyspace::new(dataset), successor, &tracked, evidence)?;
+    Ok((tracked.into_keys().collect(), live))
+}
+
 fn protected_births(
     pool: &Pool,
     keyspace: FilesystemObjectKeyspace,

@@ -269,3 +269,28 @@ Proof. intros Equal index Selected. inversion Selected; subst; symmetry; exact E
 Print Assumptions unselected_group_updates_keep_all_old_edges.
 Print Assumptions selected_index_rejects_missing_group.
 Print Assumptions inherited_group_retains_the_same_edge.
+
+(* The live-only optimization inherits a row from the exact selected base.
+   Association equality includes the signed parent and child rows, not their
+   ordinal positions. Snapshot ownership uses the full projection. *)
+Definition live_delta (prior next : option parent_edge) (pending : bool) :=
+  pending = true \/ prior <> next.
+
+Theorem unaffected_live_edge_inherits_exact_association prior next pending :
+  ~ live_delta prior next pending -> prior = next /\ pending = false.
+Proof.
+  unfold live_delta. intros H. split.
+  - assert (forall a b : parent_edge, {a = b} + {a <> b}) as EdgeEq.
+    { decide equality; apply Nat.eq_dec. }
+    assert ({prior = next} + {prior <> next}) as Eq.
+    { decide equality; apply EdgeEq. }
+    destruct Eq; auto. exfalso. apply H. auto.
+  - destruct pending; auto. exfalso. apply H. auto.
+Qed.
+
+Theorem pending_live_body_is_always_an_edit prior next :
+  live_delta prior next true.
+Proof. unfold live_delta; auto. Qed.
+
+Print Assumptions unaffected_live_edge_inherits_exact_association.
+Print Assumptions pending_live_body_is_always_an_edit.

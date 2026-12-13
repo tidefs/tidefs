@@ -758,10 +758,16 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         let mut uncached = detached_protection::ParentEvidence::default();
         let evidence = chunk_evidence.map_or(&mut uncached, |evidence| &mut evidence.detached_parents);
-        let protection = detached_protection::project(runtime, source_dataset_id, &updates,
-            &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key,
-            evidence)?;
-        runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &protection.live, &protection.retained)?;
+        if runtime.trial_can_edit_live_allocation(&updates) {
+            let (affected, live) = detached_protection::project_live_edits(runtime.pool(), source_dataset_id,
+                &prior.manifest, &successor_manifest, evidence)?;
+            runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &live, &BTreeSet::new(), Some(&affected))?;
+        } else {
+            let protection = detached_protection::project(runtime, source_dataset_id, &updates,
+                &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key,
+                evidence)?;
+            runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &protection.live, &protection.retained, None)?;
+        }
     }
     if !trial {
         runtime.publish_metadata_with_roots_and_reclaim(

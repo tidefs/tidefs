@@ -218,6 +218,28 @@ impl Pool {
         self.detached_file.selected.values().chain(self.detached_file.pending.values()).copied()
     }
 
+    pub fn trial_pending_file_bodies(&self) -> impl Iterator<Item = DetachedBody> + '_ {
+        self.detached_file.pending.values().copied()
+    }
+
+    pub fn trial_file_body(&self, key: ObjectKey) -> Option<DetachedBody> {
+        self.detached_file.selected.get(&key).or_else(|| self.detached_file.pending.get(&key)).copied()
+    }
+
+    /// Apply a checked update only after the Pool selected its directory.
+    pub fn trial_apply_file_body_edits(&mut self, edits: &BTreeMap<ObjectKey, bool>) {
+        let state = &mut self.detached_file;
+        for (&key, &live) in edits {
+            let pending = state.pending.remove(&key);
+            if live {
+                if let Some(body) = pending { state.selected.insert(key, body); }
+            } else if let Some(body) = pending.or_else(|| state.selected.remove(&key)) {
+                state.free.insert(body.slot);
+            }
+        }
+        debug_assert!(state.pending.is_empty());
+    }
+
     fn free_detached_file_slots(&self, count: usize) -> Vec<u16> {
         let state = &self.detached_file;
         let pins = state.pins.lock().unwrap();
@@ -257,7 +279,7 @@ impl Pool {
         if self.detached_file.hosted_writer.is_none() { return Ok(None); }
         self.trial_check_detached_file_writer()?;
         if bytes.is_empty() || bytes.len() > MAX_DETACHED_BODY || self.detached_file.completed_write.is_some()
-            || !self.raw_retirement_slots_empty(key) || self.trial_file_bodies().any(|body| body.key == key)
+            || !self.raw_retirement_slots_empty(key) || self.trial_file_body(key).is_some()
         {
             return Err(invalid());
         }

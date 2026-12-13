@@ -213,11 +213,17 @@ pub(crate) fn encode_transaction_manifest(manifest: &TransactionManifestRecord) 
     out
 }
 
+struct ManifestPosition {
+    row: usize,
+    #[cfg(feature = "root-bound-allocation-trial")]
+    content_parent: Option<usize>,
+}
+
 /// Exact key-to-row positions from the same pass that rejects duplicates.
 /// Logical order belongs to the decoded record, never to the lookup table.
 pub(crate) struct IndexedTransactionManifest {
     manifest: TransactionManifestRecord,
-    positions: HashMap<ObjectKey, usize>,
+    positions: HashMap<ObjectKey, ManifestPosition>,
 }
 
 impl IndexedTransactionManifest {
@@ -226,7 +232,13 @@ impl IndexedTransactionManifest {
     }
 
     pub(crate) fn position(&self, key: ObjectKey) -> Option<usize> {
-        self.positions.get(&key).copied()
+        self.positions.get(&key).map(|pos| pos.row)
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn content_parent(&self, key: ObjectKey) -> Option<&TransactionManifestEntry> {
+        let pos = self.positions.get(&key)?;
+        Some(&self.manifest.entries[pos.content_parent?])
     }
 
     pub(crate) fn entry(&self, key: ObjectKey) -> Option<&TransactionManifestEntry> {
@@ -262,6 +274,8 @@ pub(crate) fn decode_indexed_transaction_manifest(
     let count = decoder.read_count_bounded(max_entries)?;
     let mut entries = Vec::with_capacity(count);
     let mut positions = HashMap::with_capacity(count);
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let mut content_parent = None;
     for position in 0..count {
         let raw_role = decoder.read_u16()?;
         let role = TransactionManifestObjectRole::try_from(raw_role).map_err(|_| {
@@ -281,7 +295,15 @@ pub(crate) fn decode_indexed_transaction_manifest(
         let object_key = ObjectKey::from_bytes32(key_bytes);
         match positions.entry(object_key) {
             Entry::Vacant(slot) => {
-                slot.insert(position);
+                #[cfg(feature = "root-bound-allocation-trial")]
+                if role != TransactionManifestObjectRole::VersionedContentChunk {
+                    content_parent = (role == TransactionManifestObjectRole::VersionedContent).then_some(position);
+                }
+                slot.insert(ManifestPosition {
+                    row: position,
+                    #[cfg(feature = "root-bound-allocation-trial")]
+                    content_parent: content_parent.filter(|&parent| position > parent && position - parent <= 4096),
+                });
             }
             Entry::Occupied(_) => {
                 return Err(FileSystemError::Decode {

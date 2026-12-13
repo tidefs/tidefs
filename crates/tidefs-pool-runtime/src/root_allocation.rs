@@ -244,6 +244,16 @@ impl PoolRuntime {
         Ok(self.pool.trial_enable_detached_file(slots)?)
     }
 
+    pub fn trial_can_edit_live_allocation(&self, updates: &[DatasetRootUpdate<'_>]) -> bool {
+        let Some((source, digest, epoch)) = self.allocation_live_base else { return false; };
+        // Imported, alternate, and snapshot-composed roots take the complete
+        // projection. A staged catalog or added root also invalidates the cut.
+        self.allocation_directory.is_some() && self.root.allocation_page == Some(digest)
+            && self.root.dataset_roots.len() == 1 && self.root.dataset_roots.get(&ROOT_DATASET_ID) == Some(&source)
+            && self.pool.placement_epoch() == epoch && self.pending_metadata.is_none()
+            && matches!(updates, [update] if update.dataset_id == ROOT_DATASET_ID && update.kind == DatasetRootKind::Filesystem)
+    }
+
     pub fn trial_publish_filesystem_allocation(
         &mut self,
         updates: &[DatasetRootUpdate<'_>],
@@ -251,6 +261,7 @@ impl PoolRuntime {
         entries: &[(ObjectKey, Vec<u8>)],
         live: &BTreeSet<ObjectKey>,
         retained: &BTreeSet<ObjectKey>,
+        affected: Option<&BTreeSet<ObjectKey>>,
     ) -> Result<()> {
         self.pool.trial_check_detached_file_writer()?;
         let (mut next, mut deps) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
@@ -263,32 +274,54 @@ impl PoolRuntime {
         }
         let mut page = Page::empty(&self.pool)?;
         page.file = true;
-        for body in self.pool.trial_file_bodies() {
-            if live.contains(&body.key) { page.live.insert(u64::from(body.slot), body); }
-            if retained.contains(&body.key) { page.retained.insert(u64::from(body.slot), body); }
-        }
-        if page.live.len() != live.len() || page.retained.len() != retained.len() {
-            return Err(invalid());
-        }
-        let selected = page.file_bodies()?.ok_or_else(invalid)?;
-        let (mut directory, digest, allocations) = if page.slots > LEGACY_SLOTS {
-            let (directory, digest, entries) = Directory::prepare(&self.pool, &page,
-                self.allocation_directory.as_ref(), self.root.allocation_page)?;
+        let mut body_edits = BTreeMap::new();
+        let mut selected = None;
+        let (mut directory, digest, allocations) = if let Some(affected) = affected {
+            if !self.trial_can_edit_live_allocation(updates) || !retained.is_empty()
+                || !live.is_subset(affected) || self.pool.trial_pending_file_bodies().any(|body| !affected.contains(&body.key))
+            { return Err(invalid()); }
+            let mut rows = Vec::with_capacity(affected.len());
+            for &key in affected {
+                let body = self.pool.trial_file_body(key).ok_or_else(invalid)?;
+                let keep = live.contains(&key);
+                body_edits.insert(key, keep);
+                rows.push((body, keep));
+            }
+            let (directory, digest, entries) = self.allocation_directory.as_ref().ok_or_else(invalid)?
+                .prepare_live_edits(&self.pool, &page, self.root.allocation_page.ok_or_else(invalid)?, &rows)?;
             (Some(directory), digest, entries)
         } else {
-            let bytes = page.encode()?;
-            let digest = *blake3::hash(&bytes).as_bytes();
-            (None, digest, vec![(page_key(&digest), bytes)])
+            for body in self.pool.trial_file_bodies() {
+                if live.contains(&body.key) { page.live.insert(u64::from(body.slot), body); }
+                if retained.contains(&body.key) { page.retained.insert(u64::from(body.slot), body); }
+            }
+            if page.live.len() != live.len() || page.retained.len() != retained.len() { return Err(invalid()); }
+            selected = page.file_bodies()?;
+            if page.slots > LEGACY_SLOTS {
+                let (directory, digest, entries) = Directory::prepare(&self.pool, &page,
+                    self.allocation_directory.as_ref(), self.root.allocation_page)?;
+                (Some(directory), digest, entries)
+            } else {
+                let bytes = page.encode()?;
+                let digest = *blake3::hash(&bytes).as_bytes();
+                (None, digest, vec![(page_key(&digest), bytes)])
+            }
         };
         next.allocation_page = Some(digest);
+        let live_base = (next.dataset_roots.len() == 1).then(|| next.dataset_roots[&ROOT_DATASET_ID]);
         deps.extend(entries.iter().chain(&allocations).map(|(key, bytes)| (*key, bytes.as_slice())));
         self.validate_root_publication(&next)?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let credit = self.held_payload_with_grants(floor)?;
         self.publish_root_with_required_dependencies(next, &deps, Some(credit))?;
-        self.pool.trial_select_file_bodies(page.slots, selected);
+        if let Some(selected) = selected {
+            self.pool.trial_select_file_bodies(page.slots, selected);
+        } else {
+            self.pool.trial_apply_file_body_edits(&body_edits);
+        }
         if let Some(directory) = &mut directory { directory.selected(&self.pool, digest, &allocations); }
         self.allocation_directory = directory;
+        self.allocation_live_base = live_base.map(|source| (source, digest, self.pool.placement_epoch()));
         self.pending_metadata = None;
         Ok(())
     }
