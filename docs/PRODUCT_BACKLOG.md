@@ -7156,10 +7156,22 @@ planning return before publication runs under the same exclusive owner and
 I/O lock. The graph, signed checks, selector cuts, and fencing are unchanged.
 The repaired module passed all 59 focused growth, retained-frontier, and
 cross-directory recovery boots, including damaged prepared-state refusal.
-It passed the first matched `generic/001` pair in 118.80 s versus 19.77 s
-for ext4. That restores the pass, not the 1.25× performance gate and not
-physical power-cut acceptance. The separate placement-reservation trial
-remains unmerged.
+The repaired module from `tidefs/tidefs@a2585fd70` passed all three
+matched `generic/001` runs. The median was 118.26 s versus 19.72 s for
+ext4: 6.00× against a 1.25× ceiling (24.65 s). This is VM development
+validation, not physical power-cut acceptance. The separate
+placement-reservation trial remains unmerged; the sustained gap calls
+for a bounded authenticated edit, not another isolated optimization.
+
+**Taken — session b851, bounded authenticated native filesystem edit.**
+Trace the ordinary native Linux edit against the mounted row. Identify how
+the signed filesystem manifest can verify and carry forward unchanged
+subtrees under the same owner, and how the matching userspace readers and
+recovery will check the result. Scope this to the filesystem graph; do not
+replace the singleton Pool publication protocol or the userspace manifest
+work already claimed elsewhere. Record the shared format and ownership
+boundary before implementation; test changed-path cost, cold verification,
+and the unchanged matched row.
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
