@@ -3,9 +3,8 @@ use crate::{FileAttr, FileType, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, Re
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixDatagram;
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::UNIX_EPOCH;
 
@@ -45,56 +44,27 @@ impl MountedReplyFixture {
         }
     }
 
-    fn wait_for_request(&mut self, channel: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-        // The real session receives and dispatches each kernel request.
-        // Only this fixture waits for one extra fd before that receive.
-        let mut fds = [
-            libc::pollfd {
-                fd: channel.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        loop {
-            // SAFETY: poll owns a mutable slice of two live descriptors for the call.
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
-            }
-            if fds[1].revents != 0 {
-                self.wake.recv(&mut [0])?;
-                let result = self.completed.try_recv().map_err(|error| match error {
-                    TryRecvError::Empty => io::Error::other("wake before result"),
-                    TryRecvError::Disconnected => {
-                        io::Error::other("completion sender disconnected")
-                    }
-                })?;
-                let reply = self
-                    .pending
-                    .take()
-                    .ok_or_else(|| io::Error::other("completion without reply"))?;
-                match result {
-                    Ok(()) => reply.ok(),
-                    Err(errno) => reply.error(errno),
-                }
-            }
-            if fds[0].revents != 0 {
-                // Let the existing receive handle the normal disconnect.
-                return Ok(());
-            }
-        }
-    }
 }
 
 impl Filesystem for MountedReplyFixture {
+    fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.pending.as_ref().map(|_| self.wake.as_fd())
+    }
+
+    fn collect_completions(&mut self) -> io::Result<()> {
+        self.wake.recv(&mut [0])?;
+        let result = self.completed.try_recv().map_err(|error| match error {
+            TryRecvError::Empty => io::Error::other("wake before result"),
+            TryRecvError::Disconnected => io::Error::other("completion sender disconnected"),
+        })?;
+        let reply = self.pending.take().ok_or_else(|| io::Error::other("completion without reply"))?;
+        match result {
+            Ok(()) => reply.ok(),
+            Err(errno) => reply.error(errno),
+        }
+        Ok(())
+    }
+
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         match (parent, name.to_str()) {
             (1, Some("sync")) => reply.entry(&Duration::ZERO, &Self::attr(2), 0),
@@ -156,11 +126,8 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         parked,
         completed,
     };
-    let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
-    let readiness = Arc::clone(&session.dispatch.readiness);
-    let owner =
-        thread::spawn(move || session.run_loop(Some(MountedReplyFixture::wait_for_request)));
-    assert!(readiness.wait_until_initialized(TIMEOUT).unwrap());
+    let owner = crate::spawn_mount2(fixture, mount.path(), &[]).expect("mount fixture");
+    assert!(owner.wait_until_initialized(TIMEOUT).unwrap());
 
     let sync_path = mount.path().join("sync");
     let read_path = mount.path().join("read");
@@ -213,10 +180,5 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     drop((read, sync));
     eprintln!("independent_read exact=true parked_sync_error=EIO unique={second}");
 
-    assert!(Command::new("umount")
-        .arg(mount.path())
-        .status()
-        .unwrap()
-        .success());
-    owner.join().unwrap().unwrap();
+    owner.join().unwrap();
 }
