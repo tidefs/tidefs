@@ -1474,7 +1474,8 @@ Show the blocking constraint, affected views and remaining migration work.
 - **Prepare:** persist the target revision and cursor against the active
   root. Keep the old promise. During convergence, new writes must satisfy
   both policies, or quiesce writes before beginning. Refuse if staging,
-  recovery and retirement cannot be funded together.
+  recovery, retirement and [outstanding grants](#fund-the-first-write-after-a-mirror-upgrade)
+  cannot be funded together.
 - **Move:** copy and verify bounded regions. Check exact source generation
   and policy at install. If an overlapping write won, discard the stale
   proposal after terminal I/O and reconsider just that region. A staged copy
@@ -1628,6 +1629,79 @@ for unchanged paths after addition (`unchanged_after_add`) and equivalence
 of the reduced repair check to checking all cases (`exact_repair_check`).
 The latter assumes all candidate locations are on the projected roster.
 Neither proof establishes reference accounting or crash-safe selection.
+
+### Fund the first write after a mirror upgrade
+
+An unwritten range has no data receipt for the upgrade walk to find.
+Switching from one copy to two leaves its logical size unchanged but can
+double the payload space owed on first write. At `e2fc367cb`, the
+[Pool owner](../crates/tidefs-pool-runtime/src/lib.rs) uses growth in
+`file_reservations.total` to trigger an admission check and prices the
+aggregate in `volume_write_file_floor`. Neither distinguishes two datasets
+with the same number of unwritten bytes and different protection.
+
+**Reprice before prepare.** Keep the grant's dataset ID, remaining range
+shape and policy revision with the selected root. The Pool owner must fund
+the new obligation even when the byte delta is zero. Include dirty siblings,
+[pending volume writes](../crates/tidefs-pool-runtime/src/pending_payload.rs),
+the migration itself and [all permitted sync boundaries](#price-a-grant-before-the-caller-chooses-when-to-sync).
+Drain old writers or account for their fixed targets. A single stronger
+hold can cover both outcomes only if it can pay either one and they cannot
+both spend it. Keep separate charges for work that can coexist or strand
+space. Never take the difference out of another writer's grant.
+
+**Equal slots on distinct domains.** After charging the other costs, let
+`c[i]` be slots available to this joint plan on domain `i`. Let `a[i]`
+count first copies fixed there that still need a second copy elsewhere.
+Exclude their occupied or committed slots from `c[i]`. If the new binding
+cannot retain a verified first copy, price a fresh pair and keep the original
+pinned separately. A second copy must be free to use any other domain.
+Let `s` and `m` count units with no fixed targets needing one and two copies
+respectively, across all participants. Count each unit once.
+
+```text
+T = sum c[i]      A = sum a[i]      H = max (c[i] + a[i])
+s + 2m + A <= T                     all missing copies fit
+m + H <= T                          enough slots outside every domain
+```
+
+Each unplaced pair and each first copy fixed on `i` needs a slot outside `i`.
+These bounds suffice together. For example, with `c = (4,2,1)`, `s = 1`
+and `m = 1`, putting all three first copies on the first disk leaves only
+three slots outside it for four required copies. With `a = (2,1,0)` the
+same free space suffices. Put the missing copies on disks 2, 2 and 1,
+the pair on 1 and 3, and the single on 1.
+
+- **Upgrade** `k` of the `s` single-copy units on an already feasible view.
+  With unchanged slot prices and eligibility, require
+  `k <= min(T - s - 2m - A, T - m - H)`. Replace `k` singles with `k`
+  pairs together. Do not partially activate a dataset. If prices change,
+  recompute the full plan with the new [member charges](#price-the-batch-before-counting-slots).
+- **Place** missing copies before the remaining [flexible batch](#how-much-space-can-each-dataset-use).
+  For a first copy on `i`, choose a different domain `j` with free slots and
+  largest `c[j] + a[j]`. A run of `n` from `i` to `j` can use at most
+  `min(a[i], c[j], T - m - U)`, where `U` is the maximum `c + a` on
+  untouched domains, zero if none. Reduce `a[i]` and `c[j]` together.
+  Check concurrent proposals as one debit. Scan small rosters. For busy
+  ones, keep the top three sums with IDs and the best two nonempty targets
+  in the [balance index](#which-targets-keep-the-remaining-grants-payable).
+  Each run changes two paths, `O(log D)` for `D` domains in a balanced
+  tree. Use the [general planner](#when-a-count-cannot-decide) if eligibility
+  or cost differs. Never infer a disk's exact grants from a site total.
+
+Select the transition and its funded grants together. On each spend,
+recheck the selected revision, roster and remaining holds. After a cut,
+recover the selected obligations before reopening either writer. At
+activation require both a complete walk and funding for the remaining
+grants. A space refusal must leave the old policy and grants usable.
+
+[`MirrorUpgrade.exact`, `headroom` and `mate_run`](../proofs/local-root/TargetBatch.v)
+check the slot bounds, not physical credit or recovery. An independent
+search tried three disks with 0–4 free slots and 0–3 fixed first copies
+each, and `s,m` each 0–4. All 200,000 cases agreed. Of these, 36,596 fit.
+Treating missing replicas as unrestricted singles admitted 1,506 more.
+Of 212,118 candidate runs within the source and destination counts on
+feasible views, 6,954 would break another obligation.
 
 ### Finish a live upgrade without restarting the walk
 

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List Lia.
+From Stdlib Require Import Arith Bool List Lia Sorting.Permutation.
 Require Import TargetSearch RefillCut.
 Import ListNotations.
 
@@ -184,6 +184,141 @@ Print Assumptions single_run.
 Print Assumptions mirror_run.
 Print Assumptions independent_choices.
 End MixedSpace.
+
+Module MirrorUpgrade.
+Import MixedSpace.
+
+(* One row per domain: (available slots, fixed first copies needing a
+   second copy elsewhere). Exclude the fixed copies from free slots.
+   Rows can be reordered, never split into independent domains. *)
+Definition slots_left (xs : list (nat * nat)) := space (map fst xs).
+Definition fixed_left (xs : list (nat * nat)) := space (map snd xs).
+Definition pressure (xs : list (nat * nat)) :=
+  largest (map (fun p => fst p + snd p) xs).
+
+(* Allocate each missing replica on a different row. After those choices
+   the remaining flexible claims must still have a joint solution. *)
+Inductive payable (s m : nat) : list (nat * nat) -> Prop :=
+| movable xs : fixed_left xs = 0 -> feasible (map fst xs) s m -> payable s m xs
+| mate c a d b xs : payable s m ((c,a) :: (d,b) :: xs) ->
+    payable s m ((c,S a) :: (S d,b) :: xs)
+| reorder xs ys : Permutation xs ys -> payable s m xs -> payable s m ys.
+
+Lemma totals xs ys : Permutation xs ys ->
+  slots_left xs = slots_left ys /\ fixed_left xs = fixed_left ys /\
+  pressure xs = pressure ys.
+Proof.
+  intro P. induction P; unfold slots_left, fixed_left, pressure, space, largest in *;
+    cbn [fold_right map fst snd] in *; lia.
+Qed.
+
+Lemma limits xs : pressure xs <= slots_left xs + fixed_left xs /\
+  (fixed_left xs = 0 -> pressure xs = largest (map fst xs)).
+Proof.
+  induction xs as [|[c a] xs IH];
+    unfold slots_left, fixed_left, pressure, space, largest in *;
+    cbn [fold_right map fst snd] in *; lia.
+Qed.
+
+Lemma positive (f : nat * nat -> nat) xs : 0 < space (map f xs) ->
+  exists p rest, Permutation xs (p :: rest) /\ 0 < f p.
+Proof.
+  induction xs as [|p xs IH]; unfold space in *; cbn [fold_right map] in *; intro H; [lia|].
+  destruct (lt_dec 0 (f p)) as [Y|N].
+  - exists p, xs. split; [apply Permutation_refl|assumption].
+  - destruct (IH ltac:(lia)) as (q & rest & P & F).
+    exists q, (p :: rest). split; [|exact F].
+    eapply Permutation_trans; [apply perm_skip; exact P|apply perm_swap].
+Qed.
+
+Lemma busy xs t : 0 < t -> t <= pressure xs ->
+  exists c a rest, Permutation xs ((c,a) :: rest) /\ t <= c+a.
+Proof.
+  induction xs as [|[c a] xs IH]; unfold pressure, largest in *;
+    cbn [map fold_right fst snd] in *;
+    intros H B; [lia|].
+  destruct (le_dec t (c+a)) as [Y|N].
+  - exists c, a, xs. split; [apply Permutation_refl|assumption].
+  - destruct (IH H ltac:(lia)) as (d & b & rest & P & F).
+    exists d, b, ((c,a) :: rest). split; [|exact F].
+    eapply Permutation_trans; [apply perm_skip; exact P|apply perm_swap].
+Qed.
+
+(* A row at the outside limit must participate. Apart from the first
+   copy's own row, at most one row can be tight and it has a free slot. *)
+Lemma partner s m c a xs :
+  s + 2*m + S a + fixed_left xs <= c + slots_left xs ->
+  m + Nat.max (c + S a) (pressure xs) <= c + slots_left xs ->
+  exists d b rest, Permutation xs ((S d,b) :: rest) /\
+    m + pressure rest < c + slots_left xs.
+Proof.
+  intros A B. destruct (lt_dec (m + pressure xs) (c + slots_left xs)).
+  - destruct (positive fst xs ltac:(change (0 < slots_left xs); lia))
+      as ([d b] & rest & P & F). cbn in F. destruct d; [lia|].
+    exists d, b, rest. split; [exact P|]. pose proof (totals _ _ P) as [_ [_ R]].
+    unfold pressure, largest in *; cbn [map fold_right fst snd] in *. lia.
+  - destruct (busy xs (c + slots_left xs - m) ltac:(lia) ltac:(lia))
+      as (d & b & rest & P & F).
+    pose proof (totals _ _ P) as [U [V _]]. pose proof (limits rest) as [W _].
+    unfold slots_left, fixed_left, pressure, space, largest in *;
+    cbn [fold_right map fst snd] in *.
+    destruct d; [lia|]. exists d, b, rest. split; [exact P|lia].
+Qed.
+
+Theorem exact s m xs : payable s m xs <->
+  s + 2*m + fixed_left xs <= slots_left xs /\ m + pressure xs <= slots_left xs.
+Proof.
+  split.
+  - intro P. induction P as [xs Z F|c a d b xs P IH|xs ys R P IH].
+    + rewrite (proj2 (limits xs) Z), Z, Nat.add_0_r. now apply joint_limit.
+    + unfold slots_left, fixed_left, pressure, space, largest in *;
+        cbn [fold_right map fst snd] in *; lia.
+    + destruct (totals _ _ R) as [U [V W]]. now rewrite <- U, <- V, <- W.
+  - remember (fixed_left xs) as n eqn:N. revert xs N.
+    induction n as [|n IH]; intros xs N [A B].
+    + apply movable; [lia|]. rewrite (proj2 (limits xs) (eq_sym N)) in B.
+      apply joint_limit. unfold slots_left in *. lia.
+    + destruct (positive snd xs ltac:(change (0 < fixed_left xs); lia))
+        as ([c a] & tail & P & F). cbn in F. destruct a; [lia|].
+      pose proof (totals _ _ P) as [U [V W]].
+      rewrite U in A,B. rewrite V in N. rewrite W in B.
+      unfold slots_left, fixed_left, pressure, space, largest in A,B,N;
+      cbn [fold_right map fst snd] in A,B,N.
+      destruct (partner s m c a tail ltac:(unfold fixed_left, slots_left, space; lia) B)
+        as (d & b & rest & Q & T).
+      eapply reorder.
+      * apply Permutation_sym. eapply Permutation_trans; [exact P|now apply perm_skip, Q].
+      * pose proof (totals _ _ Q) as [R [V' D]]. apply mate. apply IH;
+          unfold slots_left, fixed_left, pressure, space, largest in *;
+          cbn [fold_right map fst snd] in *; lia.
+Qed.
+
+(* Upgrade k unassigned single-copy grants without changing slot prices. *)
+Theorem headroom s m xs k : k <= s -> payable s m xs ->
+  (payable (s-k) (m+k) xs <->
+   k <= Nat.min (slots_left xs - (s + 2*m + fixed_left xs))
+                (slots_left xs - (m + pressure xs))).
+Proof. repeat rewrite exact. lia. Qed.
+
+(* Complete n mirrors whose first copies are on one domain. Only the
+   largest pressure on an untouched domain can shorten the run. *)
+Theorem mate_run s m n c a d b rest :
+  payable s m ((c,n+a) :: (n+d,b) :: rest) ->
+  (payable s m ((c,a) :: (d,b) :: rest) <->
+   n + m + pressure rest <= slots_left ((c,n+a) :: (n+d,b) :: rest)).
+Proof.
+  repeat rewrite exact. unfold slots_left, fixed_left, pressure, space, largest.
+  cbn [fold_right map fst snd]. lia.
+Qed.
+
+Example same_free_space :
+  ~ payable 1 1 [(4,3);(2,0);(1,0)] /\ payable 1 1 [(4,2);(2,1);(1,0)].
+Proof. repeat rewrite exact. cbv. lia. Qed.
+
+Print Assumptions exact.
+Print Assumptions headroom.
+Print Assumptions mate_run.
+End MirrorUpgrade.
 
 Module Uniform.
 (* n objects of one width under the same nested limits. The disk test is
