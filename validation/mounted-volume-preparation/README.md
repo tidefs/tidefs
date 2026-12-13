@@ -748,6 +748,13 @@ pair that crosses a branch boundary, use
 `plan-wide-committed-leaf-cross-branch-overlap` on the candidate. No source
 instrumentation is needed.
 
+Add `--mirror` to both cross-branch runs to compare the mounted mirror
+path. On the candidate, repeat with `--short-peer-map` to verify guarded
+recapture after a short read of the second leaf on its peer. FUSE must
+sync while the write is still held; export and reopen verify the write,
+the neighboring blocks, and the FUSE file. The
+`plan-committed-leaf-deep-overlap --mirror` mode covers one committed leaf.
+
 For a three-level map, `plan-wide-committed-leaf-cross-outer-serial` and
 `plan-wide-committed-leaf-cross-outer-overlap` hold the second leaf of a
 256 KiB edit across the 64 GiB boundary.

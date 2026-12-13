@@ -41133,10 +41133,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — read committed leaves for bounded mounted mirror edits without the Pool lock (snajpagent).**
-Use the existing two-path write plan and verify both copies before staging.
-An unrelated FUSE file must sync during the held leaf read. No change to
-standalone writes, publisher, refill policy or shared executor ownership.
+**Bounded mounted mirror edits verify committed leaves outside the Pool lock.**
+On Linux, an unrelated FUSE file synced while a cross-branch ublk write
+waited for its second committed leaf. The baseline held the lock. A short
+peer read used guarded recapture, and both carriers reopened byte-for-byte.
+The live owner still checks both copies before admitting the edit. Standalone
+writes and the publisher are unchanged.
 
 **The deepest mounted two-path mirror FLUSH verifies its map outside the Pool lock.**
 On Linux, FUSE synced while a real second bottom read was held on a
