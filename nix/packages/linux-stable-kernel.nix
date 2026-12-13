@@ -30,6 +30,17 @@ in
 
   modDirVersion = version;
 
+  # Remove when the kernel pin includes this upstream privilege-gated opt-in.
+  kernelPatches = [
+    {
+      name = "fuse-privileged-syncfs";
+      patch = fetchurl {
+        url = "https://github.com/torvalds/linux/commit/989db66818a40b48da6ff06329ff2f5d0c866f93.patch";
+        sha256 = "17ec8d3147278cec49c964fab76b37e369c1fa7f35533fc5388f46697e3e9ab0";
+      };
+    }
+  ];
+
   # Merge our QEMU config fragment via extraConfig string
   extraConfig = builtins.readFile configFile;
   structuredExtraConfig = with lib.kernel; {
