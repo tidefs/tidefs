@@ -3574,9 +3574,11 @@ lifecycle sequence numbers previously received a live owner receipt. Both
 device orders now return a JSON refusal without changing the copies or the
 live claim. The actual mirror still reuses its owner and reads synced data.
 
-**Taken — snajpagent bb61, unique live owner for name-only Pool import.**
-Refuse two reachable Pool UUIDs with the same name before requesting an
-import receipt. Keep explicit-device import bound to the selected UUID.
+**Name-only Pool import requires one reachable Pool UUID.**
+On Linux, two live Pools with the same name previously returned one owner's
+receipt. The command now reports both UUIDs and returns no receipt. Explicit
+devices still select either owner, and name-only import works after one
+owner exports.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
