@@ -109,6 +109,54 @@ fn pool_encryption_requires_an_exact_feature_flag() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn encrypted_create_refuses_a_new_key_for_retained_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let file = member(&path);
+    let original = dir.path().join("original.envelope");
+    let second = dir.path().join("second.envelope");
+    let create = |envelope: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args(["pool", "create", "retained-key", "--no-mount", "--file-devices"])
+            .args(["--feature-flags", "encryption", "--encryption-envelope"])
+            .arg(envelope)
+            .arg("--devices")
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+
+    let first = create(&original);
+    assert!(first.status.success(), "{first:?}");
+    let original_bytes = std::fs::read(&original).unwrap();
+    let before = digest(&path);
+    let refuse = |before| {
+        let refused = create(&second);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("keep the original envelope"),
+            "{refused:?}"
+        );
+        assert!(!second.exists());
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(digest(&path), before);
+    };
+    refuse(before);
+
+    // Keep only the leading label, as after an interrupted label publication.
+    let label_size = tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+    file.write_all_at(&vec![0; label_size], MEMBER_BYTES - label_size as u64)
+        .unwrap();
+    file.sync_all().unwrap();
+    let partial = digest(&path);
+    assert_ne!(partial, before);
+    refuse(partial);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");

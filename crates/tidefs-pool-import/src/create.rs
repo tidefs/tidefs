@@ -921,6 +921,16 @@ impl PoolCreator {
                 });
             }
         }
+        if envelope.is_some() {
+            for (handle, state) in handles.iter().zip(&label_states) {
+                if matches!(state, CreationLabelState::Retry { valid, .. } if valid.label.is_encrypted()) {
+                    return Err(CreateError::AmbiguousMedia {
+                        device_path: handle.device_path.clone(),
+                        reason: "already has an encrypted Pool label; keep the original envelope. Pool create cannot replace its key or resume encrypted creation".into(),
+                    });
+                }
+            }
+        }
         let pool_guid = if let Some((first_index, first)) = existing_label {
             if let Some(requested) = config.pool_guid {
                 if requested != first.pool_guid {

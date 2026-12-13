@@ -81,6 +81,17 @@ Proof. destruct preflight, vacant, file_synced, dir_synced; simpl; intuition dis
 Print Assumptions occupied_envelope_refuses_member_writes.
 Print Assumptions member_writes_require_synced_envelope.
 
+(* Fresh envelope publication generates a new key. Retained encrypted
+   labels cannot authorize that key, so this path must stop before publication. *)
+Definition fresh_envelope_admitted member_preflight retained_encrypted_label :=
+  member_preflight && negb retained_encrypted_label.
+
+Theorem retained_encrypted_label_refuses_fresh_envelope member_preflight :
+  fresh_envelope_admitted member_preflight true = false.
+Proof. now destruct member_preflight. Qed.
+
+Print Assumptions retained_encrypted_label_refuses_fresh_envelope.
+
 (* Live named creation has two authorities: the parent's namespace and the
    new dataset's catalog entry. A verified directory barrier establishes
    each required edge before the catalog may select the new entry. *)
