@@ -14672,12 +14672,12 @@ full sync. OpenZFS remains ahead; this does not qualify shared execution.
 **Taken — snajpagent, implement the new-format mounted singleton overwrite and reuse cycle.**
 Use the selected arena and placement contract below on disposable media.
 This does not change legacy mounted admission, append replay or import.
-The [disposable overwrite comparison](../validation/mounted-overwrite-arena/COMPARISON.md#credit-wait-retest-completes-still-below-target)
-confirmed that a bounded credit wait fixes the two-client `EAGAIN` failure.
-The Arena still misses the OpenZFS target: 22.55 vs. 43.50 MiB/s with one
-client and 23.74 vs. 45.01 MiB/s with two. Its p95 is higher in both cases.
-Keep the runtime off master. Attribute publication and retirement barriers
-before choosing a faster durable transaction.
+The [disposable overwrite comparison](../validation/mounted-overwrite-arena/COMPARISON.md#folded-retirement-retest)
+removed standalone retirements from the timed loop by folding eligible
+retirement into the overwrite. The mounted cuts recovered both edits
+under their shared selector. Arena still misses the OpenZFS target:
+31.77 vs. 42.21 MiB/s with one client and 39.91 vs. 64.89 MiB/s with two.
+Its p95 is higher in both cases. Keep the runtime off master.
 
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)

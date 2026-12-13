@@ -439,14 +439,18 @@ Store inside the new geometry to make those cases appear supported.
 | --- | ---: |
 | One point edit, including a split sibling or a merge/redistribution sibling per level and a possible new root | `2 × 4 + 1 = 9` arena pages |
 | One overwrite: one file-range edge, one inode record, two physical range entries and one retirement entry, plus one selected root page | `5 × 9 + 1 = 46` arena pages; one 128 KiB data grain |
-| Two outstanding overwrites, without relying on shared-path savings | `2 × 46 = 92` arena pages; two data grains |
+| One overwrite with an eligible retirement folded into the same selected root | `7 × 9 + 1 = 64` arena pages; one previously free data grain |
+| Two outstanding overwrites, allowing either to fold a retirement | `2 × 64 = 128` arena pages; two data grains |
 | One free transition: one retirement deletion and one range update, plus one selected root | `2 × 9 + 1 = 19` arena pages |
 | One epoch handoff root; rebuild the arena's volatile free set without allocating pages | 1 arena page; three fixed selector slots reserved separately |
-| Two overwrite grants from a fresh checkpoint, including the control floor | `92 + 19 + 1 = 112` free arena pages, or 448 KiB, in addition to the preallocated selector slots |
+| Two overwrite grants from a fresh checkpoint, including the control floor | `128 + 19 + 1 = 148` free arena pages, or 592 KiB, in addition to the preallocated selector slots |
 
-Charge each of the two requests separately when it arrives. The 112-page
-figure is the conservative cost of granting both at once, not a second
-threshold on top of admitted grants. Snapshot creation/drop, data transforms,
+Charge each request separately. The 148-page figure covers two simultaneous
+grants and the control floor. It is not a second threshold on top of existing
+grants. An overwrite can fold an independently eligible retirement. The
+Pool must select the free transition and collect it before granting that
+grain to another write. The combined transaction cannot reuse its own
+retired grain, and it cannot retire a birth held by a pin or retained view. Snapshot creation/drop, data transforms,
 variable-framed receipts, additional mapping edits and data relocation do
 not fit this bound. A path that needs any of them needs a separate quote and
 must leave the 20-page drain and epoch floor intact. That floor funds one

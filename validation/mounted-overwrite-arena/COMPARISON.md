@@ -164,3 +164,72 @@ verification or acknowledge writes sooner to improve this score.
 | Mounted regression | `db9190198bf67b2ddd96da5b1b539a17fc651298` |
 | Mounted regression transcript SHA-256 | `036a494cd6fca5e4deb37701d4d401b8eb6cefa62d8254676ca61d74fc2aba92` |
 | Retest transcript SHA-256 | `f387c226b51f809a1b9f7b710990786e9ea6d7fb162154e29d9701b1232ea4d8` |
+
+## Folded retirement retest
+
+The Pool can now fold one eligible retirement into an overwrite when it
+has fewer than two free grains. The overwrite still uses a destination
+that was free in the previous selected state. The retired grain becomes
+available only after the owner collects the verified publication. The
+standalone drain path still handles writes that cannot get a destination.
+The [admission bound](../../docs/design/foreground-storage-redesign.md#size-the-first-supported-closure)
+charges both edits without borrowing from the recovery floor.
+
+The diagnostic interposer in [`barriers.c`](barriers.c) classifies each
+publication by whether the logical-tree reference changes. It measures
+the two actual `fdatasync` calls, from the witness and normal selector
+copies, in a separate run. It excludes warm-up and uses the same mounted
+workload. The table shows medians of the three traced runs. The wall-time
+share is diagnostic: reads for classification and logging perturb the run,
+and client work can overlap a barrier.
+
+| Clients | Transaction | Count before | Count after | Barrier time before (ms) | Barrier time after (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Overwrite | 192 | 192 | 363.42 | 377.75 |
+| 1 | Standalone retirement | 170 | 0 | 216.42 | 0 |
+| 2 | Overwrite | 384 | 384 | 607.68 | 717.52 |
+| 2 | Standalone retirement | 370 | 0 | 545.87 | 0 |
+
+Standalone retirement barriers accounted for 22% and 33% of wall time
+before the change. The guest-device flush counts dropped from 740 to 400
+and from 1,540 to 800. The device window includes some activity outside
+the narrower trace boundary. Neither count implies that OpenZFS uses the
+same publication protocol.
+
+All 24 uninstrumented arms completed with exact live and retained bytes
+after reopen. The Arena improved but still missed the OpenZFS throughput
+and latency targets at both loads. The same geometry and durability
+caveats apply as in the earlier runs.
+
+| Clients | Arm | Median MiB/s | Median p95 (ms) | MiB/s by round | p95 (ms) by round |
+| ---: | --- | ---: | ---: | --- | --- |
+| 1 | arena | 31.77 | 4.92 | 32.61, 31.77, 31.45 | 4.94, 4.92, 4.83 |
+| 1 | stock | 5.44 | 53.17 | 5.57, 5.44, 5.33 | 53.17, 52.84, 55.39 |
+| 1 | zfs | 42.21 | 3.38 | 42.21, 42.21, 43.43 | 3.43, 3.38, 3.25 |
+| 1 | zfs-sync | 43.35 | 3.29 | 41.88, 43.35, 43.86 | 3.47, 3.29, 3.25 |
+| 2 | arena | 39.91 | 7.31 | 41.28, 39.91, 39.64 | 6.87, 7.39, 7.31 |
+| 2 | stock | 9.51 | 63.63 | 9.51, 10.31, 8.86 | 63.63, 59.12, 72.88 |
+| 2 | zfs | 64.89 | 4.48 | 64.89, 66.11, 63.70 | 4.48, 4.50, 4.41 |
+| 2 | zfs-sync | 59.24 | 5.99 | 42.70, 59.24, 65.02 | 8.58, 5.99, 4.09 |
+
+The mounted crash tests cut the combined publication after its witness and
+again after one normal copy. Reopen kept the old body and the old retired
+row in the first case. It selected the new body and made the retired grain
+free in the second. A separate held-witness test proved that the waiting
+writer could not reuse that grain early. These tests cover process death,
+not loss of power.
+
+Keep this runtime off master. The next comparison should isolate the
+remaining overwrite publication costs and assess a bounded group of
+independently funded overwrites. Preserve both selector barriers and exact
+recovery until another protocol has its own proof and fault tests.
+
+| Item | Pin |
+| --- | --- |
+| Trace fixture | `2951c4920` |
+| Folded runtime | `eb11364a5` |
+| Exact candidate and mounted tests | `33e100f51b4b9f0730d676fd9b2c394dc0677f76` |
+| Baseline trace SHA-256 | `dafb93301534cf00e30437294efabb610ddbafdb288206fafe07d684a1b32374` |
+| Folded trace SHA-256 | `16b72124143994b89c9e4d8192f3015a1a4d21afb749a11b2753884568c6ff72` |
+| Uninstrumented comparison SHA-256 | `d5a5f187d18ac3f9bf7fb38278d33a5dbcd5ddde654749533f7b2ea234edcf5f` |
+| Mounted and component transcript SHA-256 | `5899f06082372a2172547a54bb285f0ab4da298cb26089b0d47adef39ce67163` |
