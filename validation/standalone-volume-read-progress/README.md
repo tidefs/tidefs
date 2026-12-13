@@ -275,6 +275,12 @@ crosses 64 GiB and also allows overlap on the eight-node build. Add
 `--fault-flush-map` to either split to verify that damage to the second
 bottom node does not advance the selector.
 
+With `--flush-map-level 5 --flush-pair-boundary top`, the staged 8 KiB
+overwrite crosses 1 EiB on a sparse volume. The two paths need ten
+descendants. Omit `--require-overlap` on the eight-node baseline and add
+it on the ten-node build. Use `--fault-flush-map` to check refusal without
+selection and retry on the same descriptor.
+
 To hold packing instead, use `instrument.py SOURCE flush-pack` from
 `validation/mounted-volume-preparation` on disposable source copies. Run
 `--hold-serial-pack --flush-primary --flush-map-level 4

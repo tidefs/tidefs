@@ -38678,19 +38678,21 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — detach standalone ublk FLUSH at the deepest two-path split (snajpagent).**
-Allow two bottom paths to use their fixed ten-node bound. Hold the second
-bottom node at the 1 EiB boundary; verify sibling sync, damage refusal
-without selection, same-descriptor retry and exact reopen. Keep mounted,
-ready-pair and wider-batch admission unchanged.
+**Standalone ublk FLUSH can verify both predecessor paths across 1 EiB.**
+On Linux, a sibling write synced during the held second bottom-node read;
+the eight-node baseline waited. Damage returned `EIO` without advancing
+the selector. After restoration, the same descriptor flushed its staged
+edits, and both volumes reopened byte-for-byte. The ten-node limit applies
+only to standalone capture of at most two bottom paths. A ten-node batch
+with more paths still waited. Mounted and ready-pair admission are unchanged.
 
 **Standalone ublk FLUSH verifies up to eight predecessor descendants outside the Pool lock.**
 On Linux, a sibling write synced while the eighth bottom node was held;
 the six-node baseline waited. Damage returned `EIO` without advancing
 the selector. After restoration, the same descriptor flushed its staged
 edits and both volumes reopened byte-for-byte. The deep 64 GiB split and
-flat-map controls passed; a ten-node walk still waited. Mounted admission
-and final publication checks are unchanged.
+flat-map controls passed; a ten-node walk waited on that build. Mounted
+admission and final publication checks are unchanged.
 
 **Standalone FLUSH counts touched map nodes at every depth.**
 On Linux, a sibling write synced while the third bottom node of a five-level
