@@ -36382,6 +36382,19 @@ or change the layout. Start with one shared named ublk descriptor, then
 repeat across extent reuse. This does not claim mirror pressure, general
 FUSE replacement, or performance parity.
 
+**The demand-priced retry did not admit the fuller overwrite.** On matched
+`89b8c5377` builds, both Strict and Writeback filled 257,556,480 FUSE bytes
+with 61 complete files on 256 MiB Linux loop members. Stock and the retry
+variant both returned `ENOSPC` on the first direct named write, before any
+successful volume flush. All four cold checks verified the entire 8 MiB
+volume and the filled FUSE tree, including ACLs and the unrelated guard.
+The read-only FUSE imports left the member unchanged. Allowing the existing
+grant-preserving checkpoint to price a zero-grant refusal did not fix the
+carrier. Keep the patch private. This leaves the named write admission
+claim open; test a funded earlier or two-stage placement at the same fill,
+not another retry that changes neither the placement nor the reserve.
+Evidence: `92ac6aa17dc4532dc831d99d320757beb11aba837469dc7d9ff9098c8159740e`.
+
 **Measured — no stock append window fits the captured fuller pool.**
 On a trace-only build of `0695b160f`, Strict and Writeback both completed
 61 files and accepted 257,687,552 file bytes on a 256 MiB loop member.
