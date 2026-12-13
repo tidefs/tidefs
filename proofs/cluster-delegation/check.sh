@@ -65,7 +65,8 @@ set -- "$@" expired_operator_remains_pinned_but_cannot_manage \
   reissued_operator_needs_exact_key_and_direct_live_chain \
   operator_reissue_without_quorum_cannot_manage operator_reissue_cannot_add_enrollment
 set -- "$@" expired_endpoint_keeps_pin_without_counting
-set -- "$@" preflight_expiry_after_last_valid_second
+set -- "$@" preflight_expiry_after_last_valid_second expired_pair_reopens_only_the_voter \
+  optional_source_cannot_bypass_voter_admission
 set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe
 set -- "$@" saved_intent_needs_exact_local_service pure_learner_without_service_cannot_nominate
 set -- "$@" learner_reopen_requires_exact_admitted_consensus

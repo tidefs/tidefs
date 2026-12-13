@@ -727,11 +727,10 @@ impl Validated {
             .verify_client_cert(&self.peers[local].leaf, &[], now)
             .map_err(|e| configuration_error("local consensus certificate", e))?;
         let roster = self.block_roster()?;
-        let source = args
-            .frame_source_config
-            .as_deref()
-            .map(|path| self.frame_source(path))
-            .transpose()?;
+        let source = match args.frame_source_config.as_deref() {
+            Some(path) => self.frame_source(path, now, args)?,
+            None => None,
+        };
         let Self {
             domain,
             volume,
@@ -771,11 +770,44 @@ impl Validated {
         })
     }
 
-    fn frame_source(&self, path: &Path) -> io::Result<frame_source::Binding> {
+    fn frame_source(
+        &self,
+        path: &Path,
+        now: UnixTime,
+        args: &Args,
+    ) -> io::Result<Option<frame_source::Binding>> {
         let route: SourceRoute = serde_json::from_slice(&read_der(path, true)?)?;
-        let (source, sink) = self.reader_pair(&route.source, &route.private_key, &route.sink)?;
-        let owner = self.owner(source, route.state_dir)?;
-        frame_source::Binding::new(owner, sink, route.listen, route.local_gid, route.sink_gid)
+        let (source, sink) = self.reader_rows(&route.source, &route.sink)?;
+        let mut expired = None;
+        for (role, enrolled) in [("source", source), ("sink", sink)] {
+            let verify = |time| self.clients.verify_client_cert(&enrolled.holder.leaf, &[], time);
+            let label = format!("frame {role} certificate");
+            if let Err(error) = verify(now) {
+                // An expiry error is not proof of chain or purpose. Recheck
+                // the sealed leaf at its last valid second before disabling
+                // the optional route. Strict commands report the actual error.
+                match error {
+                    rustls::Error::InvalidCertificate(CertificateError::ExpiredContext { not_after, .. })
+                        if !args.check && !args.create => {
+                            verify(not_after).map_err(|error| configuration_error(&label, error))?;
+                            expired = Some(label);
+                        }
+                    error => return Err(configuration_error(&label, error)),
+                }
+            }
+        }
+        // Bad route configuration still fails startup. The branch below
+        // only suppresses binding and spawning an otherwise valid source.
+        let id = self.holder_key(source, &route.private_key)?;
+        let owner = self.owner(id, route.state_dir)?;
+        let binding = frame_source::Binding::new(
+            owner, sink.holder.scope, route.listen, route.local_gid, route.sink_gid,
+        )?;
+        if let Some(label) = expired {
+            eprintln!("cluster voter {}: optional frame source disabled: {label} expired; no grant returned", args.slot);
+            return Ok(None);
+        }
+        Ok(Some(binding))
     }
 }
 
@@ -819,6 +851,10 @@ impl Validated {
 
     fn holder_identity(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
         self.check_live_holder(enrollment)?;
+        self.holder_key(enrollment, private_key)
+    }
+
+    fn holder_key(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
         let private_key = key(private_key)?;
         let chain = vec![enrollment.holder.leaf.clone()];
         let provider = rustls::crypto::ring::default_provider();
@@ -840,11 +876,16 @@ impl Validated {
         private_key: &Path,
         remote: &str,
     ) -> io::Result<(HolderIdentity, Scope)> {
-        let local = self.holder(local, private_key, Access::Read)?;
-        let remote = self.enrollment(remote, Access::Read)?;
+        let (local, remote) = self.reader_rows(local, remote)?;
+        let local = self.holder_identity(local, private_key)?;
         self.check_live_holder(remote)?;
-        let remote = remote.holder.scope;
-        if local.scope == remote {
+        Ok((local, remote.holder.scope))
+    }
+
+    fn reader_rows(&self, local: &str, remote: &str) -> io::Result<(&Enrollment, &Enrollment)> {
+        let local = self.enrollment(local, Access::Read)?;
+        let remote = self.enrollment(remote, Access::Read)?;
+        if local.holder.scope == remote.holder.scope {
             return Err(bad("expected distinct reader and source holders"));
         }
         Ok((local, remote))

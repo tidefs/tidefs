@@ -206,7 +206,8 @@ def stage(opts, report, tmp):
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
-    expiring_leaf = ('w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'o1' if opts.operator_expiry else
+    expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
+                     'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry else
@@ -322,6 +323,7 @@ def stage(opts, report, tmp):
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
+                                      f'source_route_expiry={opts.source_route_expiry or ""}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -621,7 +623,7 @@ class Lab:
         successor = 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                          self.opts.consensus_expiry or self.opts.service_expiry or
+                          self.opts.consensus_expiry or self.opts.service_expiry or self.opts.source_route_expiry or
                           self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                           self.opts.live_consensus_leader_expiry or
                           self.opts.client_service_expiry or
@@ -835,7 +837,7 @@ class Lab:
                             self.roce[slot, dest] += 1
                         if tcp:
                             self.traffic[slot, dest] += 1
-                            if slot == 5 and dest == self.lone_probe and tcp[1] == 19202:
+                            if slot == (6 if self.opts.source_route_expiry else 5) and dest == self.lone_probe and tcp[1] == 19202:
                                 src, _, flags, payload = tcp
                                 if offers_alpn(payload, b'tidefs-acquire/1'):
                                     self.lone_acquire_flows.add(src)
@@ -846,7 +848,7 @@ class Lab:
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
-                                self.opts.consensus_expiry or self.opts.service_expiry or
+                                self.opts.consensus_expiry or self.opts.service_expiry or self.opts.source_route_expiry or
                                 self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                                 self.opts.live_consensus_leader_expiry or self.opts.client_service_expiry or
                                 self.opts.member_rebuild or
@@ -1919,6 +1921,59 @@ def geometry_check(lab, votes, leader):
     print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
+def source_route_expiry(lab, votes, leader, expiry_window):
+    source = SOURCE_SLOT
+    lab.spawn(4, 'write')
+    lab.wait('initial writer returned with exact data', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and lab.has(4, 'CUT-HOLDER-DONE write'),
+            'no initial exact writer data and committed return')
+
+    lab.take_down(source, cut=True)
+    lab.lines[source] = []
+    lab.spawn(source, 'source')
+    lab.wait('current route preflight and real source grant',
+             lambda: lab.has(source, 'CUT-CURRENT-SOURCE-PREFLIGHT') and
+                     lab.has(source, 'cluster frame source: grant '), 90)
+    with lab.vm[source].stdin as commands:
+        commands.write(b'STOP-SOURCE\n')
+    lab.wait('current source stops and returns', lambda: source not in lab.vm, 90, holders=(source,))
+    require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+            lab.has(source, 'CUT-SOURCE-DONE'), 'current source route did not cleanly return')
+    evidence = 'cluster voter 2: journal ID '
+    journal, = [line for line in lab.lines[source] if line.startswith(evidence)]
+    for slot in votes:
+        if slot in lab.vm:
+            lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+
+    lab.guest_expiry_window = expiry_window
+    other = next(s for s in votes if s != source)
+    lab.spawn(other, 'reopen')
+    lab.wait('one healthy voter after frame route expiry', lambda: lab.has(other, 'holder service on'), 90)
+    lab.lone_probe = other
+    lab.spawn(6, 'probe')
+    lab.wait('one voter refuses attachment and status', lambda: 6 not in lab.vm, 90, holders=(6,))
+    lab.lone_probe = None
+    require(lab.has(6, 'CUT-LONE-REFUSED') and lab.lone_acquire_fin and not leader(),
+            'no completed acquisition send and refusal at the lone voter')
+    lab.spawn(source, 'reopen-expired-source-route')
+    lab.wait('same voter journal joins quorum without expired optional route',
+             lambda: lab.has(source, 'CUT-EXPIRED-SOURCE-ROUTE-NO-LISTENER') and leader(), 90)
+    require(journal in lab.lines[source] and lab.has(source, 'CUT-EXPIRED-SOURCE-STRICT-REFUSED') and
+            lab.has(source, 'CUT-WRONG-SOURCE-KEY-REFUSED') and
+            lab.has(source, f'frame {lab.opts.source_route_expiry} certificate expired; no grant returned') and
+            not lab.has(source, 'cluster frame source: grant '),
+            'wrong journal, certificate, or frame source outcome')
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('successor completes exact I/O with the reopened voter required',
+             lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(set(lab.vm) == {other, source} and len(lab.boot_ids) == 9,
+            'did not use the exact two-voter majority and independent kernel boots')
+    print(f'PASS: expired {lab.opts.source_route_expiry} disabled only the source route; '
+          'original voter quorum and exact successor I/O recovered', flush=True)
+
+
 def credential_expiry(lab, votes, leader, expiry_window):
     operator = lab.opts.operator_expiry
     endpoint = lab.opts.consensus_expiry or lab.opts.service_expiry
@@ -2138,6 +2193,9 @@ def run(opts, tmp, expiry_window):
             return
         if opts.holder_retirement:
             holder_retirement(lab, votes, original_leader)
+            return
+        if opts.source_route_expiry:
+            source_route_expiry(lab, votes, leader, expiry_window)
             return
         if opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry:
             credential_expiry(lab, votes, leader, expiry_window)
@@ -3128,6 +3186,8 @@ def main():
                         help='retire a drained holder, restart all voters and reject the retired identity')
     parser.add_argument('--holder-expiry', action='store_true',
                         help='restart all voters with an unused holder expired and verify exact successor I/O')
+    parser.add_argument('--source-route-expiry', choices=('source', 'sink'),
+                        help='reopen a voter with an expired optional frame source or sink certificate')
     parser.add_argument('--operator-expiry', action='store_true',
                         help='recover a sealed maintenance hold with a same-key operator reissue after expiry')
     parser.add_argument('--consensus-expiry', action='store_true',
@@ -3439,6 +3499,11 @@ def main():
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
                 'geometry requires an isolated two-block case and 192 MiB members')
+    if opts.source_route_expiry:
+        require(opts.blocks == 2 and opts.rxe_root and
+                not any(type(v) is bool and v for v in vars(opts).values()) and
+                opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
+                '--source-route-expiry requires the isolated two-block RXE fixture')
     if opts.reader_return_reissue:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != 'reader_return_reissue'}

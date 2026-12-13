@@ -882,6 +882,13 @@ authentication. No roster or membership state is rewritten. Status and new
 maintenance decisions still require the existing fresh quorum and exact
 operands. Voter endpoints and ordinary holder requests still use exact leaves.
 
+An original voter's optional colocated source does not own voter restart.
+An otherwise valid route whose source or sink leaf verifies historically
+but has expired is disabled on reopen. Both voter listeners still require
+current local voter credentials. New enrollment and static preflight refuse
+the expired route. No worker starts, and this decision does not change any
+reservation, roster identity, or majority threshold.
+
 A canonical block writer or reader with a saved drain can use a directly signed
 client-only reissue for the same key, issuer and subject to replay its
 exact return. The checkpoint MAC still uses the original sealed leaf,

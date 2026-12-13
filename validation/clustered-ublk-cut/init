@@ -222,7 +222,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -275,7 +275,9 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     else
         set --
     fi
-    if [ "$mode" = source ]; then set -- "$@" --frame-source-config /source.json; fi
+    case "$mode" in
+        source|reopen-expired-source-route) set -- "$@" --frame-source-config /source.json;;
+    esac
     case "$mode" in
     learner-*|probe-expired-replacement-service)
         leaf=l1
@@ -335,7 +337,44 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
         --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
         --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+    check_source() { tidefsctl cluster volume-voter --check --frame-source-config /source.json \
+        --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
+        --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-expired-source-route)
+        rc=0
+        check_source >/strict.log 2>&1 || rc=$?
+        cat /strict.log
+        [ "$rc" = 1 ] && grep -iq 'certificate.*expired' /strict.log || fail 'expired pair passed strict preflight'
+        rc=0
+        (voter "$@" --create) >/create.log 2>&1 || rc=$?
+        cat /create.log
+        [ "$rc" = 1 ] && grep -iq 'certificate.*expired' /create.log &&
+            ! grep -Eq 'listening on|journal ID' /create.log || fail 'expired pair passed fresh enrollment'
+        echo 'CUT-EXPIRED-SOURCE-STRICT-REFUSED'
+        sed 's@/cert/r1.key@/cert/peer.key@' /source.json >/wrong-source.json
+        chmod 0600 /wrong-source.json
+        rc=0
+        (voter --frame-source-config /wrong-source.json) >/wrong-source.log 2>&1 || rc=$?
+        cat /wrong-source.log
+        [ "$rc" = 1 ] && grep -Fq 'local holder private key does not match' /wrong-source.log &&
+            ! grep -Eq 'listening on|journal ID' /wrong-source.log || fail 'wrong source key did not refuse restart'
+        echo 'CUT-WRONG-SOURCE-KEY-REFUSED'
+        (voter "$@") >/voter.log 2>&1 &
+        pid=$!
+        spins=0
+        until grep -Fq 'holder service on' /voter.log; do
+            kill -0 "$pid" && [ "$spins" -lt 100 ] || { cat /voter.log; fail 'optional source expiry stopped healthy voter reopen'; }
+            spins=$((spins+1))
+            sleep 0.1
+        done
+        cat /voter.log
+        # 0x4B03 = source TCP port 19203. No optional listener was bound.
+        ! grep -Eq ':4B03 [^ ]+ 0A' /proc/net/tcp /proc/net/tcp6 || fail 'expired source opened a listener'
+        echo 'CUT-EXPIRED-SOURCE-ROUTE-NO-LISTENER'
+        wait "$pid" || fail 'reopened voter stopped'
+        fail 'reopened voter exited unexpectedly'
+        ;;
     probe-expired-consensus|probe-expired-service)
         [ "$slot" = 3 ] || fail 'wrong slot for expired endpoint'
         case "$mode" in
@@ -439,6 +478,10 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     fi
     [ "$mode" != reordered-roster ] || deployment=/reordered.toml
     if [ "$mode" = source ]; then
+        if [ -n "$source_route_expiry" ]; then
+            check_source || fail 'current frame route preflight failed'
+            echo 'CUT-CURRENT-SOURCE-PREFLIGHT'
+        fi
         voter "$@" &
         pid=$!
         IFS= read -r action </dev/ttyS0 || fail 'missing source stop command'

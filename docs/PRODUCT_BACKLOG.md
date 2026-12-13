@@ -641,12 +641,16 @@ blocks, synced and verified a third, and returned its grant. See the
 [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
 This does not rotate live credentials or qualify physical RDMA.
 
-**Taken — session nine, reopen a voter with an expired optional source route:**
-Keep a healthy original voter available when its optional colocated RDMA
-source or its configured reader sink has an expired leaf. Refuse the
-source route without acquiring or returning a grant. Preserve strict
-preflight and fresh enrollment, and check original-journal restart and
-exact successor ublk I/O. No source scheduler or wire change.
+**Delivered — session nine, reopen a voter with an expired optional source route:**
+The installed control lost quorum because a healthy voter's optional sink
+leaf expired. With the fix, Linux restart reopened the original journal
+without a frame listener when either the source or sink leaf expired.
+One voter alone could not confirm status or attach a writer. With the
+reopened voter in the majority, a distinct writer verified two old blocks,
+synced and verified a third, and returned its grant. Preflight, new
+enrollment, and restart with the wrong source key still refused. This
+neither returns an outstanding source grant nor changes source scheduling.
+See [operator recovery](CLUSTERED_BLOCK_OPERATIONS.md#reopen-a-voter-with-an-expired-optional-frame-route).
 
 ### Shared storage implementation
 

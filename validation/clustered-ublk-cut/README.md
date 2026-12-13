@@ -711,6 +711,18 @@ separately, a distinct writer verifies both old blocks, syncs and reads a
 third, and returns its grant. This is software RXE, not physical RDMA or
 live credential rotation.
 
+Run `--source-route-expiry source` or `--source-route-expiry sink` with
+`--blocks 2 --rxe-root <rxe-root>` to check voter restart with an expired
+optional route. A current source must first acquire and cleanly return a
+real read grant. After restart at the checked expiry time, one voter
+cannot confirm status or attach a writer. The source's voter reopens its
+original journal and forms a majority with that same voter without
+binding the frame port or starting a source. Static preflight and new
+enrollment still refuse the route. A distinct writer verifies the two
+original blocks, syncs and verifies a third, and returns its grant.
+This does not check live credential rotation or a source with an
+unconfirmed return.
+
 ## Attach the initial writer
 
 On the writer host, use the same public deployment used by the voters and

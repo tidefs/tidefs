@@ -499,3 +499,27 @@ Definition preflight_expired (now not_after : nat) := not_after <? now.
 Theorem preflight_expiry_after_last_valid_second now not_after :
   preflight_expired now not_after = true <-> not_after < now.
 Proof. apply Nat.ltb_lt. Qed.
+
+(* An optional, structurally valid reader pair does not own voter startup.
+   These outcomes only choose the local listeners; they never release a
+   grant or count a vote. Only verified historical expiry may disable it
+   on reopen. Strict preflight and new enrollment reject it. *)
+Inductive source_launch := RefuseVoter | VoterOnly | VoterAndSource.
+Definition source_start (strict voter_current route_valid : bool) (source sink : holder_check) :=
+  if voter_current && route_valid then
+    match source, sink with
+    | Current, Current => VoterAndSource
+    | Invalid, _ | _, Invalid => RefuseVoter
+    | _, _ => if strict then RefuseVoter else VoterOnly
+    end
+  else RefuseVoter.
+
+Theorem expired_pair_reopens_only_the_voter source sink :
+  (source = Expired \/ sink = Expired) -> source <> Invalid -> sink <> Invalid ->
+  source_start false true true source sink = VoterOnly /\
+  source_start true true true source sink = RefuseVoter.
+Proof. destruct source, sink; simpl; intuition congruence. Qed.
+
+Theorem optional_source_cannot_bypass_voter_admission strict route source sink :
+  source_start strict false route source sink = RefuseVoter.
+Proof. reflexivity. Qed.

@@ -159,6 +159,20 @@ its return through the surviving quorum, treat that grant as unresolved.
 If only one voter is available, restore a majority; do not reinitialize or
 replace a pin in the manifest. This is not a certificate renewal procedure.
 
+### Reopen a voter with an expired optional frame route
+
+On restart, `volume-voter --frame-source-config` can reopen the voter
+without starting the colocated source if only the source or its configured
+sink certificate expired. The voter still needs current consensus and
+holder-service certificates. The log names the expired route credential.
+Static `--check` and new enrollment (`--create`) still refuse the expired
+pair. Other invalid route inputs are errors.
+
+This does not change the roster, allow cold payload fallback, or return a
+previous source grant. If a source grant is still reserved, check quorum
+status and use its original drain evidence. The absence of a frame listener
+is not proof of drain.
+
 ## Replace one original voter
 
 Follow the [planned replacement procedure](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
