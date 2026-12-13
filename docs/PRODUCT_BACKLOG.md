@@ -3234,9 +3234,13 @@ class, a rejected final edit, and a competing claim leave member bytes
 unchanged. Valid enable and disable operations survive separate reopens;
 success is reported after export. Listing and live routing are unchanged.
 
-**Taken — snajpagent deeb, nonwriting repeat filesystem upgrade.**
-Check the already-enabled result on an exported Pool. Release the existing
-import claim without writable recovery when no supported flags are missing.
+**A repeat offline filesystem upgrade leaves the member untouched.** The
+old command restored the same bytes but advanced the member's modification
+time after opening a writer. Linux tests in default and data-policy builds
+verified unchanged bytes and modification time after the already-enabled
+result. Read-only inspection still requires the exact import claim and an
+authenticated target. Upgrades with missing features still use writable
+recovery and recheck the dataset identity. Live routing is unchanged.
 
 **Offline upgrade opens the requested named filesystem.** Both opens use
 that name and recheck the admitted dataset ID before installing features.
