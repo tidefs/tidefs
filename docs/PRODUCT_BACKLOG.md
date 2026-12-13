@@ -14254,6 +14254,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, reserve debt for one coupled filesystem checkpoint.**
+Bind row credit to the selected queue before data mutation. Test the
+Pool publication without opening the new format to ordinary writers.
+
 **Routed fold preparation read four of 53 base pages.**
 The [private routed trial](design/foreground-storage-redesign.md#trial-routing-the-fold-to-touched-base-pages)
 refused a grant short by one page or one payload byte before reading any
