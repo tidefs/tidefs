@@ -1590,10 +1590,24 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
         if let Some(prepared) = volume.prepare_local_flush() {
             let mut guard = lock_pool_runtime(runtime)?;
             if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                let mut prepared = prepared;
+                if guard.can_protect_ordinary_root() {
+                    if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
+                        let admission = guard.standalone_checkpoint_admission();
+                        drop(guard);
+                        let read = pinned.read();
+                        admission.read_stage_finished();
+                        if let Some(read) = read {
+                            prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
+                        }
+                        guard = lock_pool_runtime(runtime)?;
+                    }
+                }
+                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
             }
             // A closed turn or changed roster keeps the guarded path.
-            drop(prepared);
             return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
         }
     }

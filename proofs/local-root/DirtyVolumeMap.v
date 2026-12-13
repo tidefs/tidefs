@@ -784,6 +784,28 @@ Theorem serial_pack_hint_never_changes_selection {Image Packed Successor : Type}
   serial_pack_after_wait pack finish hint live image = finish (pack image).
 Proof. now destruct hint, live. Qed.
 
+(* An off-owner leaf pack has no predecessor observations. The serial
+   permit can cover the same pack through a pinned map read. An absent,
+   failed or stale read selects only via the guarded map. *)
+Definition serial_map_after_pack {Map Pack Result : Type}
+    (finish : Map -> Pack -> Result) (guarded : Pack -> Result)
+    (rebuild : Result) (live : bool) (observed : option Map) (packed : Pack) : Result :=
+  match live, observed with
+  | true, Some map => finish map packed
+  | false, Some _ => rebuild
+  | _, None => guarded packed
+  end.
+
+Theorem serial_pack_pin_refusal_rereads_map
+    {Map Pack Result : Type} (finish : Map -> Pack -> Result) guarded rebuild live packed :
+  serial_map_after_pack finish guarded rebuild live None packed = guarded packed.
+Proof. now destruct live. Qed.
+
+Theorem serial_pack_stale_map_is_not_selected
+    {Map Pack Result : Type} (finish : Map -> Pack -> Result) guarded rebuild observed packed :
+  serial_map_after_pack finish guarded rebuild false (Some observed) packed = rebuild.
+Proof. reflexivity. Qed.
+
 (* A ready leader can privately pack the first unmapped image without
    waiting for the follower. Selection still consumes the live checks. *)
 Theorem early_first_pair_leader_has_same_selection

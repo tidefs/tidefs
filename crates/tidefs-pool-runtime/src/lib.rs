@@ -4964,13 +4964,9 @@ impl<'a> CapturedLocalMapFlush<'a> {
         let generation = next_generation(volume.root.generation)?;
         let mut objects = Vec::new();
         let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
-        let map_root = rewrite_volume_map_node(
-            &mut VolumeMapSource::Captured(children), volume.dataset_id, node, &edits, &mut objects,
-        )?;
-        let successor = PreparedVolumeSuccessor::Ready(volume.encode_successor(generation, map_root));
-        Ok(PreparedLocalVolumeFlush {
-            volume, prepared: PreparedVolumeObjects { successor, objects }, map_predecessor,
-        })
+        let mut prepared = PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Leaves(edits), objects };
+        prepared.encode_captured_map(volume, generation, node, children)?;
+        Ok(PreparedLocalVolumeFlush { volume, prepared, map_predecessor })
     }
 }
 
@@ -4988,6 +4984,25 @@ struct EncodedVolumeRoot {
 struct PreparedVolumeObjects {
     successor: PreparedVolumeSuccessor,
     objects: Vec<(ObjectKey, Vec<u8>)>,
+}
+
+impl PreparedVolumeObjects {
+    fn encode_captured_map(
+        &mut self,
+        volume: &PoolVolume,
+        generation: u64,
+        node: VolumeMapNode,
+        children: Vec<(ImmutableObjectRef, VolumeMapNode)>,
+    ) -> Result<()> {
+        let PreparedVolumeSuccessor::Leaves(edits) = &self.successor else {
+            unreachable!("captured map follows a leaf pack");
+        };
+        let root = rewrite_volume_map_node(
+            &mut VolumeMapSource::Captured(children), volume.dataset_id, node, edits, &mut self.objects,
+        )?;
+        self.successor = PreparedVolumeSuccessor::Ready(volume.encode_successor(generation, root));
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -5019,6 +5034,24 @@ pub enum PreparedStandalonePair<'a> {
 }
 
 impl<'a> PreparedLocalVolumeFlush<'a> {
+    /// The serial caller already owns the bounded leaf pack. Pin only when
+    /// the map is still needed; the live owner must recheck it at selection.
+    pub fn pin_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        if matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_)) {
+            self.volume.pin_local_flush_map(runtime)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Finish the successor using the existing leaves, without packing again.
+    pub fn with_read_map(mut self, read: ReadLocalFlushMap) -> Result<Self> {
+        let generation = next_generation(self.volume.root.generation)?;
+        self.prepared.encode_captured_map(self.volume, generation, read.node, read.children)?;
+        self.map_predecessor = Some(read.predecessor);
+        Ok(self)
+    }
+
     /// A clean refusal can reuse the leader's ready successor, not a
     /// successor assembled from a stale or guarded map during the attempt.
     pub fn try_flush_standalone_pair(
@@ -13260,24 +13293,25 @@ mod tests {
 
     #[test]
     fn prepared_committed_deepest_flush_rechecks_both_bottom_nodes() {
-        use volume_ranges::{BLOCK, BLOCKS};
+        use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
         owner.create_volume("vol", id, (1_u64 << 60) + BLOCK as u64, Vec::new(),
                             DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = owner.open_volume_export("vol").unwrap();
-        let split = 256 * u64::from(BLOCKS);
+        let split = (1_u64 << 60) / BLOCK as u64;
         volume.write_blocks(&owner, split - 1, &[[1; BLOCK], [2; BLOCK]].concat()).unwrap();
         volume.flush(&mut owner).unwrap();
         let bytes = [[3; BLOCK], [4; BLOCK]].concat();
         volume.write_blocks(&owner, split - 1, &bytes).unwrap();
-        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), 6);
+        let prepared = volume.prepare_local_flush().unwrap();
+        let read = prepared.pin_map(&owner).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), 10);
         let mut bottoms = read.children.iter().filter(|(_, node)| node.level == 0);
         let right = bottoms.nth(1).expect("second bottom node").0.object_key;
         assert!(bottoms.next().is_none());
-        let prepared = read.prepare(&mut volume).unwrap();
+        let prepared = prepared.with_read_map(read).unwrap();
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, right, b"other bytes").unwrap();
         let root = *owner.dataset_root(id).unwrap();
         let frontier = owner.pool().raw_member_next_records();
