@@ -35978,6 +35978,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
+**Taken — keep the owner for a fully packed standalone mirror pair (snajpagent).**
+When neither request needs detached preparation, publish under the first
+owner acquisition. Check both packs, one joint publication, exact reopen
+and selector refusal. Singleton pin admission stays unchanged.
+
 **The standalone mirror follower packs before owner admission.** On Linux,
 follower packing overlapped the held member sync; the baseline waited.
 Two later FLUSHes still completed while the follower was paused. The
