@@ -913,6 +913,53 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     }
     assert!(!custom_lock.exists() && !envelope.exists());
     assert_eq!(digest(), before);
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let blank_state = || {
+        let file = File::open(&blank).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let blank_before = blank_state();
+    for paths in [[&pool.member, &blank], [&blank, &pool.member]] {
+        let output = ctl()
+            .args([
+                "pool",
+                "import",
+                &pool.name,
+                "--no-mount",
+                "--json",
+                "--devices",
+            ])
+            .args(paths)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "unused import path: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none());
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("every supplied device"),
+            "{report}"
+        );
+    }
+    assert_eq!(digest(), before);
+    assert_eq!(blank_state(), blank_before);
+    let named = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(named["pid"], imported["pid"]);
+    assert_eq!(named["already_owned"], true);
     let again = json(ctl()
         .args(["pool", "import", &pool.name, "--lock-dir", "/run/tidefs/import", "--devices"])
         .arg(&pool.member));
