@@ -40942,6 +40942,12 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
+**Taken — session 6952, clustered FUSE recovery without a retained descriptor.**
+After a lost edit reply, provide a path to explicit sync without using a
+previously open file or directory. Keep observations and grant return
+blocked while pending. Scope: `canonical_cluster_mount.rs`, clustered
+mount design and proof, and `validation/clustered-filesystem`.
+
 **Clustered FUSE lost `O_TRUNC` reply.** The [mounted test](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply)
 returned `EIO` from `open` after all voters committed one resize. Syncing
 a retained directory recovered the empty file. Abandoning the operation
