@@ -421,6 +421,15 @@ voter slot and error kind if available. Do not retain error text or file
 operands. A second write blocked by an existing pending edit is not a new
 failure to submit. A confirmed `ENOSPC` is not an unknown outcome.
 
+An edit can fail with `UnexpectedEof` on a new connection or one that
+the voter already closed while idle. Record the phase of the first
+failed route with its slot and error kind: preparation, connection,
+send, reply or decision check. For send and reply, distinguish the
+first request on the stream from reuse. A timeout reports the phase
+in progress, not the last phase completed. None of these observations
+establishes whether the voter received or committed a request. Check a
+withheld reply through timeout and after recovery on the original mount.
+
 Report once on standard error after the kernel session and grant-return
 attempt. Logging inside a FUSE callback could stall sync on a full pipe.
 This costs constant memory and no new messages or worker. A killed holder

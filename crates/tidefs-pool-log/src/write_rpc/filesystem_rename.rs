@@ -182,6 +182,20 @@ impl Server {
     }
 }
 
+pub(super) struct EditFailure {
+    pub error: io::Error,
+    pub phase: &'static str,
+}
+
+impl From<io::Error> for EditFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            phase: "prepare",
+        }
+    }
+}
+
 impl Client {
     /// A transport error leaves the operation unknown. Keep the same holder
     /// use and retry with the exact grant, operation, predecessor and names.
@@ -197,6 +211,7 @@ impl Client {
     ) -> io::Result<WriteOutcome> {
         self.send_filesystem_edit(id, holder, grant, operation, before, Edit::Rename(from, to))
             .await
+            .map_err(|failure| failure.error)
     }
 
     pub(super) async fn send_filesystem_edit(
@@ -207,14 +222,14 @@ impl Client {
         operation: Nz,
         before: [u8; 32],
         edit: Edit<'_>,
-    ) -> io::Result<WriteOutcome> {
+    ) -> Result<WriteOutcome, EditFailure> {
         let (scope, leaf) = holder.principal();
         if !self.domain.filesystem
             || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
             || leaf != &self.leaf
             || !edit.valid()
         {
-            return Err(denied());
+            return Err(denied().into());
         }
         let peer = &self.peers[index(id)?];
         let slot = &self.filesystem_edit_idle[index(id)?];
@@ -249,6 +264,9 @@ impl Client {
                 (WRITE_CALL, bytes.len())
             }
         };
+        // Keep the phase outside the future so a timeout identifies the
+        // interrupted operation without wrapping or replacing its error.
+        let mut phase = "connect";
         let (reply, stream) = timeout(LIMIT, async {
             let idle = slot.lock().ok().and_then(|mut slot| slot.take());
             let mut stream = if let Some(stream) = idle.filter(EditStream::reusable) {
@@ -263,6 +281,7 @@ impl Client {
                 }
             };
             // Allocate after taking exclusive custody of this connection.
+            phase = "prepare";
             let round = self.next_round()?;
             let h = header(
                 scope.pool,
@@ -273,10 +292,20 @@ impl Client {
                 b.len(),
             );
             stream.used += 1;
+            phase = if stream.used == 1 {
+                "send on new stream"
+            } else {
+                "send on reused stream"
+            };
             // The voter starts its idle timer after sending the reply.
             // A delayed reply may arrive after that timer has expired.
             stream.last_send = tokio::time::Instant::now();
             send_frame(&mut stream.tls, &h, &b).await?;
+            phase = if stream.used == 1 {
+                "reply on new stream"
+            } else {
+                "reply on reused stream"
+            };
             // Falling out of this future drops the stream. Never re-send an
             // unknown edit here: the queue owns the exact pending operands.
             let reply = wire::recv_framed_reply(
@@ -293,7 +322,8 @@ impl Client {
             Ok::<_, io::Error>((reply, stream))
         })
         .await
-        .map_err(|_| io::ErrorKind::TimedOut)??;
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        .map_err(|error| EditFailure { error, phase })?;
         let exact_decision = match reply.status {
             WriteStatus::Written => reply.root != [0; 32] && (call != CALL || reply.root != before),
             WriteStatus::NoSpace => reply.root == before,

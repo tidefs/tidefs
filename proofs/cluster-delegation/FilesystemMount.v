@@ -51,10 +51,13 @@ Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|di
 
 (* History, not authority. An inode check cannot submit an edit. A write
    blocked by an earlier pending request must not be attributed to this one.
-   [route] abstracts the optional voter slot and error class, never operands. *)
+   Keep the phase with the slot and error class, never the operands. *)
 Inductive write_step := InodeCheck | EditStep.
+Inductive edit_phase := Preparing | Connecting | Sending (reused : bool)
+                      | Receiving (reused : bool) | CheckingDecision.
+Record failed_attempt := Attempt { slot : nat; error_kind : nat; phase : option edit_phase }.
 Record write_failure := Failure { step : write_step; pending_at_error : bool;
-                                  route : option (nat * nat) }.
+                                  route : option failed_attempt }.
 Definition remember_write (prior : option write_failure) before after at_step eio failed_route :=
   match prior, before, eio with
   | None, Idle, true =>

@@ -105,7 +105,11 @@ impl Adapter<'_, '_> {
             let mut line = format!("first write EIO during {step}");
             if let Some((slot, kind)) = self.queue.first_failed_route() {
                 use std::fmt::Write;
-                let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
+                let _ = write!(line, "; first failed route: voter {slot}");
+                if let Some(phase) = self.queue.first_failed_edit_phase() {
+                    let _ = write!(line, " during {phase}");
+                }
+                let _ = write!(line, " ({kind:?})");
             }
             line
         });

@@ -2,10 +2,10 @@
 use super::*;
 use crate::filesystem_apply::Edit;
 use tidefs_delegation_rpc::{
-    GrantOffer, Holder, Use,
     authority::{WriteOutcome, WriteStatus},
+    GrantOffer, Holder, Use,
 };
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::time::{sleep_until, timeout_at, Instant};
 
 struct SweepFailure {
     error: io::Error,
@@ -110,7 +110,7 @@ pub struct FilesystemQueue<'a> {
     seq: Option<Nz>,
     voter: u64,
     pending: Option<Pending>,
-    first_failed_route: Option<(u64, io::ErrorKind)>,
+    first_failed_route: Option<(u64, io::ErrorKind, Option<&'static str>)>,
 }
 
 impl Client {
@@ -149,7 +149,13 @@ impl FilesystemQueue<'_> {
     /// can still succeed. Use only alongside the actual result, never to
     /// decide whether to retry or release the grant.
     pub fn first_failed_route(&self) -> Option<(u64, io::ErrorKind)> {
-        self.first_failed_route
+        self.first_failed_route.map(|(id, kind, _)| (id, kind))
+    }
+
+    /// Only edit routes have a phase. A send or reply error cannot say
+    /// whether the voter applied the edit.
+    pub fn first_failed_edit_phase(&self) -> Option<&'static str> {
+        self.first_failed_route?.2
     }
 
     fn open(&self) -> io::Result<()> {
@@ -195,7 +201,7 @@ impl FilesystemQueue<'_> {
                     return Ok(v);
                 }
                 Err(e) => {
-                    self.first_failed_route.get_or_insert((id, e.kind()));
+                    self.first_failed_route.get_or_insert((id, e.kind(), None));
                     if publish.is_none() {
                         return Err(e.into());
                     }
@@ -356,8 +362,9 @@ impl FilesystemQueue<'_> {
             {
                 Ok(reply) => return Ok((id, reply)),
                 Err(e) => {
-                    self.first_failed_route.get_or_insert((id, e.kind()));
-                    failure.record(e);
+                    self.first_failed_route
+                        .get_or_insert((id, e.error.kind(), Some(e.phase)));
+                    failure.record(e.error);
                 }
             }
         }
@@ -376,7 +383,8 @@ impl FilesystemQueue<'_> {
             WriteStatus::NoSpace if reply.root == p.before => (),
             _ => {
                 let e = denied();
-                self.first_failed_route.get_or_insert((id, e.kind()));
+                self.first_failed_route
+                    .get_or_insert((id, e.kind(), Some("decision check")));
                 return Err(e);
             }
         }
