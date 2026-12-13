@@ -2848,6 +2848,11 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
+**Taken — snajpagent deeb, live filesystem strategy refusal.** Stage the
+whole edit on a copy before touching the mounted owner's flags. Keep the
+successful persistence path unchanged and verify that a late validation
+error leaves both the live and cold flag sets unchanged.
+
 **Offline strategy mutations validate the whole edit before writer activation.**
 Previously an invalid class could initialize a fresh filesystem before the
 command refused. Linux checks now verify that a missing root, an invalid
