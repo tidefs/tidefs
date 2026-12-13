@@ -9869,6 +9869,12 @@ manifest SHA-256 `8c8853f2de73c60822b5e6a2853d545f57452bd76d2405e8aa1df275c364af
 and `29bdd65751a7946f2f5c4fd6a409681624525fe0ffc28fcd29866aac4cfbb00e`.
 These are ordinary VM cases, not clustered fencing or physical power loss.
 
+**Taken — session b851, ordinary M3 host handoffs on the installed `921ccfd9df` package.**
+Repeat the local host owner-loss and native block and VFS matrices using
+this exact offline installation, including the FUSE and ublk recovery
+views. Keep this separate from FUSE mount-wide durability, performance,
+physical power loss, and clustered holder loss.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
