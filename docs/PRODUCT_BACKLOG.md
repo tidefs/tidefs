@@ -15321,6 +15321,10 @@ without a destination fail immediately. Local file output still works. A
 remote-only destination still passes admission in the remote-enabled build;
 that test stops at source discovery and does not exercise transport.
 
+**Taken — snajpagent, incremental snapshot send base syntax admission.**
+Refuse missing and malformed `--from-root` before discovery or owner routing.
+Keep exact authenticated root selection and wire encoding unchanged.
+
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
 snapshot list still showed. Both send callers now resolve the exact root
