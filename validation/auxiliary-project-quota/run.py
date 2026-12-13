@@ -67,6 +67,7 @@ LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 RECEIPT_QUOTA_OWNER = sys.argv[4:] == ['receipt-quota-owner']
 RECEIPT_QUOTA_LIMIT = sys.argv[4:] == ['receipt-quota-limit']
+RECEIPT_QUOTA_CHARGE = sys.argv[4:] == ['receipt-quota-charge']
 RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
@@ -87,7 +88,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1209,10 +1210,21 @@ def receipt_quota_owner(left, right):
     print('PASS: changed marker refused the receipt, preserved its charge, and reopened both members exact', flush=True)
 
 
-def receipt_quota_limit(left, right):
-    control = os.environ.get('TIDEFS_TEST_INSTALL_CEILING_CONTROL') == '1'
+def receipt_quota_change(left, right, *, change_charge):
+    control_flag = ('TIDEFS_TEST_RECEIPT_CHARGE_CONTROL' if change_charge
+                    else 'TIDEFS_TEST_INSTALL_CEILING_CONTROL')
+    control = os.environ.get(control_flag) == '1'
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48')
     before = project_charge(21)
+    foreign = 24602
+
+    def foreign_charge():
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(foreign)], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    if change_charge:
+        sp.run([ROOT / 'quota', '--group', DEVICE, str(foreign), '16'], check=True, timeout=10)
+        assert foreign_charge() == (16, 0)
     gate = ROOT / 'receipt-limit'
     gate.mkdir()
     with right.attached('receipt-limit-neighbor', follow=True) as (b, _):
@@ -1228,8 +1240,16 @@ def receipt_quota_limit(left, right):
                 inode, payload = pack.stat().st_ino, pack.read_bytes()
                 charged = project_charge(21)
                 assert charged == (before[0], before[1] + len(payload))
-                sp.run([ROOT / 'quota', DEVICE, '21', '28'], check=True, timeout=10)
-                assert project_charge(21) == (28, charged[1])
+                if change_charge:
+                    assert pack.stat().st_gid == left.directory.stat().st_gid == 24601
+                    os.chown(pack, -1, foreign)
+                    assert pack.stat().st_gid == foreign and left.directory.stat().st_gid == 24601
+                    assert foreign_charge() == (16, len(payload))
+                    limit = 20
+                else:
+                    sp.run([ROOT / 'quota', DEVICE, '21', '28'], check=True, timeout=10)
+                    limit = 28
+                assert project_charge(21) == (limit, charged[1])
                 with pack_open_count(pack) as opens:
                     (gate / 'release').touch()
                     until(lambda: opens() >= 1, log.read_text)
@@ -1241,18 +1261,25 @@ def receipt_quota_limit(left, right):
                 (gate / 'release').touch()
             assert left.diskseq == seq_a
             assert left.packs() == {pack} and pack.stat().st_ino == inode
-            assert pack.read_bytes() == payload and project_charge(21) == (28, charged[1])
+            assert pack.read_bytes() == payload and project_charge(21) == (limit, charged[1])
+            if change_charge:
+                assert foreign_charge() == (16, len(payload))
         report = log.read_text()
         print(report, end='', flush=True)
         assert 'shutdown phase: backend flush complete' in report
-        assert not left.packs() and project_charge(21) == (28, before[1])
+        assert not left.packs() and project_charge(21) == (limit, before[1])
+        if change_charge:
+            assert foreign_charge() == (16, 0)
         print(f'RECEIPT-LIMIT opens={observed} live_bytes={charged[1]} detached_bytes={before[1]}', flush=True)
         if control:
             assert observed > 1 and 'auxiliary pack reads=0 ' not in report, report
         else:
             assert observed == 1, observed
             assert 'auxiliary pack reads=0 ' in report and ' retired=1 ' in report, report
-            assert 'error=Some("member I/O: auxiliary pack hard quotas exceed declared ceilings: project 28/20 KiB, group 48/48 KiB")' in report, report
+            if change_charge:
+                assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
+            else:
+                assert 'error=Some("member I/O: auxiliary pack hard quotas exceed declared ceilings: project 28/20 KiB, group 48/48 KiB")' in report, report
         assert_pack_reads(sibling, b, 0x32)
         assert right.diskseq == seq_b
         with left.attached('receipt-limit-reopen', readonly=True) as (a, _):
@@ -1260,7 +1287,8 @@ def receipt_quota_limit(left, right):
             exact(a, 0, BLOCK)
     with right.attached('receipt-limit-neighbor-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
-    print(f'PASS: raised hard quota {"published" if control else "refused"} the linked pack and reopened both members exact', flush=True)
+    fault = 'changed group charge' if change_charge else 'raised hard quota'
+    print(f'PASS: {fault}: {"published" if control else "refused"} the linked pack and reopened both members exact', flush=True)
 
 
 def retire_quota_owner(left, right):
@@ -3292,8 +3320,8 @@ if RECEIPT_QUOTA_OWNER:
     receipt_quota_owner(left, right)
     sys.exit(0)
 
-if RECEIPT_QUOTA_LIMIT:
-    receipt_quota_limit(left, right)
+if RECEIPT_QUOTA_LIMIT or RECEIPT_QUOTA_CHARGE:
+    receipt_quota_change(left, right, change_charge=RECEIPT_QUOTA_CHARGE)
     sys.exit(0)
 
 if RETIRE_QUOTA_OWNER:
