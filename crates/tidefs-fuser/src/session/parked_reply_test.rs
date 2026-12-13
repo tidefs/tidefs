@@ -194,9 +194,15 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     drop(worker_wake);
     teardown.recv_timeout(TIMEOUT).expect("closed source triggered teardown");
     assert_eq!(result.recv_timeout(TIMEOUT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+    // The fd in the waiter also sends FLUSH on drop. Detach the dead
+    // receiver before joining or closing any of its client descriptors.
+    assert!(std::process::Command::new("umount")
+        .args(["--lazy", "--no-canonicalize"])
+        .arg(mount.path())
+        .status()
+        .unwrap()
+        .success());
     waiter.join().unwrap();
-    // The receive loop has exited. Do not block on a new close request
-    // before BackgroundSession::join drops the mount.
     let error = owner.join().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     drop((read, sync));
