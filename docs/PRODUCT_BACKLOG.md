@@ -1084,6 +1084,9 @@ evidence that it used combined file preparation.
      reopen before spending the rest. Check each surviving grant and
      receipt. Measure planning RAM, CPU and remote calls as the number
      of units grows at fixed roster size.
+     **Taken — session six:** connect that check to per-member byte
+     budgets for receipts, markers and payloads, including members
+     with no payload. Placement contract and `TargetBatch.v` only.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
