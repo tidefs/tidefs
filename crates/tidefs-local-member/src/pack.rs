@@ -402,14 +402,16 @@ impl PackDirectory {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn check_placement_quota<'a>(
-        &self, rows: impl Iterator<Item = &'a PackedFrame>,
+    pub(super) fn check_placement_charges<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a PackedFrame>,
+        check_running: impl Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.check_directory_quota()?;
         if let Some(expected) = self.quota {
             // Only complete receipts enter the plan. Their first rows pin
             // every inode, including packs reused from the preceding cut.
             for first in rows.filter(|row| row.slot() == 0) {
+                check_running()?;
                 self.check_pinned_charge(expected, first)?;
             }
         }

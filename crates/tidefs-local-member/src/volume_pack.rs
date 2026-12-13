@@ -132,7 +132,19 @@ pub struct PackedVolume {
     store: Arc<PackDirectory>,
     removed_on_refusal: Option<RootStamp>,
 }
+/// Owns the exact immutable candidate whose pins passed the charge check.
+pub(crate) struct ChargeCheckedPlacement(PackedVolume);
+
 impl PackedVolume {
+    pub(crate) fn check_charges(
+        self, check_running: impl Fn() -> Result<(), Error>,
+    ) -> Result<ChargeCheckedPlacement, Error> {
+        check_running()?;
+        #[cfg(target_os = "linux")]
+        self.store.check_placement_charges(self.rows.values(), check_running)?;
+        Ok(ChargeCheckedPlacement(self))
+    }
+
     pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
         self.store.reader()
     }
@@ -228,8 +240,16 @@ impl AttachedVolume {
     /// sole durable recovery path remain local. Every read rechecks its row.
     pub fn install_pack_copy(&mut self, copy: PackedVolume) -> Result<(), Error> {
         copy.cut.check(self)?;
+        self.install_charge_checked_pack(copy.check_charges(|| Ok(()))?)
+    }
+
+    pub(crate) fn install_charge_checked_pack(
+        &mut self, checked: ChargeCheckedPlacement,
+    ) -> Result<(), Error> {
+        let ChargeCheckedPlacement(copy) = checked;
+        copy.cut.check(self)?;
         #[cfg(target_os = "linux")]
-        copy.store.check_placement_quota(copy.rows.values())?;
+        copy.store.check_directory_quota()?;
         self.packed = Some(copy);
         Ok(())
     }
