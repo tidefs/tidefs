@@ -8526,7 +8526,9 @@ fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     second.name.clone_from(&first.name);
     let target = format!("{}@saved", first.name);
     let cut = format!("{}@cut", first.name);
+    let expired = format!("{}@expired", first.name);
     let cut_command = |operation| ctl().args(["snapshot", operation, &cut]).output().unwrap();
+    let prune = |keep| ctl().args(["snapshot", "prune", &first.name, "--keep-latest", keep]).output().unwrap();
     let list_snapshots = |pool: &Pool<'_>| {
         success(ctl().args(["snapshot", "list", &pool.name, "--devices"]).arg(&pool.member).output().unwrap())
     };
@@ -8549,7 +8551,7 @@ fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
             File::open(&payload).unwrap().sync_all().unwrap();
         };
         publish(retained);
-        for snapshot in [&target, &cut] {
+        for snapshot in [&expired, &target, &cut] {
             success(ctl().args(["snapshot", "create", snapshot, "--devices"]).arg(&pool.member).output().unwrap());
         }
         publish(live);
@@ -8567,9 +8569,10 @@ fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     assert!(String::from_utf8_lossy(&before[0]).contains("holds=1"));
     assert!(String::from_utf8_lossy(&before[1]).contains("holds=2"));
     let inventory = [list_snapshots(&first), list_snapshots(&second)];
-    for operation in ["holds", "hold", "release", "destroy", "rollback"] {
+    for operation in ["holds", "hold", "release", "destroy", "rollback", "prune"] {
         let output = match operation {
             "destroy" | "rollback" => cut_command(operation),
+            "prune" => prune("1"),
             _ => snapshot(operation, None),
         };
         assert_eq!(output.status.code(), Some(1), "snapshot {operation}: {output:?}");
@@ -8593,6 +8596,25 @@ fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     success(cut_command("destroy"));
     assert!(!String::from_utf8_lossy(&list_snapshots(&second)).contains("snapshot 'cut'"));
     assert!(String::from_utf8_lossy(&list_snapshots(&first)).contains("snapshot entry 'cut'"));
+    let exported = list_snapshots(&first);
+    assert!(String::from_utf8_lossy(&exported).contains("snapshot entry 'expired'"));
+    assert!(String::from_utf8_lossy(&list_snapshots(&second)).contains("snapshot 'expired'"));
+    let report = success(prune("1"));
+    assert!(String::from_utf8_lossy(&report).contains("pruned snapshots: expired\n"));
+    let remaining = list_snapshots(&second);
+    let remaining = String::from_utf8_lossy(&remaining);
+    assert!(!remaining.contains("snapshot 'expired'"), "{remaining}");
+    assert!(remaining.contains("snapshot 'saved'"), "{remaining}");
+    let report = success(prune("0"));
+    assert!(String::from_utf8_lossy(&report).contains("skipped held snapshots: saved"));
+    assert_eq!(list_snapshots(&second), remaining.as_bytes());
+    assert_eq!(list_snapshots(&first), exported);
+    second.export();
+    second.mount_again(&["--read-only"]);
+    let refused = prune("0");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("read-only"), "{refused:?}");
+    assert_eq!(list_snapshots(&second), remaining.as_bytes());
     second.export();
 }
 
@@ -9804,7 +9826,8 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
     }).unwrap();
     assert_eq!(held.status.code(), Some(1), "prune bypassed the Pool claim: {held:?}");
     assert!(held.stdout.is_empty(), "{held:?}");
-    assert!(String::from_utf8_lossy(&held.stderr).contains("refusing to fall back"), "{held:?}");
+    // Prune now has a live command, but an offline claim is not an owner endpoint.
+    assert!(String::from_utf8_lossy(&held.stderr).contains("no reachable live owner interface"), "{held:?}");
     let wrong_key = prune("1").env(KEY, "43".repeat(32)).output().unwrap();
     assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
     assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
