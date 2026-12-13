@@ -289,3 +289,19 @@ or performance.
 | Transferred archive (71,644,734 bytes) | `095e335caa68ee54fe9d17638764e586c38d39f92e49a7d69785a9f53b6cb754` |
 | Identical producer and receiver closure manifests | `29a8c4c2995da2e239791c4ebbbe54c33df5c5d00000c9a10756a9894d153258` |
 | Receiver runtime hash list | `148137f6b948a75ad3685c4b16f62cd9483a374468b7fd4ff770834036235003` |
+
+<a id="offline-verified-5a234a43"></a>
+
+The disconnected install of `tidefs/tidefs@5a234a431cf892f1cc044e6e95cd7200bd36a462`
+verified all 28 closure paths on packaged Linux `7.3.8` on December 13,
+2026. All eight invalid bundles were refused. The local FUSE/ublk crash
+and corruption tests and both native handoff recovery tests passed.
+This run used a disposable signer. It does not qualify clustered recovery
+or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `b0c26e37498bfa39c31fab46334715fbaed00fa7dd1e8cc8d26cc2b0ebb86719` |
+| Transferred archive (71,683,553 bytes) | `d8b724fc3448cdcab5c61c2cc8dc22dfa5be050026ca60f4f8ca40d743193fd9` |
+| Identical producer and receiver closure manifests | `b1a46686d454ae8d3241b6c2075d796ee08af5158dcd71e7d3e072b0f943010a` |
+| Receiver runtime hash list | `d73de5d61ac4fc0bdab333b51d0fb39ff27fd08d4b4d8580d699b7d9fc09aac3` |
