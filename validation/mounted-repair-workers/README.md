@@ -102,3 +102,37 @@ on Linux `7.0.0-44-generic`. To repeat on disposable images:
 Log SHA-256, first and second member faults respectively:
 `4703a0991cd6cdd9263c185c1d0c403fc73c634a6b9795e3563b168e6312adf5`,
 `544e39f88760db24860868688141c66481bb97431b7e5deccf2775cc79837453`.
+
+<a id="installed-repair-ce796359"></a>
+
+## Disconnected-build mirror repair on `ce796359`
+
+The [disconnected receiver](../offline-transfer/README.md#offline-verified-ce796359)
+installed `tidefs/tidefs@ce79635929f89bddcbdf0e6ef603c3ea9e75faa6`. On Linux 6.8.0-147-generic,
+all four mounted mirror repair arms passed. Scrub detected the damaged
+copy without writing to either member. The clean control refused an
+unnecessary repair. The uninterrupted repair selected the intact copy,
+advanced the placement receipt, and reconciled the live and retained
+snapshot manifests.
+
+The recovery trials stopped the owner before the replacement receipt,
+after one receipt copy had synced, and again during import after the
+other copy had synced. Read-only import refused each unfinished
+transition without changing either image. Writable import preserved both
+payloads and reused the repaired target. The last import did not
+republish an already converged receipt. Fresh read-only mounts and both
+scrubs passed; the live file and retained snapshot matched the original
+1 MiB in every cut arm.
+
+Rocq 9.0.1 checked the exact repair, retained-snapshot and scoped-scrub
+models. This is local mirror and process-cut evidence. It does not
+qualify whole-Pool scrub coverage, clustered repair, physical power loss
+or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Uninterrupted repair | `413494dfda69514d660771bad342774d5253fd659f51c463433dcb0ffe73c38b` |
+| Cut before receipt | `9cbe9f48fbd97247657dc7e9b49493d39ffbc214e2fec8757dca9f18c5900b3d` |
+| Cut with one new receipt copy | `2a9022390c11d1de78cbad1a0410f2c786d9fbce30e0068d8be9584ab727198f` |
+| Second cut during import | `bee590c9f199c51a6159677e24dffe510f6e325011e39485abdcaa8d6fa1168d` |
+| Model assumptions | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |

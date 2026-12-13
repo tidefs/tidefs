@@ -2136,6 +2136,13 @@ The tested code and fixture are unchanged in the landing series ending at
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
+The disconnected `ce796359` install passed selected recovery checks in
+[local FUSE and ublk](../validation/offline-transfer/README.md#offline-verified-ce796359),
+[clustered FUSE](../validation/offline-transfer/README.md#clustered-fuse-recovery-ce796359)
+and [clustered ublk](../validation/offline-transfer/README.md#clustered-ublk-recovery-ce796359),
+plus [local mirror repair and read-only refusal](../validation/mounted-repair-workers/README.md#installed-repair-ce796359).
+That build did not qualify RXE source rejoin, near-full refill, whole-Pool
+scrub, or the performance gate.
 The [combined `d6a59cd1` install](#installed-replayable-flush-and-four-carrier-recovery)
 passed selected recovery checks in all four modes, including cold replay
 after local ublk flush. The same [carrier checks and the pre-fold refusal](#installed-pre-fold-flush-and-four-carrier-repeat)
