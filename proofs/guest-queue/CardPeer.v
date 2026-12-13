@@ -108,3 +108,24 @@ Proof.
   intros E L. inversion E; subst. apply Nat.leb_gt in L.
   unfold file_grant. now rewrite L.
 Qed.
+
+(* Only the private, per-child return channel can give the supervisor a
+   closing generation. None includes a short record or disconnect. *)
+Definition replace_owner (session opened : nat) (drained exited : bool)
+    (record : option nat) :=
+  match record with
+  | Some closed => if drained && exited && (opened <=? closed)
+                   then Some (S session, closed) else None
+  | None => None
+  end.
+
+Theorem successor_requires_return session opened drained exited record next floor :
+  replace_owner session opened drained exited record = Some (next, floor) ->
+  drained = true /\ exited = true /\ record = Some floor /\
+  opened <= floor /\ next = S session.
+Proof.
+  destruct record as [closed|]; [|discriminate]. unfold replace_owner.
+  destruct (drained && exited && (opened <=? closed)) eqn:H; [|discriminate].
+  repeat rewrite andb_true_iff in H. rewrite Nat.leb_le in H.
+  intros [= E F]. subst floor next. intuition.
+Qed.

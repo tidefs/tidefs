@@ -2569,6 +2569,8 @@ version = "0.421.0"
 dependencies = [
  "blake3",
  "rustix",
+ "serde",
+ "serde_json",
  "tidefs-guest-ring",
  "tidefs-guest-volume",
  "tidefs-local-filesystem",
@@ -2974,15 +2976,9 @@ dependencies = [
  "tempfile",
  "tidefs-canonical-frame",
  "tidefs-card-peer",
- "tidefs-dataset-lifecycle",
- "tidefs-dataset-properties",
  "tidefs-guest-ring",
  "tidefs-guest-volume",
- "tidefs-local-filesystem",
  "tidefs-local-member",
- "tidefs-local-object-store",
- "tidefs-pool-import",
- "tidefs-pool-runtime",
  "vm-memory",
 ]
 

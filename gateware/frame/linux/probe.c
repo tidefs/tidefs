@@ -64,9 +64,15 @@ int main(int argc, char **argv) {
     CHECK(pread(disk, result, 512, bytes - 512) == 512 && !memcmp(page, result, 512));
     CHECK(pread(disk, result, 512, bytes) == 0);
     if (readback) {
-        memset(page, 0xa6, 512);
-        CHECK(pread(disk, result, 512, 16384) == 512 && !memcmp(page, result, 512));
-        puts("Linux: unacknowledged write survived volume replacement");
+        static unsigned char volume[128 * 1024] __attribute__((aligned(4096)));
+        static unsigned char expected[sizeof volume];
+        memcpy(expected + 4096, page, sizeof page);
+        memset(expected + 3584, 0x5c, 1024);
+        memset(expected + 16384, 0xa6, 512);
+        memset(expected + sizeof volume - 512, 0x5c, 512);
+        CHECK(pread(disk, volume, sizeof volume, 0) == sizeof volume);
+        CHECK(memcmp(volume, expected, sizeof volume) == 0);
+        puts("Linux: full volume including unacknowledged write survived worker replacement");
     }
     if (!readback) puts("Linux: named volume write, flush, crossing and final sectors");
 

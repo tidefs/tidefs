@@ -68,6 +68,27 @@ struct Mac {
         require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
         require(write(manager, "D", 1) == 1, "lost handback");
     }
+    // Check the requests on the first attachment, independently of the
+    // dispatch counts that the worker returns after exporting the Pool.
+    unsigned writes = 0;
+    bool need_flush = false, need_read = false;
+    void check_block(uint8_t op, uint64_t sector, uint32_t length) {
+        if (need_flush) {
+            require(op == 2 && !sector && !length, "expected flush after write");
+            need_flush = false;
+            need_read = true;
+        } else if (need_read) {
+            require(!op && sector == 8 && length == 4096, "expected read after flush");
+            need_read = false;
+        } else if (op == 1) {
+            constexpr uint64_t sectors[] = {8, 7, 255, 32};
+            constexpr uint32_t lengths[] = {4096, 1024, 512, 512};
+            require(writes < 4 && sectors[writes] == sector && lengths[writes] == length,
+                    "wrong block write extent");
+            need_flush = !writes;
+            ++writes;
+        }
+    }
     void receive(bool files) {
         // Both test links preserve frame order up to the loss point.
         // A missing reply must never hold a clock or the other port.
@@ -84,6 +105,12 @@ struct Mac {
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
         uint64_t sector;
         memcpy(&sector, request.data()+48, sizeof sector);
+        // Count only part zero and don't count a withheld reply's retry.
+        if (!files && !request[60] && !request[61] && lost.empty()) {
+            uint32_t length;
+            memcpy(&length, request.data()+56, sizeof length);
+            check_block(request[62], sector, length);
+        }
         if (!files && request[62] == 1 && sector == 32) {
             // Linux issued an asynchronous single-sector write at 16 KiB.
             // Neither the original reply nor the cached retry reaches RX.
@@ -411,6 +438,7 @@ struct Board {
     // removal after I/O. There is no guest BAR for these controls.
     void replace(bool files) {
         if (!files) {
+            require(net.writes == 4 && !net.need_flush && !net.need_read, "missing block sequence");
             require(saw_fence && c.net_fenced && file.packets > file_at_fence,
                     "no file traffic while block fenced");
             cerr << "PASSED file I/O while block fenced after two lost acknowledgments" << endl;

@@ -7,25 +7,6 @@ publish = false
 license.workspace = true
 description = "Clocked single-slot RTL replay against regular-file storage and guest queues"
 
-[features]
-named-pool = [
-    "tidefs-card-peer/named-pool",
-    "dep:tidefs-dataset-lifecycle",
-    "dep:tidefs-dataset-properties",
-    "dep:tidefs-local-filesystem",
-    "dep:tidefs-local-object-store",
-    "dep:tidefs-pool-import",
-    "dep:tidefs-pool-runtime",
-]
-
-[dependencies]
-tidefs-dataset-lifecycle = { workspace = true, optional = true }
-tidefs-dataset-properties = { workspace = true, optional = true }
-tidefs-local-filesystem = { workspace = true, optional = true }
-tidefs-local-object-store = { workspace = true, optional = true }
-tidefs-pool-import = { workspace = true, optional = true }
-tidefs-pool-runtime = { workspace = true, optional = true }
-
 [dev-dependencies]
 tidefs-card-peer = { path = "../peer" }
 blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }

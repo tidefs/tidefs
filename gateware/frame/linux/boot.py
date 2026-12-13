@@ -9,6 +9,9 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from pathlib import Path
+
+from storage import receive
 
 
 def stop(child):
@@ -21,7 +24,12 @@ def stop(child):
     child.wait()
 
 
-def disconnect(peer):
+def manager_command(stack, peer, cli, kind):
+    directory = stack.enter_context(tempfile.TemporaryDirectory())
+    return [sys.executable, '-B', Path(__file__).with_name('storage.py'), peer, cli, directory, kind]
+
+
+def disconnect(peer, cli):
     # Keep the MAC connected. Management EOF alone must refuse handback.
     for kind in ('file', 'block'):
         with ExitStack() as stack:
@@ -29,12 +37,14 @@ def disconnect(peer):
             manager, local = socket.socketpair()
             for sock in (wire, ethernet, manager, local):
                 stack.enter_context(sock)
-            child = sp.Popen([peer, '--linux-' + kind], stdin=ethernet, stdout=local,
+            child = sp.Popen(manager_command(stack, peer, cli, kind), stdin=ethernet, stdout=local,
                              stderr=sp.PIPE, start_new_session=True)
             stack.callback(stop, child)
             local.close()
             manager.settimeout(120)
-            if len(manager.recv(68, socket.MSG_WAITALL)) != 68:
+            if len(receive(manager, 68)) != 68:
+                _, errors = child.communicate(timeout=120)
+                sys.stderr.buffer.write(errors)
                 raise SystemExit(f'{kind}: no grant before disconnect')
             manager.close()
             _, errors = child.communicate(timeout=120)
@@ -44,7 +54,7 @@ def disconnect(peer):
             print(f'PASSED {kind} disconnect refused before handback', flush=True)
 
 
-def boot(kernel, initrd, card, peer, *links):
+def boot(kernel, initrd, card, peer, cli, *links):
     if links and len(links) != 4:
         raise SystemExit('expected four private TAP descriptors or none')
     with ExitStack() as stack:
@@ -67,8 +77,8 @@ def boot(kernel, initrd, card, peer, *links):
                    net, disk, files, mount)
         for sock in sockets:
             stack.enter_context(sock)
-        volume = launch([peer, '--linux-block'], stdin=disk, stdout=block_owner)
-        filesystem = launch([peer, '--linux-file'], stdin=mount, stdout=file_owner)
+        volume = launch(manager_command(stack, peer, cli, 'block'), stdin=disk, stdout=block_owner)
+        filesystem = launch(manager_command(stack, peer, cli, 'file'), stdin=mount, stdout=file_owner)
         fds = tuple(sock.fileno() for sock in (blk, fs, net, files, block_control, file_control))
         board = launch([card, *map(str, fds)], stdin=sp.DEVNULL, pass_fds=fds)
         serial = stack.enter_context(tempfile.TemporaryFile())
@@ -106,6 +116,6 @@ def boot(kernel, initrd, card, peer, *links):
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--disconnect']:
-        disconnect(sys.argv[2])
+        disconnect(*sys.argv[2:])
     else:
         boot(*sys.argv[1:])

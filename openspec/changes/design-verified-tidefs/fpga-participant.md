@@ -572,6 +572,32 @@ one nonforking Pool history. It doesn't select a root after a crash or
 detect two different roots at the same generation. The manager must
 retain the handback floor and exclude old writers.
 
+### Rebind a card to operator-created storage
+
+An owner that creates its own Pool and runs both sessions can hide a
+missing handoff. Have `tidefsctl` create the exported Pools and named
+objects. Give the worker a preselected roster, dataset and persona, not
+permission to create them. Use the same import locks as the CLI. Keep
+root authentication material and session keys off the command line and
+Ethernet. An internal child, not a second operator interface, suffices.
+
+One supervisor per attachment owns the descriptors between sessions.
+Launch a fresh worker with a private control socket and no inherited guest
+memory. It can signal readiness only after the actual pin passes. Require
+positive card drain, successful export, a complete returned generation and
+successful child exit before launching a replacement. Keep the floor in
+the supervisor; neither EOF nor a partial reply can advance the session.
+Use a new number and key and forget the old reply cache. Stop on failure:
+the manager cannot infer rollback from a missing terminator.
+
+Compare both links with the previous Linux boot, including the lost write,
+independent progress, no extra dispatch and old-copy refusal. Read the
+entire volume through Linux after driver and worker replacement. The
+supervisor is a disposable stand-in for the board manager. It does not
+survive its own restart. Keep setup and teardown off the data path and
+retain at most one live owner per link, not a server per request. Expect
+startup and import cost on each handoff, not on ordinary packets.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of

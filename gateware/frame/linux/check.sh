@@ -15,6 +15,10 @@ kernel=$(realpath "$1")
 module=$(realpath "$2")
 test -r "$kernel" && test -r "$module" || exit 2
 test "$(uname -m)" = x86_64 && test "$(id -u)" != 0 && test -w /dev/kvm || exit 2
+if ! test -w /run/tidefs/import || ! test -w /run/tidefs/pools; then
+    echo "prepare disposable writable /run/tidefs/{import,pools} directories" >&2
+    exit 2
+fi
 pkg-config --exists fuse3
 qemu-system-x86_64 --version | grep '^QEMU emulator version 8\.2\.'
 qemu-system-x86_64 -device x-pci-proxy-dev,help | grep 'fd=<str>'
@@ -31,11 +35,11 @@ zstd -qd "$module" -o "$work/root/virtiofs.ko"
 cc -Wall -Werror -fsyntax-only proofs/virtiofs-guest-open-flags/check-x86.c
 cc -static -Os -Wall -Werror -o "$work/root/bin/probe" "$here/probe.c"
 (cd "$work/root" && find . -print0 | cpio -o -0 --quiet -H newc >../guest.cpio)
-cargo build --locked -p tidefs-frame-rtl-replay --example rtl_join --features named-pool
-# The Join fault replay builds the same example without named-pool.
-# Keep the tested executable even if that build runs during Verilation.
-cp "$CARGO_TARGET_DIR/debug/examples/rtl_join" "$work/peer"
-python3 -B "$here/boot.py" --disconnect "$work/peer"
+cargo build --locked -p tidefs-card-peer --features named-pool --bin tidefs-card-owner
+cp "$CARGO_TARGET_DIR/debug/tidefs-card-owner" "$work/peer"
+cargo build --locked -p tidefsctl
+cp "$CARGO_TARGET_DIR/debug/tidefsctl" "$work/tidefsctl"
+python3 -B "$here/boot.py" --disconnect "$work/peer" "$work/tidefsctl"
 python3 -B "$rtl/build.py" ddr_sim "$work/card.v"
 verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj" \
     -Wno-fatal "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
@@ -44,4 +48,4 @@ verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj"
 }
 sed -n 's/^%Warning-\([^:]*\):.*/\1/p' "$work/build.log" | sort | uniq -c
 "$work/obj/Vtidefs_ddr_sim" --contention </dev/null
-python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$work/peer"
+python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$work/peer" "$work/tidefsctl"

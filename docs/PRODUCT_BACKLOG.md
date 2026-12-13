@@ -49347,12 +49347,21 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: validate existing Pool exports on the card.**
-The Linux test creates both datasets inside replay processes. Replace
-that shortcut with operator-created Pools and separate, unprivileged
-owners in `gateware/frame`. Exercise the same block and file paths after
-stopping and restarting those processes, including refusal of a stale
-handoff. Don't introduce another CLI or let Ethernet choose a dataset.
+**Taken — FPGA gateware maintainer: expose read-only volumes on virtio-blk.**
+The named card owner refuses read-only volumes. In `gateware/frame` carry
+the admitted mode through the storage worker and the LiteX device. Check
+that Linux sees a read-only disk, reads committed data and cannot change
+it. Cover write refusal at both boundaries, preserve writable service and
+keep virtio-fs available. Don't change the software guest commands.
+
+The [Linux boot](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+now uses `tidefsctl` for both Pools and named datasets. Each driver rebind
+starts a new [worker](../gateware/frame/peer/owner.rs) after export and
+exit of the previous one. Linux verified the entire volume and the synced
+file without another write. The manager also tested refusal of an older
+copy of the same filesystem before grant. The [replacement rule](../proofs/guest-queue/CardPeer.v)
+assumes a private return channel. This tests clean worker replacement,
+not persistent management, crash recovery or a physical card.
 
 The [named card owner](../gateware/frame/README.md#serve-a-named-dataset-on-a-private-link)
 now checks the mounted dataset ID and generation before issuing a file

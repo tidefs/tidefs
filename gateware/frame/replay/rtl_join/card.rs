@@ -2,9 +2,6 @@
 //! Execute the storage operations issued by the clocked dual-function card.
 #[path = "file_peer.rs"]
 mod file_peer;
-#[cfg(feature = "named-pool")]
-#[path = "named.rs"]
-pub(crate) mod named;
 #[path = "peer.rs"]
 mod peer;
 use super::{guest, Simulator};

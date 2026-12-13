@@ -270,7 +270,13 @@ offset from nominal. The model samples each PCIe edge, even when two
 fall between consecutive system clocks.
 
 Use a disposable Linux x86-64 host with KVM and a single trusted guest.
-Run unprivileged with access to `/dev/kvm`. In addition to the Python
+Run unprivileged with access to `/dev/kvm`. Give the test user a private,
+disposable `/run/tidefs` with writable `import` and `pools` subdirectories,
+for example on a temporary filesystem in a private mount namespace. Use
+that namespace for the CLI and all workers. Don't share a runtime or Pool
+members with another deployment. Discard the runtime after the test.
+
+In addition to the Python
 environment above and the repository Rust toolchain, install pkg-config,
 libfuse3 development headers, Verilator, Make, GCC and G++, static libc,
 static BusyBox, cpio, zstd and QEMU with the PCI proxy. The test ran
@@ -316,9 +322,13 @@ file TX remains stalled. Both sessions must stay fenced. Look for
 `PASSED independent MAC drain`.
 
 The guest has no host disk or network device. For each function, the
-[launcher](linux/boot.py) starts a separate [storage process](replay/rtl_join/named.rs)
-with a temporary file-backed Pool. Each process has its own import lock,
-Ethernet descriptor and private management socket. The board model drops
+[launcher](linux/boot.py) starts an unprivileged [test manager](linux/storage.py).
+It uses `tidefsctl` to create a temporary file-backed Pool and a named
+dataset. It passes their IDs, the member path and session information to a
+fresh [worker](peer/owner.rs) on a private socket. Only the worker serves
+frames. It shares the CLI's import lock directory and can't create a Pool.
+
+The board model drops
 the first terminal write acknowledgment on each link. The card must retry
 the identical frame and get the identical answer without a second write.
 Look for `PASSED identical terminal write retries on both MACs`.
@@ -328,7 +338,8 @@ Look for `PASSED identical terminal write retries on both MACs`.
   the last sector. The owner reads the covering blocks for partial writes,
   changes only the requested bytes and publishes the volume before replying.
   The [sector model](../../proofs/guest-queue/SectorWindow.v) assumes one
-  exclusive writer. The test compares the entire 128 KiB volume on reopen.
+  exclusive writer. The board checks write extents and the initial write,
+  flush and read sequence. The guest compares all 128 KiB on reopen.
 - Filesystem exports `cardfs/home` as `tidefs`. Linux creates a directory
   and file, writes 8,193 bytes, renames the open file, adds and removes a
   hard link and deletes a second inode to exercise the priority queue.
@@ -347,12 +358,13 @@ back after replacement. An I/O error doesn't mean the write rolled back.
 The guest unbinds and rebinds the filesystem driver, remounts the export,
 then does the same driver cycle for block while the mount stays live.
 The [board model](linux/card.cpp) replaces each storage session after its
-driver resets the device. The peer drops each old owner and reimports the
-Pool. Before remounting, the file owner tries an older clean copy of the
-same Pool and dataset. It must refuse that generation before offering a
-grant, then serve the current copy. The guest checks the surviving name,
-mode, link count, size, missing temporary name and both payloads without
-rewriting them. Both mounts must finish `DESTROY`. The board must report
+driver resets the device. The manager waits for the worker to export the
+Pool and exit before starting another process. Before remounting, it
+substitutes an older clean copy of the same Pool and filesystem. A new
+worker must refuse that generation before offering a grant. Another worker
+then serves the current copy. The guest checks the surviving name,
+mode, link count, size, missing temporary name and both payloads. Neither
+replacement may dispatch a write. Both mounts must finish `DESTROY`. The board must report
 that both MACs drained. A dropped connection without that confirmation
 is an error. Expect `PASSED Linux` from both owners and the guest, and a
 zero exit status.
@@ -398,6 +410,25 @@ allocate session numbers or expose a management command.
 5. On loss, close management even if the Ethernet descriptor doesn't
    report link status. Recover the selected root before granting another
    session. Don't replay an uncertain operation on the replacement.
+
+The internal `tidefs-card-owner` worker uses this interface on little-endian
+Linux. It accepts no arguments. The manager gives it an Ethernet descriptor
+on stdin and a private, full-duplex Unix stream on stdout. Diagnostics go
+to stderr. The [test manager](linux/storage.py) shows the startup sequence:
+
+- Send the 32-bit little-endian size of the JSON `Selection` (1–65,536
+  bytes), then the selection, a fresh 32-byte session key and, only for a
+  filesystem, its 32-byte root authentication key. Prepare the metadata
+  directory under `/run/tidefs/pools` using the lowercase Pool UUID without
+  dashes. Never pass the root key to the card.
+- Wait for a 36-byte ready record: two little-endian 64-bit values for
+  generation and sector count, then the 20-byte serial. The filesystem
+  leaves the last 28 bytes zero. Only then can the manager install the grant.
+- After `D`, read six little-endian 64-bit values: closing generation and
+  five dispatch counts. Block counts reads, writes and flushes followed by
+  two zeros. File counts successful `WRITE`, `FSYNC`, `FSYNCDIR`, `SYNCFS`
+  and all priority requests. Require a complete record, EOF and successful
+  exit. The test manager retains the floor only for its own lifetime.
 
 A lane saves one answer. A valid retry of the final write can still name
 its **old** generation. Authenticate it before looking in the cache, then

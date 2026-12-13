@@ -985,13 +985,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     };
     let first = args.next().ok_or_else(usage)?;
-    #[cfg(feature = "named-pool")]
-    if first == "--linux-block" || first == "--linux-file" {
-        if args.next().is_some() {
-            return Err(usage().into());
-        }
-        return pool::card::named::run(first == "--linux-file");
-    }
     let program;
     let sim = if first == "--native" {
         program = args.next().ok_or_else(usage)?;

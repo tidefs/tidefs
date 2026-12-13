@@ -159,8 +159,14 @@ probe even if its writable open could advance the generation. These checks
 assume the caller retains the returned floor and the selected Pool has a
 single history. They don't detect forks at the same generation.
 
+`successor_requires_return` checks the [supervisor's replacement rule](../../gateware/frame/linux/storage.py).
+Advancing the session requires drain, successful worker exit and a complete
+return with a generation at least as new as the opening pin. Each worker
+has a private stream. The model assumes correct framing and doesn't prove
+process isolation, key freshness or recovery after supervisor failure.
+
 The same script checks [SectorWindow.v](SectorWindow.v) for the
-[Linux card peer](../../gateware/frame/replay/rtl_join/named.rs).
+[Linux card peer](../../gateware/frame/peer/src/named.rs).
 `covered_window` uses `write_exact` and a whole-block capacity to bound
 a sector write by at most 33 covering 4 KiB blocks. `patch_exact` shows
 that publishing those blocks changes only the requested interval, even
