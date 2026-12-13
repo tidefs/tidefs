@@ -719,6 +719,59 @@ Show the blocking constraint, affected views and remaining migration work.
   constraints or use separate objects. Recompute the common obligation only
   when the last dependent reference leaves.
 
+### Keep shared bytes protected after promotion or rollback
+
+**Promotion removes lineage, not storage references.** After a volume
+clone is promoted and its source snapshot deleted, the promoted volume
+can still read the snapshot's original map. Its next repair must work
+without looking up that snapshot, the source's current policy or a name.
+
+At the [policy cutover](design/mixed-dataset-recovery.md#bind-the-policy-once-and-verify-it-at-every-use),
+keep the following decisions in the catalog and [Pool runtime](../crates/tidefs-pool-runtime/src/lib.rs):
+
+| Operation | Binding selected with the root |
+| --- | --- |
+| Snapshot | Retain the captured dataset ID and revision with the immutable graph. A later upgrade of the live dataset cannot change this promise. |
+| `create_volume_clone` | Give the clone a fresh ID. Resolve placement under the destination parent as for [ordinary creation](#create-and-inspect-the-same-dataset-online-and-offline). The source snapshot ID establishes lineage. Neither the source flags nor the copied sync guarantee chooses placement. Check the inherited map before publishing it. New map nodes and payloads use the clone's binding. |
+| `promote_volume_clone` | Keep the clone ID, revision and references. Remove the flag and lineage edge together. Preserve the [catalog's dependent check](../crates/tidefs-dataset-catalog/src/lib.rs) and the active export fence. Source deletion may release only what the remaining graph no longer needs. |
+| `restore_volume_snapshot` and [filesystem rollback](../crates/tidefs-local-filesystem/src/lib.rs) | Restore captured data under the live ID and **current** policy, with a new root generation. Check both obligations during an upgrade or refuse until it ends. Retaining the source map alone cannot justify publishing only a new root. Preserve the active export and writeback-cache refusals. |
+
+This does not turn a filesystem snapshot-table clone into an independent
+writable filesystem. Keep that creation refusal. In every supported case,
+select the destination root and its dependencies together. A lost reply
+requires checking the selected identity and predecessor before retrying.
+
+**When can the destination share a subtree?** Start with this sufficient
+rule. Pin the immutable birth scope, policy definition and receipt authority
+for as long as any selected edge requires them. Repair must continue to
+meet that birth policy. Within one authenticated roster, each destination
+loss case must fit inside **one** case the birth policy covers. Include
+the no-loss case. Never combine independent disk failures to claim site
+coverage. Also check actual placement, full width, eligible devices, key
+access, common metadata and the [complete recovery route](#check-one-recovery-route-end-to-end).
+If the test fails, copy under a distinct destination key and verify before
+selection, or refuse. Never broaden the source receipt in place.
+
+For example, two copies on different sites today do not let a disk-only
+snapshot seed a site-protected clone by reference. A future repair could
+legally move both copies to different disks at one site. In the reverse
+direction a disk-protected clone may share a qualifying site-protected
+subtree. Deleting the source does not permit a cheaper repair of that
+subtree. A private overwrite can replace the affected path instead.
+
+[CloneProtection.v](../proofs/local-root/CloneProtection.v) proves that any
+repair on the fixed roster preserving the birth loss cases also preserves
+the covered destination cases. The check composes across two such edges.
+It proves shard survival, not discovery, reference lifetime or repair I/O.
+Invalidate the comparison on topology change. Do not follow an unbounded
+chain of clone names: use authenticated subtree summaries by birth class.
+For `b` birth cases, `d` destination cases and `m` roster entries the direct
+comparison costs at most `b × d × m` membership checks per class. Reuse it
+by exact revision pair and topology. Bound the number of classes. If the
+summary is incomplete, walk pinned dependencies within budget or refuse.
+Price any copies, new parent paths and temporary retention of the old view
+before starting. Release no shared ranges on an uncertain publication.
+
 ### Finish a live upgrade without restarting the walk
 
 For the first one-copy to two-copy trial, pin the exact live root at prepare.
