@@ -55,6 +55,7 @@ PLAN_WIDE_BRANCH_START = RADIX_BOUNDARY - 32 * BLOCK
 PLAN_WIDE_OUTER_START = OUTER_RADIX_BOUNDARY - 32 * BLOCK
 PLAN_WIDE_DEEP_START = DEEP_RADIX_BOUNDARY - 32 * BLOCK
 PLAN_WIDE_TOP_START = FIFTH_LEVEL_BOUNDARY - 32 * BLOCK
+PLAN_WIDE_DEEPEST_START = SIXTH_LEVEL_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
@@ -64,11 +65,13 @@ PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-outer-fresh': SCAN_WIDE,
                     'plan-wide-deep-fresh': SCAN_WIDE,
                     'plan-wide-top-fresh': SCAN_WIDE,
+                    'plan-wide-deepest-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
 PLAN_WIDE_STARTS = {'plan-wide-branch-fresh': PLAN_WIDE_BRANCH_START,
                     'plan-wide-outer-fresh': PLAN_WIDE_OUTER_START,
                     'plan-wide-deep-fresh': PLAN_WIDE_DEEP_START,
-                    'plan-wide-top-fresh': PLAN_WIDE_TOP_START}
+                    'plan-wide-top-fresh': PLAN_WIDE_TOP_START,
+                    'plan-wide-deepest-fresh': PLAN_WIDE_DEEPEST_START}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
@@ -560,7 +563,9 @@ def scenario(cli, work, mode):
     split_edit_branch = (split_deep or split_outer or six_level_edit
                          or mode.startswith('plan-wide-committed-leaf-cross-branch-'))
     split_top = six_level_edit and '-top-' in mode
-    wide_kind = ('plan-wide-top-fresh' if split_top else
+    split_deepest = six_level_edit and '-deepest-' in mode
+    wide_kind = ('plan-wide-deepest-fresh' if split_deepest else
+                 'plan-wide-top-fresh' if split_top else
                  'plan-wide-deep-fresh' if split_deep else
                  'plan-wide-outer-fresh' if split_outer else
                  'plan-wide-branch-fresh' if split_edit_branch else
@@ -1777,6 +1782,9 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-six-level-deep-serial',
                                              'plan-wide-committed-leaf-six-level-deep-overlap',
                                              'plan-wide-committed-leaf-six-level-top-serial',
+                                             'plan-wide-committed-leaf-six-level-top-overlap',
+                                             'plan-wide-committed-leaf-six-level-deepest-serial',
+                                             'plan-wide-committed-leaf-six-level-deepest-overlap',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
