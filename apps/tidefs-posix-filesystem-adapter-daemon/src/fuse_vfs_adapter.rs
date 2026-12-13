@@ -3329,9 +3329,16 @@ struct HostedRead {
 }
 
 #[cfg(target_os = "linux")]
+enum HostedReadStart {
+    Cached(Vec<u8>),
+    Pending(EngineFileHandle, tidefs_local_filesystem::PendingOpenFileRead, Option<DataCacheGenerationSnapshot>),
+}
+
+#[cfg(target_os = "linux")]
 struct HostedReadReply {
     read: tidefs_local_filesystem::PendingOpenFileRead,
     handle: EngineFileHandle,
+    buffered: Option<DataCacheGenerationSnapshot>,
     ino: u64,
     fh: u64,
     reply: Option<ReplyData>,
@@ -4119,7 +4126,7 @@ impl FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn post_hosted_read(&self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>)
-        -> Result<Option<(EngineFileHandle, tidefs_local_filesystem::PendingOpenFileRead)>, Errno>
+        -> Result<Option<HostedReadStart>, Errno>
     {
         let Some(lane) = &self.hosted_read else { return Ok(None); };
         if size != 128 * 1024 || lane.pending.is_some() || self.writeback_cache_enabled
@@ -4129,15 +4136,37 @@ impl FuseVfsAdapter {
         }
         let handle = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0))?;
         let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, lock_owner)?;
-        if handle.open_flags & libc::O_DIRECT as u32 == 0 || plan.offset % DIRECT_IO_ALIGNMENT != 0 {
-            return Ok(None);
-        }
-        let Some(generation) = self.engine.lock().unwrap().detached_direct_handle_generation(&handle)? else {
+        let direct = handle.open_flags & libc::O_DIRECT as u32 != 0;
+        let buffered = if direct {
+            if plan.offset % DIRECT_IO_ALIGNMENT != 0 { return Ok(None); }
+            None
+        } else {
+            let flags = self.file_handles.lock().unwrap().handles.get(&fh).map(|h| h.fuse_open_flags).ok_or(Errno::EBADF)?;
+            if plan.offset != 0 || flags & fuser::consts::FOPEN_DIRECT_IO != 0
+                || handle.open_flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32
+            {
+                return Ok(None);
+            }
+            let snapshot = self.data_cache_generation_snapshot(ino, 0, u64::MAX);
+            if self.retain_payload {
+                if let Some(bytes) = self.page_cache.lock().ok().and_then(|mut cache| {
+                    if self.retains_local_buffered_read(handle.open_flags, flags) {
+                        cache.get_through_eof(ino, 0, size, snapshot.generation)
+                    } else {
+                        cache.get_range(ino, 0, size, snapshot.generation)
+                    }
+                }) {
+                    return Ok(Some(HostedReadStart::Cached(bytes)));
+                }
+            }
+            Some(snapshot)
+        };
+        let Some(generation) = self.engine.lock().unwrap().detached_read_handle_generation(&handle)? else {
             return Ok(None);
         };
         let read = lane.owner.post_open_file_read(handle.inode_id, handle.fh_id.0, generation,
-            plan.offset, size as usize, &lane.directory, &lane.fence)?;
-        Ok(read.map(|read| (handle, read)))
+            plan.offset, size as usize, direct, &lane.directory, &lane.fence)?;
+        Ok(read.map(|read| HostedReadStart::Pending(handle, read, buffered)))
     }
 
     #[cfg(target_os = "linux")]
@@ -4161,7 +4190,8 @@ impl FuseVfsAdapter {
             Ok(Some(bytes)) => Ok(bytes),
             Err(error) => Err(error),
         };
-        let current = lane.owner.open_file_read_is_current(&pending.read);
+        let current = lane.owner.open_file_read_is_current(&pending.read)
+            && pending.buffered.is_none_or(|snapshot| self.data_cache_snapshot_still_current(pending.ino, 0, u64::MAX, snapshot));
         let reply = pending.reply.take().unwrap();
         if pending.abort.is_aborted() {
             reply.reply_errno(Errno::EINTR);
@@ -4169,7 +4199,14 @@ impl FuseVfsAdapter {
             reply.reply_errno(Errno::EBADF);
         } else {
             match result {
-                Ok(bytes) if current => reply.data(&bytes),
+                Ok(bytes) if current => {
+                    if let Some(snapshot) = pending.buffered.filter(|_| self.retain_payload) {
+                        if let Ok(mut cache) = self.page_cache.lock() {
+                            cache.insert(pending.ino, &bytes, snapshot.generation);
+                        }
+                    }
+                    reply.data(&bytes);
+                }
                 Ok(_) => reply.reply_errno(Errno::EAGAIN),
                 Err(error) => reply.reply_errno(error),
             }
@@ -10664,9 +10701,10 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if let Some(abort) = req.abort_handle() {
             match self.post_hosted_read(ino, fh, offset, size, lock_owner) {
-                Ok(Some((handle, read))) => {
+                Ok(Some(HostedReadStart::Cached(bytes))) => return reply.data(&bytes),
+                Ok(Some(HostedReadStart::Pending(handle, read, buffered))) => {
                     self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {
-                        read, handle, ino, fh, reply: Some(reply), abort,
+                        read, handle, buffered, ino, fh, reply: Some(reply), abort,
                         deadline: std::time::Instant::now() + Duration::from_secs(2),
                     });
                     return;

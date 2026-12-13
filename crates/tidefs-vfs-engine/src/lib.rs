@@ -1932,10 +1932,10 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
 
-    /// Identify an exact engine-owned clean direct-read handle for the
-    /// local completion carrier, or continue through ordinary read dispatch.
+    /// Identify an exact engine-owned read-only handle for the local
+    /// completion carrier, or continue through ordinary read dispatch.
     #[cfg(target_os = "linux")]
-    fn detached_direct_handle_generation(&self, _handle: &EngineFileHandle) -> Result<Option<u64>, Errno> {
+    fn detached_read_handle_generation(&self, _handle: &EngineFileHandle) -> Result<Option<u64>, Errno> {
         Ok(None)
     }
 

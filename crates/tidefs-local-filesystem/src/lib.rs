@@ -2507,7 +2507,7 @@ struct OpenReadView {
     read: Arc<OpenFileRead>,
 }
 
-/// Clean direct I/O admitted through one exact engine handle and raw pin.
+/// Clean I/O admitted through one exact engine handle and physical pin.
 #[cfg(target_os = "linux")]
 pub struct PendingOpenFileRead {
     kind: HostedOpenRead,
@@ -3161,11 +3161,12 @@ impl SharedPoolDatasetOwner {
         Ok(Some((view, plan)))
     }
 
-    /// Post a clean leaf from the same authorized open view used by native direct I/O.
+    /// Post a clean leaf through the authorized open view. Cached I/O is
+    /// limited to a whole detached file; never post its dirty overlay.
     #[cfg(target_os = "linux")]
     pub fn post_open_file_read(
         &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
-        directory: &std::path::Path, fence: &std::fs::File,
+        direct: bool, directory: &std::path::Path, fence: &std::fs::File,
     ) -> std::result::Result<Option<PendingOpenFileRead>, tidefs_types_vfs_core::Errno> {
         if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
         let map = |error| vfs_engine_impl::map_errno(&error);
@@ -3175,6 +3176,7 @@ impl SharedPoolDatasetOwner {
                 && !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode)
             {
                 if let Some(record) = Self::member_read_record(&owner, inode).map_err(map)? {
+                    if !direct && (offset != 0 || record.size != len as u64) { return Ok(None); }
                     if let Some(plan) = owner.mounted_content_reader().prepare_trial_chunk(&record, offset, len).map_err(map)? {
                         drop(owner);
                         let pending = plan.post(directory, fence).map_err(map)?;
@@ -3184,6 +3186,7 @@ impl SharedPoolDatasetOwner {
                 }
             }
         }
+        if !direct { return Ok(None); }
         let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len).map_err(map)? else {
             return Ok(None);
         };
