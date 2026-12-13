@@ -128,6 +128,34 @@ Example spare_capacity_elsewhere_cannot_pay :
   try_swap [true;false] (fun k => if k then 14 else 16) [file] [file;volume] = [file].
 Proof. reflexivity. Qed.
 
+(* One fixed-layout resource, with one outstanding root per independent
+   publication. The per-row amount excludes the root. The owner supplies
+   both prices and all other costs, and fences an unknown outcome. *)
+Fixpoint pending_cost (price : nat) (bodies : list nat) : nat :=
+  match bodies with
+  | [] => 0
+  | body :: more => body + price + pending_cost price more
+  end.
+
+Theorem price_summary price bodies :
+  pending_cost price bodies = list_sum bodies + length bodies * price.
+Proof. induction bodies; simpl; lia. Qed.
+
+(* Preview growth at the new price on every row. Do not spend a reduction
+   until selection. This is the sibling component, not the edit's own bill. *)
+Theorem preview_growth old next bodies :
+  pending_cost old bodies + length bodies * (next - old) =
+  Nat.max (pending_cost old bodies) (pending_cost next bodies).
+Proof. rewrite !price_summary. destruct (Nat.le_ge_cases old next); nia. Qed.
+
+Theorem release_repriced price l body r :
+  pending_cost price (l ++ body :: r) =
+  body + price + pending_cost price (l ++ r).
+Proof. induction l; simpl; lia. Qed.
+
+Print Assumptions price_summary.
+Print Assumptions preview_growth.
+Print Assumptions release_repriced.
 Print Assumptions combine.
 Print Assumptions exact_turn_budget.
 Print Assumptions settle_one.

@@ -54,6 +54,7 @@ impl PoolDatasetOwner {
             .pool()
             .data_object_append_cost(bytes)?
             .checked_add(migration)
+            .and_then(|bytes| bytes.checked_add(self.store.canonical_root_append_cost()))
             .ok_or(FileSystemError::SizeOverflow {
                 requested: u64::MAX,
             })

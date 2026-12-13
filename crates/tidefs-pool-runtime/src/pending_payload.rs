@@ -4,14 +4,53 @@
 use super::{DatasetId, PoolRuntime, PoolRuntimeError, Result};
 use std::sync::{Arc, Mutex};
 
-#[derive(Default, Debug)]
-pub(super) struct PendingPayload(Mutex<u64>);
+// Keep each writer's private costs separate from the price of its next
+// canonical root. A catalog edit changes every such publication at once.
+#[derive(Debug)]
+struct Ledger {
+    fixed: u64,
+    roots: u64,
+    root_price: u64,
+}
+
+impl Ledger {
+    fn total(&self) -> u64 {
+        // Both resize and selection check the aggregate before installing it.
+        self.fixed + self.roots * self.root_price
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct PendingPayload(Mutex<Ledger>);
 impl PendingPayload {
+    pub(super) fn new(root_price: u64) -> Self {
+        Self(Mutex::new(Ledger { fixed: 0, roots: 0, root_price }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn total(&self) -> u64 {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock().total()
+    }
+
+    pub(super) fn root_price(&self) -> u64 {
+        self.lock().root_price
+    }
+
+    // Preview only growth. A shorter root cannot release capacity before
+    // the barrier has selected it. A concurrent drop only reduces the bill.
+    pub(super) fn growth(&self, price: u64) -> Option<u64> {
+        let ledger = self.lock();
+        ledger.roots.checked_mul(price.saturating_sub(ledger.root_price))
+    }
+
+    pub(super) fn select(&self, price: u64) -> Option<()> {
+        let mut ledger = self.lock();
+        ledger.fixed.checked_add(ledger.roots.checked_mul(price)?)?;
+        ledger.root_price = price;
+        Some(())
     }
 }
 
@@ -20,13 +59,15 @@ impl PendingPayload {
 #[derive(Debug)]
 pub struct PayloadClaim {
     owner: Arc<PendingPayload>,
-    bytes: u64,
+    fixed: u64,
+    rooted: bool,
 }
 impl PayloadClaim {
     pub(super) fn new(owner: &Arc<PendingPayload>) -> Self {
         Self {
             owner: Arc::clone(owner),
-            bytes: 0,
+            fixed: 0,
+            rooted: false,
         }
     }
     pub(super) fn check_owner(&self, runtime: &PoolRuntime, id: DatasetId) -> Result<()> {
@@ -36,17 +77,22 @@ impl PayloadClaim {
             Err(PoolRuntimeError::StaleVolumeHandle(id))
         }
     }
+    fn cost(&self, ledger: &Ledger) -> u64 {
+        self.fixed + if self.rooted { ledger.root_price } else { 0 }
+    }
+
     pub fn reserved_bytes(&self) -> u64 {
-        self.bytes
+        if self.rooted { self.cost(&self.owner.lock()) } else { self.fixed }
     }
 
     /// Resize this writer's reservation without changing any sibling's share.
     /// A refusal leaves the original reservation in place.
     pub fn replace(&mut self, runtime: &PoolRuntime, next: u64, request: u64) -> Result<()> {
-        self.replace_protecting(runtime, 0, next, request)
+        self.resize(runtime, 0, next, request, false)
     }
 
     /// Protect the active filesystem's unconverted floor along with all peer grants.
+    /// A nonempty bound includes one canonical root at the current price.
     pub fn replace_filesystem(
         &mut self,
         runtime: &PoolRuntime,
@@ -55,7 +101,7 @@ impl PayloadClaim {
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
         next: u64,
     ) -> Result<()> {
-        let growth = next.saturating_sub(self.bytes);
+        let growth = next.saturating_sub(self.reserved_bytes());
         let protected = if growth == 0 {
             0
         } else {
@@ -64,57 +110,69 @@ impl PayloadClaim {
                 .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?;
             runtime.file_append_floor(logical)?
         };
-        self.replace_protecting(runtime, protected, next, growth)
+        self.resize(runtime, protected, next, growth, next != 0)
     }
 
-    pub(super) fn replace_protecting(
+    pub(super) fn resize(
         &mut self,
         runtime: &PoolRuntime,
         floor: u64,
         next: u64,
         request: u64,
+        rooted: bool,
     ) -> Result<()> {
         if !Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
             return Err(PoolRuntimeError::InvalidPayloadClaim);
         }
-        if self.bytes == next {
+        let mut ledger = self.owner.lock();
+        let old = self.cost(&ledger);
+        if old == next && self.rooted == rooted {
             return Ok(());
         }
-        let mut sum = self
-            .owner
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let others = *sum - self.bytes;
-        if next > self.bytes {
+        let fixed = next.checked_sub(if rooted { ledger.root_price } else { 0 })
+            .ok_or(PoolRuntimeError::InvalidPayloadClaim)?;
+        let others = ledger.total() - old;
+        let roots = ledger.roots - u64::from(self.rooted) + u64::from(rooted);
+        if next > old {
             let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
             runtime.check_payload_capacity(next, protected, request)?;
+            // With a peer, neither publisher may borrow the other's barrier
+            // space. A solo checkpoint can use the Pool's commit reserve.
+            if roots > 1 {
+                if let Some(limit) = runtime.pool.raw_checkpoint_payload_limit(roots)? {
+                    let available = limit.saturating_sub(protected);
+                    if next > available {
+                        return Err(PoolRuntimeError::PhysicalNoSpace {
+                            requested_bytes: request,
+                            available_bytes: available,
+                        });
+                    }
+                }
+            }
         }
-        *sum = others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
-        self.bytes = next;
+        others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
+        ledger.fixed = ledger.fixed - self.fixed + fixed;
+        ledger.roots = roots;
+        self.fixed = fixed;
+        self.rooted = rooted;
         Ok(())
     }
+
     pub(super) fn check_flush(&self, runtime: &PoolRuntime) -> Result<()> {
-        runtime.check_payload_capacity(self.bytes, self.owner.total() - self.bytes, self.bytes)
+        let ledger = self.owner.lock();
+        let own = self.cost(&ledger);
+        let others = ledger.total() - own;
+        drop(ledger);
+        runtime.check_payload_capacity(own, others, own)
     }
-    /// Recheck a smaller publication bound without releasing the original claim.
-    pub(super) fn check_planned_flush(&self, runtime: &PoolRuntime, planned: u64) -> Result<()> {
-        if planned > self.bytes {
-            return Err(PoolRuntimeError::PhysicalNoSpace {
-                requested_bytes: planned,
-                available_bytes: self.bytes,
-            });
-        }
-        runtime.check_payload_capacity(planned, self.owner.total() - self.bytes, planned)
-    }
+
     pub(super) fn clear(&mut self) {
-        if self.bytes != 0 {
-            *self
-                .owner
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) -= self.bytes;
-            self.bytes = 0;
+        if self.fixed != 0 || self.rooted {
+            let mut ledger = self.owner.lock();
+            ledger.fixed -= self.fixed;
+            ledger.roots -= u64::from(self.rooted);
+            self.fixed = 0;
+            self.rooted = false;
         }
     }
 }

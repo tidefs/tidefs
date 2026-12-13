@@ -17339,6 +17339,35 @@ impl Pool {
         Ok(())
     }
 
+    /// On a full raw roster each dirty writer needs one protected turn.
+    /// Object costs already include payload and receipt framing. Price the
+    /// rest of reserve_root_append on each actual tail, not at the watermark.
+    /// A sibling may take the last receipt number before any given turn.
+    pub fn raw_checkpoint_payload_limit(&self, turns: u64) -> Result<Option<u64>> {
+        let mirror = self.has_complete_raw_protection_mirror();
+        if !mirror && !self.has_single_raw_checkpoint_inventory() {
+            return Ok(None);
+        }
+        let mut limit = u64::MAX;
+        for device in &self.devices {
+            let store = device.store();
+            let Some((capacity, free)) = store.pool_member_append_capacity() else {
+                return Err(StoreError::NoSpace);
+            };
+            let marker = store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64);
+            let cleanup = LocalObjectStore::checked_record_total_len_u64(0);
+            let handoff = if mirror { LocalObjectStore::root_handoff_append_cost() } else { 0 };
+            let workspace = store.root_publication_sync_cost()?
+                .checked_add(marker)
+                .and_then(|n| n.checked_add(cleanup))
+                .and_then(|n| n.checked_add(handoff))
+                .and_then(|n| n.checked_mul(turns))
+                .ok_or(StoreError::NoSpace)?;
+            limit = limit.min(data_append_credit(capacity, free).saturating_sub(workspace));
+        }
+        Ok(Some(limit))
+    }
+
     /// One fresh object's append demand in the same logical-byte units as
     /// `raw_data_append_credit`. Account for every strict receipt copy, even
     /// when a Data member does not contain one of the object's replicas.

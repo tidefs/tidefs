@@ -5358,6 +5358,14 @@ impl LocalObjectStore {
             .copied())
     }
 
+    // Each direct member has at most one current lifetime per root. Both
+    // handoff rows use the same fixed-width queue encoding, with or without
+    // the replacement receipt. Quoting must not read or encode a predecessor.
+    pub(crate) fn root_handoff_append_cost() -> u64 {
+        let len = DeadObjectReclaimQueue::new().encoded_len() + DeadObjectEntry::ENCODED_SIZE;
+        2 * Self::checked_record_total_len_u64(len as u64)
+    }
+
     fn encode_dead_object_reclaim_entry_state(entry: DeadObjectEntry) -> Vec<u8> {
         let mut queue = DeadObjectReclaimQueue::new();
         let inserted = queue.enqueue(entry);

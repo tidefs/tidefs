@@ -749,6 +749,7 @@ impl PoolRuntime {
             }
         }
         let canonical_root_len = encode_pool_root(&root).len() as u64;
+        let root_price = pool.data_object_append_cost(canonical_root_len)?;
         let mut runtime = Self {
             committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
@@ -763,7 +764,7 @@ impl PoolRuntime {
             last_volume_reclaim: VolumeReclaimOutcome::default(),
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
-            pending_payload: Arc::default(),
+            pending_payload: Arc::new(PendingPayload::new(root_price)),
             standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
@@ -1119,6 +1120,11 @@ impl PoolRuntime {
     /// Start a transient claim for one dataset's outstanding payload writes.
     pub fn payload_claim(&self) -> PayloadClaim {
         PayloadClaim::new(&self.pending_payload)
+    }
+
+    /// One canonical root in the same units as a dirty writer's claim.
+    pub fn canonical_root_append_cost(&self) -> u64 {
+        self.pending_payload.root_price()
     }
 
     /// Return the current physical capacity owned by the opened Pool.
@@ -1935,9 +1941,10 @@ impl PoolRuntime {
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
         let protected = self.held_administrative_payload_bytes()?;
+        let preview = self.protect_root_growth(protected, len)?;
         if !self
             .pool
-            .can_append_combined_raw_checkpoint(&entries, len, protected)?
+            .can_append_combined_raw_checkpoint(&entries, len, preview)?
         {
             return Ok(false);
         }
@@ -1949,7 +1956,7 @@ impl PoolRuntime {
             &mut next,
             len,
             &entries,
-            protected,
+            preview,
             false,
             &mut || {},
         )? {
@@ -2107,7 +2114,8 @@ impl PoolRuntime {
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
-        if !self.pool.try_retire_before_checkpoint(keys, permits_payload, &entries, len, protected)? {
+        let preview = self.protect_root_growth(protected, len)?;
+        if !self.pool.try_retire_before_checkpoint(keys, permits_payload, &entries, len, preview)? {
             return Ok(false);
         }
         // A failure here leaves the old selected queue replayable, even if
@@ -3547,6 +3555,17 @@ impl PoolRuntime {
             .ok_or(StoreError::NoSpace)?)
     }
 
+    // Keep the old commitments until selection and cover every writer's
+    // increase before the first append, including a possible receipt refill.
+    fn protect_root_growth(&self, held: u64, len: usize) -> Result<u64> {
+        if len as u64 <= self.canonical_root_len {
+            return Ok(held);
+        }
+        let price = self.pool.data_object_append_cost(len as u64)?;
+        self.pending_payload.growth(price).and_then(|extra| held.checked_add(extra))
+            .ok_or_else(|| StoreError::NoSpace.into())
+    }
+
     fn publish_root_with_required_dependencies(
         &mut self,
         mut next: CanonicalPoolRoot,
@@ -3557,6 +3576,7 @@ impl PoolRuntime {
         // the frontiers, not the size of the canonical encoding.
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
+        let protected_data = protected_data.map(|bytes| self.protect_root_growth(bytes, len)).transpose()?;
         let mut started = false;
         let result = self.pool.put_canonical_root_with_dependencies(
             entries,
@@ -3633,7 +3653,14 @@ impl PoolRuntime {
             self.publication_requires_reopen = true;
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
-        self.canonical_root_len = encoded_len as u64;
+        if self.canonical_root_len != encoded_len as u64 {
+            let price = self.pool.data_object_append_cost(encoded_len as u64);
+            if let Err(error) = price.and_then(|p| self.pending_payload.select(p).ok_or(StoreError::NoSpace)) {
+                self.publication_requires_reopen = true;
+                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+            }
+            self.canonical_root_len = encoded_len as u64;
+        }
         self.raw_canonical_selection = self.pool.raw_canonical_selection();
         if !Arc::ptr_eq(&self.root.catalog, &next.catalog) {
             let old = std::mem::replace(
@@ -5765,14 +5792,8 @@ impl PoolVolume {
 
     fn reserve_volume_edit(&mut self, runtime: &PoolRuntime, next_bytes: u64, paths: u64, len: usize) -> Result<()> {
         let metadata = self.commit_bound(runtime, paths)?;
-        self.claim.replace_protecting(
-            runtime,
-            runtime.volume_write_file_floor()?,
-            next_bytes
-                .checked_add(metadata)
-                .ok_or(PoolRuntimeError::Bounds)?,
-            len as u64,
-        )
+        let next = next_bytes.checked_add(metadata).ok_or(PoolRuntimeError::Bounds)?;
+        self.claim.resize(runtime, runtime.volume_write_file_floor()?, next, len as u64, next != 0)
     }
 
     fn apply_admitted_edit(&mut self, edit: AdmittedVolumeEdit<'_>) {
@@ -5827,7 +5848,7 @@ impl PoolVolume {
             map = map.checked_add(level).ok_or(PoolRuntimeError::Bounds)?;
         }
         let volume_root = cost((VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN) as u64)?;
-        let pool_root = cost(runtime.canonical_root_len)?;
+        let pool_root = runtime.canonical_root_append_cost();
         let receipt = if replicated {
             cost(replicated_volume::record_size())?
         } else {
@@ -5894,7 +5915,7 @@ impl PoolVolume {
         let plan = (|| {
             for volume in [&*self, &*other] {
                 volume.check_flush_predecessor(runtime, false)?;
-                volume.check_dirty_flush_capacity(runtime, false)?;
+                volume.check_dirty_flush_capacity(runtime)?;
             }
             let (left, right) = prepared;
             let (left, left_objects) = self.prepare_dirty_successor(runtime, left)?;
@@ -6083,7 +6104,7 @@ impl PoolVolume {
             return Err(PoolRuntimeError::InvalidVolume("flush requires a bounded committed map"));
         }
         self.check_flush_predecessor(runtime, false)?;
-        self.check_dirty_flush_capacity(runtime, false)?;
+        self.check_dirty_flush_capacity(runtime)?;
         let level = self.root.geometry.map_level();
         let reference = self.root.map_root.expect("committed volume map");
         let node = load_volume_map_node(runtime.pool(), reference, level)?;
@@ -6211,7 +6232,7 @@ impl PoolVolume {
             return Ok(());
         }
 
-        self.check_dirty_flush_capacity(runtime, replicated.is_some())?;
+        self.check_dirty_flush_capacity(runtime)?;
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
@@ -6304,23 +6325,13 @@ impl PoolVolume {
         self.claim.clear();
     }
 
-    fn check_dirty_flush_capacity(&self, runtime: &PoolRuntime, replicated: bool) -> Result<()> {
+    fn check_dirty_flush_capacity(&self, runtime: &PoolRuntime) -> Result<()> {
         if runtime.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume flush",
             ));
         }
-        match self.claim.check_flush(runtime) {
-            Err(PoolRuntimeError::PhysicalNoSpace { .. }) if !replicated => {
-                // The Pool root can have shrunk after admission. Check the
-                // current price without releasing this claim or using a sibling's.
-                let map_and_roots = self.commit_bound(runtime, self.dirty_ranges.len() as u64)?;
-                let planned = self.range_append_bytes.checked_add(map_and_roots)
-                    .ok_or(PoolRuntimeError::Bounds)?;
-                self.claim.check_planned_flush(runtime, planned)
-            }
-            other => other,
-        }
+        self.claim.check_flush(runtime)
     }
 
     fn encode_successor(&self, generation: u64, map_root: Option<ImmutableObjectRef>) -> EncodedVolumeRoot {
