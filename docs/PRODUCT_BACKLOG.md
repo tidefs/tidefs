@@ -24707,6 +24707,10 @@ exact object and selected receipt without writing. Held guards, unsettled
 selectors, torn stops, and a frame crossing the guard boundary refused.
 Ordinary Pool, native, bootstrap, and writable admission are unchanged.
 
+**Taken — snajpagent, inspect a settled guarded raw checkpoint read-only.**
+Exercise the descriptor, inventory, and active stop against the reduced
+member end. Keep serial spans, split selectors, and write paths fenced.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
