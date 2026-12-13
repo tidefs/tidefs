@@ -957,6 +957,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     with retention off. Bind reuse to admitted member handles. Test a
     replaced member and partial label activation. Never skip current
     access, selector or media checks to meet the deadline.
+    **Taken — session six:** specify when a held plain mirror can use one
+    Store scan for writable preflight and open. Keep the access probe and
+    split recovery checks separate. Scope: `adaptive-storage.md` and the
+    import model, no runtime or carrier change.
     [Owner RSS peaked near 409 MiB](../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
     with both 1 and 2 GiB guest RAM. [Live receipt storage](../validation/sustained-mirror-zvol/README.md#live-receipt-storage-during-cold-import)
     on the diagnostic `c7fbe3dd4` build included at least 58 MiB in
