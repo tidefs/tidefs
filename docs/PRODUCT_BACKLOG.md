@@ -740,6 +740,14 @@ evidence that it used combined file preparation.
      volume check beside it, then repair and reopen. Check both formats,
      a late result for the old root and unknown coverage after restart.
      Compare status cost with and without retained observations.
+     **Taken — session four, identify the existing scrub report scopes.**
+     `pool scrub` gives a bare pass for root filesystem content even when
+     a named volume has a corrupt replica. Report the checked scope in
+     text and JSON for the current root-filesystem and named-volume paths.
+     Preserve the scans, findings, and exit codes. Verify the contract
+     on the mounted mirror with the named volume attached and detached.
+     This does not claim or implement a whole-Pool walk.
+
      **Whole-Pool verification:** keep [the two scoped results](../validation/mounted-repair-workers/README.md#one-bad-volume-copy-beside-a-clean-file)
      distinct. Test the [combined check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#when-can-a-whole-pool-pass)
      with the named volume attached and detached. Duplicate a file result,
