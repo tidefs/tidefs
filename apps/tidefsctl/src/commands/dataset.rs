@@ -3128,6 +3128,54 @@ mod dataset_lifecycle_command_tests {
     }
 
     #[test]
+    fn offline_rename_refuses_a_replaced_destination_parent() {
+        let work = TempDir::new().unwrap();
+        let member = work.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let open = || open_offline_pool_runtime(
+            &work.path().join("metadata"), std::slice::from_ref(&member), "tank",
+            PoolRedundancyPolicy::default(),
+        ).unwrap();
+        let original_parent = fixture_dataset_id("original-parent");
+        let replacement_parent = fixture_dataset_id("replacement-parent");
+        let source_id = fixture_dataset_id("data");
+        let create_parent = |runtime: &mut PoolRuntime, id| {
+            tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
+                runtime, "parent", id, Vec::new(), DatasetFlags::default_create(),
+                SyncGuarantee::Local,
+                tidefs_local_filesystem::RootAuthenticationKey::from_bytes32([0x42; 32]),
+            ).unwrap();
+        };
+        let mut runtime = open();
+        create_parent(&mut runtime, original_parent);
+        runtime.create_volume("data", source_id, 1 << 20, Vec::new(),
+            DatasetFlags::default_create(), SyncGuarantee::Local).unwrap();
+        let destination = "parent/moved";
+        let admitted = inspect_offline_rename(&runtime, "data", destination).unwrap();
+        assert_eq!(admitted, Some(original_parent));
+
+        // Present the writer callback with a newer durable catalog while
+        // keeping the source identity and requested destination unchanged.
+        runtime.rename_dataset("parent", "previous").unwrap();
+        create_parent(&mut runtime, replacement_parent);
+        drop(runtime);
+        let mut runtime = open();
+        let generation = runtime.generation();
+        assert_eq!(inspect_offline_rename(&runtime, "data", destination).unwrap(), Some(replacement_parent));
+        assert_eq!(rename_admitted_dataset(&mut runtime, "data", destination, admitted).unwrap_err(),
+            "rename destination parent identity changed during writable recovery");
+        drop(runtime);
+        let mut runtime = open();
+        assert_eq!(runtime.generation(), generation);
+        assert_eq!(runtime.dataset_catalog().lookup("data"), Ok(source_id));
+        assert!(!runtime.dataset_catalog().contains(destination));
+        let admitted = inspect_offline_rename(&runtime, "data", destination).unwrap();
+        rename_admitted_dataset(&mut runtime, "data", destination, admitted).unwrap();
+        drop(runtime);
+        assert_eq!(open().dataset_catalog().lookup(destination), Ok(source_id));
+    }
+
+    #[test]
     fn physical_reclaim_output_reports_exact_handoff_debt() {
         let outcome = VolumeReclaimOutcome {
             candidate_objects: 17,
