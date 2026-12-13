@@ -13796,11 +13796,14 @@ loss cuts recovered the exact successor and expected CLI accounting.
 The final Store tail still runs under the owner. The OpenZFS gate did
 not pass. See the [final member barrier evidence](../validation/performance/hosted-singleton/FINAL-MEMBER-BARRIER.md).
 
-**Taken — snajpagent, avoid rewriting an unchanged open-unlink index.**
-On a raw singleton, compare the nonempty orphan index with its current
-receipted object before republishing it. Verify that an unrelated sync
-keeps the existing receipt and that owner loss still reclaims the
-unlinked inode. Keep the final barrier and other layouts unchanged.
+**Reuse the unchanged open-unlink index on a mounted raw singleton.**
+The owner now reuses the index only after a bounded current-receipt read
+verifies identical bytes. Eight unrelated syncs went from eight index
+bodies and eight receipts to none. A changed index still published, and
+writable import reclaimed the open-unlinked files after owner loss.
+The final barrier remains. Median throughput rose from 4.25 to 7.08 MiB/s
+versus 22.38 MiB/s on OpenZFS. See the
+[matched runs and recovery checks](../validation/performance/hosted-singleton/ORPHAN-INDEX.md).
 
 **Hosted singleton filesystem tail, private trace:** the post-selection
 space delta advanced the raw frontier in every observed commit. Holding
