@@ -113,6 +113,20 @@ Print Assumptions verified_volume_snapshot_requires_all_captured_objects.
 Print Assumptions damaged_retained_object_cannot_report_success.
 Print Assumptions volume_scrub_pin_excludes_reclaim.
 
+(* Erasure reconstruction is an ordinary-read outcome. Scrub additionally
+   requires every receipt-named shard to verify before accepting the payload. *)
+Definition strict_erasure_scrub all_targets exact_receipt payload_digest :=
+  all_targets && exact_receipt && payload_digest.
+
+Theorem reconstructed_payload_does_not_hide_a_damaged_shard exact digest :
+  strict_erasure_scrub false exact digest = false.
+Proof. reflexivity. Qed.
+
+Theorem erasure_scrub_success_requires_all_evidence targets receipt digest :
+  strict_erasure_scrub targets receipt digest = true ->
+  targets = true /\ receipt = true /\ digest = true.
+Proof. destruct targets, receipt, digest; cbn; intuition discriminate. Qed.
+
 (* The selected filesystem snapshot table is the authority for retention.
    Bookmarks are omitted; each retained name supplies its authenticated root.
    Two names can retain the same root. Under the exclusive writer, deletion

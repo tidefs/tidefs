@@ -70,6 +70,7 @@ impl PoolRuntime {
 enum VolumeScrubPlacement {
     Singleton(u64),
     Mirror(u64),
+    Erasure(u64, PoolRedundancyPolicy),
     Logical,
 }
 
@@ -78,6 +79,7 @@ impl VolumeScrubPlacement {
         match pool.redundancy_policy() {
             PoolRedundancyPolicy::Replicated { copies: 1 } => Self::Singleton(pool.placement_epoch()),
             PoolRedundancyPolicy::Replicated { copies: 2 } => Self::Mirror(pool.placement_epoch()),
+            policy @ PoolRedundancyPolicy::Erasure { .. } => Self::Erasure(pool.placement_epoch(), policy),
             _ => Self::Logical,
         }
     }
@@ -109,6 +111,7 @@ impl VolumeScrubPlacement {
                 Ok(payload)
             }
             Self::Mirror(_) => Ok(pool.read_verified_mirror_payload(reference.object_key, reference.digest)?),
+            Self::Erasure(..) => Ok(pool.read_verified_erasure_payload(reference.object_key, reference.digest)?),
             Self::Logical => load_immutable_ref(pool, reference),
         }
     }

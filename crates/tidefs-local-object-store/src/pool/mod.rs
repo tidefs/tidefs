@@ -13322,6 +13322,35 @@ impl Pool {
             .map(|((bytes, _), receipt)| (bytes, receipt)))
     }
 
+    /// Verify the current erasure stripe against the digest pinned by scrub.
+    /// Unlike serving reads, scrub may not fall back to a predecessor stripe.
+    pub fn read_verified_erasure_payload(
+        &self,
+        key: ObjectKey,
+        expected_digest: [u8; 32],
+    ) -> Result<Vec<u8>> {
+        let class = IoClass::Data;
+        if self.allocation_fenced_device_guid.is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "erasure scrub requires a settled placement",
+            });
+        }
+        let (payload, receipt) = self
+            .get_with_current_receipt_from_indices(class, key, self.class_map.get(class))?
+            .ok_or(StoreError::InvalidOptions {
+                reason: "erasure scrub found no current placement receipt",
+            })?;
+        if receipt.policy != self.redundancy_policy()
+            || !matches!(receipt.policy, PoolRedundancyPolicy::Erasure { .. })
+            || receipt.payload_digest != expected_digest
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "erasure scrub receipt does not match the captured object's digest and layout",
+            });
+        }
+        Ok(payload)
+    }
+
     /// Return the current payload and, if already available, the checksum
     /// verified on these exact bytes. Transformed or reconstructed bytes
     /// and predecessor fallbacks can return no checksum witness.
