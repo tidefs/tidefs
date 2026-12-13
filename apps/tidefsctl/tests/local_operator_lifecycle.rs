@@ -8598,6 +8598,65 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn scheduled_snapshot_prune_refuses_without_changing_live_pools() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "scheduled-first");
+    let mut second = Pool::new(work.path(), "scheduled-second");
+    second.name.clone_from(&first.name);
+    let mount = |pool: &Pool<'_>| {
+        let created = json(pool.create().arg("--no-mount"));
+        fs::create_dir(&pool.mount).unwrap();
+        json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount));
+        success(ctl().args(["snapshot", "create", &format!("{}@retain", pool.name), "--devices"])
+            .arg(&pool.member).output().unwrap());
+        created["pool_guid"].as_str().unwrap().replace('-', "")
+    };
+    let export = |pool: &Pool<'_>| {
+        success(ctl().args(["pool", "export", &pool.name, "--devices"])
+            .arg(&pool.member).output().unwrap());
+    };
+    let inventory = |pool: &Pool<'_>| {
+        success(ctl().args(["snapshot", "list", &pool.name, "--devices"])
+            .arg(&pool.member).output().unwrap())
+    };
+    let check = |action| {
+        let output = ctl().args(["snapshot", "prune-scheduled", action, &first.name]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{action}: {output:?}");
+        assert!(output.stdout.is_empty(), "{action}: {output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let first_uuid = mount(&first);
+    let first_before = inventory(&first);
+    let actions = ["policy", "plan", "enable", "disable", "status", "refusals", "results"];
+    for action in actions {
+        let diagnostic = check(action);
+        assert!(diagnostic.contains("live owner for imported pool"), "{diagnostic}");
+        assert!(diagnostic.contains(&format!("scheduled snapshot prune {action} is not implemented; no changes made")), "{diagnostic}");
+    }
+    assert_eq!(inventory(&first), first_before);
+
+    let second_uuid = mount(&second);
+    let second_before = inventory(&second);
+    assert_ne!(first_uuid, second_uuid);
+    for action in actions {
+        let diagnostic = check(action);
+        assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
+        assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
+    }
+    assert_eq!(inventory(&first), first_before);
+    assert_eq!(inventory(&second), second_before);
+
+    export(&first);
+    export(&second);
+    for action in actions {
+        let diagnostic = check(action);
+        assert!(diagnostic.contains("no live owner manifest"), "{diagnostic}");
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "hold-first");
