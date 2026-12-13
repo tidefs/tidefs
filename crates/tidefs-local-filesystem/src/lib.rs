@@ -2758,6 +2758,10 @@ impl SharedPoolOwnerGuard<'_> {
                 // fenced the owner if a later durable handoff is uncertain.
                 return;
             };
+            if std::env::var_os("TIDEFS_QA_RECLAIM_BOUND").is_some() {
+                eprintln!("QA_RECLAIM_FOREGROUND {} {} {} {} {}", turn.entries_drained,
+                    turn.entries_checked, turn.checkpoint_bytes, self.owner.reclaim_queue_depth(), turn.preparing);
+            }
             if !turn.preparing {
                 return;
             }

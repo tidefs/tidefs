@@ -177,6 +177,10 @@ fn encode_paged(
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
     let current_rows = current.map(index_rows).transpose()?;
+    if std::env::var_os("TIDEFS_QA_RECLAIM_BOUND").is_some() {
+        let pages = current_rows.as_ref().map_or(0, |rows| rows.size_hint().0);
+        eprintln!("QA_RECLAIM_INDEX {} {pages} {} {}", runtime.generation(), current.map_or(0, |bytes| bytes.len()), queue.encoded_len());
+    }
     let mut previous = std::collections::BTreeSet::new();
     if let Some(rows) = current_rows {
         // Missing or damaged predecessor authority must not be silently

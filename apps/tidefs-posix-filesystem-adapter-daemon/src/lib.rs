@@ -1555,6 +1555,10 @@ impl BackgroundService for MountedIdleReclaim {
                 message: "durable reclaim handoff failed",
             })?;
         let drained = slice.entries_drained as u64;
+        if std::env::var_os("TIDEFS_QA_RECLAIM_BOUND").is_some() {
+            eprintln!("QA_RECLAIM_IDLE {drained} {} {} {} {}", slice.entries_checked,
+                slice.checkpoint_bytes, owner.reclaim_queue_depth(), slice.preparing);
+        }
         // Yield the owner between chunks of planning I/O; don't impose the
         // slower handoff interval on each of many read-only planning slices.
         if !slice.preparing {
