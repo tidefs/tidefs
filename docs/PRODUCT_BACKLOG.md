@@ -2691,6 +2691,12 @@ published `6af5a2d98` package repeated all eight refusals and the three
 recovery histories on the shipped Linux 7.3.8 kernel. No official release
 signature or broader Product Contract qualification is implied.
 
+**Taken — snajpagent: document preparation of an offline pilot bundle.**
+Give the connected publisher the steps to create the five inputs consumed by
+the existing offline installer, using the same output list and manifest as
+the empty-store gate. This does not take installer runtime, installed recovery,
+or release signing and publication.
+
 ### Local recovery and sustained reads on `fc2b756d`
 
 The [same offline-verified package](#installed-first-cold-read-at-the-raft-rejoin-boundary)
