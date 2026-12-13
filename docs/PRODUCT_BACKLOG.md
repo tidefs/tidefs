@@ -29501,6 +29501,13 @@ refusal; it does not prove whether an exact receipt-backed overwrite can
 select without consuming the recovery reserve.
 Evidence: `15cbc20e2861a0b059315734ac60f390f84619d8e39aa200c01130a04c0de9b9`.
 
+**Taken — session three:** price the complete named overwrite on the
+same private singleton Linux owner when its asynchronous claim refuses.
+Keep the filesystem admission and native carrier work separate. Only
+pursue synchronous selection if the exact predecessor-safe placement
+and post-selection recovery workspace both fit with unchanged grants
+and reserve.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
