@@ -109,11 +109,13 @@ impl AdmittedMember {
             .map_err(|error| refusal(format!("stage arena handoff: {error}")))?;
         publisher.publish(choice, |candidate| {
             if self.read_root(candidate)? != root { return Err(overwrite_selector::Error::UnverifiedClosure); }
+            // Reverify descendants after the prepare barrier, before either
+            // normal copy can select the handoff. No new graph is introduced.
+            census = super::overwrite_arena_graph::verify(self, candidate, root)
+                .map_err(|_| overwrite_selector::Error::UnverifiedClosure)?;
             Ok(())
         }).map_err(|error| refusal(format!("select arena handoff: {error:?}")))?;
         // Both normal copies and the witness now exclude the former root.
-        census.pages.retain(|page| *page != old.choice().root);
-        census.pages.push(choice.root);
         Ok(WritableEpoch { _publisher: publisher, choice, occupied_pages: census.pages, retired_grains: census.retired })
     }
 

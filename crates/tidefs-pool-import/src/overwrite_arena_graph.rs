@@ -7,7 +7,7 @@ use tidefs_canonical_frame::{
     overwrite_arena::{
         page::{ExpectedPage, Tree}, root::{Root, TreeRoot},
         view::{verify_namespace, InodeKey, RetainedView},
-        ArenaRef, Choice, Geometry, ARENA_SLOTS, GRAIN_BYTES,
+        ArenaRef, Choice, Geometry, GRAIN_BYTES,
     },
     DatasetId, FRAME_BYTES,
 };
@@ -69,6 +69,7 @@ struct ObservedPage {
 
 struct Walk<'a> {
     member: &'a File,
+    root_slot: u64,
     frames: BTreeMap<u64, ObservedPage>,
     births: BTreeSet<Birth>,
     dataset: DatasetId,
@@ -76,7 +77,9 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn fetch(&mut self, reference: ArenaRef, parent: ArenaRef) -> Result<&[u8; FRAME_BYTES]> {
-        if !reference.precedes(parent) { return Err(Error::Corrupt("arena page does not precede its parent")); }
+        if reference.slot == self.root_slot || !reference.precedes(parent) {
+            return Err(Error::Corrupt("arena page aliases the selected root or does not precede its parent"));
+        }
         use std::collections::btree_map::Entry;
         let observed = match self.frames.entry(reference.slot) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -175,7 +178,7 @@ fn check_mappings(
 
 pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Result<Census> {
     let geometry = member.geometry();
-    let mut walk = Walk { member: member.member(), frames: BTreeMap::new(),
+    let mut walk = Walk { member: member.member(), root_slot: choice.root.slot, frames: BTreeMap::new(),
         births: BTreeSet::from([(choice.root.epoch, choice.root.sequence)]), dataset: root.dataset };
     let mut ranges = BTreeMap::new();
     let mut data_births = BTreeSet::new();
@@ -243,8 +246,8 @@ pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Res
         }
         check_mappings(generation, mappings, &ranges, &mut owners)?;
     }
-    if walk.births.iter().any(|birth| data_births.contains(birth)) || walk.frames.len() as u64 >= ARENA_SLOTS {
-        return Err(Error::Corrupt("metadata and data share an allocation birth or arena is full"));
+    if walk.births.iter().any(|birth| data_births.contains(birth)) {
+        return Err(Error::Corrupt("metadata and data share an allocation birth"));
     }
     let pages = std::iter::once(choice.root).chain(walk.frames.into_values().map(|p| p.reference)).collect();
     Ok(Census { pages, retired: retired.len() })
