@@ -1,9 +1,12 @@
 use super::*;
-use crate::{FileAttr, FileType, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen};
+use crate::{
+    CompletionReady, CompletionSources, FileAttr, FileType, ReplyAttr, ReplyData, ReplyEmpty,
+    ReplyEntry, ReplyOpen,
+};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixDatagram;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -44,57 +47,34 @@ impl MountedReplyFixture {
             blksize: 4096,
         }
     }
-
-    fn wait_for_request(&mut self, channel: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-        // The real session receives and dispatches each kernel request.
-        // Only this fixture waits for one extra fd before that receive.
-        let mut fds = [
-            libc::pollfd {
-                fd: channel.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        loop {
-            // SAFETY: poll owns a mutable slice of two live descriptors for the call.
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
-            }
-            if fds[1].revents != 0 {
-                self.wake.recv(&mut [0])?;
-                let result = self.completed.try_recv().map_err(|error| match error {
-                    TryRecvError::Empty => io::Error::other("wake before result"),
-                    TryRecvError::Disconnected => {
-                        io::Error::other("completion sender disconnected")
-                    }
-                })?;
-                let reply = self
-                    .pending
-                    .take()
-                    .ok_or_else(|| io::Error::other("completion without reply"))?;
-                match result {
-                    Ok(()) => reply.ok(),
-                    Err(errno) => reply.error(errno),
-                }
-            }
-            if fds[0].revents != 0 {
-                // Let the existing receive handle the normal disconnect.
-                return Ok(());
-            }
-        }
-    }
 }
 
 impl Filesystem for MountedReplyFixture {
+    fn completion_sources(&self) -> CompletionSources<'_> {
+        CompletionSources {
+            read: None,
+            write: self.pending.as_ref().map(|_| self.wake.as_fd()),
+        }
+    }
+
+    fn complete_ready(&mut self, ready: CompletionReady) -> io::Result<()> {
+        assert!(ready.write && !ready.read);
+        self.wake.recv(&mut [0])?;
+        let result = self.completed.try_recv().map_err(|error| match error {
+            TryRecvError::Empty => io::Error::other("wake before result"),
+            TryRecvError::Disconnected => io::Error::other("completion sender disconnected"),
+        })?;
+        let reply = self
+            .pending
+            .take()
+            .ok_or_else(|| io::Error::other("completion without reply"))?;
+        match result {
+            Ok(()) => reply.ok(),
+            Err(errno) => reply.error(errno),
+        }
+        Ok(())
+    }
+
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
         match (parent, name.to_str()) {
             (1, Some("sync")) => reply.entry(&Duration::ZERO, &Self::attr(2), 0),
@@ -148,6 +128,7 @@ impl Filesystem for MountedReplyFixture {
 fn mounted_owner_collects_a_lone_parked_sync() {
     let mount = tempfile::tempdir().unwrap();
     let (wake, worker_wake) = UnixDatagram::pair().unwrap();
+    wake.set_nonblocking(true).unwrap();
     let (parked, pending) = mpsc::sync_channel(1);
     let (worker_result, completed) = mpsc::sync_channel(1);
     let fixture = MountedReplyFixture {
@@ -158,8 +139,7 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     };
     let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
     let readiness = Arc::clone(&session.dispatch.readiness);
-    let owner =
-        thread::spawn(move || session.run_loop(Some(MountedReplyFixture::wait_for_request)));
+    let owner = thread::spawn(move || session.run());
     assert!(readiness.wait_until_initialized(TIMEOUT).unwrap());
 
     let sync_path = mount.path().join("sync");
