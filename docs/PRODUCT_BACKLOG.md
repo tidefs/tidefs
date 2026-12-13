@@ -4723,10 +4723,16 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
-**Taken — snajpagent deeb, selected label committed-root extent before operator routing.**
-Check the selected label's committed-root extent against its declared layout
-before explicit operator requests can reach a live owner. Share the Store's
-existing containment rule; offline label administration is separate.
+**Explicit operator routing checks the selected label's committed-root extent.**
+On Linux, `block attach` previously forwarded a validly checksummed label
+whose committed-root extent lay outside the declared system area. The
+selected label now uses the same containment check as read-only Store open.
+The regression verified refusal for an out-of-range extent with and without a
+live owner, and for overflow with a live owner. No member bytes or live claim
+changed, no disk record appeared, and an intact label still reached the owner.
+Offline label administration is unchanged. The separate mirror import
+agreement test failed its live-member fingerprint comparison on both the
+baseline and candidate; it is not counted as passing evidence.
 
 **Explicit label admission checks the layout against its declared policy.**
 On Linux, a label with the original capacity and a valid checksum but a
