@@ -1884,10 +1884,25 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
-**Taken — Pool cache delivery: reuse the sealed pack descriptor within a read.**
-For local named ublk, measure repeated opens for a read across distinct
-allocations in one pack. Retain at most one exact descriptor for the read,
-check each allocation’s digest, and leave coalescing and retirement unchanged.
+**Experimental — open a sealed pack once per named ublk leaf read.**
+On Linux 7.0.0-44, `tidefs/tidefs@17dcea65d` opened the pack once rather
+than eight times for a 64 KiB direct read across eight stored allocations
+and eight holes. Both builds read and checked all eight allocations and
+recovered exact live and snapshot images after a guest restart. The
+candidate retains one descriptor for the read, not across requests.
+
+Three untraced pairs timed 512 warm reads per arm. In run order, the
+control recorded 1,525 / 2,005 / 1,653 reads/s and p95 of 900 / 589 / 725 µs.
+The candidate recorded 2,725 / 2,532 / 2,656 reads/s and p95 of
+478 / 555 / 496 µs. Control throughput varied by 21.3% from its median,
+above the 5% gate. There is no matched OpenZFS result. The runtime and
+`read-pack-pin` and `read-pack-time` fixtures remain on
+`experiment/named-read-pack-pin`.
+
+The debug CLI separately panicked before the read because `block local-packs`
+is missing from its command admission table. Both measured binaries used
+the release assertion setting for the CLI and kept the local-only guard.
+That registration defect is not fixed by descriptor reuse.
 
 **Shipped bounded coalescing of surviving ranges from local named packs.**
 The named singleton ublk owner compacts a chunk without replacing the
