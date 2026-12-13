@@ -38792,6 +38792,13 @@ stored the next write past their recorded commit boundary. Resolve the
 uncertain write on the same mount and check the exact journal decision
 before drawing a performance conclusion. No cause established yet.
 
+**Taken — session 6952, resolve uncertain clustered FUSE writes.**
+Trace the two early `pwrite` errors above through the mounted holder and
+voter. Exercise the original descriptor across a missing or unconfirmed
+journal entry, check exact application and preserve the original error
+in the admission results. Scope: the clustered filesystem retry path and
+`validation/clustered-filesystem`, not credit renewal or release testing.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
