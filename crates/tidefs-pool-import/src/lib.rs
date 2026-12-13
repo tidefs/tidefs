@@ -4626,6 +4626,52 @@ mod tests {
     }
 
     #[test]
+    fn carrier_refuses_a_same_uuid_member_renamed_after_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let lock_dir = dir.path().join("locks");
+        let paths = std::slice::from_ref(&path);
+        let uuid = [0xAA; 16];
+        let write_member = |name| {
+            write_test_label_for_device(
+                &mut File::create(&path).unwrap(), uuid, [1; 16],
+                name, 0, 1, PoolState::Exported,
+            );
+        };
+        write_member("expected");
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(paths).unwrap();
+        let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None).unwrap();
+        assert_eq!(config.pool_name, "expected");
+        write_member("other");
+        let before = fs::read(&path).unwrap();
+
+        let mut fresh = PoolImport::new(config.clone(), &lock_dir, None, None)
+            .with_label_offsets(selected.offsets.clone());
+        let refused = fresh.admit_owned(false, ImportClaim::NewCarrier, true).unwrap_err();
+        assert!(matches!(refused, ImportError::Assembly { msg } if msg.contains("belongs to Pool \"other\", not \"expected\"")));
+        assert!(!fresh.lock_path.exists());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(fresh);
+
+        let mut successor = PoolImport::new(config, &lock_dir, None, None)
+            .with_label_offsets(selected.offsets);
+        let process = process_fixture(i32::MAX as u32);
+        fs::write(&successor.lock_path, format!("carrier {process}\n")).unwrap();
+        let refused = successor.admit_owned(
+            false,
+            ImportClaim::RecoverCarrier(CarrierImportPredecessor { pool_uuid: uuid, process }),
+            true,
+        ).unwrap_err();
+        assert!(matches!(refused, ImportError::Assembly { msg } if msg.contains("belongs to Pool \"other\", not \"expected\"")));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(&successor.lock_path).unwrap(),
+            format!("carrier {}\n", ImportProcess::current().unwrap()),
+        );
+        release_import_lock(&lock_dir, &uuid).unwrap();
+    }
+
+    #[test]
     fn verify_superblock_rejects_destroyed_pool() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("device0");
@@ -6530,6 +6576,12 @@ mod tests {
         let devices = std::slice::from_ref(&member);
         let lock = lock_dir.join(hex_uuid(&uuid));
         let before = fs::read(&member).unwrap();
+        assert!(matches!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "other", None),
+            Err(ImportError::Assembly { msg }) if msg.contains("not \"other\""),
+        ));
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), before);
         let owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "block_probe", None).unwrap();
         assert!(lock.exists());
         assert_eq!(fs::read(&member).unwrap(), before);
@@ -6665,6 +6717,13 @@ mod tests {
                 Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
             ));
         }
+        assert_eq!(fs::read_to_string(&lock).unwrap(), orphan_record);
+        assert_eq!(fs::read(&member).unwrap(), media);
+        let exact_claim = stale_carrier_owner(&lock_dir, &uuid).unwrap().unwrap();
+        assert!(matches!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "other", Some(exact_claim)),
+            Err(ImportError::Assembly { msg }) if msg.contains("not \"other\""),
+        ));
         assert_eq!(fs::read_to_string(&lock).unwrap(), orphan_record);
         assert_eq!(fs::read(&member).unwrap(), media);
         let exact_claim = stale_carrier_owner(&lock_dir, &uuid).unwrap().unwrap();
