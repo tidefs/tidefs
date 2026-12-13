@@ -799,3 +799,17 @@ Proof.
   simpl. destruct (edit block); [|discriminate].
   intro H. now rewrite (IH H).
 Qed.
+
+(* The export fixes the authenticated committed map and its own overlay.
+   A map-less predecessor with no staged edits has only zero blocks. *)
+Definition empty_export_read {Block : Type} (zero : Block)
+    (committed staged : nat -> option Block) blocks :=
+  map (fun b => match staged b with
+                | Some v => v
+                | None => match committed b with Some v => v | None => zero end
+                end) blocks.
+
+Theorem untouched_empty_export_read {Block : Type} (zero : Block) blocks :
+  empty_export_read zero (fun _ => None) (fun _ => None) blocks =
+  repeat zero (length blocks).
+Proof. induction blocks; simpl; congruence. Qed.

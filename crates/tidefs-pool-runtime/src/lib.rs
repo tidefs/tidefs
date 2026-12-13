@@ -4984,6 +4984,20 @@ impl PoolVolume {
         Ok(LocalExportBlockRead::Complete(bytes))
     }
 
+    /// The caller holds this standalone export exclusively. An authenticated
+    /// empty root without staged edits needs no member reads.
+    pub fn read_empty_export_blocks(
+        &self,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.export_pin.is_none() || self.root.map_root.is_some() || !self.dirty_ranges.is_empty() {
+            return Ok(None);
+        }
+        let (_, len) = self.read_bounds(start_block, block_count)?;
+        Ok((len != 0 && len <= 128 * 1024).then(|| vec![0; len]))
+    }
+
     /// Read a bounded range in up to two leaves using this live export's admitted
     /// edits. Missing edits (unlike tombstones) require the authenticated path.
     pub fn read_pending_export_blocks(
@@ -11251,6 +11265,25 @@ mod tests {
         let read = volume.prepare_local_export_read(&pool, 4, 3).unwrap().unwrap();
         assert_eq!(read.read().unwrap().unwrap(), [[5; BLOCK], [0; BLOCK], [6; BLOCK]].concat());
         assert!(volume.prepare_local_export_read(&pool, 6, 4).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_uses_only_an_empty_export() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let plain = pool.open_volume("vol").unwrap();
+        assert!(plain.read_empty_export_blocks(1, 1).unwrap().is_none());
+        drop(plain);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        assert_eq!(volume.read_empty_export_blocks(3, 32).unwrap().unwrap(), vec![0; 32 * BLOCK]);
+        assert!(volume.read_empty_export_blocks(3, 33).unwrap().is_none());
+        assert!(volume.read_empty_export_blocks(u64::MAX, 1).is_err());
+        volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
+        assert!(volume.read_empty_export_blocks(4, 1).unwrap().is_none());
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.read_empty_export_blocks(4, 1).unwrap().is_none());
     }
 
     #[test]
