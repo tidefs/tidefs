@@ -13489,14 +13489,19 @@ reopened the exact predecessor after damage to an unselected receipt,
 read the exact successor and guard from an intact acknowledged image,
 and refused that image after damage to its selected receipt. The retired
 aggregate runner staged raw slots rather than selecting a Pool checkpoint.
-This does not qualify physical power loss or the remaining raw-slot-only
-development assertions; the runtime audit and recovery paths are unchanged.
+The harness change did not alter runtime audit or recovery and does not
+qualify physical power loss.
 
-**Taken — snajpagent ba0690, raw-slot-only reopen.** Check that a
-development Pool with raw filesystem root-slot records but no selected
-filesystem cannot be mistaken for an empty Pool on writable reopen.
-Check refusal without member writes and preserve ordinary blank creation
-and canonical reopen. The mounted receipt-cut harness is unchanged.
+**Raw filesystem slots no longer trigger writable initialization.** On
+Linux, `pool import` refused an exported singleton with raw root-slot
+records and no selected filesystem. It never mounted the image and left
+its full digest unchanged. The direct development reopen also refused
+with the member byte-identical. An otherwise blank member initialized
+normally, then recovered an exact fsynced file after export and read-only
+FUSE reopen. The [model](../proofs/local-root/CanonicalRecoveryProbe.v)
+admits initialization only without a selection or raw slot evidence.
+The mounted receipt-cut harness is unchanged; this does not qualify
+physical power loss or the recovery of legacy formats.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,

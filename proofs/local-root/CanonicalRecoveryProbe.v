@@ -24,5 +24,20 @@ Theorem does_not_fall_back_after_selected_failure raw_slots :
   probe Failed raw_slots = Refused.
 Proof. now destruct raw_slots. Qed.
 
+(* Writable bootstrap is permitted only for an absent selection without
+   raw slot evidence. The read-only mount preflight reports the same decision
+   before the caller can activate the member. *)
+Definition may_initialize (selected : selection) (raw_slots : list nat) : bool :=
+  match probe selected raw_slots with
+  | Empty => true
+  | _ => false
+  end.
+
+Theorem initializes_only_without_selection_or_raw_evidence selected raw_slots :
+  may_initialize selected raw_slots = true <->
+  selected = Absent /\ raw_slots = nil.
+Proof. destruct selected, raw_slots; simpl; split; intuition discriminate. Qed.
+
 Print Assumptions reports_only_verified_selection.
 Print Assumptions does_not_fall_back_after_selected_failure.
+Print Assumptions initializes_only_without_selection_or_raw_evidence.

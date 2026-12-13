@@ -523,17 +523,28 @@ fn load_legacy_filesystem_reclaim_queue(
     Ok(queue)
 }
 
-fn has_raw_reclaim_fallback_roots(pool: &Pool) -> bool {
+fn has_raw_filesystem_root_slots(pool: &Pool) -> bool {
     pool.any_member_has_raw_history((0..FILESYSTEM_ROOT_SLOT_COUNT).map(root_slot_object_key))
 }
 
+// Called only when the Pool has no selected root filesystem. Raw slots can
+// rule out initialization, but must never supply a root to mount.
+fn require_no_raw_filesystem_root_slots(pool: &Pool) -> Result<()> {
+    if has_raw_filesystem_root_slots(pool) {
+        return Err(FileSystemError::CorruptState {
+            reason: "root slots exist but no Pool-authorized committed root could be selected",
+        });
+    }
+    Ok(())
+}
+
 fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
-    pool.has_single_raw_checkpoint_inventory() && !has_raw_reclaim_fallback_roots(pool)
+    pool.has_single_raw_checkpoint_inventory() && !has_raw_filesystem_root_slots(pool)
 }
 
 fn canonical_reclaim_evidence_enabled(pool: &Pool) -> bool {
     (pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror())
-        && !has_raw_reclaim_fallback_roots(pool)
+        && !has_raw_filesystem_root_slots(pool)
 }
 
 // These independently decoded filesystem tables have no new state to
@@ -6466,10 +6477,14 @@ impl PoolDatasetOwner {
                 reason: "pending device removal requires an existing canonical filesystem root",
             });
         }
+        let missing_root = dataset_path == "root" && !runtime.dataset_catalog().contains("root");
+        if missing_root {
+            require_no_raw_filesystem_root_slots(runtime.pool())?;
+        }
         if runtime.is_unpublished() {
             return Ok(MountedAccessReadonlyProbe::NoPublishedCatalog);
         }
-        if dataset_path == "root" && !runtime.dataset_catalog().contains("root") {
+        if missing_root {
             return Ok(MountedAccessReadonlyProbe::MissingRootFilesystem);
         }
         let dataset_id = runtime
@@ -6642,6 +6657,7 @@ impl PoolDatasetOwner {
                     reason: "named filesystem dataset is absent from an unpublished Pool",
                 });
             }
+            require_no_raw_filesystem_root_slots(store.pool())?;
             if !recovery_policy.allows_any_mutation() {
                 return Err(FileSystemError::CorruptState {
                     reason: "read-only open requires an existing canonical filesystem root",
@@ -8086,7 +8102,7 @@ impl PoolDatasetOwner {
             && self.filesystem.idle_reclaim_error.is_none()
             && self.store.pool().has_complete_raw_protection_mirror()
             && self.mounted_mutation_quiescence_failure().is_none()
-            && !has_raw_reclaim_fallback_roots(self.store.pool())
+            && !has_raw_filesystem_root_slots(self.store.pool())
     }
 
     pub fn has_idle_reclaim_work(&self) -> bool {
@@ -8159,7 +8175,7 @@ impl PoolDatasetOwner {
         // A compatibility root ring has independent publication authority.
         // Leave those durable obligations to the existing synchronous path
         // at commit/pressure/export instead of scanning that ring on idle.
-        if has_raw_reclaim_fallback_roots(self.store.pool()) {
+        if has_raw_filesystem_root_slots(self.store.pool()) {
             self.filesystem.idle_reclaim_preparation = None;
             self.filesystem.idle_reclaim_protection = None;
             self.filesystem.idle_reclaim_evidence.clear();
@@ -10410,7 +10426,7 @@ impl PoolDatasetOwner {
             });
         }
         let protect_snapshot_append = self.store.can_protect_coupled_raw_root()
-            && !has_raw_reclaim_fallback_roots(self.store.pool());
+            && !has_raw_filesystem_root_slots(self.store.pool());
         // If the source needs committing, that is a separate durability
         // obligation. Do not run its maintenance on a clean source before
         // admitting a new snapshot.

@@ -7215,6 +7215,7 @@ fn invalid_newer_same_slot_root_falls_back_to_previous_version_without_operator_
 #[test]
 fn all_root_slots_invalid_reports_explicit_integrity_error_without_fsck() {
     let root = temp_root("all-root-slots-invalid");
+    let device = LocalFileSystem::default_development_device_path(&root);
     let mut pool = LocalFileSystem::default_development_pool(&root, &options(), None, None)
         .expect("create development Pool");
     for slot in 0..FILESYSTEM_ROOT_SLOT_COUNT {
@@ -7225,11 +7226,33 @@ fn all_root_slots_invalid_reports_explicit_integrity_error_without_fsck() {
     pool.sync_all().expect("sync invalid slots");
     drop(pool);
 
-    assert!(matches!(
-        LocalFileSystem::open_with_options(&root, options()),
-        Err(FileSystemError::CorruptState { reason })
-            if reason == "root slots exist but no Pool-authorized committed root could be selected"
-    ));
+    let before = std::fs::read(&device).expect("read entire development member");
+    let probe = || {
+        LocalFileSystem::probe_named_pool_filesystem_dataset_access_readonly(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            "root",
+            MountedAccessReadonlyProbeConfig {
+                pending_removal_recovery_key: None,
+                options: options(),
+                allocator_policy: LocalStorageAllocatorPolicy::default(),
+                encryption: None,
+                compression: None,
+                block_devices: None,
+            },
+        )
+    };
+    let expected = "root slots exist but no Pool-authorized committed root could be selected";
+    assert!(matches!(probe(), Err(FileSystemError::CorruptState { reason }) if reason == expected));
+    assert!(std::fs::read(&device).expect("read member after preflight") == before);
+
+    match LocalFileSystem::open_with_options(&root, options()) {
+        Err(FileSystemError::CorruptState { reason }) => assert_eq!(reason, expected),
+        Err(error) => panic!("unexpected writable open error: {error}"),
+        Ok(_) => panic!("writable open accepted raw-only slots"),
+    }
+    assert!(std::fs::read(&device).expect("read member after writable refusal") == before);
     cleanup(&root);
 }
 
