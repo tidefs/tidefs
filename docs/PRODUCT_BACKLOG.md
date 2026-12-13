@@ -9297,7 +9297,21 @@ acceptance or a physical power cut. Guest b851
 `376949cba2587f08b365dc82bad68665debed8c20d7e11c963cef566c0666f68`;
 `m3-native-vfs-serial-bio.DIzajk`:
 `fedc6b6ef68c05f2ab930ba3b0b0250f98f674c79743ade33c11d541841aa937`.
-Next: qualify no-fit refusal, crash/retry, and the integrated package.
+A follow-up Linux 7.3.8 run stopped QEMU with `SIGKILL` at five explicit
+acknowledgment or refusal markers, with no guest unmount or export. After
+the first selector write returned `EIO`, the member stayed at `2/2` and a
+fresh native block attach selected `3/3` without changing the receipt or
+next birth. After the second write returned `EIO`, the member stayed at
+`2/3`: cold native block and VFS read the old view without changing any
+member byte, and both writable carriers refused to attach. Cold ublk and
+FUSE also read the old data and files. Separate abrupt stops after a
+flushed 4 KiB native write and an acknowledged native rename preserved
+those changes on cold ublk and FUSE, respectively, and left the sibling
+dataset unchanged. This test ends the VM process after an observable
+result. It does not cut physical power or bound in-flight controller I/O.
+Guest b851 `m3-native-serial-abrupt.azo82k`:
+`34b755ea8ffb2810cc0e7ce2c94d965ef14677b0741cb5c1b0d6c4d3395f65ee`.
+Next: qualify no-fit refusal and the integrated package.
 Audit the separate buffered native publication paths against the same
 lost-write control before granting them a durability claim.
 
