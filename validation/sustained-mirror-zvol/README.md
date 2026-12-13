@@ -1602,8 +1602,8 @@ six-boot mounted cut passed on both signed builds with packaged Linux
 7.3.8: it verified prior data, left both members unchanged during
 read-only recovery, and recovered the next acknowledged write. That cut
 uses a small inventory; the raw Store tests, not the cut, cross a receipt
-wave boundary. The fresh matched run uses new media and the original
-readiness deadline.
+wave boundary. The [fresh matched run](#fresh-mixed-recovery-on-signed-2001ca6ca)
+used new media and the original readiness deadline.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -1613,3 +1613,36 @@ readiness deadline.
 | Combined Store checks | `c475c97f7c88ee0e46e0364adc1af6bc9b87bee5fdea6d07f396052a3642e82c` |
 | Signed mounted cut run | `5a6c8303309bbe15337703bc6226253f9060377803c0ae531cf138864e4b5bee` |
 | Restored named-retirement fixture checks | `4a6db7abc278b307a957502030f8c23791b220a9f5e59f0ffa1a7c31943abf0a` |
+
+## Fresh mixed recovery on signed 2001ca6ca
+
+All three TideFS trials verified exact contents and rollback after clean
+export and cold reopen on fresh mirrors. All three OpenZFS trials passed
+the same checks. This signed `tidefs/tidefs@2001ca6ca` repeat kept the
+original readiness deadline and the untraced `tidefs/tidefs@6c4eb1c3`
+runner on stock Linux `7.0.0-44-generic`: 1 GiB and two vCPUs per guest,
+12,289 volume and 1,536 file writes per trial, with a sync after each
+write. It did not reuse the exported images from the narrow cold test.
+
+| Arm and trial | File writes/s | File p95 (ms) | Block writes/s | Block p95 (ms) | Writes/s through export | Final drain (s) | Import through exact file read (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS 1 | 8.339 | 178.402 | 42.738 | 111.410 | 47.940 | 0.840 | 12.293 |
+| TideFS 2 | 8.256 | 163.395 | 45.930 | 121.576 | 51.505 | 0.864 | 11.668 |
+| TideFS 3 | 8.618 | 150.861 | 46.827 | 114.643 | 52.504 | 0.875 | 11.315 |
+| **TideFS median** | **8.339** | **163.395** | **45.930** | **114.643** | **51.505** | **0.864** | **11.668** |
+| OpenZFS 1 | 350.635 | 3.276 | 372.085 | 3.073 | 417.378 | 0.096 | 6.323 |
+| OpenZFS 2 | 330.089 | 3.488 | 360.199 | 3.175 | 403.779 | 0.122 | 6.396 |
+| OpenZFS 3 | 345.783 | 3.338 | 357.619 | 3.193 | 400.990 | 0.114 | 6.348 |
+| **OpenZFS median** | **345.783** | **3.338** | **360.199** | **3.175** | **403.779** | **0.114** | **6.348** |
+
+TideFS reached 12.8% of OpenZFS's median throughput through export.
+Throughput spread around the median was 6.9% for TideFS and 3.4% for
+OpenZFS, so the 5% stability check also failed. In TideFS, the remaining
+volume work after the last file sync took 81.508–103.359 s. The volume
+sync calls occupied 64.108–80.635 s of that interval. All six recovery
+checks passed; this result does not qualify performance or power cuts.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `443296ceb4fc7ebff759155daabdff849c64ae3a626c91fffcdd7ba9ea43aca3` |
+| Matched run, including final decision | `b08b6976e7ebe1ca9cf729d1a4df7a55caeb5a098b6d4ff56846165cd9083a91` |

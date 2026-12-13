@@ -1742,6 +1742,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     TideFS acknowledged the writes and exported at 45.826 writes/s versus
     359.339 for the first OpenZFS arm; the missing TideFS cold verification
     stopped the comparison before a complete pair.
+    The [fresh signed `2001ca6ca` repeat](../validation/sustained-mirror-zvol/README.md#fresh-mixed-recovery-on-signed-2001ca6ca)
+    reopened and rolled back exactly in all three pairs within the original
+    deadline. TideFS reached 51.505 writes/s through export against
+    403.779 for OpenZFS, so sustained performance remains a blocker.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.
