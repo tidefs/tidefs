@@ -485,6 +485,13 @@ maintenance and a valid holder verified, wrote, and returned through ublk.
 The holder-expiry check passed on the same package. Existing holds are not
 lifted by expiry; credential renewal remains open.
 
+**Taken — session nine, clustered block endpoint expiry:** check whether a
+single expired original voter endpoint prevents an otherwise healthy majority
+from reopening a volume. Preserve exact roster pins and current authentication
+on live routes; verify exact ublk recovery and refusal without a majority.
+Scope: block deployment validation and installed restart checks, not renewal
+or membership changes.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
