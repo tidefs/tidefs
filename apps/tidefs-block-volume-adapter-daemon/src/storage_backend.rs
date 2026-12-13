@@ -1205,14 +1205,20 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 })?;
             }
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify_standalone(payload);
+                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify_bounded_local(payload);
                 let edit = volume.plan_local_write(start_block, write);
                 apply_standalone_volume_edit(runtime, edit)?;
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
-                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
+                use tidefs_pool_runtime::ClassifiedVolumeWrite;
+                let local = self.clustered_authority.is_none();
+                let write = if local {
+                    ClassifiedVolumeWrite::classify_bounded_local(payload)
+                } else {
+                    ClassifiedVolumeWrite::classify(payload)
+                };
                 let write = volume.plan_local_write(start_block, write);
-                apply_mounted_volume_edit(owner, write, self.clustered_authority.is_none(), "write Pool volume blocks")?;
+                apply_mounted_volume_edit(owner, write, local, "write Pool volume blocks")?;
             }
         }
         Ok(BackendWriteResult {

@@ -4768,7 +4768,7 @@ impl<'a> ClassifiedVolumeWrite<'a> {
         Self::classify_bounded(payload, Self::SMALL_BLOCKS)
     }
 
-    pub fn classify_standalone(payload: &'a [u8]) -> Self {
+    pub fn classify_bounded_local(payload: &'a [u8]) -> Self {
         Self::classify_bounded(payload, Self::STANDALONE_BLOCKS)
     }
 
@@ -13628,7 +13628,7 @@ mod tests {
     }
 
     #[test]
-    fn classified_standalone_volume_write_checks_all_mask_words() {
+    fn classified_bounded_local_volume_write_checks_all_mask_words() {
         use volume_ranges::BLOCK;
         let mut bytes = vec![0; 257 * BLOCK];
         for block in [0, 63, 65, 127, 128, 191, 193, 255] {
@@ -13636,7 +13636,7 @@ mod tests {
         }
         for count in [65, 128, 129, 192, 256, 257] {
             let payload = &bytes[..count * BLOCK];
-            let classified = ClassifiedVolumeWrite::classify_standalone(payload);
+            let classified = ClassifiedVolumeWrite::classify_bounded_local(payload);
             let guarded = ClassifiedVolumeWrite { payload, nonzero: None };
             assert_eq!(classified.nonzero.is_some(), count <= 256);
             assert!(ClassifiedVolumeWrite::classify(payload).nonzero.is_none());
