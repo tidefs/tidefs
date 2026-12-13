@@ -3393,9 +3393,11 @@ The [loop-device check](../validation/loop-import-overlap/README.md) refused
 overlapping members and exported the adjacent pair. This does not change
 live-owner export or qualify concurrent privileged remapping.
 
-**Taken — snajpagent bb61, unused devices in explicit offline export.**
-Refuse an explicit path that is not in the admitted export roster before
-writing labels, including with `--force`. Live-owner teardown is separate.
+**Explicit offline export refuses unused devices before writing labels.**
+On Linux, forced export previously returned success and rewrote labels when
+an extra blank device was supplied. Both export modes now refuse without
+writing either image and release the import claim. Exact-roster forced export
+and live-owner export still pass.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
