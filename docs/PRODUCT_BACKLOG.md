@@ -1448,6 +1448,11 @@ topology in place and leaves the surviving file and snapshot readable. An
 untouched copy of the same cut completes rebuild and recovers exact volume
 and snapshot bytes in a fresh boot.
 
+**Taken — session 926a, retire named packs with a larger selected catalog.**
+Check the raw singleton ublk owner's pack retirement after ordinary catalog
+publication passes the 64 KiB fast replacement root limit. Preserve the exact
+root, roster, pin and bounded I/O checks; leave foreground replacement alone.
+
 **Coalescing counts the bytes it will actually pack.** Nine live ranges
 that share one 32 KiB slice now compact on the raw singleton ublk owner,
 even though their logical lengths sum to more than the 256 KiB output cap.
