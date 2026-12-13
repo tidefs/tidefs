@@ -103,6 +103,41 @@ struct ExactReadCredit {
     one_short: Receiver<()>,
 }
 
+struct ReadResult {
+    bytes: Result<Option<Vec<u8>>>,
+    custody: std::fs::File,
+}
+
+struct DeferredRead {
+    lane: PreparationLane<ReadResult>,
+    reply: Option<ReplyData>,
+}
+
+impl DeferredRead {
+    fn collect(&mut self, live: bool) {
+        let result = self
+            .lane
+            .try_collect()
+            .expect("read wake follows terminal delivery");
+        let reply = self.reply.take().expect("one pending read");
+        if !live {
+            return reply.error(libc::EBADF);
+        }
+        match result {
+            PreparationResult::Finished(Ok(ReadResult { bytes, custody })) => {
+                drop(custody);
+                match bytes {
+                    Ok(Some(bytes)) => reply.data(&bytes),
+                    Ok(None) => reply.error(libc::EAGAIN),
+                    Err(_) => reply.error(libc::EIO),
+                }
+            }
+            PreparationResult::Finished(Err(_)) => reply.error(libc::EIO),
+            PreparationResult::Cancelled => reply.error(libc::EINTR),
+        }
+    }
+}
+
 struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
@@ -112,6 +147,7 @@ struct ReclaimMount {
     import: Arc<PoolImportOwner>,
     budget: WorkerBudget,
     lane: PreparationLane<WorkResult>,
+    deferred_read: Option<DeferredRead>,
     exact_read_credit: Option<ExactReadCredit>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     late_interrupt_cut: Option<LateInterruptCut>,
@@ -199,6 +235,12 @@ fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
 }
 
 impl ReclaimMount {
+    fn read_pending(&self) -> bool {
+        self.deferred_read
+            .as_ref()
+            .is_some_and(|read| read.reply.is_some())
+    }
+
     fn collect(&mut self, intake_full: bool) -> io::Result<()> {
         let terminal = self
             .lane
@@ -216,16 +258,21 @@ impl ReclaimMount {
         } = self.parked.take().expect("terminal parked request");
         let mut guard = self.fs.borrow_mut();
         let fs = &mut *guard;
+        let cancelled = abort.is_aborted() || intake_full;
+        if cancelled {
+            assert!(matches!(terminal, PreparationResult::Cancelled));
+        }
         let refusal = if abort.is_aborted() {
             Some((libc::EINTR, "collect interrupted filesystem sync"))
         } else if intake_full {
             Some((libc::EAGAIN, "collect filesystem sync with receive paused"))
+        } else if self.read_pending() {
+            Some((libc::EAGAIN, "collect filesystem sync with a retained read"))
         } else {
             None
         };
         let result = (|| {
             if let Some((errno, operation)) = refusal {
-                assert!(matches!(terminal, PreparationResult::Cancelled));
                 return Err(FileSystemError::Store(
                     tidefs_local_object_store::StoreError::Io {
                         operation,
@@ -397,6 +444,13 @@ impl ReclaimMount {
                 if wake == [2] {
                     return Err(io::Error::from_raw_os_error(libc::ECANCELED));
                 }
+                if wake == [3] {
+                    self.deferred_read
+                        .as_mut()
+                        .expect("deferred read wake")
+                        .collect(self.handles.get(&DIRECT) == Some(&DIRECT));
+                    continue;
+                }
                 assert!(
                     self.lane.is_finished(),
                     "worker wakes only after sending its result"
@@ -446,6 +500,12 @@ impl ReclaimMount {
 
 impl Filesystem for ReclaimMount {
     fn destroy(&mut self) -> std::result::Result<(), i32> {
+        if let Some(mut read) = self.deferred_read.take() {
+            read.lane.close();
+            if let Some(reply) = read.reply.take() {
+                reply.error(libc::EINTR);
+            }
+        }
         if let Some(pending) = self.parked.take() {
             let _ = self.teardown_started.try_send(());
             // No Pool-owner lock across the join. Keep both the attempt
@@ -487,7 +547,7 @@ impl Filesystem for ReclaimMount {
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        if self.parked.is_some() {
+        if self.parked.is_some() || self.read_pending() {
             if flags & libc::O_TRUNC != 0 {
                 self.refused_truncate.try_send(ino).unwrap();
             }
@@ -562,8 +622,36 @@ impl Filesystem for ReclaimMount {
         _: Option<u64>,
         reply: ReplyData,
     ) {
-        if ino != DIRECT || fh != DIRECT || offset < 0 {
+        if ino != DIRECT || fh != DIRECT || self.handles.get(&fh) != Some(&ino) || offset < 0 {
             return reply.error(libc::EBADF);
+        }
+        if self.parked.is_some() || self.read_pending() {
+            if let Some(read) = self.deferred_read.as_mut() {
+                if size as usize != SPAN || read.reply.is_some() {
+                    return reply.error(libc::EAGAIN);
+                }
+                let fs = self.fs.clone();
+                let import = Arc::clone(&self.import);
+                let inode = self.read_inode;
+                if !read.lane.start(
+                    || self.budget.try_reserve(1),
+                    move |_| {
+                        let custody = import.retain_member_io().map_err(|error| {
+                            FileSystemError::Store(tidefs_local_object_store::StoreError::Io {
+                                operation: "retain member for parked direct read",
+                                path: std::path::PathBuf::new(),
+                                source: io::Error::other(error.to_string()),
+                            })
+                        })?;
+                        let bytes = fs.read_open_range(inode, fh, 1, offset as u64, size as usize);
+                        Ok(ReadResult { bytes, custody })
+                    },
+                ) {
+                    return reply.error(libc::EAGAIN);
+                }
+                read.reply = Some(reply);
+                return;
+            }
         }
         // No fallback into the owner, and no atime recording.
         match self
@@ -577,7 +665,12 @@ impl Filesystem for ReclaimMount {
     }
 
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
-        if ino != SYNC || self.handles.get(&fh) != Some(&ino) || datasync || self.parked.is_some() {
+        if ino != SYNC
+            || self.handles.get(&fh) != Some(&ino)
+            || datasync
+            || self.parked.is_some()
+            || self.read_pending()
+        {
             return reply.error(libc::EBUSY);
         }
         // This fixture owns the only mutation entry point and has one dirty
@@ -675,7 +768,7 @@ impl Filesystem for ReclaimMount {
         _: Option<u64>,
         reply: ReplyWrite,
     ) {
-        if self.parked.is_some() {
+        if self.parked.is_some() || self.read_pending() {
             return reply.error(libc::EBUSY);
         }
         if ino != SYNC
@@ -750,12 +843,19 @@ fn mounted_reclaim_inline_read_delays_ready_sync() {
     mounted_checked_reclaim_page(false, ParkedExit::InlineRead);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_collects_while_deferred_read_is_held() {
+    mounted_checked_reclaim_page(false, ParkedExit::DeferredRead);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
     ReadCredit { retained_snapshot: bool },
     LateInterrupt,
     InlineRead,
+    DeferredRead,
     Interrupt,
     Shutdown,
 }
@@ -861,19 +961,20 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
-    let read_manifest = (exit == ParkedExit::InlineRead).then(|| {
-        let inode = fs.stat("/read").unwrap();
-        let key = keyspace.scope(content_object_key_for_version(
-            read_inode,
-            inode.data_version,
-        ));
-        fs.store
-            .pool()
-            .raw_primary_store()
-            .location_of(key)
-            .unwrap()
-            .record_offset
-    });
+    let read_manifest =
+        matches!(exit, ParkedExit::InlineRead | ParkedExit::DeferredRead).then(|| {
+            let inode = fs.stat("/read").unwrap();
+            let key = keyspace.scope(content_object_key_for_version(
+                read_inode,
+                inode.data_version,
+            ));
+            fs.store
+                .pool()
+                .raw_primary_store()
+                .location_of(key)
+                .unwrap()
+                .record_offset
+        });
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
     if exit == ParkedExit::Interrupt {
@@ -969,7 +1070,16 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
             );
         }
     };
-    let fs = SharedPoolDatasetOwner::new(fs);
+    let slots = if exit == ParkedExit::DeferredRead {
+        2
+    } else {
+        1
+    };
+    let budget = WorkerBudget::new(Some(slots));
+    let mut fs = SharedPoolDatasetOwner::new(fs);
+    if exit == ParkedExit::DeferredRead {
+        fs.worker_budget = budget.clone();
+    }
     fs.publish_open_read(read_inode, DIRECT, 1);
     assert_eq!(
         fs.read_open_range(read_inode, DIRECT, 1, 0, SPAN)
@@ -980,6 +1090,16 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
 
     let (wake, notify) = UnixDatagram::pair().unwrap();
     let stop = notify.try_clone().unwrap();
+    let deferred_read = (exit == ParkedExit::DeferredRead).then(|| {
+        let notify = notify.try_clone().unwrap();
+        DeferredRead {
+            lane: PreparationLane::new_notifying(move || {
+                let _ = notify.send(&[3]);
+            })
+            .unwrap(),
+            reply: None,
+        }
+    });
     let (arm_delivery, armed_delivery) = mpsc::sync_channel(1);
     let (report_delivery, readback_delivered) = mpsc::sync_channel(1);
     let lane = PreparationLane::new_notifying(move || {
@@ -990,7 +1110,6 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     })
     .unwrap();
     let import = Arc::new(import);
-    let budget = WorkerBudget::new(Some(1));
     let (delivered, ready) = mpsc::sync_channel(1);
     let (collect, proceed) = mpsc::sync_channel(1);
     let (settled, selected) = mpsc::sync_channel(1);
@@ -1010,6 +1129,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         import: Arc::clone(&import),
         budget: budget.clone(),
         lane,
+        deferred_read,
         exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
@@ -1142,7 +1262,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         assert!(
             matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EAGAIN))
         );
-        assert!(budget.try_reserve(1).is_some());
+        assert!(budget.try_reserve(usize::from(slots)).is_some());
         assert_custody(false);
         let fs = fs.borrow();
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
@@ -1265,7 +1385,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     if exit == ParkedExit::Shutdown {
         stop.send(&[2]).unwrap();
         teardown.recv_timeout(WAIT).unwrap();
-        assert!(budget.try_reserve(1).is_none());
+        assert!(budget.try_reserve(usize::from(slots)).is_none());
         assert_custody(true);
         assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
         assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
@@ -1284,7 +1404,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         for kind in pending {
             assert_eq!(events.recv_timeout(WAIT).unwrap(), (true, kind));
         }
-        assert!(budget.try_reserve(1).is_some());
+        assert!(budget.try_reserve(usize::from(slots)).is_some());
         assert_custody(false);
         // The outstanding client descriptors can keep the mount busy
         // even after the session has stopped receiving requests.
@@ -1336,13 +1456,14 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     ));
     assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    assert!(budget.try_reserve(1).is_none());
+    assert!(budget.try_reserve(usize::from(slots)).is_none());
     assert_custody(true);
     let saturated = matches!(
         exit,
         ParkedExit::Saturated
             | ParkedExit::LateInterrupt
             | ParkedExit::InlineRead
+            | ParkedExit::DeferredRead
             | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {
@@ -1372,7 +1493,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         );
     }
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    assert!(budget.try_reserve(1).is_none());
+    assert!(budget.try_reserve(usize::from(slots)).is_none());
     assert_custody(true);
     if saturated {
         assert!(matches!(
@@ -1430,7 +1551,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         assert!(!fs.mutation_requires_reopen());
         check_restored(&fs);
     }
-    assert!(budget.try_reserve(1).is_some());
+    assert!(budget.try_reserve(usize::from(slots)).is_some());
     assert_custody(false);
     eprintln!("import record stayed locked while the cancelled read was running and ready; collection released worker credit and member custody");
 
@@ -1441,7 +1562,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         let (sync_task, reply) = start_sync();
         late_result.recv_timeout(WAIT).unwrap();
         assert_custody(true);
-        assert!(budget.try_reserve(1).is_none());
+        assert!(budget.try_reserve(usize::from(slots)).is_none());
         assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
         pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
         allow_receive.send(()).unwrap();
@@ -1499,6 +1620,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             );
             thread::sleep(Duration::from_millis(5));
         }
+        let duplicate = reader.try_clone().unwrap();
         thread::scope(|scope| {
             let (done, direct_result) = mpsc::sync_channel(1);
             let reader = &mut reader;
@@ -1520,22 +1642,63 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            // The reclaim carrier notifies only after placing the result in
-            // its completion channel. The receive loop is still in READ.
+            let off_receiver = exit == ParkedExit::DeferredRead;
+            if off_receiver {
+                assert!(budget.try_reserve(1).is_none());
+                let (done, duplicate_reply) = mpsc::sync_channel(1);
+                // Keep the descriptor open: closing a clone can issue a
+                // FLUSH which this fixture defers behind the parked sync.
+                let duplicate = &duplicate;
+                let duplicate_task = scope.spawn(move || {
+                    let mut bytes = vec![0; SPAN];
+                    done.send(duplicate.read_exact_at(&mut bytes, SPAN as u64))
+                        .unwrap();
+                });
+                assert_eq!(
+                    duplicate_reply
+                        .recv_timeout(WAIT)
+                        .unwrap()
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(libc::EAGAIN)
+                );
+                duplicate_task.join().unwrap();
+            }
+            let frontier = fs.borrow().store.pool().raw_member_next_records();
+            // Notification follows terminal delivery, not merely I/O completion.
             std::fs::write(area.join("release"), b"release").unwrap();
             readback_delivered
                 .recv_timeout(WAIT)
-                .expect("reclaim result delivered during inline read");
+                .expect("reclaim result delivered during direct read");
             assert!(matches!(
                 direct_result.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
-            assert!(matches!(
-                selected.try_recv(),
-                Err(mpsc::TryRecvError::Empty)
-            ));
-            assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
-            assert!(budget.try_reserve(1).is_none());
+            if off_receiver {
+                assert_eq!(
+                    reply
+                        .recv_timeout(WAIT)
+                        .unwrap()
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(libc::EAGAIN)
+                );
+                assert!(
+                    matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EAGAIN))
+                );
+                assert!(budget.try_reserve(1).is_some());
+                let owner = fs.borrow();
+                assert_eq!(owner.store.pool().raw_member_next_records(), frontier);
+                assert!(owner.inode_has_pending_sync_work(sync_inode));
+                assert!(!owner.mutation_requires_reopen());
+            } else {
+                assert!(matches!(
+                    selected.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+                assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            }
+            assert!(budget.try_reserve(usize::from(slots)).is_none());
             assert_custody(true);
             assert_eq!(
                 fs.borrow().store.pool().raw_canonical_selection(),
@@ -1547,11 +1710,23 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 data[SPAN..]
             );
             read_task.join().unwrap();
-            eprintln!(
-                "ready reclaim result waited until the inline read left the FUSE receive loop"
-            );
+            if off_receiver {
+                eprintln!("collected ready sync with EAGAIN while the direct read retained its slot and import claim");
+            } else {
+                eprintln!(
+                    "ready reclaim result waited until the inline read left the FUSE receive loop"
+                );
+            }
         });
     }
+    let (sync_task, reply) = if exit == ParkedExit::DeferredRead {
+        sync_task.join().unwrap();
+        assert!(budget.try_reserve(usize::from(slots)).is_some());
+        assert_custody(false);
+        start_sync()
+    } else {
+        (sync_task, reply)
+    };
     reply.recv_timeout(WAIT).unwrap().unwrap();
     let root = selected.recv_timeout(WAIT).unwrap().unwrap();
     sync_task.join().unwrap();

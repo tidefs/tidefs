@@ -286,6 +286,22 @@ the six other private mounted cases passed. This test does not change
 production dispatch. Linux run log SHA-256:
 `60f4e5f4a92a791e4de0b082c8eff17e0609a4e22ca58064a1f88249e79abd76`.
 
+#### Collect while a worker holds the read
+
+Run `mounted_reclaim_collects_while_deferred_read_is_held` with the same
+two holds. Reclaim and the read share a two-slot worker budget; a second
+read returns `EAGAIN`. After releasing the reclaim page, the receiver
+collects the result and returns `EAGAIN` for `fsync` while the first read
+is still held. The private gate refuses before attempting publication:
+the root and append frontier stay unchanged, the overwrite remains
+dirty, and the read retains its slot and import claim. Releasing the
+read returns exact data. Sync on the same descriptor then succeeds, and
+both cold imports verify the overwrite. Three focused runs, seven
+other private mounted cases, and nine reclaim-persistence tests passed.
+This does not test publication with a live read pin or change production
+dispatch. Linux run log SHA-256:
+`962f8d33bdaa6ba7c0e3499be23d36653bd9c6b69aec0d0e872b0050b1ec9b60`.
+
 #### Other private cases
 
 On the experiment branch, use the same command with

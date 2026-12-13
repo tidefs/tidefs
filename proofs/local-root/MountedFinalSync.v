@@ -225,3 +225,22 @@ Proof. intro H. unfold cache_after_replay_rollback. now rewrite H. Qed.
 
 Print Assumptions rolled_back_replay_cannot_return_a_cached_inode.
 Print Assumptions rollback_preserves_cache_of_unreplayed_inode.
+
+(* The private carrier refuses before starting selection while a disjoint
+   read remains uncollected. A result can be ready without authorizing the
+   owner to publish. This models the gate, not pin release or I/O latency. *)
+Definition collect_with_read id other cancelled root queue dirty outcome (read_pending : bool) :=
+  if read_pending then Discard
+  else collect_checkpoint id other cancelled root queue dirty outcome.
+
+Theorem retained_read_prevents_parked_selection id root queue dirty outcome :
+  collect_with_read id id false root queue dirty outcome true = Discard.
+Proof. reflexivity. Qed.
+
+Theorem drained_read_keeps_existing_selection_checks id other cancelled root queue dirty outcome :
+  collect_with_read id other cancelled root queue dirty outcome false =
+  collect_checkpoint id other cancelled root queue dirty outcome.
+Proof. reflexivity. Qed.
+
+Print Assumptions retained_read_prevents_parked_selection.
+Print Assumptions drained_read_keeps_existing_selection_checks.
