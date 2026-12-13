@@ -553,6 +553,20 @@ overrides valid label authority. This is not a test of older shipped binaries or
 physical power cuts. Log SHA-256:
 `8e012341261a080f81e8fc4e417a78a01a4b90fb4c11f6fe706f4e63f293bc9f`.
 
+## Refuse partial guarded creation before any legacy write
+
+On a regular file and a 64 MiB Linux loop device, ordinary create and
+`--zero` refused two unlabeled fixtures: a valid guarded raw header with
+a missing guard, and a recognizable guard with no raw header. Whole-member
+hashes matched after each refusal. Clean legacy creation and retry from one
+valid discovery label still passed.
+
+Seven focused checks passed on the rebased change at
+`tidefs/tidefs@7f0c122ea`. Rocq checked
+`GuardedCreatePublication.orphan_guard_is_not_blank`.
+The test does not detect loss of both signatures or qualify guard writes.
+Log SHA-256: `9e0b1fd9c255431a6eabb79648e6ffbef9b183b696e51afc237389cb646e534a`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

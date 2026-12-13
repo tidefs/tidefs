@@ -2439,6 +2439,19 @@ impl LocalObjectStore {
                 )?,
             }),
             BlockFormatHeaderState::Blank => {
+                // A missing header cannot authenticate a surviving guard.
+                // Its magic is enough to prevent creation from erasing it.
+                if let Ok(guard) = guarded_member_header::guard_range(capacity) {
+                    let mut magic = [0; 8];
+                    file.read_exact_at(&mut magic, guard.start).map_err(|source| {
+                        io_error("read possible orphan rebake guard", device_path, source)
+                    })?;
+                    if rebake_guard::recognizes_magic(&magic) {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "rebake guard magic survives without a raw Store header",
+                        });
+                    }
+                }
                 if scan_unused_tail
                     && !Self::block_bootstrap_tail_is_blank(
                         file,

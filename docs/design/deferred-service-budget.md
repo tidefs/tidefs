@@ -678,8 +678,14 @@ The legacy Store checks the raw header before replay or bootstrap mutation,
 including `LocalObjectStore::open_block_device_writable_unbound`. The native
 admission path checks label compatibility and the raw header. Those are
 source observations, not old-binary evidence. Raw-header rejection is also
-needed in legacy creation: its preflight runs before `--zero`. Conversely,
-offline label-only administration can bypass Store open. Current userspace
+needed in legacy creation: its preflight runs before `--zero`. When the
+raw header is blank and the guarded layout fits the member, current
+creation preflight also checks the guard magic at its computed offset. A
+recognizable orphan guard contradicts a blank member, even if it cannot be
+authenticated without the raw header. This check is one fixed read, not a
+search for lost signatures or authority to resume provisioning.
+
+Offline label-only administration can bypass Store open. Current userspace
 export and destroy now check the raw magic on each retained member before
 any label update. A recognizable guarded magic fences even a corrupt header
 or a legacy-compatible discovery label. Zeroing resume already requires a

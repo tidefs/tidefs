@@ -1406,6 +1406,70 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn create_pool_refuses_partial_guarded_provisioning_before_writes() {
+        use std::os::unix::fs::{FileExt, FileTypeExt};
+
+        const CAPACITY: u64 = 64 << 20;
+        const RAW_HEADER: u64 = 270_336;
+        let dir = tempfile::tempdir().unwrap();
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_CREATE_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(std::fs::metadata(&path).unwrap().file_type().is_block_device());
+            path
+        } else {
+            temp_device(&dir, "member", CAPACITY)
+        };
+        let mut disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_eq!(disk.seek(SeekFrom::End(0)).unwrap(), CAPACITY);
+        let pool = [0xa2; 16];
+        let config = PoolCreateConfig {
+            pool_name: "guarded-create-cut".into(),
+            pool_guid: Some(pool),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        };
+        let hash_media = || {
+            let mut hasher = blake3::Hasher::new();
+            let mut bytes = [0; 64 << 10];
+            for at in (0..CAPACITY).step_by(bytes.len()) {
+                disk.read_exact_at(&mut bytes, at).unwrap();
+                hasher.update(&bytes);
+            }
+            hasher.finalize()
+        };
+        let try_create = |reason| {
+            disk.sync_all().unwrap();
+            let before = hash_media();
+            let paths = std::slice::from_ref(&path);
+            for create in [PoolCreator::create_pool, PoolCreator::create_pool_zeroed] {
+                let error = create(paths, &config).unwrap_err().to_string();
+                assert!(error.contains(reason), "expected {reason:?}: {error}");
+                assert_eq!(hash_media(), before);
+            }
+        };
+
+        disk.write_all_at(b"preserve unused media", CAPACITY / 2).unwrap();
+        let mut header = [0; 80];
+        header[..8].copy_from_slice(b"TFSBLK3\0");
+        header[8..12].copy_from_slice(&3u32.to_le_bytes());
+        header[12..16].copy_from_slice(&80u32.to_le_bytes());
+        header[16..32].copy_from_slice(&pool);
+        header[32..48].fill(1);
+        let digest = blake3::derive_key("TideFS guarded raw member header v3", &header[..48]);
+        header[48..].copy_from_slice(&digest);
+        disk.write_all_at(&header, RAW_HEADER).unwrap();
+        try_create("guarded raw member has a missing rebake guard");
+
+        let guard_at = CAPACITY - POOL_LABEL_SIZE as u64 - 4096;
+        disk.write_all_at(&[0; 80], RAW_HEADER).unwrap();
+        // Even a torn guard with only the magic left is contradictory.
+        disk.write_all_at(b"TFSRBG1\0", guard_at).unwrap();
+        try_create("rebake guard magic survives without a raw Store header");
+    }
+
     #[test]
     fn create_pool_refuses_exhausted_replay_keys_before_label_or_zero_writes() {
         let dir = tempfile::tempdir().unwrap();

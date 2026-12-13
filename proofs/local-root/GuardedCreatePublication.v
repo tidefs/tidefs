@@ -96,3 +96,11 @@ Proof. reflexivity. Qed.
 
 Print Assumptions reported_geometry_alone_never_authorizes_creation.
 Print Assumptions missing_or_incompatible_geometry_fences.
+
+(* A recognizable orphan guard is contradictory evidence, even when the
+   raw header is blank and the guard cannot be authenticated in isolation. *)
+Theorem orphan_guard_is_not_blank genesis roots backup leading :
+  admit true true Blank Other genesis roots backup leading = Fence.
+Proof. destruct genesis, roots, backup, leading; reflexivity. Qed.
+
+Print Assumptions orphan_guard_is_not_blank.

@@ -17,6 +17,10 @@ pub(super) enum State {
     Armed,
 }
 
+pub(super) fn recognizes_magic(bytes: &[u8; 8]) -> bool {
+    *bytes == MAGIC
+}
+
 fn checksum(header: &[u8; HEADER_BYTES], start: u64, body: &[u8]) -> blake3::Hash {
     let mut hasher = blake3::Hasher::new_derive_key("TideFS rebake guard sector v1");
     hasher.update(header);
