@@ -274,3 +274,27 @@ Theorem full_cold_run_keeps_credit_check seen cold n before after local spare :
 Proof. unfold after_cold_run. now rewrite Nat.leb_refl, andb_true_r. Qed.
 Print Assumptions short_cold_run_preserves_bound.
 Print Assumptions full_cold_run_keeps_credit_check.
+
+(* One optional-slot decision precedes the ordinary fill accounting.
+   None is ineligible; a fallback does not decide the refill result. *)
+Definition slot_event (decision : option bool) : nat * nat :=
+  match decision with None => (0,0) | Some true => (1,0) | Some false => (0,1) end.
+Definition sum_slots cap (left right : nat * nat) :=
+  (Nat.min cap (fst left + fst right), Nat.min cap (snd left + snd right)).
+Theorem slot_decisions_exclusive funded :
+  fst (slot_event (Some funded)) + snd (slot_event (Some funded)) = 1.
+Proof. now destruct funded. Qed.
+Theorem no_slot_attempt_unchanged cap a b : a <= cap -> b <= cap ->
+  sum_slots cap (a,b) (slot_event None) = (a,b).
+Proof. unfold sum_slots. simpl. intros. f_equal; lia. Qed.
+Theorem slot_merge_preserves_fill_bound cap a b c d f g :
+  a <= f -> c <= g -> fst (sum_slots cap (a,b) (c,d)) <= Nat.min cap (f + g).
+Proof. unfold sum_slots. simpl. lia. Qed.
+Definition slot_refill (funded accepted : bool) :=
+  (slot_event (Some funded), if funded || accepted then (1,0) else (0,1)).
+Theorem slot_fallback_without_refusal : slot_refill false true = ((0,1),(1,0)).
+Proof. reflexivity. Qed.
+Print Assumptions slot_decisions_exclusive.
+Print Assumptions no_slot_attempt_unchanged.
+Print Assumptions slot_merge_preserves_fill_bound.
+Print Assumptions slot_fallback_without_refusal.

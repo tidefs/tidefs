@@ -313,6 +313,8 @@ pub(crate) struct ReadCacheStats {
     fill_bytes: u64,
     refused_fills: u64,
     scan_bypasses: u64,
+    slot_expansions: u64,
+    slot_fallbacks: u64,
     evictions: u64,
     evicted_bytes: u64,
     sibling_evictions: u64,
@@ -348,6 +350,8 @@ impl ReadCacheStats {
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
+            slot_expansions: self.slot_expansions.saturating_add(other.slot_expansions),
+            slot_fallbacks: self.slot_fallbacks.saturating_add(other.slot_fallbacks),
             evictions: self.evictions.saturating_add(other.evictions),
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
             sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
@@ -381,7 +385,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
-        write!(f, " scan_bypasses={}", self.scan_bypasses)
+        write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={}",
+            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks)
     }
 }
 
@@ -1738,15 +1743,21 @@ impl ReadCache {
         true
     }
 
+    // Consume a returning inode even if the queue cannot grow yet. A
+    // return that fails this gate makes no attempt to pay for a slot.
+    fn can_expand_for(&mut self, ino: u64) -> bool {
+        self.file_returns.as_mut().is_some_and(|history| {
+            history.take(ino) && history.displaced == FIRST_READ_SLOTS
+        }) && self.budget.is_some()
+            && (FIRST_READ_SLOTS..MAX_MOUNT_SLOTS).contains(&self.data.len())
+            && !self.data.contains_key(&ino)
+            && self.order.front().is_some_and(|id| self.data[id].chances == 0)
+    }
+
     // Pay for one extra slot only from spare credit. On failure the
     // caller still has the original queue and can price a normal refill.
     fn fund_return(&self, ino: u64, bytes: usize) -> Option<TableRefill> {
         let ReadCacheBudget(governor, dataset) = self.budget.as_ref()?;
-        if !(FIRST_READ_SLOTS..MAX_MOUNT_SLOTS).contains(&self.data.len())
-            || self.data.contains_key(&ino) || self.data[self.order.front()?].chances != 0
-        {
-            return None;
-        }
         let tables = self.prepare_with_limit(ino, MAX_MOUNT_SLOTS)?;
         let growth = tables.bytes.checked_sub(self.table_bytes())?.checked_add(bytes)?;
         if self.current_bytes + self.table_bytes() + growth > self.max_bytes {
@@ -1773,14 +1784,15 @@ impl ReadCache {
             }
         }
         let limit = self.entry_limit();
-        if window.is_none() && self.file_returns.as_mut().is_some_and(|history| {
-            history.take(ino) && history.displaced == FIRST_READ_SLOTS
-        }) {
+        if window.is_none() && self.can_expand_for(ino) {
             if let Some(tables) = self.fund_return(ino, entry_len) {
                 self.recent_fills = 0;
                 self.install_copy(ino, window, data, generation, Some(tables));
+                self.stats.slot_expansions = self.stats.slot_expansions.saturating_add(1);
                 return true;
             }
+            // Normal replacement can still succeed without growing.
+            self.stats.slot_fallbacks = self.stats.slot_fallbacks.saturating_add(1);
         }
         let tables = if self.budget.is_some() {
             let Some(tables) = self.prepare_tables(ino) else { return false };
@@ -3912,6 +3924,7 @@ mod tests {
         cache.insert(1, b"new", 7);
         assert_eq!(cache.data.len(), 256);
         assert_eq!(governor.total_used(), before);
+        assert_eq!((cache.stats.slot_expansions, cache.stats.slot_fallbacks), (0, 0));
         cache.insert(2, b"new", 7);
         assert_eq!(cache.data.len(), 257);
         assert!(governor.total_used() > before);
@@ -3930,6 +3943,7 @@ mod tests {
         assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
         cache.insert(513, b"old", 7);
         assert_eq!(cache.data.len(), 512);
+        assert_eq!((cache.stats.slot_expansions, cache.stats.slot_fallbacks), (256, 0));
         cache.invalidate(1);
         cache.insert(514, b"old", 7);
         assert_eq!(cache.data.len(), 511);
@@ -3971,9 +3985,32 @@ mod tests {
         assert_eq!(cache.data.len(), 256);
         assert_eq!(cache.stats.evictions, 257);
         assert_eq!(cache.stats.sibling_evictions, 0);
+        assert_eq!((cache.stats.slot_expansions, cache.stats.slot_fallbacks), (0, 1));
         assert_eq!(cache.stats.refused_fills, 0);
         assert_eq!(governor.total_used(), 2 * home);
         assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
+    }
+
+    #[test]
+    fn slot_activity_tracks_fallback_independently_of_fill_and_saturates() {
+        let (mut cache, _) = displaced_files();
+        cache.insert(1, b"new", 7);
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        cache.insert(2, b"new", 7);
+        assert_eq!(cache.stats.refused_fills, 0);
+        assert_eq!(cache.stats.fills, 514);
+        cache.clear();
+        let combined = cache.stats.plus(cache.stats);
+        assert!(combined.to_string().contains(" slot_expansions=2 slot_fallbacks=2"));
+
+        let (mut cache, _) = displaced_files();
+        cache.stats.slot_expansions = u64::MAX;
+        cache.stats.slot_fallbacks = u64::MAX;
+        cache.insert(1, b"new", 7);
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        cache.insert(2, b"new", 7);
+        let total = cache.stats.plus(combined);
+        assert_eq!((total.slot_expansions, total.slot_fallbacks), (u64::MAX, u64::MAX));
     }
 
     #[test]

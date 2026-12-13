@@ -535,6 +535,20 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Count extra slots separately from replacement
+
+A whole-file return qualifies for expansion after a full cold run, with
+a cold queue head, a nonresident inode and 256 to 511 resident entries
+on a managed mount. Count one `slot_expansions` event after installing
+a funded extra copy. If the owner can't prepare the tables or pay for
+the slot, count one `slot_fallbacks` event before trying normal
+replacement. An ineligible return adds neither event.
+
+Each expansion counts toward `fills`. A fallback can still fill the
+cache, so it need not increase `refused_fills`. Saturate both counters
+on update and aggregation. Compare Pool and dataset text and JSON for
+512 small files and for 512 files that fit only by replacement.
+
 ### Pay for returning whole files
 
 At `tidefs/tidefs@b48cc6f7a` the mounted queue replaces one of 256

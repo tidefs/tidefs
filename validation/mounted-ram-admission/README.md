@@ -1602,6 +1602,26 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Check slot decisions
+
+Run the [512-file rotation](#reread-512-small-files) with `--replacement
+slot-stats` and `--replacement slot-fallback`. Both checks compare the
+Pool totals with the dataset counters in `pool status` text and JSON.
+Check the reset after reimport, then read three files to check the new
+dataset row. It first appears when the owner charges space.
+
+| Mode | Bytes per file | Resident files after four passes | `slot_expansions` | `slot_fallbacks` | `refused_fills` |
+|---|---:|---:|---:|---:|---:|
+| `slot-stats` | 8,192 | 512 | 256 | 0 | 0 |
+| `slot-fallback` | 65,408 | 256 | 0 | 1,530 | 0 |
+
+The larger files and tables used 16,767,504 bytes of the 16 MiB dataset
+limit. Each return pass made 510 attempts to expand and replaced 512
+files. Inodes 2 through 513 span nine groups of 64. The first and last
+groups share one of the eight history slots. Evicting the first group
+removed the evidence for the last two files before they returned. Those
+two files went straight to normal replacement.
+
 ### Reread 512 small files
 
 On the third and fourth passes, the owner served all 512 files from

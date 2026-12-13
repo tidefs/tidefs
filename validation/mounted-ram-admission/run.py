@@ -508,11 +508,35 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
-def returning_files(pool, paths, contents, bound, expand):
+def returning_files(pool, paths, contents, bound, mode):
     size = len(contents(0))
+    expand = mode in ('returning', 'slot-stats')
+    check_slots = mode in ('slot-stats', 'slot-fallback')
+
+    def check_activity(expansions, fallbacks):
+        cache = pool.status()['mounted_read_cache']
+        [row] = cache['datasets']
+        want = dict(slot_expansions=expansions, slot_fallbacks=fallbacks, refused_fills=0)
+        for counters in (cache['activity'], row['mount_activity']):
+            assert all(counters[key] == value for key, value in want.items()), (counters, want)
+        text = pool.status(text=True).splitlines()
+        for label in ('activity since import:', 'active mounts:'):
+            [line] = [line for line in text if label in line]
+            for key, value in want.items():
+                assert f'{key}={value}' in line.split(), line
+        print('Pool and dataset slot decisions:', want, flush=True)
+
     with ExitStack() as stack:
         handles = [stack.enter_context(path.open('rb', buffering=0)) for path in paths]
         expected = [contents(i) for i in range(len(paths))]
+        if mode == 'slot-fallback':
+            # Returning the first half evicts the second. The first and
+            # last partial groups share a history slot, so the final few
+            # returns have no evidence when we reach them.
+            inos = [os.fstat(handle.fileno()).st_ino for handle in handles]
+            assert inos == list(range(inos[0], inos[0] + len(paths))), (inos[0], inos[-1])
+            attempts = len(paths) - inos[0] % 64
+            print('Inode range and attempts per return:', inos[0], inos[-1], attempts, flush=True)
         for turn in range(4):
             before = pool.activity()
             begin = time.perf_counter_ns()
@@ -540,14 +564,23 @@ def returning_files(pool, paths, contents, bound, expand):
             assert row['mount_activity'] == cache['activity'], row
             assert cache['retained_bytes'] == count * size + residency['table_bytes'], cache
             assert cache['retained_bytes'] <= cache['dataset_limit_bytes'], cache
+            if check_slots:
+                if not expand:
+                    assert cache['retained_bytes'] + size > cache['dataset_limit_bytes'], cache
+                check_activity(bound if active else 0, 0 if expand else turn * attempts)
             print('Files, table bytes, total:', count, residency['table_bytes'],
                   cache['retained_bytes'], flush=True)
     pool.export()
     pool.mount('reopen')
     pool.payload_residency()
     pool.activity(hits=0, fills=0, evictions=0)
+    if check_slots:
+        # A new owner has no dataset row until the first charged fill.
+        pool.activity(slot_expansions=0, slot_fallbacks=0)
     for i in (0, bound, len(paths) - 1):
         assert paths[i].read_bytes() == contents(i), i
+    if check_slots:
+        check_activity(0, 0)
     pool.export()
 
 
@@ -644,7 +677,10 @@ def replacement(cli, scratch, expected):
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
     byte_scan = expected in ('byte-scan', 'byte-scan-before')
-    returns = expected in ('returning', 'returning-before')
+    returns = expected in ('returning', 'returning-before', 'slot-stats', 'slot-fallback')
+    if expected == 'slot-fallback':
+        # Room for the current 256 files and tables, but not a 257th copy.
+        regular = PAYLOAD_LIMIT // 2 // bound - 128
     cold_scan = returns or byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
     if byte_scan:
         regular = 128 << 10
@@ -693,7 +729,7 @@ def replacement(cli, scratch, expected):
 
         pool.mount('replacement')
         if returns:
-            returning_files(pool, paths, contents, bound, expected == 'returning')
+            returning_files(pool, paths, contents, bound, expected)
             return
         if cold_scan:
             hot_scan(pool, paths, contents, bound, expected)
@@ -2412,7 +2448,8 @@ if __name__ == '__main__':
                                                 'mixed-scan', 'mixed-scan-before',
                                                 'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
                                                 'mixed-scan-interleaved-old-turn',
-                                                'returning', 'returning-before'],
+                                                'returning', 'returning-before',
+                                                'slot-stats', 'slot-fallback'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

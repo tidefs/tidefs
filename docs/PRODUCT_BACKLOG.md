@@ -21947,9 +21947,10 @@ After the [interleaved scan](../validation/mounted-ram-admission/README.md#switc
 the owner served all 256 files in the new set on first reuse, up from
 225. Both layouts kept all 224 hot reads.
 
-**Taken — session 1550, show extra slot decisions in Pool status.**
-Count funded slots and fallbacks to normal replacement for returning
-files. Check both Pool and dataset activity apart from refused fills.
+**Pool status shows when a returning file gets an extra slot.**
+The [mounted checks](../validation/mounted-ram-admission/README.md#check-slot-decisions)
+reported 256 expansions with room to grow. At the byte limit the owner
+fell back to replacement 1,530 times and refused no fills.
 
 **A managed mount can retain up to 512 returning files.**
 In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),

@@ -529,9 +529,17 @@ cold entry at the front of the queue and spare Pool and dataset credit
 for the copy and tables. If the owner can't pay, it tries normal
 replacement. An invalidation above 256 also removes the extra slot.
 
-To check the effect on a dataset, compare `whole_files`, `whole_file_bytes`
-and `table_bytes` in `mounted_read_cache.datasets[].mount_residency`
-across passes. Check `mount_activity` for changes in hits and evictions.
+Check `mounted_read_cache.activity` for the Pool totals since import.
+For an active dataset, check `datasets[].mount_activity`:
+
+- `slot_expansions` counts extra slots the owner funded and filled.
+  These fills also count toward `fills`.
+- `slot_fallbacks` counts attempts that went back to normal replacement
+  because the owner couldn't allocate the tables or pay for the slot.
+  Replacement can succeed, so a fallback need not increase `refused_fills`.
+
+Neither counter measures current occupancy. For that, compare `whole_files`,
+`whole_file_bytes` and `table_bytes` in `datasets[].mount_residency`.
 The owner keeps a short history of evicted inode numbers. Distant inode
 numbers can replace one another in this history, so a returning file
 might still need to replace a resident file.
