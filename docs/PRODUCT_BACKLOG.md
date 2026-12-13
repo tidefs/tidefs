@@ -37222,6 +37222,11 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — detach three standalone FLUSH paths in a three-level map (snajpagent).**
+Count all touched map prefixes before pinning; keep the six-node limit and
+the live predecessor check. Hold the third bottom node, check damage and
+exact reopen, and retain guarded fallback beyond the budget.
+
 **Standalone FLUSH can read up to six bottom nodes of a two-level map outside the Pool lock.**
 On Linux, a sibling write synced while the sixth node was held. The
 baseline and the seven-node control waited. Damage to the sixth node
