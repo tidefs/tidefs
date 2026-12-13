@@ -50,6 +50,7 @@ pub struct Locator {
     pub digest: [u8; 32],
 }
 
+#[derive(Clone)]
 pub struct Inode {
     pub name: Vec<u8>,
     pub mode: u32,
@@ -77,7 +78,8 @@ pub struct RetainedState {
 /// Free grains are the complement of `ranges` within the member geometry.
 pub struct RecoveredState {
     pub root: Root,
-    pub pages: Vec<ArenaRef>,
+    pub pages: BTreeMap<u64, ArenaRef>,
+    pub(super) retained_slots: BTreeSet<u64>,
     pub ranges: BTreeMap<u64, Allocation>,
     pub retired: BTreeSet<u64>,
     pub live: ViewState,
@@ -174,8 +176,7 @@ impl AdmittedMember {
         }).map_err(|error| refusal(format!("arena takeover: {}", failure.unwrap_or_else(|| format!("{error:?}")))))?;
         let (root, mut census) = observed.expect("repair verified the winning graph");
         let old = publisher.head().map_err(|error| refusal(format!("arena takeover: {error:?}")))?;
-        let occupied: std::collections::BTreeSet<_> = census.pages.iter().map(|page| page.slot).collect();
-        let slot = (0..ARENA_SLOTS).find(|slot| !occupied.contains(slot))
+        let slot = (0..ARENA_SLOTS).find(|slot| !census.pages.contains_key(slot))
             .ok_or_else(|| refusal("no arena page remains for writer handoff"))?;
         let epoch = old.choice().root.epoch.checked_add(1).ok_or_else(|| refusal("arena epoch exhausted"))?;
         let generation = old.choice().generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;

@@ -46,6 +46,7 @@ struct Walk<'a> {
     frames: BTreeMap<u64, ObservedPage>,
     births: BTreeSet<Birth>,
     dataset: DatasetId,
+    retained_slots: Option<BTreeSet<u64>>,
 }
 
 impl Walk<'_> {
@@ -67,6 +68,7 @@ impl Walk<'_> {
             }
         };
         if reference != observed.reference { return Err(Error::Corrupt("arena slot aliases another reference")); }
+        if let Some(slots) = &mut self.retained_slots { slots.insert(reference.slot); }
         Ok(&observed.frame)
     }
 
@@ -160,7 +162,7 @@ fn check_mappings(
 
 pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Root) -> Result<RecoveredState> {
     let mut walk = Walk { member, root_slot: choice.root.slot, frames: BTreeMap::new(),
-        births: BTreeSet::from([(choice.root.epoch, choice.root.sequence)]), dataset: root.dataset };
+        births: BTreeSet::from([(choice.root.epoch, choice.root.sequence)]), dataset: root.dataset, retained_slots: None };
     let mut ranges = BTreeMap::new();
     let mut data_births = BTreeSet::new();
     let mut next_grain = 0;
@@ -220,6 +222,7 @@ pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Ro
         let view = RetainedView::verify(dataset, reference, id, generation, walk.fetch(reference, parent)?)
             .map_err(|_| Error::Corrupt("retained view descriptor failed verification"))?;
         if view.namespace != root.namespace { return Err(Error::Corrupt("retained namespace differs from immutable namespace")); }
+        walk.retained_slots = Some(BTreeSet::new());
         let files = walk.files(view.namespace, view.inode, view.logical, reference, geometry)?;
         let retained: BTreeSet<_> = files.mappings.values().map(|locator| locator.grain).collect();
         if ranges.iter().any(|(grain, r)| r.covers(generation) && !retained.contains(grain)) {
@@ -231,6 +234,8 @@ pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Ro
     if walk.births.iter().any(|birth| data_births.contains(birth)) {
         return Err(Error::Corrupt("metadata and data share an allocation birth"));
     }
-    let pages = std::iter::once(choice.root).chain(walk.frames.into_values().map(|p| p.reference)).collect();
-    Ok(RecoveredState { root, pages, ranges, retired, live, retained })
+    let pages = std::iter::once((choice.root.slot, choice.root)).chain(walk.frames.into_iter().map(|(slot, p)| (slot, p.reference))).collect();
+    Ok(RecoveredState { root, pages, ranges, retired, live, retained,
+        retained_slots: walk.retained_slots.unwrap_or_default(),
+    })
 }

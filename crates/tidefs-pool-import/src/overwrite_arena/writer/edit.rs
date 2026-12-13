@@ -15,6 +15,7 @@ pub trait Staging {
     fn read(&mut self, reference: ArenaRef, frame: &mut [u8; FRAME_BYTES]) -> Result<(), Self::Error>;
     fn allocate(&mut self) -> Result<ArenaRef, Self::Error>;
     fn stage(&mut self, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) -> Result<(), Self::Error>;
+    fn replaced(&mut self, reference: ArenaRef);
 }
 
 #[derive(Debug)]
@@ -23,6 +24,17 @@ pub enum Error<E> {
     Page(tidefs_canonical_frame::overwrite_arena::page::PageError),
     Conflict,
     Bound,
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Storage(error) => error.fmt(out),
+            Self::Page(error) => write!(out, "arena page: {error:?}"),
+            Self::Conflict => out.write_str("predecessor row differs"),
+            Self::Bound => out.write_str("arena point edit exceeds its bound"),
+        }
+    }
 }
 
 /// Require an exact predecessor row, or require absence for an insertion.
@@ -42,6 +54,37 @@ pub fn change<S: Staging>(
     let root = ExpectedPage { level: expected.level + 1, ..expected };
     let root = edit.write(root, &[child_slot(left), child_slot(right)].concat())?;
     Ok(TreeRoot { reference: root.reference, level: root.level })
+}
+
+/// Remove an exact row, rebalancing at most one sibling per level.
+pub fn remove<S: Staging>(
+    staging: &mut S, root: TreeRoot, dataset: DatasetId, tree: Tree, previous: &[u8],
+) -> Result<TreeRoot, Error<S::Error>> {
+    let key = tree.row_key(previous).ok_or(Error::Conflict)?;
+    let mut edit = Edit { staging, previous: Some(previous), replacement: &[], key, spent: 0 };
+    let expected = root.expected(dataset, tree);
+    let mut rows = edit.remove_row(expected)?;
+    if expected.level > 0 && rows.count() == 1 {
+        let child = rows.children.pop().expect("one remaining child");
+        debug_assert!(child.is_root);
+        return Ok(TreeRoot { reference: child.reference, level: child.level });
+    }
+    let root = edit.write(expected, &rows.into_bytes())?;
+    Ok(TreeRoot { reference: root.reference, level: root.level })
+}
+
+struct Rows {
+    children: Vec<ExpectedPage>,
+    leaves: Vec<Vec<u8>>,
+}
+
+impl Rows {
+    fn count(&self) -> usize { self.children.len() + self.leaves.len() }
+
+    fn into_bytes(self) -> Vec<u8> {
+        if self.children.is_empty() { return self.leaves.concat(); }
+        self.children.into_iter().map(child_slot).collect::<Vec<_>>().concat()
+    }
 }
 
 struct Edit<'a, S> {
@@ -67,6 +110,7 @@ impl<S: Staging> Edit<'_, S> {
         let mut frame = [0; FRAME_BYTES];
         self.staging.read(expected.reference, &mut frame).map_err(Error::Storage)?;
         let page = expected.verify(&frame).map_err(Error::Page)?;
+        self.staging.replaced(expected.reference);
         if expected.level == 0 {
             let mut rows: Vec<_> = page.leaves().collect();
             match (rows.binary_search_by_key(&self.key, |row| expected.tree.row_key(row).expect("verified row width")), self.previous) {
@@ -85,6 +129,65 @@ impl<S: Staging> Edit<'_, S> {
         let split_key = (children.len() > SLOT_LIMIT).then(|| children[SLOT_LIMIT / 2].lower);
         let slots: Vec<_> = children.into_iter().map(child_slot).collect();
         self.pack(expected, slots.concat(), slots[0].len(), split_key)
+    }
+
+    fn read_rows(&mut self, expected: ExpectedPage) -> Result<Rows, Error<S::Error>> {
+        let mut frame = [0; FRAME_BYTES];
+        self.staging.read(expected.reference, &mut frame).map_err(Error::Storage)?;
+        let page = expected.verify(&frame).map_err(Error::Page)?;
+        Ok(Rows { children: page.children().collect(), leaves: page.leaves().map(<[u8]>::to_vec).collect() })
+    }
+
+    fn remove_row(&mut self, expected: ExpectedPage) -> Result<Rows, Error<S::Error>> {
+        let mut rows = self.read_rows(expected)?;
+        self.staging.replaced(expected.reference);
+        if expected.level == 0 {
+            let index = rows.leaves.binary_search_by_key(&self.key, |row| {
+                expected.tree.row_key(row).expect("verified row width")
+            }).map_err(|_| Error::Conflict)?;
+            if Some(rows.leaves[index].as_slice()) != self.previous { return Err(Error::Conflict); }
+            rows.leaves.remove(index);
+            return Ok(rows);
+        }
+        let index = rows.children.partition_point(|child| child.lower <= self.key).checked_sub(1).ok_or(Error::Conflict)?;
+        let child = rows.children[index];
+        let edited = self.remove_row(child)?;
+        let minimum = SLOT_LIMIT / 2;
+        if edited.count() >= minimum {
+            rows.children[index] = self.write(child, &edited.into_bytes())?;
+            return Ok(rows);
+        }
+        let left_index = if index == 0 { 0 } else { index - 1 };
+        let left = rows.children[left_index];
+        let right = rows.children[left_index + 1];
+        let (mut joined, mut sibling) = if index == left_index {
+            let sibling = self.read_rows(right)?;
+            self.staging.replaced(right.reference);
+            (edited, sibling)
+        } else {
+            let sibling = self.read_rows(left)?;
+            self.staging.replaced(left.reference);
+            (sibling, edited)
+        };
+        joined.children.append(&mut sibling.children);
+        joined.leaves.append(&mut sibling.leaves);
+        let bounds = ExpectedPage { upper: right.upper, ..left };
+        if expected.is_root && rows.children.len() == 2 && joined.count() <= SLOT_LIMIT {
+            // Collapse straight to a new root rather than staging a child
+            // (which might become too small) and rewriting that child again.
+            let merged = self.write(ExpectedPage { is_root: true, ..bounds }, &joined.into_bytes())?;
+            rows.children = vec![merged];
+            return Ok(rows);
+        }
+        let split = (joined.count() > SLOT_LIMIT).then(|| if child.level == 0 {
+            child.tree.row_key(&joined.leaves[minimum]).expect("verified row width")
+        } else { joined.children[minimum].lower });
+        let width = if child.level == 0 { child.tree.leaf_bytes() } else { child_slot(child).len() };
+        let (left, right) = self.pack(bounds, joined.into_bytes(), width, split)?;
+        rows.children[left_index] = left;
+        if let Some(right) = right { rows.children[left_index + 1] = right; }
+        else { rows.children.remove(left_index + 1); }
+        Ok(rows)
     }
 
     fn pack(

@@ -2,7 +2,8 @@
 //! One admitted arena writer reserves whole grains and publication credit.
 //! A worker holds only the positioned operation and exact import custody.
 
-pub mod edit;
+mod edit;
+mod selection;
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
 use std::{collections::BTreeSet, fs::File, io, os::unix::fs::FileExt, sync::Arc};
@@ -97,6 +98,8 @@ impl Writer {
     /// Accept only a supported edit with one grain, one completion slot,
     /// a retirement row, and worst-case COW pages, excluding control floors.
     pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
+        self.member.publisher.as_ref().expect("arena writer owns its publisher").head()
+            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
         if input.len() as u64 != GRAIN_BYTES {
             return Err(refusal("arena overwrite requires one full grain"));
         }

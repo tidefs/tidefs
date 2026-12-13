@@ -85,7 +85,7 @@ pub fn encode_namespace(dataset: DatasetId, reference: ArenaRef, names: &[Name<'
         row[16] = len;
         row[17..17 + name.name.len()].copy_from_slice(name.name);
     }
-    checked_names(&payload, reference)?;
+    let _ = checked_names(&payload, reference)?;
     let encoded = crate::encode_into(key(dataset, reference, NAMESPACE), &payload, frame).map_err(Error::Frame)?;
     Ok(ArenaRef { digest: encoded.digest, ..reference })
 }
