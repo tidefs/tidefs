@@ -2891,11 +2891,13 @@ roster throughout, recheck source identity after writable recovery, and
 remain visible on cold listing. A competing claim still refuses without
 changing the member. Resize, destruction, and live rename are unchanged.
 
-**Taken — snajpagent, offline dataset rename destination admission.**
-Validate the destination and its derived paths on the retained read-only
-catalog before activating a writer. Check that collision and missing-parent
-refusals write no member bytes and valid renames still preserve identity.
-Keep the writable recheck and existing live-owner routing.
+**Offline dataset rename validates the destination before activating a writer.**
+The shared catalog check includes derived snapshot and descendant names. On
+Linux, an occupied destination, a missing parent, and an overlong derived
+snapshot name each caused two member writes on the old build, even though
+member contents ended up unchanged. With preflight, the same refusals issued
+no member writes. A successful volume rename wrote the member and preserved
+its GUID. Live routing and writable revalidation remain unchanged.
 
 **Taken — snajpagent 326b, offline volume resize source admission.**
 For `volume resize --devices`, refuse a missing or wrong-kind target before
