@@ -76,8 +76,8 @@ def mapped_padding_allocations(length, shape):
         yield 4 * BLOCK, payload('padding-middle')[:BLOCK]
         yield length - 2 * BLOCK, payload('padding-right')[:BLOCK]
         return
-    if shape == 'short-shared':
-        yield 0, shared_padding_prefix(shape)[BLOCK:]
+    if shape in ('short-shared', 'short-two'):
+        yield 0, payload('primary')[BLOCK:2 * BLOCK]
         yield 4 * BLOCK, payload('padding-right')[:BLOCK]
         return
     if shape == 'cross-shared':
@@ -683,8 +683,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if mapped_padding == 'many-two' and index == 1:
                         middle = at, data
                         continue
-                    if shared_prefix and at == 0:
-                        at, data = -BLOCK, shared_prefix
+                    if at == 0 and (shared_prefix or mapped_padding == 'short-two'):
+                        at, data = -BLOCK, shared_prefix or payload('primary')[:2 * BLOCK]
                     direct_write(devices[volume], data, offset + at, sync=not shared_prefix)
                 if shared_prefix:
                     flusher = start_actor('primary', devices[volume], 1, mode='flush-clean')
@@ -1196,6 +1196,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     first_payload = shared_prefix + rows[-1][1]
                     first_allocation, first_receipt = allocation_positions(image, first_payload)
                     seeded = rows[1][1]
+                elif mapped_padding == 'short-two':
+                    first_allocation, first_receipt = allocation_positions(image, payload('primary')[:2 * BLOCK])
                 elif mapped_padding in ('cross-many-two', 'cross-short'):
                     first_payload = shared_prefix + rows[1][1]
                     first_allocation, first_receipt = allocation_positions(image, first_payload)
@@ -1583,7 +1585,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     expected = payload('primary-overwrite')[:BLOCK] + expected[BLOCK:]
                 damage_at = 0
             check_range_fallback(member, devices['primary'], allocation, receipt, offset, expected, damage_at)
-            if mapped_padding in ('many-two', 'cross-many-two', 'cross-short'):
+            if mapped_padding in ('many-two', 'cross-many-two', 'cross-short', 'short-two'):
                 check_range_fallback(member, devices['primary'], first_allocation, first_receipt, offset, expected, 0)
         if staged_receipt:
             first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
@@ -1606,8 +1608,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
         if mapped_padding:
             direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
-            if shared_prefix:
-                direct_check(devices['primary'], shared_prefix[:BLOCK], offset - BLOCK)
+            if shared_prefix or mapped_padding == 'short-two':
+                direct_check(devices['primary'], (shared_prefix or payload('primary'))[:BLOCK], offset - BLOCK)
             outside = mapped_padding_outside(primary_blocks * BLOCK, mapped_padding)
             if outside is not None:
                 direct_check(devices['primary'], payload('outside-hole')[:BLOCK], offset + outside)
@@ -1749,6 +1751,8 @@ if __name__ == "__main__":
                                   help='hold the second receipt of three sparse spans across two leaves')
         receipt_pair.add_argument('--short-cross-leaf-scatter', action='store_const', const='cross-short', dest='mapped_padding',
                                   help='hold the second receipt of a sparse 48 KiB read across two leaves')
+        receipt_pair.add_argument('--short-sparse-pair', action='store_const', const='short-two', dest='mapped_padding',
+                                  help='hold the second receipt of a sparse 24 KiB read within one leaf')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -2023,12 +2027,12 @@ if __name__ == "__main__":
             offset = ABSENT_LEAF // 2
         elif args.mapped_padding in ('many-shared', 'many-two'):
             offset = ABSENT_LEAF + BLOCK
-        elif args.mapped_padding == 'short-shared':
+        elif args.mapped_padding in ('short-shared', 'short-two'):
             offset = BLOCK
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
         primary_blocks = (12 if args.mapped_padding == 'cross-short' else
-                          6 if args.mapped_padding == 'short-shared' else
+                          6 if args.mapped_padding in ('short-shared', 'short-two') else
                           ABSENT_LEAF // (2 * BLOCK) if args.mapped_padding in ('many-shared', 'many-two') else
                           ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
                           MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
