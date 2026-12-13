@@ -146,3 +146,27 @@ Proof. reflexivity. Qed.
 
 Print Assumptions one_ready_write_can_select_without_the_held_write.
 Print Assumptions discarded_held_write_leaves_the_peer_selected.
+
+(* Reply lifetime and physical custody are independent for each job. *)
+Inductive read_job := AwaitingReply (frame : body) | AwaitingTerminal (frame : body).
+Definition job_pin job :=
+  match job with AwaitingReply b | AwaitingTerminal b => b end.
+Definition timeout_read job := AwaitingTerminal (job_pin job).
+
+Theorem timed_out_read_remains_pinned_after_peer_completion r a b :
+  let before := map job_pin [AwaitingReply a; AwaitingReply b] in
+  let after := map job_pin [timeout_read (AwaitingReply a)] in
+  (forall offset, may_issue r before offset -> may_issue r after offset) /\
+  ~ may_issue r after (address a) /\
+  (address b <> address a -> free_address r (address b) -> may_issue r after (address b)).
+Proof.
+  cbn. split.
+  - intros offset [Free Pins]. split; [exact Free|].
+    intros other H. apply Pins. cbn in *. tauto.
+  - split.
+    + apply outstanding_read_excludes_slot. now left.
+    + intros Distinct Free. apply terminal_read_drops_only_its_pin; [exact Free|].
+      intros other [-> | H]; [congruence|contradiction].
+Qed.
+
+Print Assumptions timed_out_read_remains_pinned_after_peer_completion.
