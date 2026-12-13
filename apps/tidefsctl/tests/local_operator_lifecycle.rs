@@ -3111,10 +3111,97 @@ enum RetainedScrubObject {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn snapshot_get_requires_the_captured_volume_root_for_every_property() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_filesystem::{LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-get-volume-root");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let options = StoreOptions::default();
+    let mut runtime = PoolRuntime::open_block_devices(
+        &metadata, std::slice::from_ref(&pool.member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), &options,
+    ).unwrap();
+    let id = runtime.next_named_dataset_id().unwrap();
+    runtime.create_volume("data", id, 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+    let saved = runtime.create_volume_snapshot("data@saved").unwrap();
+    runtime.resize_volume("data", 8 << 20).unwrap();
+    let captured = runtime.load_snapshot_root(saved.snapshot_id).unwrap().source_reference;
+    assert_ne!(runtime.dataset_root(id), Some(&captured));
+    let old = runtime.load_root_reference(captured).unwrap();
+    let mut root = LocalFileSystem::open_mounted_on_pool(
+        runtime.into_pool(), "root", options, LocalStorageAllocatorPolicy::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    root.close_mounted().unwrap();
+    drop(root);
+    let at = record_payload_offset(&pool.member, &captured.object_key.as_bytes32(), &old);
+
+    let volume = format!("{}/data", pool.name);
+    let target = format!("{volume}@saved");
+    let member = pool.member.clone();
+    let get = |property, offline| {
+        let mut command = ctl();
+        command.args(["snapshot", "get", &target, property, "--json"]);
+        if offline {
+            command.arg("--devices").arg(&member);
+        }
+        command.output().unwrap()
+    };
+    let raw = File::options().write(true).open(&member).unwrap();
+    let damage = |byte| {
+        raw.write_all_at(&[byte], at).unwrap();
+        raw.sync_all().unwrap();
+    };
+    let sample = |offline| {
+        let properties = ["all", "space.capacity", "snapshot.source_generation", "identity.guid"];
+        let healthy = properties.map(|property| success(get(property, offline)));
+        let capacity: Value = serde_json::from_slice(&healthy[1]).unwrap();
+        assert_eq!(capacity["value"], 4 << 20, "{capacity}");
+        let generation: Value = serde_json::from_slice(&healthy[2]).unwrap();
+        assert_eq!(generation["value"], saved.source_generation, "{generation}");
+        damage(old[0] ^ 1);
+        let damaged = properties.map(|property| get(property, offline));
+        damage(old[0]);
+        assert_eq!(properties.map(|property| success(get(property, offline))), healthy);
+        properties.into_iter().zip(damaged)
+    };
+    pool.mount_again(&["--read-only"]);
+    let mounted = sample(false);
+    let live = json(ctl().args(["volume", "get", &volume, "space.capacity"]));
+    assert_eq!(live["value"], 8 << 20, "{live}");
+    pool.export();
+    let exported = sample(true);
+    let runs = [(false, mounted), (true, exported)];
+    let unexpected: Vec<_> = runs.clone().into_iter().flat_map(|(offline, outputs)| {
+        outputs.filter_map(move |(property, report)| {
+            (report.status.code() != Some(1)).then_some((offline, property, report))
+        })
+    }).collect();
+    assert!(unexpected.is_empty(), "wrong exit status for (offline, property, output): {unexpected:?}");
+    for (offline, outputs) in runs {
+        for (property, report) in outputs {
+            let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{property}: {report}");
+            assert!(report.get("items").is_none() && report.get("value").is_none(), "{report}");
+            let error = report["error"].as_str().expect("snapshot get refusal diagnostic");
+            // The exported opener verifies retained roots before property rendering.
+            assert!(if offline { !error.is_empty() } else { error.contains("captured volume root") }, "{report}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_get_requires_the_captured_filesystem_root() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
-    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::ROOT_DATASET_ID;
 
@@ -3142,30 +3229,17 @@ fn live_snapshot_get_requires_the_captured_filesystem_root() {
     root.close_mounted().unwrap();
     drop(root);
 
-    let key = captured.object_key.as_bytes32();
-    let image = fs::read(&pool.member).unwrap();
-    let offsets: Vec<_> = image.windows(key.len()).enumerate().filter_map(|(start, candidate)| {
-        if candidate != key || start < 56 {
-            return None;
-        }
-        let header = start - 56;
-        let at = header + RECORD_HEADER_LEN;
-        (image[header..header + 8] == RECORD_MAGIC_BYTES
-            && image.get(at..at + old.len()) == Some(old.as_slice())).then_some(at as u64)
-    }).collect();
-    let [at] = offsets.as_slice() else { panic!("expected one retained root record: {offsets:?}"); };
-    drop(image);
-
+    let at = record_payload_offset(&pool.member, &captured.object_key.as_bytes32(), &old);
     let target = format!("{}@saved", pool.name);
     let get = || ctl().args(["snapshot", "get", &target, "all", "--json"]).output().unwrap();
     pool.mount_again(&["--read-only"]);
     let healthy = success(get());
     let raw = File::options().write(true).open(&pool.member).unwrap();
-    raw.write_all_at(&[old[0] ^ 1], *at).unwrap();
+    raw.write_all_at(&[old[0] ^ 1], at).unwrap();
     raw.sync_all().unwrap();
     let damaged = get();
     let live = fs::read(pool.mount.join("payload"));
-    raw.write_all_at(&old[..1], *at).unwrap();
+    raw.write_all_at(&old[..1], at).unwrap();
     raw.sync_all().unwrap();
     let restored = get();
     pool.export();
@@ -3177,6 +3251,24 @@ fn live_snapshot_get_requires_the_captured_filesystem_root() {
     assert!(report.get("items").is_none(), "{report}");
     assert!(report["error"].as_str().is_some_and(|error| error.contains("captured filesystem root")), "{report}");
     assert_eq!(success(restored), healthy);
+}
+
+fn record_payload_offset(member: &Path, key: &[u8; 32], payload: &[u8]) -> u64 {
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+
+    let image = fs::read(member).unwrap();
+    let mut offsets = image.windows(key.len()).enumerate().filter_map(|(start, candidate)| {
+        if candidate != key || start < 56 {
+            return None;
+        }
+        let header = start - 56;
+        let at = header + RECORD_HEADER_LEN;
+        (image[header..header + 8] == RECORD_MAGIC_BYTES
+            && image.get(at..at + payload.len()) == Some(payload)).then_some(at as u64)
+    });
+    let at = offsets.next().expect("retained root record");
+    assert!(offsets.next().is_none(), "duplicate retained root record");
+    at
 }
 
 #[test]
