@@ -5511,3 +5511,102 @@ fn offline_filesystem_set_holds_exact_pool_until_export() {
         "EXPORTED"
     );
 }
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    for mirrored in [false, true] {
+        let pool = Pool::new(
+            work.path(),
+            if mirrored {
+                "volume-set-mirror"
+            } else {
+                "volume-set"
+            },
+        );
+        let peer = work.path().join("volume-set-peer.img");
+        let mut members = vec![pool.member.clone()];
+        let mut create = pool.create();
+        if mirrored {
+            File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+            members.push(peer.clone());
+            create.arg(&peer).args(["--redundancy", "replicated=2"]);
+        }
+        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let name = format!("{}/data", pool.name);
+        let missing = format!("{}/missing", pool.name);
+        let offline = |args: &[&str]| {
+            let mut command = ctl();
+            command
+                .args(args)
+                .arg("--devices")
+                .args(&members)
+                .env_remove(KEY);
+            command
+        };
+        json(&mut offline(&["volume", "create", &name, "--size", "8MiB"]));
+        let property = || json(&mut offline(&["volume", "get", &name, "access.readonly"]));
+        let geometry = || json(&mut offline(&["volume", "get", &name, "space.capacity"]));
+        assert_eq!(property()["value"], false);
+        assert_eq!(geometry()["value"], 8 << 20);
+        let digest = || {
+            members
+                .iter()
+                .map(|member| {
+                    blake3::Hasher::new()
+                        .update_reader(File::open(member).unwrap())
+                        .unwrap()
+                        .finalize()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = digest();
+        let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
+        let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+        let set = ["volume", "set", &name, "access.readonly=on"];
+        tidefs_pool_import::with_exported_pool_inspection(
+            &members,
+            Path::new("/run/tidefs/import"),
+            config.pool_uuid,
+            |_| {
+                let output = offline(&set).output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("no reachable live owner interface"),
+                    "{output:?}"
+                );
+            },
+        )
+        .unwrap();
+        for args in [
+            ["volume", "set", &missing, "access.readonly=on"],
+            ["volume", "set", &name, "not-a-real-property=on"],
+        ] {
+            let output = offline(&args).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+        }
+        if mirrored {
+            let output = ctl()
+                .args(set)
+                .arg("--devices")
+                .arg(&members[0])
+                .env_remove(KEY)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+        }
+        assert_eq!(digest(), before);
+        assert_eq!(json(&mut offline(&set))["value"], true);
+        assert_eq!(property()["value"], true);
+        assert_eq!(geometry()["value"], 8 << 20);
+        assert_eq!(
+            json(&mut offline(&["pool", "status", &pool.name]))["state"],
+            "EXPORTED"
+        );
+    }
+}
