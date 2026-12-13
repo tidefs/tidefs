@@ -1441,6 +1441,37 @@ pub(crate) fn encode_content_chunk(
     bytes: &[u8],
     policy: &ContentCompressionPolicy,
 ) -> Result<Vec<u8>> {
+    prepare_chunk_payload(bytes, policy).map(|payload| {
+        payload.bind(inode.inode_id, inode.data_version, chunk_index)
+    })
+}
+
+/// Codec output has no inode, allocation, or publication identity.
+/// Keep plain bytes borrowed so binding needs only the final frame copy.
+struct PreparedChunkPayload<'a> {
+    algorithm: ContentCompressionAlgorithm,
+    stored: Cow<'a, [u8]>,
+}
+
+impl PreparedChunkPayload<'_> {
+    fn bind(self, inode: InodeId, data_version: u64, chunk_index: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(CONTENT_CHUNK_HEADER_LEN + self.stored.len());
+        out.extend_from_slice(&CONTENT_CHUNK_MAGIC);
+        push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
+        push_u16(&mut out, self.algorithm.as_u16());
+        push_u64(&mut out, inode.get());
+        push_u64(&mut out, data_version);
+        push_u64(&mut out, chunk_index);
+        push_u64(&mut out, self.stored.len() as u64);
+        out.extend_from_slice(&self.stored);
+        out
+    }
+}
+
+fn prepare_chunk_payload<'a>(
+    bytes: &'a [u8],
+    policy: &ContentCompressionPolicy,
+) -> Result<PreparedChunkPayload<'a>> {
     policy
         .validate()
         .map_err(|reason| FileSystemError::Unsupported {
@@ -1493,16 +1524,7 @@ pub(crate) fn encode_content_chunk(
         }
     };
 
-    let mut out = Vec::with_capacity(CONTENT_CHUNK_HEADER_LEN + stored.len());
-    out.extend_from_slice(&CONTENT_CHUNK_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, algorithm.as_u16());
-    push_u64(&mut out, inode.inode_id.get());
-    push_u64(&mut out, inode.data_version);
-    push_u64(&mut out, chunk_index);
-    push_u64(&mut out, stored.len() as u64);
-    out.extend_from_slice(&stored);
-    Ok(out)
+    Ok(PreparedChunkPayload { algorithm, stored })
 }
 
 pub(crate) struct ContentChunkFrame<'a> {
