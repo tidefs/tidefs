@@ -44533,6 +44533,13 @@ physical power loss.
 
 ### M2: rerun installed two-cut recovery and software–circuit correspondence
 
+**Taken — session b851, M2 correspondence on the signed native hard-link package.**
+Use the retained `928cef72c` bundle for the external-boot VM rehearsal
+and ordinary FUSE/ublk recovery rows. Check the rotation, receipt and
+frame correspondence from its exact source, including the scheduled
+software/circuit replay. Retain the VM history without claiming an
+actual NVMe power cut or on-board qualification.
+
 **Installed recovery and software–circuit correspondence passed on
 `tidefs/tidefs@67e854024` (Linux 7.3.8).** The offline Nix build and signed
 install into an empty disconnected store passed. The installed binaries
