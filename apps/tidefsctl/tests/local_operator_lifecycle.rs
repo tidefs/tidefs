@@ -4337,6 +4337,47 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             .arg("--mountpoint").arg(&pool.mount);
         command
     };
+    let unknown = "unsupported feature flags 0x8000000000000000";
+    let valid_layout = layout.unwrap();
+    let write_labels = |label, layout: &DeviceLayoutV1Bytes| {
+        let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        for offset in offsets {
+            file.write_all_at(&bytes, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        bytes
+    };
+    let feature_cases = [
+        (1 << 63, 0, 0, unknown),
+        (0, 1 << 63, 0, unknown),
+        (0, 0, 1 << 63, unknown),
+        (features::ENCRYPTION_INCOMPAT, 0, 0, "device-level encryption is not supported on mounted filesystems"),
+    ];
+    let make_label = |incompat, ro_compat, compat| {
+        let mut label = decode_label(&original).unwrap();
+        label.features_incompat |= incompat;
+        label.features_ro_compat |= ro_compat;
+        label.features_compat |= compat;
+        label
+    };
+    let claim = Path::new("/run/tidefs/import")
+        .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let digest_altered = || blake3::Hasher::new().update_reader(File::open(&altered).unwrap()).unwrap().finalize();
+    for (incompat, ro_compat, compat, reason) in feature_cases {
+        write_labels(make_label(incompat, ro_compat, compat), &valid_layout);
+        let before = digest_altered();
+        let output = import(&altered).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(!claim.exists() && !pool.mount.exists());
+        assert_eq!(digest_altered(), before);
+    }
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(&pool.member));
     let payload = pool.mount.join("data");
@@ -4369,8 +4410,6 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         let modified = file.metadata().unwrap().modified().unwrap();
         (blake3::Hasher::new().update_reader(file).unwrap().finalize(), modified)
     };
-    let claim = Path::new("/run/tidefs/import")
-        .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let held = fs::read(&claim).unwrap();
     let property = |operation: &str, operand: Option<&str>, path: Option<&Path>| {
         let mut command = ctl();
@@ -4384,8 +4423,6 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let set_workers = |value, path| property("set", Some(value), path).output().unwrap();
     success(set_workers("perf.write-workers=2", Some(&pool.member)));
     assert_eq!(get_workers(None)["value"], 2);
-    let unknown = "unsupported feature flags 0x8000000000000000";
-    let valid_layout = layout.unwrap();
     let assert_snapshot_refusal = |reason: &str| {
         let before = [&pool.member, &altered].map(|path| fingerprint(path));
         for (command, output) in [("list", list_snapshots(&altered)), ("hold", hold_snapshot(&altered))] {
@@ -4396,13 +4433,7 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
     };
     let refuse = |label, layout: &DeviceLayoutV1Bytes, reason: &str| {
-        let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
-        let mut bytes = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
-        for offset in offsets {
-            file.write_all_at(&bytes, offset).unwrap();
-        }
-        file.sync_all().unwrap();
+        let bytes = write_labels(label, layout);
         assert_snapshot_refusal(reason);
         assert_eq!(fs::read(&claim).unwrap(), held);
         let output = import(&altered).arg("--json").output().unwrap();
@@ -4471,17 +4502,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             assert!(found == bytes, "import changed the label at {offset}");
         }
     };
-    for (incompat, ro_compat, compat, reason) in [
-        (1 << 63, 0, 0, unknown),
-        (0, 1 << 63, 0, unknown),
-        (0, 0, 1 << 63, unknown),
-        (features::ENCRYPTION_INCOMPAT, 0, 0, "device-level encryption is not supported on mounted filesystems"),
-    ] {
-        let mut label = decode_label(&original).unwrap();
-        label.features_incompat |= incompat;
-        label.features_ro_compat |= ro_compat;
-        label.features_compat |= compat;
-        refuse(label, &valid_layout, reason);
+    for (incompat, ro_compat, compat, reason) in feature_cases {
+        refuse(make_label(incompat, ro_compat, compat), &valid_layout, reason);
     }
     let mut bad_crc = valid_layout;
     bad_crc[bad_crc.len() - 1] ^= 1;
