@@ -3301,11 +3301,12 @@ either mirror member. The update after release survived exact offline
 readback and the Pool reported `EXPORTED`. Pool, volume and live setters
 are unchanged.
 
-**Taken — snajpagent 065d, offline named filesystem property updates.**
-Authenticate and recover the selected filesystem for `filesystem set
---devices` when it is the only filesystem on the Pool. Keep the same
-claim through export and verify that no separate `root` appears. Other
-filesystem mutations and live routing are unchanged.
+**Offline filesystem property updates select the requested filesystem root.**
+On Linux, `filesystem set --devices` updated a named filesystem in an
+exported Pool with no separate `root` dataset. The value survived export,
+the sibling's value did not change, and no default root appeared. A wrong
+key or competing claim left the member unchanged. The rooted mirror test
+still passes; other filesystem mutations and live routing are unchanged.
 
 **Offline export keeps the selected Pool UUID.** `tidefsctl pool export
 --devices` takes the import claim for the UUID it already selected. It
