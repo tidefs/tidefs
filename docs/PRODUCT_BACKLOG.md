@@ -25171,10 +25171,13 @@ matched root-only daemon returned the different bytes of a same-named root
 snapshot instead. The fixed path kept the import claim until unmount and
 left the member unchanged. Legacy `--store` remains root-only.
 
-**Taken — snajpagent 326b, extract one file from an exported filesystem snapshot.**
-Add the explicit `--devices` selector without changing live-owner extraction.
-Verify exact bytes, output refusal and unchanged members without mounting
-the exported Pool.
+**Recover one file from an exported filesystem snapshot without mounting.**
+With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
+returned the exact saved bytes on stdout or in a new output file. Tests
+covered the root and a named filesystem, an exported mirror, and refusal when
+the roster was incomplete, the key was wrong, the source was absent, the
+claim was held, or the destination already existed. Members were unchanged.
+Both live extraction regression tests passed.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing

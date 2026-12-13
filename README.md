@@ -745,6 +745,11 @@ member roster and the Pool's root authentication key.
 Use `umount /mnt/backup` to end the read-only session and release the import
 claim. The Pool cannot be imported by another process during the session.
 
+To recover one file without mounting the exported Pool, run
+`tidefsctl snapshot extract tank/projects/app@backup /path/in/snapshot --devices MEMBER... --output recovered-file`.
+The command refuses an existing output path. Omit `--output` to write the
+file's bytes to standard output.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
