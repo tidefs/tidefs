@@ -665,12 +665,20 @@ require follower packing before the first member sync is released. Use
 `--early-follower wait` on the baseline. Both later FLUSHes must still
 finish while the follower remains paused.
 
-With `packed-pair-owner` instrumentation, use `--flush-pair success
---pair-mirror --packed-pair-owner keep` to check that both packs finish
-before member-sync release and the pair keeps the Pool lock through
-selection. Use `--packed-pair-owner relock` on the baseline. Repeat with
-`--flush-pair fault` to check that both requests are fenced and reopen the
-exact predecessor.
+With `packed-pair-owner` instrumentation, run `--flush-pair success
+--pair-mirror --hold-pair-map --packed-pair-owner relock --require-overlap`
+for flat mirror maps. A third export must sync before the held map read
+returns. On the baseline, use `keep` and omit `--require-overlap`. Both
+builds must select one generation per member and reopen byte-for-byte.
+Add `--short-mirror-map` on the candidate to shorten the exact peer copy
+after the held read. The existing guarded reader must still let both
+requests finish. Use `--pair-map-level 4 --packed-pair-owner keep` without
+`--require-overlap` for the deeper mirror, which still reads under the lock.
+
+Run `--flush-pair fault --pair-mirror --packed-pair-owner relock` without a
+map hold to check that both requests are fenced and reopen the exact
+predecessor. `--flush-pair fault-one --pair-mirror` allows recovery to finish
+selecting the complete pair, never a mixture of the two states.
 
 For a populated singleton, run `--flush-pair success --pair-map-level 4
 --hold-pair-map --require-overlap --packed-pair-owner relock`. Both packs
