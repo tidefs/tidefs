@@ -37344,6 +37344,57 @@ mod tests {
     }
 
     #[test]
+    fn combined_checkpoint_headroom_distinguishes_exact_fit_and_one_short() {
+        for copies in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = if copies == 1 {
+                single_regular_file_pool_config(dir.path())
+            } else {
+                let config = two_regular_file_pool_config(dir.path());
+                create_regular_file_device_with_size(&config.devices[0].path, 4 << 20);
+                config
+            };
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(copies),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let object = ObjectKey::from_name(b"new funded checkpoint dependency");
+            let data = [0x42; 4096];
+            let entries = [(object, data.as_slice())];
+            let successor = [0x31; 8192];
+            let snapshot = || config.devices.iter()
+                .map(|member| std::fs::read(&member.path).unwrap()).collect::<Vec<_>>();
+            let before = snapshot();
+            let births = pool.raw_member_next_records();
+            let generation = pool.next_placement_receipt_generation;
+            let credit = pool.combined_raw_checkpoint_headroom(&entries, successor.len(), 0)
+                .unwrap().expect("funded closure");
+            assert!(credit > 1);
+            for (claim, expected) in [(credit - 1, Some(1)), (credit, Some(0)), (credit + 1, None)] {
+                assert_eq!(pool.combined_raw_checkpoint_headroom(&entries, successor.len(), claim).unwrap(), expected);
+                assert_eq!(pool.can_append_combined_raw_checkpoint(&entries, successor.len(), claim).unwrap(), expected.is_some());
+            }
+            assert!(snapshot() == before);
+            assert_eq!(pool.raw_member_next_records(), births);
+            assert_eq!(pool.next_placement_receipt_generation, generation);
+            assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"predecessor"[..]));
+            let mut started = false;
+            assert!(pool.try_put_canonical_root_with_shared_dependencies(
+                &entries, successor.len(), credit, false, &mut started, &mut || {}, |_| successor.to_vec(),
+            ).unwrap());
+            drop(pool);
+            let mut reopened = Pool::open(config, properties, &options).unwrap();
+            assert_eq!(reopened.get(IoClass::Data, root).unwrap().as_deref(), Some(successor.as_slice()));
+            assert_eq!(reopened.get(IoClass::Data, object).unwrap().as_deref(), Some(data.as_slice()));
+        }
+    }
+
+    #[test]
     fn combined_filesystem_checkpoint_declines_class_qualified_deletion() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
