@@ -2226,6 +2226,73 @@ fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
+    struct Tmpfs<'a>(&'a Path);
+    impl Drop for Tmpfs<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new("umount").arg(self.0).output();
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-submount");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    for path in ["early", "early/managed", "later"] {
+        let name = format!("{}/{path}", pool.name);
+        json(ctl().args(["filesystem", "create", &name]));
+    }
+    let blocked = pool.mount.join("early/host");
+    let paths = [
+        pool.mount.join("later/file"),
+        pool.mount.join("early/managed/file"),
+    ];
+    let marker = b"synced TideFS contents";
+    for path in &paths {
+        fs::write(path, marker).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+        File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
+    }
+    fs::create_dir(&blocked).unwrap();
+    success(
+        Command::new("mount")
+            .args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"])
+            .arg(&blocked)
+            .output()
+            .unwrap(),
+    );
+    let mounted = Tmpfs(&blocked);
+    fs::write(blocked.join("anchor"), b"host-owned").unwrap();
+    let refusal = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert!(!refusal.status.success(), "{refusal:?}");
+    for path in &paths {
+        let contents = fs::read(path)
+            .unwrap_or_else(|e| panic!("{}: {e}; {refusal:?}", path.display()));
+        assert_eq!(contents, marker);
+    }
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    assert!(
+        error.contains("unmanaged mount") && error.contains(blocked.to_str().unwrap()),
+        "{error}"
+    );
+    assert_eq!(fs::read(blocked.join("anchor")).unwrap(), b"host-owned");
+    assert_eq!(
+        json(ctl().args(["pool", "status", &pool.name]))["pid"],
+        pool.child.as_ref().unwrap().id()
+    );
+
+    drop(mounted);
+    assert!(!blocked.join("anchor").exists());
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    for path in paths {
+        assert_eq!(fs::read(path).unwrap(), marker);
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn writable_import_persists_recreated_automatic_mount_directories() {
     use std::os::unix::process::ExitStatusExt;
 
