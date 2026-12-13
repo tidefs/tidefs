@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""One local handoff for a named card owner. No frame or guest data path."""
+
+import fcntl
+import hashlib
+import json
+import os
+import select
+import socket
+import struct
+import subprocess as sp
+import sys
+from pathlib import Path
+
+
+STATE = struct.Struct('<QQB')  # last session, generation, unresolved
+REPORT = struct.Struct('<8Q')  # session, opened, closed, five dispatch counts
+
+
+def receive(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        if not part:
+            raise EOFError('short management record')
+        data.extend(part)
+    return bytes(data)
+
+
+def binding(selection):
+    # The roster, path, mode and minimum generation can change between
+    # imports. Never move a history to a different dataset or attachment.
+    kind, = selection['export']
+    fields = [selection[k] for k in ('card', 'owner', 'attachment', 'pool', 'dataset')]
+    return json.dumps(['TideFS card handoff 1', kind, *fields], separators=(',', ':')).encode()
+
+
+def save(fd, identity, session, generation, busy):
+    if not generation:
+        raise ValueError('zero generation')
+    body = STATE.pack(session, generation, busy)
+    record = body + hashlib.sha256(identity + body).digest()
+    # One fixed inode for the lock and both states. A torn record stops
+    # admission; never fall back to an older clean copy.
+    if os.pwrite(fd, record, 0) != len(record):
+        raise OSError('short handoff write')
+    os.fsync(fd)
+
+
+def enroll(path, selection, last):
+    """Provision once in a trusted, durable directory, never on restart."""
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), 'r+b') as state:
+        fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        save(state.fileno(), binding(selection), last, selection['minimum_generation'], False)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def resume(fd, identity):
+    record = os.pread(fd, STATE.size + 33, 0)
+    body = record[:STATE.size]
+    if len(record) != STATE.size + 32 or record[STATE.size:] != hashlib.sha256(identity + body).digest():
+        raise ValueError('damaged or mismatched attachment history')
+    last, floor, busy = STATE.unpack(body)
+    if busy:
+        raise ValueError('unresolved attachment handback')
+    if last == (1 << 64) - 1:
+        raise ValueError('attachment sessions exhausted')
+    return last + 1, floor
+
+
+def serve(peer, path, board, selection, root):
+    identity = binding(selection)
+    with path.open('r+b') as state:
+        try:
+            fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OSError('attachment already managed') from None
+        fd = state.fileno()
+        session, saved = resume(fd, identity)
+        floor = max(saved, selection['minimum_generation'])
+        message = json.dumps(dict(selection, session=session, minimum_generation=floor)).encode()
+        if len(message) > 65536:
+            raise ValueError('oversized selection')
+        key = os.urandom(32)
+        control, local = socket.socketpair()
+        with control, local, sp.Popen([peer], stdout=local) as child:
+            local.close()
+            control.settimeout(120)
+            try:
+                control.sendall(struct.pack('<I', len(message)) + message + key + root)
+                ready = receive(control, 37)
+                opened, = struct.unpack_from('<Q', ready)
+                if opened < floor:
+                    raise ValueError('regressed opening pin')
+                save(fd, identity, session, opened, True)
+                board.sendall(ready + struct.pack('<Q', session) + key)
+                readable, _, _ = select.select([board, control], [], [])
+                if control in readable:
+                    raise OSError('storage owner stopped before drain')
+                if board.recv(1) != b'D':
+                    control.close()
+                    if child.wait(timeout=120) == 0:
+                        raise OSError('worker accepted missing drain')
+                    raise OSError('missing card drain')
+                control.sendall(b'D')
+                result = receive(control, 48)
+                closed, = struct.unpack_from('<Q', result)
+                if child.wait(timeout=120) or control.recv(1) or closed < opened:
+                    raise OSError('invalid owner return')
+                save(fd, identity, session, closed, False)
+                return struct.pack('<QQ', session, opened) + result
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+
+if __name__ == '__main__':
+    # Inherit Ethernet on stdin, the private board stream on stdout and
+    # one private provisioning stream for the selection, root and report.
+    if os.geteuid() == 0 or len(sys.argv) != 4:
+        raise SystemExit('expected unprivileged manager with inherited ports')
+    try:
+        with socket.socket(fileno=1) as board, socket.socket(fileno=int(sys.argv[3])) as setup:
+            size, = struct.unpack('<I', receive(setup, 4))
+            if not 1 <= size <= 65536:
+                raise ValueError('invalid selection length')
+            selection = json.loads(receive(setup, size))
+            root = receive(setup, 32) if 'Filesystem' in selection['export'] else b''
+            setup.sendall(serve(sys.argv[1], Path(sys.argv[2]), board, selection, root))
+    except (OSError, EOFError, ValueError, sp.TimeoutExpired) as error:
+        raise SystemExit(f'card manager: {error}') from None

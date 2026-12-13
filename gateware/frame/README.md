@@ -303,10 +303,12 @@ user. Disable address configuration, including IPv6 autoconfiguration,
 and don't attach a host NIC. [The TAP launcher](linux/tap.py) opens only
 these four ports. The guest, card and both peers still run unprivileged.
 
-The script first disconnects each manager during a live grant. Each peer
-must report an error instead of exporting its Pool cleanly. It then runs a
-[contention test](linux/contention.h)
-on the same executable. All three queues stage different 8 KiB inputs
+The script first disconnects management during a live grant on each link.
+The worker must report an error instead of exporting its Pool cleanly. A
+fresh manager must refuse the unresolved handback. The script also tries
+concurrent managers, a different attachment, a truncated record and an
+exhausted session counter. It then runs a [contention test](linux/contention.h)
+on the card executable. All three queues stage different 8 KiB inputs
 in the last MiB of DDR. The test resets each function during a pending
 write while the other continues. It also resets both during readback.
 It checks every store against guest RAM and every return against the
@@ -322,11 +324,11 @@ file TX remains stalled. Both sessions must stay fenced. Look for
 `PASSED independent MAC drain`.
 
 The guest has no host disk or network device. For each function, the
-[launcher](linux/boot.py) starts an unprivileged [test manager](linux/storage.py).
+[launcher](linux/boot.py) runs an unprivileged [provisioner](linux/storage.py).
 It uses `tidefsctl` to create a temporary file-backed Pool and a named
-dataset. It passes their IDs, the member path and session information to a
-fresh [worker](peer/owner.rs) on a private socket. Only the worker serves
-frames. It shares the CLI's import lock directory and can't create a Pool.
+dataset. A fresh [manager](linux/manager.py) starts a [worker](peer/owner.rs)
+for each grant. Only the worker serves frames. It shares the CLI's import
+lock directory and can't create a Pool.
 
 The board model drops
 the first terminal write acknowledgment on each link. The card must retry
@@ -340,7 +342,7 @@ Look for `PASSED identical terminal write retries on both MACs`.
   The [sector model](../../proofs/guest-queue/SectorWindow.v) assumes one
   exclusive writer. The board checks write extents and the initial write,
   flush and read sequence. With the block driver detached and virtio-fs
-  still mounted, the manager grows the exported volume from 128 to 136 KiB
+  still mounted, the provisioner grows the exported volume from 128 to 136 KiB
   using `tidefsctl volume resize`, then sets `access.readonly=on`.
   A stale writer must fail before grant. Linux checks `BLKGETSIZE64` and
   `BLKROGET`, tries a direct write, compares all original bytes and checks
@@ -370,10 +372,11 @@ back after replacement. An I/O error doesn't mean the write rolled back.
 The guest unbinds and rebinds the filesystem driver, remounts the export,
 then does the same driver cycle for block while the mount stays live.
 The [board model](linux/card.cpp) replaces each storage session after its
-driver resets the device. The manager waits for the worker to export the
-Pool and exit before starting another process. Before remounting, it
-substitutes an older clean copy of the same Pool and filesystem. A new
-worker must refuse that generation before offering a grant.
+driver resets the device. After the worker exports the Pool, both the
+worker and manager exit. The test substitutes a pre-write copy with the
+same IDs on each link. The fresh manager must reject that copy using only
+its saved history, then grant the current one. The test starts both
+session counters above 2³² so counting probes won't work.
 
 Linux mounts the current copy twice more. Both mounts are `rw` in the
 **guest**. First the manager requests a read-only session on a writable
@@ -384,7 +387,7 @@ across this last filesystem replacement.
 In each case Linux must get `EROFS` on truncate, create and unlink. The
 board checks for the errors on the filesystem link. Linux reads the synced
 file and disk and checks the file name, mode, link count, size and missing
-temporary name. The manager compares the member digest, modification time
+temporary name. The test compares the member digest, modification time
 and generation across each read-only session. All three mounts must finish
 `DESTROY`. The board must report that both MACs drained. A dropped connection
 without that confirmation is an error. Expect `PASSED Linux` from both
@@ -440,7 +443,7 @@ allocate session numbers or expose a management command.
 The internal `tidefs-card-owner` worker uses this interface on little-endian
 Linux. It accepts no arguments. The manager gives it an Ethernet descriptor
 on stdin and a private, full-duplex Unix stream on stdout. Diagnostics go
-to stderr. The [test manager](linux/storage.py) shows the startup sequence:
+to stderr. The [local manager](linux/manager.py) follows this sequence:
 
 - Send the 32-bit little-endian size of the JSON `Selection` (1–65,536
   bytes), then the selection, a fresh 32-byte session key and, only for a
@@ -457,13 +460,51 @@ to stderr. The [test manager](linux/storage.py) shows the startup sequence:
   five dispatch counts. Block counts reads, writes and flushes followed by
   two zeros. File counts successful `WRITE`, `FSYNC`, `FSYNCDIR`, `SYNCFS`
   and all priority requests. Require a complete record, EOF and successful
-  exit. The test manager retains the floor only for its own lifetime.
+  exit before recording a clean handback.
 
 A lane saves one answer. A valid retry of the final write can still name
 its **old** generation. Authenticate it before looking in the cache, then
 return the saved answer before comparing generations. [The lane model](../../proofs/guest-queue/CardPeer.v)
 assumes authenticated tags identify requests. It doesn't prove the Rust
-parser or durable session allocation.
+parser or filesystem durability.
+
+### Restart the local manager
+
+Use one history file per attachment on trusted local storage outside the
+exported Pool. Enroll it once with `enroll(path, selection, last)`, where
+`last` is the highest session ever issued (zero for a new attachment).
+Use a private, persistent directory. The file binds the two MAC addresses,
+attachment, device kind, Pool and dataset IDs to the session, generation
+and unresolved flag. It contains no keys. The checksum detects damage,
+not deliberate replacement. Never restore an old copy, remove the file
+or enroll a second history for the same attachment.
+
+Start [manager.py](linux/manager.py) unprivileged for one grant. Pass the
+worker executable, history path and number of an inherited private setup
+socket as arguments. Supply the frame descriptor on stdin and a private
+board stream on stdout. The [Linux test](linux/storage.py) uses these
+internal interfaces:
+
+- Send the length-prefixed selection without `session` over the setup
+  socket, followed by the filesystem root key for file grants only. The
+  manager locks the history, chooses the next number and uses the higher
+  of the supplied and saved generation floors. It generates a fresh key.
+- Read 77 bytes from the board stream: the worker's 37-byte ready record,
+  the little-endian 64-bit session and the 32-byte session key. The
+  manager syncs the unresolved record before sending any grant bytes.
+  Check the serial and geometry and [install the grant](#install-or-replace-a-storage-session).
+- After drain, send `D` on the board stream. The manager waits for a clean
+  worker return and exit, syncs the closing generation and releases the
+  lock. On the setup socket read the session and opening generation as
+  little-endian 64-bit values followed by the worker's 48-byte return.
+  Check manager exit. No state-file access occurs on the frame path.
+
+A missing, damaged, busy or mismatched record stops admission. A manager
+crash may leave the link unavailable even if the worker has exited. The
+manager doesn't select a recovery root, detect forks at equal generation
+or authorize takeover. This requires local locking, reliable sync and a
+single history. The Linux test uses disposable storage and tests process
+replacement, not power loss.
 
 ### Execute a block request
 

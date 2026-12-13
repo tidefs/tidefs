@@ -165,11 +165,15 @@ allows neither a writable reopen nor label writes on export. Correct catalog
 resolution and FUSE error handling are assumptions. The [Linux test](../../gateware/frame/README.md#boot-linux-against-the-litex-card)
 checks the two restrictions separately on the same child filesystem.
 
-`successor_requires_return` checks the [supervisor's replacement rule](../../gateware/frame/linux/storage.py).
+`successor_requires_return` checks the [manager's replacement rule](../../gateware/frame/linux/manager.py).
 Advancing the session requires drain, successful worker exit and a complete
-return with a generation at least as new as the opening pin. Each worker
-has a private stream. The model assumes correct framing and doesn't prove
-process isolation, key freshness or recovery after supervisor failure.
+return with a generation at least as new as the opening pin. In `Handoff`,
+`grant_is_durable` requires the matching identity, an unexhausted session
+number and a synced busy record. `unfinished_refuses` rules out a grant
+from that record. `restarted_grant` connects clean return to the next
+manager's probe and opening generation. The model assumes exclusive access,
+correct framing and durable storage without rollback. It doesn't prove
+filesystem sync, process isolation, key freshness or crash recovery.
 
 The same script checks [SectorWindow.v](SectorWindow.v) for the
 [Linux card peer](../../gateware/frame/peer/src/named.rs).

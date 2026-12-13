@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Test manager for one MAC. Only tidefsctl creates the backing objects."""
+"""Provision the Linux workload. Run a fresh local manager for every grant."""
 
 import hashlib
 import json
 import os
-import select
 import shutil
 import socket
 import struct
@@ -15,16 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
-
-def receive(sock, size):
-    # A timed stream can return short reads even with MSG_WAITALL.
-    data = bytearray()
-    while len(data) < size:
-        part = sock.recv(size - len(data))
-        if not part:
-            break
-        data.extend(part)
-    return bytes(data)
+from manager import REPORT, enroll, receive
 
 
 def require(ok, message):
@@ -69,19 +59,16 @@ def provision(cli, directory, files):
 
 
 @contextmanager
-def worker(peer, selection, root, session):
-    # Only the owner reads the inherited Ethernet descriptor. Each worker
-    # receives a separate private stream; the board never sees the root key.
-    message = json.dumps(dict(selection, session=session)).encode()
-    key = os.urandom(32)
+def manager(peer, path, selection, root, board, ethernet=None):
+    message = json.dumps(selection).encode()
     parent, local = socket.socketpair()
     with parent, local, tempfile.TemporaryFile() as errors:
-        child = sp.Popen([peer], stdout=local, stderr=errors)
+        args = [sys.executable, '-B', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
+        child = sp.Popen(args, stdin=ethernet, stdout=board, stderr=errors, pass_fds=(local.fileno(),))
         local.close()
-        parent.settimeout(120)
         try:
-            parent.sendall(struct.pack('<I', len(message)) + message + key + root)
-            yield child, parent, key, errors
+            parent.sendall(struct.pack('<I', len(message)) + message + root)
+            yield child, parent, errors
         finally:
             parent.close()
             if child.poll() is None:
@@ -89,13 +76,19 @@ def worker(peer, selection, root, session):
             child.wait()
 
 
-def refusal(child, errors, expected):
-    require(child.wait(timeout=120) != 0, 'unexpected clean handback')
-    errors.seek(0)
-    log = errors.read()
-    if expected not in log:
-        sys.stderr.buffer.write(log)
-        raise SystemExit('wrong owner refusal')
+def refused(peer, path, selection, root, expected, ethernet=None):
+    # A refused attempt must not send even the first byte to the card.
+    card, local = socket.socketpair()
+    with card, local, manager(peer, path, selection, root, local, ethernet) as (child, report, errors):
+        local.close()
+        card.settimeout(120)
+        require(not card.recv(1), 'grant on refused restart')
+        require(child.wait(timeout=120) != 0 and not report.recv(1), 'unexpected handback')
+        errors.seek(0)
+        log = errors.read()
+        if expected not in log:
+            sys.stderr.buffer.write(log)
+            raise SystemExit('wrong manager refusal')
 
 
 def member_state(member):
@@ -106,79 +99,56 @@ def member_state(member):
 def manage(peer, cli, directory, kind):
     files = kind == 'file'
     selection, root, member = provision(cli, directory, files)
+    history = directory / 'history'
+    # Start above 32 bits. The card must use the supplied session, not
+    # the number of times this driver has probed the function.
+    last = (1 << 32) + int(files)
+    enroll(history, selection, last)
     older = directory / 'older'
-    if files:
-        shutil.copyfile(member, older)
+    shutil.copyfile(member, older)
     counts = [0] * 5
     with socket.socket(fileno=1) as board:
-        for session in range(1, 4 if files else 3):
-            # Both second owners are restricted. In the third file session
-            # *only* the parent property prevents a writable mount.
-            if files:
-                selection['export']['Filesystem']['read_only'] = session == 2
-            if files and session == 3:
-                command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
-            block_ro = not files and session == 2
-            if block_ro:
-                resized = command(cli, member, root, 'volume', 'resize', 'cardblk/disk', '--size', '136KiB')
-                require(resized['size'] == 136 * 1024 and resized['generation'] > selection['minimum_generation'],
-                        'offline volume growth did not advance the Pool')
-                selection['minimum_generation'] = resized['generation']
-                command(cli, member, root, 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
-            if session > 1:
-                before = member_state(member)
-            if block_ro:
-                with worker(peer, selection, root, session) as (child, control, _, errors):
-                    require(not control.recv(1), 'granted a stale writer')
-                    refusal(child, errors, b'wrong volume access mode')
-                selection['export']['Volume']['read_only'] = True
-            if files and session == 2:
-                # The previous worker is gone. Keep both identities, but
-                # substitute the pre-write member at exactly the same path.
+        for attempt in range(1, 4 if files else 3):
+            if attempt == 2:
+                # No generation or session from the previous grant is sent
+                # to the next manager. Only its local record can reject this.
                 current = directory / 'current'
                 member.rename(current)
                 older.rename(member)
-                with worker(peer, selection, root, session) as (child, control, _, errors):
-                    require(not control.recv(1), 'granted a stale filesystem')
-                    refusal(child, errors, b'regressed Pool generation')
+                refused(peer, history, selection, root, b'regressed Pool generation')
                 current.replace(member)
-                print('PASSED pre-write filesystem refused before grant', file=sys.stderr)
-            with worker(peer, selection, root, session) as (child, control, key, errors):
-                ready = receive(control, 37)
-                if len(ready) != 37:
-                    child.wait(timeout=120)
+                print(f'PASSED pre-write {kind} refused after manager restart', file=sys.stderr)
+            if files:
+                selection['export']['Filesystem']['read_only'] = attempt == 2
+            if files and attempt == 3:
+                command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
+            if not files and attempt == 2:
+                resized = command(cli, member, root, 'volume', 'resize', 'cardblk/disk', '--size', '136KiB')
+                require(resized['size'] == 136 * 1024 and resized['generation'] > closed,
+                        'offline volume growth did not advance the Pool')
+                selection['minimum_generation'] = resized['generation']
+                command(cli, member, root, 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
+            if attempt > 1:
+                before = member_state(member)
+            if not files and attempt == 2:
+                refused(peer, history, selection, root, b'wrong volume access mode')
+                selection['export']['Volume']['read_only'] = True
+            with manager(peer, history, selection, root, board) as (child, report, errors):
+                if child.wait() != 0:
                     errors.seek(0)
                     sys.stderr.buffer.write(errors.read())
-                    raise SystemExit('missing ready record')
-                opened, sectors = struct.unpack_from('<QQ', ready)
-                require(ready[36] == block_ro and opened >= selection['minimum_generation'] and
-                        sectors == (0 if files else 272 if block_ro else 256), 'bad attachment')
-                board.sendall(ready + key)
-                # Worker EOF or output before D is a failure, never a new grant.
-                readable, _, _ = select.select([board, control], [], [])
-                if control in readable:
-                    errors.seek(0)
-                    sys.stderr.buffer.write(errors.read())
-                    raise SystemExit('storage owner stopped before drain')
-                if board.recv(1) != b'D':
-                    control.close()
-                    refusal(child, errors, b'card disconnected before handback')
-                    raise SystemExit('card disconnected before handback')
-                control.sendall(b'D')
-                record = receive(control, 48)
-                require(child.wait(timeout=120) == 0 and len(record) == 48 and not control.recv(1),
-                        'missing clean owner return')
-                closed, *ops = struct.unpack('<6Q', record)
-                require(closed >= opened, 'regressed handback')
+                    raise SystemExit('manager failed')
+                session, opened, closed, *ops = REPORT.unpack(receive(report, REPORT.size))
+                require(not report.recv(1) and session == last + attempt and closed >= opened,
+                        'wrong manager handback')
                 writes = ops[0 if files else 1]
-                require(session == 1 or writes == 0, 'replacement replayed a write')
+                require(attempt == 1 or writes == 0, 'replacement replayed a write')
                 counts = [a + b for a, b in zip(counts, ops)]
-                if session > 1:
+                if attempt > 1:
                     require(opened == closed and before == member_state(member),
                             'read-only service changed the Pool')
                     print(f'PASSED {kind} session {session} read-only member unchanged', file=sys.stderr)
-                selection['minimum_generation'] = closed
-            print(f'{kind} worker {child.pid}: session {session} generation {opened} -> {closed}, '
+            print(f'{kind} manager {child.pid}: session {session} generation {opened} -> {closed}, '
                   f'writes {writes}', file=sys.stderr)
     if files:
         require(counts[0] == 2 and all(counts), 'wrong write/barrier/forget counts')

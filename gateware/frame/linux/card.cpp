@@ -29,7 +29,7 @@ struct Mac {
     vector<uint8_t> lost, saved;
     bool writing = false, retried = false, read_only = false;
     deque<vector<uint8_t>> sent;
-    unsigned withheld = 0;
+    unsigned withheld = 0, grants = 0;
     uint64_t sync_id = 0;
     bool sync_returned = false;
     vector<uint8_t> delayed_sync;
@@ -41,12 +41,13 @@ struct Mac {
         require(flags >= 0 && !fcntl(frames, F_SETFL, flags | O_NONBLOCK), "nonblocking MAC");
     }
 
-    void grant(bool files, uint64_t &generation, uint64_t &sectors, array<uint32_t, 5> &serial,
-               bool initial) {
+    void grant(bool files, uint64_t &session, uint64_t &generation, uint64_t &sectors,
+               array<uint32_t, 5> &serial) {
+        bool initial = grants == 0;
         first_packet = packets;
         refusals = 0;
-        // Test harness only: little-endian generation, sectors, serial, mode, session key.
-        uint8_t bytes[69];
+        // Test harness only: little-endian generation, sectors, serial, mode, session, key.
+        uint8_t bytes[77];
         for (size_t i = 0; i < sizeof bytes;) {
             auto n = read(manager, bytes+i, sizeof bytes-i);
             require(n > 0, "lost management grant");
@@ -65,8 +66,13 @@ struct Mac {
         }
         require(bytes[36] <= 1 && (!files || !bytes[36]), "bad access mode");
         read_only = bytes[36];
-        require(memcmp(key.data(), bytes+37, 32), "reused session key");
-        memcpy(key.data(), bytes+37, 32);
+        uint64_t number;
+        memcpy(&number, bytes+37, 8);
+        require(number && (initial || number > session), "regressed session");
+        session = number;
+        require(memcmp(key.data(), bytes+45, 32), "reused session key");
+        memcpy(key.data(), bytes+45, 32);
+        ++grants;
     }
     void drain() const {
         require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
@@ -296,8 +302,8 @@ struct Board {
         c.cpl_valid = c.cpl_failed = 0;
     }
     void attach() {
-        net.grant(false, generation[0], sectors, serial, true);
-        file.grant(true, generation[1], sectors, serial, true);
+        net.grant(false, session[0], generation[0], sectors, serial);
+        file.grant(true, session[1], generation[1], sectors, serial);
     }
     // One Wishbone Classic transaction. Sample the result before the
     // terminating edge. A rejected operation must not return any data.
@@ -458,7 +464,7 @@ struct Board {
         c.clk = 1; c.eval();
         require(!(c.file_online && c.file_fenced && !resetting_file), "filesystem fenced");
         if (c.net_online && c.net_fenced) {
-            require(session[0] == 1 && net.withheld == 2, "unexpected volume fence");
+            require(net.grants == 1 && net.withheld == 2, "unexpected volume fence");
             if (!saw_fence) {
                 require(file.sync_returned, "no file sync during volume timeout");
                 file_at_fence = file.packets;
@@ -485,10 +491,9 @@ struct Board {
         require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
         require((files ? file : net).drained(), "MAC still active at replacement");
         auto &port = files ? file : net;
-        if (files && session[1] == 2) require(file.refusals >= 3, "missing restricted EROFS replies");
+        if (files && file.grants == 2) require(file.refusals >= 3, "missing restricted EROFS replies");
         port.drain();
-        ++session[files];
-        port.grant(files, generation[files], sectors, serial, false);
+        port.grant(files, session[files], generation[files], sectors, serial);
         install(files);
         if (files) resetting_file = false;
         cerr << "Replaced " << (files ? "file" : "block") << " session " << session[files] << endl;
@@ -507,7 +512,7 @@ struct Board {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
-            if (released && session[function] < (function ? 3 : 2)) replace(function);
+            if (released && port.grants < (function ? 3 : 2)) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
@@ -541,7 +546,7 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
-        require(session[1] == 3 && session[0] == 2, "missing driver replacement");
+        require(file.grants == 3 && net.grants == 2, "missing driver replacement");
         require(file.refusals >= 3, "missing inherited EROFS replies");
         require(file.full_write && file.full_read, "missing full-size FUSE transfer");
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");

@@ -50348,12 +50348,21 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: preserve both attachment histories across manager restart.**
-The test supervisor keeps session numbers and generation floors only in
-memory. In `gateware/frame`, give the named owner path a durable local
-handoff for each link. Start a fresh manager after clean export, refuse a
-stale Pool or an unresolved handback and verify both devices from Linux.
-Keep the state off the I/O path. No automated takeover after a crash.
+**Taken — FPGA gateware maintainer: serve a Linux directory tree and its metadata.**
+The card boot checks known paths but never enumerates a directory or
+follows a symlink. In `gateware/frame`, exercise directory listing, relative
+symlinks, cross-directory rename and user xattrs through the real named
+virtio-fs owner. Check the resulting tree and metadata after remount and
+read-only refusal without changing the block export. Trace any refusal to
+its owning layer. No alternate FUSE dispatcher.
+
+The [local manager](../gateware/frame/README.md#restart-the-local-manager)
+now saves one checksummed handoff per link. Fresh managers rejected both
+pre-write Pools and Linux verified the current disk and filesystem after
+replacement. Management loss left both links ineligible for automatic
+restart. The [handoff model](../proofs/guest-queue/CardPeer.v) assumes
+exclusive, durable local state. No power-loss test or automatic recovery
+of an uncertain grant.
 
 The [block grant](../gateware/frame/README.md#install-or-replace-a-storage-session)
 now carries the pinned sector count. After `tidefsctl volume resize`,

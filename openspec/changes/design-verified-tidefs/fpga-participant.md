@@ -151,8 +151,9 @@ The cost is per-attachment registers and comparison logic on the control
 path. Check the transition on the generated circuit. Exercise delayed
 traffic, refusal with debt outstanding, independent progress, and driver
 removal and reattachment. Reopen the members and check bytes and roots.
-This doesn't implement peer election, a durable session allocator, key
-distribution, or a board management processor.
+The circuit does not allocate sessions across power loss. Local management
+owns that history. Peer election, key distribution across hosts and a
+board management processor remain separate.
 
 ### Cross the PCIe clock once per logical transfer
 
@@ -603,17 +604,45 @@ Launch a fresh worker with a private control socket and no inherited guest
 memory. It can signal readiness only after the actual pin passes. Require
 positive card drain, successful export, a complete returned generation and
 successful child exit before launching a replacement. Keep the floor in
-the supervisor; neither EOF nor a partial reply can advance the session.
+local storage; neither EOF nor a partial reply can release the session.
 Use a new number and key and forget the old reply cache. Stop on failure:
 the manager cannot infer rollback from a missing terminator.
 
 Compare both links with the previous Linux boot, including the lost write,
 independent progress, no extra dispatch and old-copy refusal. Read the
-entire volume through Linux after driver and worker replacement. The
-supervisor is a disposable stand-in for the board manager. It does not
-survive its own restart. Keep setup and teardown off the data path and
-retain at most one live owner per link, not a server per request. Expect
-startup and import cost on each handoff, not on ordinary packets.
+entire volume through Linux after driver and worker replacement. Keep
+setup and teardown off the data path. Retain at most one live owner per
+link, not a server per request. Expect startup and import cost on each
+handoff, not on ordinary packets.
+
+### Restart local management between grants
+
+At `02d805070` the simulator guesses the next number and the supervisor
+is the only copy of the closing generation. Neither protects an operator
+who restarts both processes. Give each attachment one separately enrolled
+record on trusted local storage. Bind it to the MAC pair, attachment,
+Pool, dataset and device kind, not the current path or read-only policy.
+Retain no key. Don't initialize missing state on service startup.
+
+Hold an exclusive lock while admitting and serving. Check the saved
+floor before writable activation, even if a new caller supplies a lower
+one. A failed probe exposes no grant. After pinning, sync the new session
+and opening generation as busy **before** sending the first grant byte.
+Give the card the actual number instead of asking it to count handoffs.
+Write the clean closing generation only after positive drain, a complete
+return and successful worker exit. Refuse missing, damaged, busy or
+mismatched records and exhausted numbers. A crash before publishing a
+grant can require manual recovery. Never infer clean return from an
+unlocked file. No lock or state I/O per packet.
+
+Assume a single non-rollback history and a local filesystem that honors
+locking and sync. A checksum detects accidental damage, not substitution.
+This is not replicated fencing. A worker alone cannot certify its own
+exit, so put the two syncs in the manager. Do not write to the exported
+Pool for this purpose: read-only grants must leave it untouched. Run a
+fresh manager per session on both Linux devices, try pre-write copies,
+and disconnect management with the MAC still live. Any grant on lost
+return, or either device needing in-memory session history, fails the test.
 
 ### Admit a read-only named volume
 

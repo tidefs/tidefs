@@ -11,7 +11,8 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from storage import receive
+from manager import enroll, receive
+from storage import manager, provision, refused, require
 
 
 def stop(child):
@@ -30,28 +31,36 @@ def manager_command(stack, peer, cli, kind):
 
 
 def disconnect(peer, cli):
-    # Keep the MAC connected. Management EOF alone must refuse handback.
+    # Keep Ethernet connected. A closed control stream does not certify
+    # drain; even after both processes exit a restart must refuse service.
     for kind in ('file', 'block'):
         with ExitStack() as stack:
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            selection, root, _ = provision(cli, directory, kind == 'file')
+            history = directory / 'history'
+            enroll(history, selection, 0)
             wire, ethernet = socket.socketpair(type=socket.SOCK_SEQPACKET)
-            manager, local = socket.socketpair()
-            for sock in (wire, ethernet, manager, local):
+            card, local = socket.socketpair()
+            for sock in (wire, ethernet, card, local):
                 stack.enter_context(sock)
-            child = sp.Popen(manager_command(stack, peer, cli, kind), stdin=ethernet, stdout=local,
-                             stderr=sp.PIPE, start_new_session=True)
-            stack.callback(stop, child)
-            local.close()
-            manager.settimeout(120)
-            if len(receive(manager, 69)) != 69:
-                _, errors = child.communicate(timeout=120)
-                sys.stderr.buffer.write(errors)
-                raise SystemExit(f'{kind}: no grant before disconnect')
-            manager.close()
-            _, errors = child.communicate(timeout=120)
-            if not child.returncode or b'card disconnected before handback' not in errors:
-                sys.stderr.buffer.write(errors)
-                raise SystemExit(f'{kind}: disconnect not refused')
-            print(f'PASSED {kind} disconnect refused before handback', flush=True)
+            card.settimeout(120)
+            wrong = dict(selection, attachment=selection['attachment'] + 1)
+            refused(peer, history, wrong, root, b'mismatched attachment history', ethernet)
+            with manager(peer, history, selection, root, local, ethernet) as (child, report, errors):
+                local.close()
+                receive(card, 77)
+                refused(peer, history, selection, root, b'attachment already managed', ethernet)
+                card.close()
+                require(child.wait(timeout=120) != 0 and not report.recv(1), 'unexpected clean return')
+                errors.seek(0)
+                require(b'card disconnected before handback' in errors.read(), 'wrong disconnect error')
+            refused(peer, history, selection, root, b'unresolved attachment handback', ethernet)
+            history.write_bytes(history.read_bytes()[:-1])
+            refused(peer, history, selection, root, b'damaged or mismatched', ethernet)
+            exhausted = directory / 'exhausted'
+            enroll(exhausted, selection, (1 << 64) - 1)
+            refused(peer, exhausted, selection, root, b'sessions exhausted', ethernet)
+            print(f'PASSED {kind} disconnect, concurrent, unresolved and invalid restart refusal', flush=True)
 
 
 def boot(kernel, initrd, card, peer, cli, *links):

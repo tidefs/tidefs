@@ -131,6 +131,52 @@ Proof.
   intros [= E F]. subst floor next. intuition.
 Qed.
 
+(* One record per attachment. A process restart observes only the
+   last durable record. Assume exclusive access and no storage rollback.
+   No grant bytes leave until [Busy] has reached stable storage. *)
+Module Handoff.
+Inductive RecordState := Clean (last floor : nat) | Busy (session opened : nat).
+Definition issue (record : RecordState) (same synced : bool) (limit probe opened : nat) :=
+  match record with
+  | Clean last floor =>
+      if same && synced && (last <? limit) && (floor <=? probe) && (probe <=? opened)
+      then Some (Busy (S last) opened) else None
+  | Busy _ _ => None
+  end.
+Definition finish (session opened : nat) (drained exited : bool) (record : option nat) :=
+  match replace_owner session opened drained exited record with
+  | Some (_, closed) => Clean session closed
+  | None => Busy session opened
+  end.
+
+Theorem grant_is_durable last floor same synced limit probe opened issued :
+  issue (Clean last floor) same synced limit probe opened = Some issued ->
+  same = true /\ synced = true /\ S last <= limit /\ floor <= probe /\ probe <= opened /\
+  issued = Busy (S last) opened.
+Proof.
+  unfold issue. destruct (same && synced && (last <? limit) && (floor <=? probe) &&
+    (probe <=? opened)) eqn:H; [|discriminate].
+  repeat rewrite andb_true_iff in H. rewrite Nat.ltb_lt in H.
+  repeat rewrite Nat.leb_le in H. intros [= E]. subst issued. intuition.
+Qed.
+
+Theorem unfinished_refuses session opened same synced limit probe next :
+  issue (Busy session opened) same synced limit probe next = None.
+Proof. reflexivity. Qed.
+
+Theorem restarted_grant session opened drained exited record same synced limit probe next issued :
+  issue (finish session opened drained exited record) same synced limit probe next = Some issued ->
+  exists closed, drained = true /\ exited = true /\ record = Some closed /\
+    opened <= closed /\ closed <= probe /\ probe <= next /\
+    issued = Busy (S session) next.
+Proof.
+  unfold finish. destruct (replace_owner session opened drained exited record)
+    as [[number closed]|] eqn:R; [|discriminate].
+  apply successor_requires_return in R. intros G. apply grant_is_durable in G.
+  exists closed. intuition.
+Qed.
+End Handoff.
+
 (* The card names a dataset, not a FUSE opcode allowlist. The ordinary
    mount resolves the effective catalog property, including inheritance.
    [opened] includes successful policy resolution and runtime admission. *)
