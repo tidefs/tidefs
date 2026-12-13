@@ -14669,6 +14669,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, implement the new-format mounted singleton overwrite and reuse cycle.**
+Use the selected arena and placement contract below on disposable media.
+This does not change legacy mounted admission, append replay or import.
+
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)
 binds admission to placement, checkpoint, recovery and retirement. Do not
