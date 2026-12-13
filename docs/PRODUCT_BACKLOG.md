@@ -22530,11 +22530,40 @@ evidence manifest SHA-256
 Guest staging directory `loop-sibling.neVJLh` retains the log and member
 hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
 
-**Taken — session b851, real-loop lifecycle on the signed host package.**
-Exercise the existing foreground replacement and rebuild matrix with FUSE
-and ublk on the unchanged `tidefs/tidefs@67e854024` install. This retests
-managed-root admission, overlap refusal and same-locator rebuild resume;
-it does not take over the mixed-mirror throughput or rollback work.
+**Signed package repeat: disjoint replacement and rebuild pass; the whole
+live-image check remains timing-sensitive.** The offline, signature-verified
+`tidefs/tidefs@67e854024` package ran the six rows independently on the QA
+host's Linux `7.0.0-44-generic`. The disjoint replacement refused with a
+detached, read-only or overmounted root, a child FUSE mount or an attached
+ublk volume. After the child unmount and acknowledged volume detach, the
+same owner completed replacement. A cold owner read the exact FUSE file
+and ublk bytes. All three rebuild rows passed, including refusal of an
+overlapping remap and completion with the original identity after restoring
+the disjoint mapping.
+
+The full unmodified run stopped at the survivor-overlap row after a correct
+refusal but changed live image hashes. A separate unmodified run of each row
+passed survivor overlap and gave the same hash mismatch for predecessor
+overlap. In three fresh runs, a private kernel block trace bracketed each
+baseline, command, reply and postimage with markers. No trace events were
+lost. Both overlap targets refused without a topology commit. Two rows had
+identical whole images and exact cold readback. The third reproduced the
+hash mismatch: the owner submitted 18 data-write bios to the member loops
+during the baseline scans, before the command. No data-write bios reached
+any of the three target loop devices between command and reply or between
+reply and the first postimage in any of the traced rows. Two rows did show
+flush-only submissions to the retained members during the command. This
+does not turn the failed whole-image comparisons into passes or establish
+physical persistence. The installed package's Linux 7.3.8 kernel was
+verified but not booted for these host-loop runs.
+
+Guest b851 retained console logs and kernel traces, not disposable images:
+
+| Evidence directory | Manifest SHA-256 |
+| --- | --- |
+| `m3-exact-loop-lifecycle.hJd8Gb` (unchanged full run) | `be70743beb05ed077f725f287e7145cf42aec97b9893edad965cf537a791c7a7` |
+| `m3-exact-loop-lifecycle.vvCbpV` (separate unchanged rows) | `bf1bca66d3d69731a06856f5f3056b3c919647e61c9a1f291ec1e9b903b0697f` |
+| `m3-loop-refusal-trace.i6uwjR` (fresh traced rows) | `a34854c198d93ee6df961b3e25612590f55de4a9dbf8df704a3186401c8aa914` |
 
 **Supervised device replacement with the sole writable root.** The offline
 package archived at `tidefs/tidefs@845eebbd3` passed all six real-loop
