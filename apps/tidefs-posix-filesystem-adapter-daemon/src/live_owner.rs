@@ -1856,13 +1856,9 @@ fn dispatch_request(
         LivePoolAdminCommand::SnapshotScrub => {
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
-        LivePoolAdminCommand::SnapshotExtract => match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner
-                .handle_live_snapshot_extract_request(&request)
-                .unwrap_or_else(|_| unsupported_admin_command_response(&request)),
-            #[cfg(feature = "block-volume")]
-            LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
-        },
+        LivePoolAdminCommand::SnapshotExtract => {
+            snapshot_extract(&request, admin, export_completion, shutdown)
+        }
         #[cfg(feature = "replication-io")]
         LivePoolAdminCommand::SnapshotSend => match admin {
             LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner
@@ -2138,6 +2134,66 @@ impl BlockExportState {
 enum SnapshotSourceKind {
     MountedFilesystem,
     Volume,
+}
+
+fn snapshot_extract(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    let primary = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner,
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => return delegate_admin_request(request, admin),
+    };
+    let extract = |owner: &SharedPoolDatasetOwner| {
+        // Do not take the FUSE engine lock: output may be on this mount.
+        owner.handle_live_snapshot_extract_request(request)
+            .unwrap_or_else(|_| unsupported_admin_command_response(request))
+    };
+    let source = match request_arg_str(&request.args, "target") {
+        Ok(Some(target)) => match canonical_snapshot_source(target) {
+            Ok(source) => source,
+            Err(error) => return live_admin_typed_error(error),
+        },
+        Ok(None) => return extract(primary),
+        Err(error) => return live_admin_typed_error(error),
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(inventory) = &completion.state.secondary {
+        // Keep the selected attachment alive, including when output is on
+        // that mount. Its FUSE callbacks do not need the mount registry lock.
+        let Ok(mounts) = inventory.lock() else {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        let (source_id, primary_id) = {
+            let owner = mounts.primary.borrow();
+            (owner.dataset_catalog().lookup(source).ok(), owner.mounted_dataset_id())
+        };
+        let Some(source_id) = source_id else {
+            return filesystem_snapshot_unmounted(source);
+        };
+        if let Some(mount) = mounts.mounts.iter().find(|mount| mount.dataset_id == *source_id.as_bytes()) {
+            if mount.session.guard.is_finished() || !mount.unmount.is_visible() {
+                return filesystem_snapshot_unmounted(source);
+            }
+            return extract(&mount.owner);
+        }
+        if primary_id != *source_id.as_bytes()
+            || !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible)
+        {
+            return filesystem_snapshot_unmounted(source);
+        }
+        return extract(primary);
+    }
+    let _ = (completion, shutdown, source);
+    // Without a mount registry the selected owner's handler still checks the
+    // target against its exact mounted dataset under the read guard.
+    extract(primary)
 }
 
 fn snapshot_scrub(

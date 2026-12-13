@@ -3338,9 +3338,25 @@ impl SharedPoolDatasetOwner {
         }
         let args = live_admin_args_to_json(&request.args);
         let wants_json = request.output.wants_json();
-        let name = match live_admin_arg(&args, "snapshot_name") {
-            Ok(value) => value,
-            Err(err) => return Ok(live_admin_error(2, err)),
+        let name = match request.args.0.get("target") {
+            Some(LivePoolAdminArg::String(target)) => {
+                let Some((source, name)) = target.rsplit_once('@') else {
+                    return Ok(live_admin_error(2, "snapshot extract: target requires FILESYSTEM@SNAPSHOT"));
+                };
+                if source.is_empty() || source.contains('@') || name.is_empty() || name.contains('/') {
+                    return Ok(live_admin_error(2, "snapshot extract: target must name one filesystem and one snapshot"));
+                }
+                // Revalidate under the same Pool guard used to read the snapshot.
+                if !fs.dataset_catalog().lookup(source).is_ok_and(|id| *id.as_bytes() == fs.mounted_dataset_id()) {
+                    return Ok(live_admin_error(1, format!("filesystem snapshot source '{source}' is not mounted by this live owner")));
+                }
+                name
+            }
+            None => match live_admin_arg(&args, "snapshot_name") {
+                Ok(value) => value,
+                Err(err) => return Ok(live_admin_error(2, err)),
+            },
+            Some(_) => return Ok(live_admin_error(2, "snapshot extract: target must be a string")),
         };
         let file_path = match live_admin_arg(&args, "file_path") {
             Ok(value) => value,

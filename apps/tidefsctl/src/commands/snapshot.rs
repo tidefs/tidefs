@@ -766,11 +766,8 @@ pub struct SnapshotExportArgs {
 /// Snapshot names follow the `@` prefix convention, e.g. `mypool@mysnap`.
 #[derive(Args, Debug)]
 pub struct SnapshotExtractArgs {
-    /// Root (POOL@SNAPSHOT) or, with --devices, POOL/FILESYSTEM@SNAPSHOT
-    #[arg(
-        value_name = "SNAPSHOT_NAME",
-        help = "Root (POOL@SNAPSHOT) or, with --devices, POOL/FILESYSTEM@SNAPSHOT"
-    )]
+    /// POOL@SNAPSHOT or POOL/FILESYSTEM@SNAPSHOT
+    #[arg(value_name = "SNAPSHOT_NAME")]
     pub snapshot_name: String,
 
     /// File path within the snapshot to extract
@@ -3152,13 +3149,20 @@ fn handle_extract(args: SnapshotExtractArgs) {
             .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
         return;
     }
-    let (pool_name, snapshot_name) = match args.snapshot_name.split_once('@') {
+    let (pool_name, snapshot_arg) = match args.snapshot_name.split_once('@') {
+        Some((source, _)) if source.contains('/') => {
+            let named = parse_named_snapshot_target(&args.snapshot_name)
+                .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
+            // An older owner requires snapshot_name and cannot mistake a named
+            // request for a request to read its primary filesystem.
+            (named.pool, ("target", LivePoolAdminArg::String(named.target)))
+        }
         Some((pool, snap)) if !pool.is_empty() && !snap.is_empty() => {
-            (pool.to_string(), snap.to_string())
+            (pool.to_string(), ("snapshot_name", LivePoolAdminArg::String(snap.to_string())))
         }
         _ => {
             eprintln!(
-                "tidefsctl snapshot extract: invalid snapshot name '{}'; expected pool@snapshot form (e.g. mypool@mysnap)",
+                "tidefsctl snapshot extract: invalid snapshot name '{}'; expected POOL@SNAPSHOT or POOL/FILESYSTEM@SNAPSHOT",
                 args.snapshot_name
             );
             process::exit(1);
@@ -3188,10 +3192,7 @@ fn handle_extract(args: SnapshotExtractArgs) {
         &pool_name,
         false,
         super::live_owner::live_admin_args([
-            (
-                "snapshot_name",
-                LivePoolAdminArg::String(snapshot_name.clone()),
-            ),
+            snapshot_arg,
             ("file_path", LivePoolAdminArg::String(file_path)),
             ("output", output),
         ]),

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import List Arith.PeanoNat.
 Import ListNotations.
 
 (* The resolver supplies the distinct reachable UUIDs for the requested
@@ -20,3 +20,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions request_targets_the_unique_uuid.
 Print Assumptions two_reachable_uuids_refuse_before_request.
+
+(* The selected filesystem handle is usable for a qualified extraction only
+   if the catalog still maps the source to that exact mounted dataset. *)
+Definition admits_named_extract (source : option nat) (mounted : nat) : bool :=
+  match source with Some requested => Nat.eqb requested mounted | None => false end.
+
+Theorem named_extract_requires_exact_mount source mounted :
+  admits_named_extract source mounted = true <-> source = Some mounted.
+Proof.
+  destruct source as [requested|]; cbn.
+  - rewrite Nat.eqb_eq. split; intro H; congruence.
+  - split; discriminate.
+Qed.
+
+Print Assumptions named_extract_requires_exact_mount.
