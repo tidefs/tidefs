@@ -29285,6 +29285,26 @@ qualifies this one serial handoff workload, not large sibling closure
 cost, independent reproduction, concurrent writers, native, power-loss
 recovery or throughput at equal durability.
 
+**Private bounded sibling check.** Runtime collects at most 4,096 volume
+references by following the authenticated map and leaf metadata, without
+rereading payload bodies. It sorts and reuses the complete set for the
+same exact volume root. A changed root requires a new walk; an oversized
+closure declines the optimization, not the underlying integrity checks.
+The existing scrub path still verifies payloads. Nothing is written for
+this cache, and it grants no independent authority to select or reuse
+storage. The candidate covers one ordinary, unchanged volume, not
+multiple siblings or a large-volume admission guarantee.
+
+Against the old full walk, the Linux loop test matched the protected key
+set, rejected an incomplete set, and protected a newly selected key after
+an actual volume flush. The private candidate completed all six refills in
+both profiles with the same counts, one six-key build per live FUSE owner,
+and passed the selector interruption, Strict damage refusals and named
+block handoff again. Rocq checked the exact-set rules, not the Rust walker
+or the I/O. Candidate `f5b42aa46449c333bdb59d7308837cf7a0679eb30803254986cf4111e0220d56`;
+source, proof and Linux evidence bundle
+`331598f45949fd56b5ca029a6a6f872d469a3e862054b2d835eb51cc8ec7117e`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
