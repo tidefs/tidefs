@@ -286,3 +286,60 @@ current trace observes only the barriers and the interval between them.
 | Focused Linux tests and mounted cuts SHA-256 | `1536b0ee0ee803efc2a10ff5f1efb25009296bb57eeea5a6679d4a5fafe09d83` |
 | Diagnostic trace SHA-256 | `bbf55ee6200fe03e4b01ea5a686bcdb0fa811566ab2aa9d9598158faaa194dc4` |
 | Uninstrumented comparison SHA-256 | `320f2271d2ea0c8d06e34c99a27778bc2fa07e423f0ab8a6bafeeed38a4dbc1b` |
+
+## Single-client write phases
+
+The witness and normal-selector barriers are the largest measured cost
+on the folded-retirement baseline. The trip through the host WRITE
+service is the next largest measured interval outside the publisher.
+The clean `fsync` after a successful WRITE is much smaller in this fixture.
+
+The diagnostic build records monotonic timestamps in the FUSE owner,
+host WRITE service, and publisher. The reader joins events by placement
+birth and checks that every timed write has a complete sequence. It joins
+the barriers and following clean `fsync` by serial order; this is valid
+only with one client and one outstanding write. Three runs covered 576
+timed overwrites and verified exact live and retained bytes after reopen.
+Log writes went to the guest's private `/run` tmpfs. Tracing adds overhead:
+27 MiB/s and 6.02 ms p95 on this build are not new gate scores. Use the
+uninstrumented folded-retirement comparison for the gate.
+
+| Interval | Median (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| FUSE owner ingress to WRITE reply preparation | 4.089 | 5.638 |
+| Sealed buffer to collected host completion | 0.941 | 1.256 |
+| Host worker execution within that round trip | 0.312 | 0.420 |
+| Publication submission to start of the publisher | 0.066 | 0.091 |
+| Publisher start through selector convergence | 2.589 | 3.833 |
+| Both barriers combined, within publication | 2.013 | 3.195 |
+| Witness barrier | 1.308 | 2.396 |
+| Normal-selector barrier | 0.697 | 0.878 |
+| Page preparation after predecessor verification | 0.160 | 0.270 |
+| Staged-page and payload readback and verification | 0.148 | 0.242 |
+| Publisher convergence to WRITE reply preparation | 0.104 | 0.147 |
+| Clean `fsync` verification | 0.042 | 0.074 |
+
+Each column is the median of the three per-run statistics. The intervals
+overlap and their percentiles do not add. Host worker execution includes
+member checks, sealed-buffer read, digest verification, and the positioned
+write. The trace does not isolate those operations or separate CPU time
+from scheduling. In particular, the host round trip is not a measurement
+of any single `sendmsg`, copy, or custody check.
+
+Keep both selector barriers on this runtime. Dropping the witness barrier
+could let a normal selector become durable before its root or data;
+recovery currently fails on a bad selected closure rather than trying an
+older one. Dropping the normal barrier could acknowledge an overwrite
+whose normals are lost after power failure. Any alternative needs an
+explicit persistence contract, formal ordering and crash oracles before
+benchmarking, including lost and reordered writes. In parallel, isolate
+host admission and handoff costs without weakening owner authentication
+or releasing placement custody early. Neither a faster clean `fsync` nor
+ready-pair publication addresses the largest single-client interval.
+
+| Item | Pin |
+| --- | --- |
+| Uninstrumented runtime | `c6b837443e2dd114e19c836a22712d60c16ccb6a` |
+| Diagnostic source | `2f4b24846f62d5df014ad2c8d1d9853bc60966a2` |
+| Diagnostic mount SHA-256 | `19450c790a9793342b48c780e9ec9e76821cd64fed75654b03a86eb3e1d4a7f6` |
+| Diagnostic comparison SHA-256 | `afacc0e84fd52da09826e85bdb19d11cf54cb16f0a04bd01799393cd378fd655` |

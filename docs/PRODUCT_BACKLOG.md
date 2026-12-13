@@ -14680,7 +14680,10 @@ under their shared selector. Arena still misses the OpenZFS target:
 Its p95 is higher in both cases. Keep the runtime off master.
 The [ready-pair experiment](../validation/mounted-overwrite-arena/COMPARISON.md#ready-pair-experiment-keep-separate)
 saved only two of 384 publications per traced two-client run. Leave it on
-its experiment branch and measure the remaining single-write stages.
+its experiment branch. The [single-client trace](../validation/mounted-overwrite-arena/COMPARISON.md#single-client-write-phases)
+measured 2.01 ms in the two barriers and 0.94 ms in the host WRITE round
+trip at median. Keep the current persistence contract while isolating host
+handoff costs and evaluating a separately proved publication protocol.
 
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)
