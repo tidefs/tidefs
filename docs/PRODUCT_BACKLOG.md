@@ -1593,7 +1593,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     and neither had selected a compact inventory. [Signed `76cb3a726`](../validation/power-cut/README.md#tight-mirror-after-detached-mirror-edits)
     still refused the full load; the separate refusal/cut recovered and
     rolled back exactly. The first rejected live charge and pending
-    reclaim remain unknown. Preserve both synced
+    reclaim remain unknown.
+    **Taken — session 926a, first live refusal on the 64 MiB mixed mirror.**
+    Capture the charge and reclamation state at the actual rejection in
+    the two-writer carrier. This does not claim standalone or singleton
+    refill, independent filesystem grant conversion or cold import. Preserve both synced
     prefixes on refusal. Require both writers, cold checks, rollback and
     export to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
