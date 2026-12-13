@@ -3928,12 +3928,12 @@ root that failed authentication, and a competing claim left the member's
 bytes and modification time unchanged. The existing rooted and empty-Pool
 setter and the block-only property read still pass.
 
-**Taken — snajpagent 1c37, explicit offline canonical root creation.**
-A Linux operator test creates a named filesystem first, then asks to create
-the Pool root. The CLI reports success but assigns a named-dataset ID.
-Restore the canonical root identity and verify that the existing named
-filesystem keeps its ID and data. Do not initialize a root for unrelated
-commands or weaken offline custody.
+**Explicit offline creation restores the canonical root identity.** Linux
+previously returned a named-dataset ID for an explicit root request. Creation
+now selects the reserved root ID. A wrong key is refused before member writes
+when the Pool already has an authenticated filesystem. FUSE reopened the
+canonical root and the named filesystem separately; the named ID and synced
+bytes were unchanged. Duplicate root creation still refuses.
 
 **Unchanged offline Pool property updates stay read-only.** On Linux,
 repeating a stored override or clearing an absent override issued no
