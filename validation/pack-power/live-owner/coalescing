@@ -92,6 +92,66 @@ write_coalescing() {
     printf '%s\n' "$inst" >/backing/old.instance
 }
 
+write_shared_slice() {
+    attach_pack_fixture
+    head -c 65536 /dev/urandom >/tmp/twin
+    dd if=/tmp/twin of=/tmp/shared-tail bs=4096 skip=8
+    for first in 2097152 2228224; do
+        fd-check write "$first" /tmp/twin
+        packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    done
+    old=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
+    [ "${#old}" = 64 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$old")" = 65536 ]
+    for first in 2097152 2228224; do
+        head -c 32768 /dev/urandom >"/tmp/head.$first"
+        fd-check write "$first" "/tmp/head.$first"
+        fd-check read "$((first+32768))" /tmp/shared-tail
+    done
+    if packs retire "$old" --instance "$inst" >/tmp/refused 2>&1; then exit 52; fi
+    grep -q 'retained by a selected root or open reader' /tmp/refused
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 3145728 /tmp/new
+    touch /backing/live.sha /backing/old.instance /backing/victim /backing/shared.pack /backing/snapshot.pack
+    fill_backing
+    size=$(stat -c %s /backing/fill)
+    truncate -s "$((size-28672))" /backing/fill
+    sync
+    before=$(stat -f -c %f /backing)
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 53; fi
+    grep -q 'No space left on device' /tmp/refused
+    packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    if ! grep -Fq "$old" /tmp/coalesced; then
+        echo PACK-SHARED-STILL-RETAINED
+        exit 54
+    fi
+    shared=$(ls /backing/packs/.selected | grep -Fxv -e "$snapshot_pack" -e "$old")
+    [ "${#shared}" = 64 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$shared")" = 32768 ]
+    cmp -s /tmp/shared-tail "/backing/packs/.selected/$shared"
+    expect_coalesce_retirement "$old"
+    [ ! -e "/backing/packs/$old" ]
+    [ ! -e "/backing/packs/.selected/$old" ]
+    freed=$(stat -f -c %f /backing)
+    [ "$freed" -ge $((before+8)) ]
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-16)) ]
+    for first in 2097152 2228224; do
+        fd-check read "$first" "/tmp/head.$first"
+        fd-check read "$((first+32768))" /tmp/shared-tail
+    done
+    fd-check read 1048576 /tmp/first-live
+    fd-check read 3145728 /tmp/new
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$old" >/backing/victim
+    printf '%s\n' "$shared" >/backing/shared.pack
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    echo "PACK-SHARED-REUSE before=$before freed=$freed after=$after"
+}
+
 expect_coalesce_retirement() {
     reply=$(packs retire "$1" --instance "$inst" 2>&1) || { printf '%s\n' "$reply"; return 1; }
     printf '%s\n' "$reply" | grep -q '"retired":[[:space:]]*true' || { printf '%s\n' "$reply"; return 1; }
