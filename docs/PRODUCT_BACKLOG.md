@@ -13099,9 +13099,13 @@ reserved span and one flat directory. It does not show bounded commit
 cost as live data grows. The [archive run](../validation/source-tree-slice/README.md#stock-tar-with-a-wider-detached-arena)
 recovered the complete fixture after explicit sync and owner loss. Hosted
 close spent more owner CPU than either control in both runs. Keep the
-format off `master`; bound the publisher's work to changed allocation
-rows and their protection edges. Existing carrier, allocator, repair and
-membership claims keep their current owners.
+format off `master`. Reusing an exact checked parent edge eliminated
+rereads for unrelated commits and snapshots of an unchanged file. A
+replacement still required a fresh check (tidefs/tidefs@fad79d378).
+The publisher still visits all tracked edges and encodes a flat
+allocation directory. Bound both costs to changed groups and their
+protection edges. Existing carrier, allocator, repair and membership
+claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

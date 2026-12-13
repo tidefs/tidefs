@@ -323,3 +323,16 @@ physical disk parity with OpenZFS.
 | Experiment report | `tidefs/tidefs@2b79b7743` |
 | Original refusal log | `4d48c7489fe31f209223ce6113067910fe2ab6c1da3c467fcbab5951a403d36b` |
 | Build and four archive runs | `411ef669670598e80f2cdb8b71312459c7c671ba55098cee943f1a5e9f22be5b` |
+
+The parent-edge experiment reused a checked live receipt and child birth
+when an unrelated commit or snapshot did not change the file. Replacing
+the live file required one strict parent read; the old snapshot still
+returned its own bytes. All four archive runs reopened with the same
+payload digest after sync and owner loss. Hosted extraction still took
+6.585 and 6.330 s versus 5.631 s on stock TideFS. The change avoids reads
+but still visits the tracked edge set and writes a flat directory.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Exact parent-edge trial | `tidefs/tidefs@fad79d378` |
+| Linux build, archive, mounted and Rust tests | `555f3d59b99238ff1f9122abfa14b4f6391fd26482ea9c8578984dc7c9a16886` |
