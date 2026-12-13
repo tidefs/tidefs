@@ -205,7 +205,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram else 4 if opts.stale_reader_budget else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner or opts.peer_cache_status
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
@@ -269,6 +269,17 @@ def stage(opts, report, tmp):
             other = f'peer_cache_slots = {1 - opts.peer_cache_slots}'
             require(config.splitlines().count(expected) == 1, 'deployment did not encode its budget once')
             (role / 'peer-cache-mismatch.toml').write_text(config.replace(expected + '\n', other + '\n', 1))
+        if opts.stale_reader_budget and slot == status_reader:
+            config = deployment.read_text()
+            expected = f'peer_cache_slots = {opts.peer_cache_slots}\n'
+            require(config.count(expected) == 1, 'deployment did not encode its budget once')
+            other = f'peer_cache_slots = {1 - opts.peer_cache_slots}\n'
+            for name, value in (('different', other), ('omitted', '')):
+                (role / f'reader-{name}-budget.toml').write_text(config.replace(expected, value, 1))
+            for ident in (3, 4):
+                stage_key(f'r{ident}', role / f'cert/r{ident}.key')
+                readers += f'reader_{ident}_holder={READERS[ident-1]}\n'
+            readers += 'stale_reader_budget=1\n'
         if slot <= 3:
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
@@ -467,7 +478,8 @@ class Lab:
         require(slot not in self.vm, 'a disk already has a running VM')
         successor_probe = mode == 'after-issue-cut' and self.opts.successor_read_probe_cut
         # Keep the deliberate EIO in dmesg without splitting test markers on the serial console.
-        loglevel = 3 if mode == 'read-replacement' and self.opts.peer_cache_mismatch else 4
+        loglevel = 3 if mode == 'read-replacement' and (
+            self.opts.peer_cache_mismatch or self.opts.stale_reader_budget) else 4
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with guest:
             self.wire[slot] = self.stack.enter_context(switch)
@@ -729,6 +741,8 @@ class Lab:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
                     if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                        self.frame_connects += 1
+                    if self.opts.stale_reader_budget and slot == 7 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -1385,7 +1399,17 @@ def replacement_reader(lab):
     lab.isolated_voters.clear()
     lab.spawn(1, 'source', log_label='replacement-source')
     lab.wait('source grant in successor majority', lambda: lab.has(1, 'cluster frame source: grant '), 90)
+    before, calls, traffic = lab.roce.copy(), lab.frame_connects, lab.traffic.copy()
     lab.spawn(7, 'read-replacement', 1)
+    if lab.opts.stale_reader_budget:
+        lab.wait('stale reader budgets refused before export',
+                 lambda: lab.has(7, 'CUT-STALE-READER-BUDGET-REFUSED'), 85, holders=(7,))
+        require(lab.roce == before and lab.frame_connects == calls and
+                any(lab.traffic[s, 7] > traffic[s, 7] for s in (1, 6)),
+                'stale readers must reach the voters but not the frame source')
+        check_stale_reader_budget(lab.lines[7], lab.opts.peer_cache_slots)
+        lab.vm[7].stdin.write(b'READ-CORRECT-BUDGET\n')
+        lab.vm[7].stdin.flush()
     lab.wait('exact cold ublk read with promoted voter', lambda: lab.has(7, 'CUT-REPLACEMENT-COLD'), 90)
     # Either member of the only successor majority may answer holder RPCs.
     # The promoted voter must vote, but need not serve this reader directly.
@@ -2030,6 +2054,26 @@ def client_service_expiry(lab, expiry_window):
             'client-only expiry did not preserve the isolated voter and current quorum')
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     print('PASS: a fresh holder skipped an expired TLS service route and the current majority served exact I/O', flush=True)
+
+
+def check_stale_reader_budget(lines, slots):
+    for role in ('writer', 'operator'):
+        previous = None
+        for phase in ('before-stale', 'after-different', 'after-omitted'):
+            marker = f'CUT-PEER-STATUS {phase} {role} '
+            encoded, = [line.removeprefix(marker) for line in lines if line.startswith(marker)]
+            view = json.loads(encoded)
+            require(view['status'] == 'confirmed' and view['source'] == 'quorum' and
+                    view['voter_slot'] in (1, 4), 'stale reader checked without successor quorum')
+            require(view['peer_cache'] == {'limit_bytes': slots * 131072, 'charged_bytes': 0},
+                    'stale reader changed the cache allowance or charge')
+            grant, = view['grants']
+            require(grant['holder'] == READERS[0] and grant['peer_cache_charged'] is False,
+                    'stale reader obtained a grant or changed the source grant')
+            current = (view['applied_index'], grant)
+            require(previous is None or previous == current, 'stale reader changed the committed prefix')
+            previous = current
+    print('PASS: changed and omitted reader budgets refused without a grant, charge or frame request', flush=True)
 
 
 def check_peer_cache_status(lines, slots, voters=(1, 2, 3)):
@@ -3100,6 +3144,8 @@ def main():
                         help='check confirmed cache charges through a minority, restored quorum and clean return')
     parser.add_argument('--peer-cache-mismatch', action='store_true',
                         help='refuse the opposite budget on the existing promoted journal')
+    parser.add_argument('--stale-reader-budget', action='store_true',
+                        help='refuse a different or omitted reader budget on the promoted quorum')
     parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
                         help='compare zero and one committed slots on the same RXE reader workload')
     parser.add_argument('--reader-host-ram',
@@ -3340,6 +3386,9 @@ def main():
     require(not opts.peer_cache_mismatch or (opts.replacement_reader and opts.peer_cache_status and
                                              opts.peer_cache_slots is not None),
             '--peer-cache-mismatch requires --replacement-reader, --peer-cache-status and a cap')
+    require(not opts.stale_reader_budget or (opts.replacement_reader and opts.peer_cache_status and
+                                             opts.peer_cache_slots is not None),
+            '--stale-reader-budget requires --replacement-reader, --peer-cache-status and a cap')
     if opts.peer_cache_status:
         require(opts.replacement_reader or (opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free'), '--peer-cache-status requires a direct warm/minority fixture')
@@ -3432,7 +3481,8 @@ def main():
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
-                   'live_block_promotion', 'peer_cache_status', 'peer_cache_mismatch'} if selected == 'block_replace' else {selected}
+                   'live_block_promotion', 'peer_cache_status', 'peer_cache_mismatch',
+                   'stale_reader_budget'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and

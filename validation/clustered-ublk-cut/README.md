@@ -583,6 +583,16 @@ all journal file bytes are unchanged, and the host compares the whole
 member device. The live reader still refuses I/O and both status roles
 report `unknown` until the original configuration restores the majority.
 
+Add `--stale-reader-budget` to test reader admission on the promoted quorum.
+Before the normal attach, try two separately enrolled readers in the same
+guest: one with the opposite slot count and one with the field removed.
+Neither may leave a ublk device, socket, host RAM cell, committed grant, or
+charge. Both status roles must confirm the same committed index and source
+grant before and after the refusals. Use a fresh enrollment for the correct
+deployment because even a refused activation may spend its local single-use
+marker. The final attachment still checks cold and repeated reads, minority
+refusal, recovery, and exact grant returns.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's

@@ -101,7 +101,7 @@ if [ -n "${long_fragments:-}" ]; then
     export TIDEFS_FIXTURE_LONG_FRAGMENTS=1
 fi
 reader() {
-    exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
+    exec tidefsctl block attach-reader --deployment "${5:-/deployment.toml}" --holder "$1" \
         --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
 }
 iface=
@@ -649,12 +649,27 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             rc=0
             tidefsctl cluster volume-status --deployment /deployment.toml --json "$@" >/peer-status.log 2>&1 || rc=$?
             case "$phase:$rc" in
-                minority:2|open:0|restored:0|returned:0) ;;
+                minority:2|open:0|restored:0|returned:0|before-stale:0|after-different:0|after-omitted:0) ;;
                 *) cat /peer-status.log; fail "unexpected $role cache status exit $rc for $phase";;
             esac
             printf 'CUT-PEER-STATUS %s %s ' "$phase" "$role"
             cat /peer-status.log
         done
+    }
+    stale_reader_budget() {
+        stale=$1
+        rc=0
+        (reader "$2" "$3" /state/private "$source" "/reader-$stale-budget.toml") >/stale-reader.log 2>&1 || rc=$?
+        cat /stale-reader.log
+        [ "$rc" = 1 ] && grep -Fq 'reader grant unconfirmed; no device attached' /stale-reader.log ||
+            fail "unexpected $stale reader budget result ($rc)"
+        ! grep -Eq 'cache cluster admission|cache host admission|grant returned|managed block endpoint serving|ublk carrier: serving' /stale-reader.log ||
+            fail 'stale reader reached grant or device admission'
+        [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'stale reader left a socket or device'
+        exec 4<>/run/tidefs/cache-ram/slot-0
+        consumer hold-all-peer-cells || fail 'stale reader left a host cache cell locked'
+        exec 4>&-
+        cache_status "after-$stale"
     }
     if [ "$mode" = read-host-refusal ]; then
         [ -c /dev/ublk-control ] || fail 'valid control device required before masking'
@@ -870,6 +885,15 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
         esac
+        if [ "$mode" = read-replacement ] && [ "${stale_reader_budget:-0}" = 1 ]; then
+            cache_status before-stale
+            # Keep each probe's durable single-use marker. The successful
+            # attachment uses a different, still unused enrollment.
+            stale_reader_budget different "$reader_3_holder" 3
+            stale_reader_budget omitted "$reader_4_holder" 4
+            echo 'CUT-STALE-READER-BUDGET-REFUSED'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = READ-CORRECT-BUDGET ] || fail 'missing correct reader command'
+        fi
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
