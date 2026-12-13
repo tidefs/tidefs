@@ -80,6 +80,45 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
     (choice, root, frame)
 }
 
+fn install_pair(file: &File) {
+    let mut frame = [0; FRAME_BYTES];
+    let namespace = encode_namespace(DATASET, reference(1), &[
+        Name { inode: InodeKey(2, 1), name: b"alpha" },
+        Name { inode: InodeKey(3, 1), name: b"beta" },
+    ], &mut frame).unwrap();
+    store(file, namespace, &frame);
+    let inode = |key| {
+        let mut bytes = row::<104>(&[key, 1, 0, 0, GRAIN_BYTES, 1, 1]);
+        bytes[16..20].copy_from_slice(&0o100644u32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+        bytes
+    };
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    let logical = |key, grain, birth, fill| {
+        let mut bytes = row::<88>(&[key, 1, 0, grain, 1, birth, GRAIN_BYTES]);
+        let payload = vec![fill; GRAIN_BYTES as usize];
+        file.write_all_at(&payload, geometry.data_offset(grain).unwrap()).unwrap();
+        bytes[56..].copy_from_slice(blake3::hash(&payload).as_bytes());
+        bytes
+    };
+    let root = Root {
+        dataset: DATASET, namespace,
+        inode: leaf(file, 2, Tree::Inode, &[inode(2), inode(3)].concat()),
+        logical: leaf(file, 3, Tree::LogicalGrain, &[logical(2, 0, 40, 4), logical(3, 1, 41, 5)].concat()),
+        physical: leaf(file, 4, Tree::PhysicalGrain, &[
+            row::<48>(&[0, 1, 1, 40, 1, 0]), row(&[1, 1, 1, 41, 1, 0]), row(&[2]), row(&[3]),
+        ].concat()),
+        retirement: leaf(file, 5, Tree::Retirement, &[]),
+        retained: leaf(file, 6, Tree::Retained, &[]),
+    };
+    let mut choice = Choice { generation: 1, root: reference(7), predecessor: [0; 32] };
+    choice.root = root.encode(ID, geometry, choice, &mut frame).unwrap();
+    store(file, choice.root, &frame);
+    choice.encode(&KEY, ID, &mut frame).unwrap();
+    for offset in SELECTOR_OFFSETS { file.write_all_at(&frame, offset).unwrap(); }
+    file.sync_data().unwrap();
+}
+
 #[test]
 fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     let dir = tempfile::tempdir().unwrap();
@@ -326,5 +365,43 @@ fn selected_retirement_damage_refuses_sync_before_staging_metadata() {
     writer.export().unwrap();
     let reopened = admit(&path, &locks, ID, true).unwrap();
     assert_eq!(reopened.inspect_metadata(&KEY).unwrap().state.live.mappings[&key], placed);
+    reopened.export().unwrap();
+}
+
+#[test]
+fn later_grain_can_select_first_while_an_independent_placement_is_held() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install_pair(&file);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let a = (InodeKey(2, 1), 0);
+    let b = (InodeKey(3, 1), 0);
+    let earlier_a = writer.state().live.mappings[&a];
+    let body = |fill| vec![fill; GRAIN_BYTES as usize].into_boxed_slice();
+    let held_a = writer.reserve(a, body(51)).unwrap().unwrap();
+    let work_b = writer.reserve(b, body(52)).unwrap().unwrap();
+    let placed_b = writer.collect(work_b.run()).unwrap().unwrap();
+    assert!(writer.select_overwrite(a, placed_b, 1).is_err());
+    writer.select_overwrite(b, placed_b, 1).unwrap();
+    assert_eq!(writer.state().live.mappings[&a], earlier_a);
+    assert_eq!(writer.state().live.mappings[&b], placed_b);
+    let placed_a = writer.collect(held_a.run()).unwrap().unwrap();
+    assert_ne!(placed_a.grain, placed_b.grain);
+    assert!(placed_a.birth < placed_b.birth);
+    writer.select_overwrite(a, placed_a, 2).unwrap();
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let state = reopened.inspect_metadata(&KEY).unwrap().state;
+    assert_eq!(state.live.mappings[&a], placed_a);
+    assert_eq!(state.live.mappings[&b], placed_b);
+    let mut actual = vec![0; GRAIN_BYTES as usize];
+    for (locator, fill) in [(placed_a, 51), (placed_b, 52)] {
+        file.read_exact_at(&mut actual, reopened.geometry().data_offset(locator.grain).unwrap()).unwrap();
+        assert_eq!(actual.as_slice(), body(fill).as_ref());
+        assert_eq!(blake3::hash(&actual).as_bytes(), &locator.digest);
+    }
     reopened.export().unwrap();
 }
