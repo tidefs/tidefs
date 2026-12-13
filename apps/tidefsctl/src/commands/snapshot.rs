@@ -1767,6 +1767,21 @@ fn rollback_exported_snapshot(
     )
 }
 
+fn offline_snapshot_reopen(error: String) -> String {
+    format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+}
+
+fn release_snapshot_claim_for_recovery(
+    owner: tidefs_pool_import::PoolImportOwner,
+    error: String,
+) -> String {
+    let error = offline_snapshot_reopen(error);
+    match owner.release_for_recovery() {
+        Ok(()) => error,
+        Err(release) => format!("{error}; release import claim for recovery: {release}"),
+    }
+}
+
 fn with_admitted_snapshot_mutation<S, T>(
     pool: &str,
     devices: &[PathBuf],
@@ -1814,37 +1829,27 @@ fn with_admitted_snapshot_mutation<S, T>(
         },
     };
 
-    let recover = |error| {
-        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
-    };
-    let release_for_recovery = |owner: tidefs_pool_import::PoolImportOwner, error| {
-        let error = recover(error);
-        match owner.release_for_recovery() {
-            Ok(()) => error,
-            Err(release) => format!("{error}; release import claim for recovery: {release}"),
-        }
-    };
     let writable = match owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable) {
         Ok(writable) => writable,
-        Err(error) => return Err(release_for_recovery(owner, format!("writable Pool open failed: {error}"))),
+        Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable Pool open failed: {error}"))),
     };
     if let Err(error) = owner.activate_admitted_labels() {
         drop(writable);
-        return Err(release_for_recovery(owner, format!("activate Pool labels: {error}")));
+        return Err(release_snapshot_claim_for_recovery(owner, format!("activate Pool labels: {error}")));
     }
     let result = apply(writable, options, admitted);
     let result = match result {
         // The operation has dropped its runtime. Keep labels unchanged and
         // let the next ordinary importer run recovery under its own claim.
-        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_for_recovery(owner, error)),
+        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_snapshot_claim_for_recovery(owner, error)),
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Ok(value) => Ok(value),
     };
     let exported = owner.export().map_err(|error| format!("export Pool: {error}"));
     match (result, exported) {
         (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(recover(error)),
-        (Err(error), Err(export)) => Err(recover(format!("{error}; additionally {export}"))),
+        (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
+        (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally {export}"))),
     }
 }
 
@@ -2646,47 +2651,47 @@ fn change_exported_snapshot_root<T>(
         }
     };
 
-    // From writable recovery onward, do not cleanly export after an uncertain
-    // result. The ordinary claim is left for fresh recovery when we exit.
-    let recover = |error| {
-        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+    let writable = match owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable) {
+        Ok(writable) => writable,
+        Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable Pool open failed: {error}"))),
     };
-    let writable = owner
-        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
-        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
-    owner
-        .activate_admitted_labels()
-        .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
-    let mut fs = LocalFileSystem::open_mounted_on_pool(
+    if let Err(error) = owner.activate_admitted_labels() {
+        drop(writable);
+        return Err(release_snapshot_claim_for_recovery(owner, format!("activate Pool labels: {error}")));
+    }
+    let mut fs = match LocalFileSystem::open_mounted_on_pool(
         writable,
         "root",
         options,
         LocalStorageAllocatorPolicy::default(),
         key,
         RecoveryPolicy::default(),
-    )
-    .map_err(|error| recover(format!("writable filesystem open failed: {error}")))?;
+    ) {
+        Ok(fs) => fs,
+        Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable filesystem open failed: {error}"))),
+    };
     let result = change(&mut fs);
     if fs.mutation_requires_reopen() {
-        return Err(recover(
-            result
-                .err()
-                .unwrap_or_else(|| "filesystem requires reopen".into()),
-        ));
+        let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
+        drop(fs);
+        return Err(release_snapshot_claim_for_recovery(owner, error));
     }
     let closed = fs
         .close_mounted()
         .map_err(|error| format!("close filesystem: {error}"));
     drop(fs);
-    let finish = closed.and_then(|()| {
-        owner
-            .export()
-            .map_err(|error| format!("export Pool: {error}"))
-    });
-    match (result, finish) {
+    if let Err(close) = closed {
+        let error = match result {
+            Ok(_) => close,
+            Err(error) => format!("{error}; additionally {close}"),
+        };
+        return Err(release_snapshot_claim_for_recovery(owner, error));
+    }
+    let exported = owner.export().map_err(|error| format!("export Pool: {error}"));
+    match (result, exported) {
         (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(recover(error)),
-        (Err(error), Err(finish)) => Err(recover(format!("{error}; additionally {finish}"))),
+        (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
+        (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally {export}"))),
     }
 }
 
