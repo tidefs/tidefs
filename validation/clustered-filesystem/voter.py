@@ -1124,6 +1124,12 @@ def main():
                     raise RuntimeError('did not exhaust append space')
                 wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
                          'refused write was not one committed result')
+                # The holder must verify the length, but an unchanged file
+                # needs neither a refusal nor an append, even at capacity.
+                os.ftruncate(opened.fileno(), len(expected))
+                os.truncate(mount / 'source', len(expected))
+                require(all(boundary(s)['committed']['index'] == previous + 1 for s in live),
+                        'same-length truncate consumed a log position')
                 fail_with(errno.ENOSPC, lambda: os.ftruncate(opened.fileno(), len(expected) + 1),
                           'full truncate did not use a new operation after the refusal')
                 wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in live),
@@ -1309,6 +1315,11 @@ def main():
                 with path.open('wb', buffering=0) as truncated:
                     require(os.fstat(truncated.fileno()).st_ino == ino, 'O_TRUNC changed inode')
                     require(os.pread(fd, 1, 0) == b'', 'O_TRUNC did not clear the retained inode')
+                    with path.open('wb', buffering=0) as empty:
+                        require(os.fstat(empty.fileno()).st_ino == ino, 'second O_TRUNC changed inode')
+                    # The gap write, shrink and first O_TRUNC changed the file.
+                    require(max(len(filesystem_decisions(journal(s), committed_only=True)) for s in SLOTS) == 3,
+                            'empty O_TRUNC submitted an edit')
                     require(truncated.write(DATA) == len(DATA), 'short write after O_TRUNC')
                 require(os.pread(fd, len(DATA), 0) == DATA, 'open inode missed rewritten bytes')
                 os.fsync(fd)
@@ -1332,6 +1343,9 @@ def main():
                 # nor a fresh mutation, even though its network is restored.
                 fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(DATA), 0),
                           'pending holder served an existing FD')
+                if args.overwrite:
+                    fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(DATA)),
+                              'same-length truncate bypassed a pending overwrite')
                 fail_with(errno.EIO,
                           (lambda: os.pwrite(opened.fileno(), b'OTHER!', 7)) if args.overwrite
                           else (lambda: os.ftruncate(opened.fileno(), len(expected) - 1)) if args.resize
@@ -1398,6 +1412,8 @@ def main():
                         'exact retry appended or republished the mutation')
                 if args.resize:
                     os.fsync(opened.fileno())
+                    fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(expected)),
+                              'same-length truncate bypassed the committed resize fence')
                     fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'X', 0),
                               'a second sync cleared the committed resize fence')
                     fail_with(errno.EIO,
@@ -1501,6 +1517,8 @@ def main():
                 fail_with(errno.EIO, lambda: syncfs(opened.fileno()), 'minority acknowledged syncfs')
             if writable:
                 fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted a write')
+                fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), len(expected)),
+                          'minority confirmed an unchanged length')
             if args.resize:
                 fail_with(errno.EIO, lambda: os.ftruncate(opened.fileno(), 0), 'minority admitted truncate')
             if captured is not None:

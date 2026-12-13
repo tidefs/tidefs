@@ -144,6 +144,35 @@ Proof.
   intros [= <-]. subst inode. intuition.
 Qed.
 
+(* Resize uses a single fresh inode observation. None refuses the call;
+   Some false completes it without submitting an edit. The flat mount
+   has no additional timestamp or permission changes to publish. *)
+Definition resize_preflight s live fenced wanted majority reply target :=
+  option_map (fun current => negb (Nat.eqb current target))
+    (overwrite_preflight s (live && negb fenced) wanted (Answer majority) reply).
+
+Theorem resize_skip_exact s live fenced wanted majority reply target :
+  resize_preflight s live fenced wanted majority reply target = Some false <->
+  s = Idle /\ live = true /\ fenced = false /\ majority = true /\
+  reply = Some (wanted, target).
+Proof.
+  unfold resize_preflight. split.
+  - destruct (overwrite_preflight _ _ _ _ _) as [current|] eqn:E; try discriminate.
+    apply overwrite_requires_fresh_inode in E as [I [L [M [_ R]]]].
+    apply andb_true_iff in L as [L F]. apply negb_true_iff in F. cbn in M.
+    intros [= H]. apply negb_false_iff in H. apply Nat.eqb_eq in H. subst. auto.
+  - intros (-> & -> & -> & -> & ->). unfold overwrite_preflight. simpl.
+    now rewrite Nat.eqb_refl; simpl; rewrite Nat.eqb_refl.
+Qed.
+
+Theorem changed_length_needs_resize wanted current target :
+  current <> target ->
+  resize_preflight Idle true false wanted true (Some (wanted, current)) target = Some true.
+Proof.
+  intro H. apply Nat.eqb_neq in H. unfold resize_preflight, overwrite_preflight. simpl.
+  now rewrite Nat.eqb_refl; simpl; rewrite H.
+Qed.
+
 (* A forwarded SYNCFS has no handle. It runs the same queue barrier. A
    kernel-only return, even zero, supplies no owner result (None). *)
 Definition mount_sync negotiated delivered s exact retry majority :=

@@ -14,6 +14,7 @@ set -- edit_stream_needs_fresh_authority edit_stream_keeps_only_exact_decision e
 set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size_fence
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" overwrite_requires_fresh_inode
+set -- "$@" resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap
 set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit
 set -- "$@" pending_mount_sync_exact mount_sync_refuses_minority

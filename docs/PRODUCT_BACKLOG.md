@@ -40277,11 +40277,14 @@ leader, reads remained blocked until `fsync` recovered the refusal. All
 three journals retained that decision once and recorded separate refusals
 for the next overwrite and truncate. The file stayed at 442 bytes.
 
-**Taken — session 6952, clustered FUSE same-length truncate.**
-Check whether truncating to the verified current length spends append
-space or fails at capacity. Cover the clustered mount adapter,
-`FilesystemMount.v` and `validation/clustered-filesystem`. Preserve
-quorum, pending-edit and size checks, including on an empty `O_TRUNC`.
+**Clustered FUSE same-length truncate.** At `tidefs/tidefs@ba4604aab`,
+truncating a 442-byte file to 442 bytes at capacity returned `ENOSPC`.
+Opening an empty file with `O_TRUNC` committed another resize. The mount
+now [checks the current length with a majority](../openspec/changes/design-verified-tidefs/cluster-protocol.md#truncate-to-the-current-length)
+and skips the edit if it matches. In the [Linux mount tests](../validation/clustered-filesystem/README.md#low-capacity-fuse),
+only the extension to 443 bytes consumed the next operation ID and
+returned `ENOSPC`. A pending overwrite, an unresolved kernel size change
+or loss of the majority still blocked same-length truncation.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

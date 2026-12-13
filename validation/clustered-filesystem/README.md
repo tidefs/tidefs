@@ -340,9 +340,18 @@ voter does not determine which other voter will win the election.
 ### Low-capacity FUSE
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
-case. Linux overwrite and truncate must return `ENOSPC` without changing
-any member bytes. Existing file descriptors, sync, cold readback and grant
-return must still work.
+case. Once the mount runs out of space, another overwrite and a one-byte
+extension must return `ENOSPC` without changing any member bytes. Between
+those two refusals, truncate to the current length by descriptor and by
+path. Both calls must succeed without advancing the log. Existing file
+descriptors, sync, cold readback and grant return must still work.
+
+Use `--mounted --resize` to check that a second `O_TRUNC` on an empty
+file adds no resize record. With `--reply-cut retry`, the same-length
+request must still fail after a lost resize reply leaves the kernel size
+uncertain. Use `--mounted --overwrite --reply-cut retry` to check the
+same refusal while an overwrite is pending. A lone voter cannot confirm
+the length even when it matches.
 
 Add `--exhaust-reply-cut` to lose the reply to a refused extension. With
 three equal members, the test stops the leader and one follower after all

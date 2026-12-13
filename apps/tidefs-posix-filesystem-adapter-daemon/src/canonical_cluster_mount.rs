@@ -121,13 +121,17 @@ impl Adapter<'_, '_> {
             return Err(libc::EFBIG);
         }
         let (mut file, _) = self.read_file(node, 0, 0)?;
-        let changed = u64::from(file.size) != size;
+        // The fresh quorum read verified the inode and its contents. This
+        // mount has no timestamp or mode change to commit at equal length.
+        if u64::from(file.size) == size {
+            return Ok((file, false));
+        }
         if let Err(e) = self.runtime.block_on(self.queue.resize(file.inode, size)) {
-            self.writes_need_remount |= changed && self.queue.pending();
+            self.writes_need_remount |= self.queue.pending();
             return Err(mutation_errno(e));
         }
         file.size = size as u32;
-        Ok((file, changed))
+        Ok((file, true))
     }
     fn barrier(&mut self) -> Result<(), i32> {
         self.confirmed(Observe::Barrier).map(|_| ())

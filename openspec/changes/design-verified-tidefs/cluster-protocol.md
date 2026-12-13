@@ -115,6 +115,29 @@ surviving journals do not contain exactly the original edit and the one
 new overwrite, if the retained descriptor changes identity or bytes, or
 if a lone voter admits a write.
 
+### Truncate to the current length
+
+At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the
+length and still proposed a resize when the file already had that length.
+On a full member, `ftruncate` to 442 bytes on a 442-byte file returned
+`ENOSPC`. Opening an empty file with `O_TRUNC` spent another edit.
+
+Use the fresh inode observation as the completion point for this case.
+The flat mount has fixed timestamps and permissions. There is no other
+attribute to change. The serial writer checks its size fence, grant,
+majority and selected root before comparing lengths. The voter verifies
+the logical root against the file bytes even for a zero-byte observation.
+Never use the kernel's cached length or a prior lookup.
+
+This still costs a quorum read and root verification, but no operation
+ID, log entry, member space or replay work. A lost reply leaves nothing
+to resolve. A different length still needs a committed edit. So does a
+write of identical bytes. Do not change how voters replay old resizes.
+Reject this rule if a minority, pending write or fenced mount can confirm
+the length, or if the [mounted capacity test](../../../validation/clustered-filesystem/README.md#low-capacity-fuse)
+changes the journal or member bytes for a same-length truncate. Revisit
+the rule if the mount starts recording truncate times or mode changes.
+
 ### Separate repeated filesystem elections
 
 At `tidefs/tidefs@7a9d9abbf`, two survivors can keep voting for themselves
