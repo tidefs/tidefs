@@ -2133,10 +2133,7 @@ fn build_label_agreement_report_for_paths(
     let mut members = Vec::with_capacity(device_paths.len());
 
     for device_path in device_paths {
-        let mut file = File::open(device_path).map_err(|e| ImportError::DeviceOpen {
-            device_path: device_path.clone(),
-            msg: e.to_string(),
-        })?;
+        let mut file = DeviceHandle::open_ro(device_path, 0)?.file;
         let label_offset = label_offsets.get(device_path).copied().unwrap_or(0);
         let (label, device_layout_v1, topology_roster_v1, pool_lifecycle_v1) =
             read_member_label_from_file(&mut file, device_path, label_offset)?;
@@ -2208,10 +2205,7 @@ fn build_committed_root_agreement_report_for_paths(
     let mut members = Vec::with_capacity(device_paths.len());
 
     for device_path in device_paths {
-        let mut file = File::open(device_path).map_err(|e| ImportError::DeviceOpen {
-            device_path: device_path.clone(),
-            msg: e.to_string(),
-        })?;
+        let mut file = DeviceHandle::open_ro(device_path, 0)?.file;
         let label_offset = label_offsets.get(device_path).copied().unwrap_or(0);
         let (label, _, _, _) = read_member_label_from_file(&mut file, device_path, label_offset)?;
         let committed_root = recover_member_committed_root(&mut file, device_path, min_epoch)?;
