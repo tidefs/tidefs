@@ -5583,8 +5583,11 @@ without a deliberate Raft link cut. Diagnose this arm on the installed
 `clustered-ublk-cut` carrier. Keep the first read, exact bytes and grant
 return as the gate. A [comparison on a separately installed Linux CLI](../validation/clustered-ublk-cut/README.md#installed-linux-comparison-after-a-complete-voter-restart)
 passed all 1,024 blocks on the first read pass and confirmed both returns.
-The signed failure remains open. The source-Raft split and rejoin arm is
-separate.
+A separate diagnostic cut identified a source block-witness timeout and
+no RXE payload; it did not reproduce the signed TLS EOF. Keep this arm open
+for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
+lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
+rejoin arm is separate.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the

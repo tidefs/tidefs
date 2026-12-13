@@ -1446,6 +1446,35 @@ signed recovery case.
 | Console receipts | `13333d864aa56e58ccc4ecfc759f6f96634fc72ef0fce4aebc6455a0290d54c7` |
 | Switch trace | `d98dda3e9ade05a5abf8412f5be6887e45c39053b92e0ca383533911afdab9c5` |
 
+#### Distinguish a source witness failure from a pair failure
+
+A local diagnostic Nix build from `tidefs/tidefs@dda8c7482` logged the
+source's pair lookup before TLS, its pair lookup before SEND, and its
+block-witness failure separately. It did not change admission or retry
+behavior. With no cut, the same full-restart command verified all 1,024
+blocks on the first pass, counted 32,768/2,048 cross-kernel RoCEv2 packets,
+and confirmed the reader and source returns at indexes 1032 and 1034.
+
+In a separate two-block restart, the private switch withheld only the first
+source-to-voter block-witness TLS request from source slot 2 to voter 1. It
+left Raft, the reader's requests, and the source's pair lookups alone.
+The source reached the witness check for block 2049 and reported a timeout.
+The first read failed at ublk sector 16392 with `EIO`; the switch had not
+forwarded any RoCEv2 packets. The runner stopped at that failure. It did not
+retry the read or verify a grant return in the cut arm.
+
+This verifies a way to distinguish the failing checks, not the cause of the
+signed TLS EOF. Repeat the uncut signed restart on the packaged kernel with
+those checks separately recorded, including the voter used for the witness.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Diagnostic installed CLI | `f278ff366ae3ed763cfd3c2a9487e9b5f6347377632a066bf376ab0539844bb3` |
+| Uncut run | `4f1a85f8a5d319771446b3f41b7d733ed6ad776bac31f0a08cd2d49d6091c9d8` |
+| Uncut switch trace | `e5c486a8a9d2072d88ac0cc3be597f3b3c43844e120bd44e5cff4258748ad3dd` |
+| Cut run | `340749b12b478ee7522f9f7374d6587afc8c6db8d5be3c4990861a90a89cd762` |
+| Cut switch trace | `6179f87b034e6c2c1fdb787da92b25f2b9658ee08cfce9d503712622237c1b86` |
+
 ### Promoted consensus renewal stopped before quorum on a00ba7722
 
 On December 13, 2026 UTC, an independently signed `tidefs/tidefs@a00ba7722`
