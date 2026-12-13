@@ -2883,6 +2883,11 @@ leaving a claim. Genuine complete and degraded controls still pass. The
 roster codec and creation admission share the 16,345-member format ceiling;
 this is not qualification of a Pool at that size or with every extension.
 
+**Taken — snajpagent ba0690, exact JSON paths in ordinary Pool discovery.**
+Refuse a non-UTF-8 member path instead of substituting characters in
+`pool scan --json`. Print no partial inventory; preserve the JSON schema
+for UTF-8 paths, text discovery, and canonical scan behavior.
+
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
 `pool scan --devices` printed `no label` for the retired member. The
