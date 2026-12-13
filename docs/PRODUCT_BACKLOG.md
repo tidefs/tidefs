@@ -7641,6 +7641,13 @@ boots passed. The unchanged `generic/001` passed all three pairs: 112.56 s
 median versus ext4 at 19.47 s, still 5.78× against a 1.25× limit. This
 removes about 5% of the previous native time, not the flat manifest cost.
 
+**Taken — session b851, installed native `generic/001` performance.**
+Use the signed `tidefs/tidefs@2076d7804` CLI, VFS module and Linux 7.3.8
+kernel on fresh 2 GiB members. Run the pinned row without tracing three
+times each against ext4, alternating arms. Keep the approved 1.25× median
+limit and distinguish this comparison from OpenZFS parity. This is a
+measurement, not another native manifest implementation.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
