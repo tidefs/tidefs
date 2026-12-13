@@ -898,6 +898,10 @@ evidence that it used combined file preparation.
      writes, split one copy and fail its last part. Check the affected
      reply and cold data. Compare direct and grouped submission at equal
      protection, including memory, barrier count and both writers' p95.
+   - **Taken — snajpagent 841f, missing selector evidence across attempts.**
+     Model how a torn update or stale witness from an aborted prepare can
+     affect the next attempt against the same parent. Keep the existing
+     three-member inspection rule and the separate recovery writer unchanged.
    - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
      to repeated prepares, sector tears, abort and witness reuse. Cut just
      before and after the first activation. Hide that member on both boots.
