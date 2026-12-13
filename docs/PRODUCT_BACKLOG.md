@@ -40476,6 +40476,12 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. The controlled leader loss below reproduces an early barrier
 failure, but does not establish the cause of the failure at write 61.
 
+**Taken — session 6952, clustered FUSE grant return during election.**
+Check whether a clean unmount after leader loss leaves the surviving
+quorum unable to serve a new writer. Cover `filesystem_queue.rs`,
+`proofs/cluster-delegation` and `validation/clustered-filesystem`. Do
+not release a grant with a pending edit or treat silence as a return.
+
 **Clustered FUSE sync through an election.** The holder can now
 [recheck the final barrier](../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears)
 when two voter connections close during an interrupted sweep. It does
