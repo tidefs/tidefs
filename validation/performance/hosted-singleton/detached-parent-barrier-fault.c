@@ -22,8 +22,11 @@ int fdatasync(int fd)
     /* Arm while A's worker is still held. Only recognize its fully
      * transferred frame, on the nominated member and at the exact offset. */
     off_t body = strtoll(getenv("QA_PARENT_OFFSET"), NULL, 10);
+    const char *size = getenv("QA_PARENT_PAYLOAD_BYTES");
+    off_t payload = size ? strtoll(size, NULL, 10) : 128 * 1024;
+    if (payload < 4096 || payload > 128 * 1024) _exit(191);
     char trailer[8];
-    if (pread(fd, trailer, sizeof trailer, body + 96 + 44 + 128 * 1024 + 16) != sizeof trailer
+    if (pread(fd, trailer, sizeof trailer, body + 96 + 44 + payload + 16) != sizeof trailer
         || memcmp(trailer, "VLOSINT4", sizeof trailer)) return real(fd);
     int result = real(fd);
     if (result != 0) return result;

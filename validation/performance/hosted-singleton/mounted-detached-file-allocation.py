@@ -91,7 +91,7 @@ if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
         print('synced', flush=True)
     sys.exit(0)
 
-if len(sys.argv) == 5 and sys.argv[1] == '--ingress-actor':
+if len(sys.argv) == 6 and sys.argv[1] == '--ingress-actor':
     import ctypes
     mode = sys.argv[4]
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
@@ -101,7 +101,7 @@ if len(sys.argv) == 5 and sys.argv[1] == '--ingress-actor':
         signal.siginterrupt(signal.SIGUSR1, True)
     fd = os.open(sys.argv[2], os.O_RDWR)
     try:
-        data = hashlib.shake_256(sys.argv[3].encode()).digest(128 << 10)
+        data = hashlib.shake_256(sys.argv[3].encode()).digest(int(sys.argv[5]))
         print('issued', flush=True)
         write = ctypes.CDLL(None, use_errno=True).write
         write.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
@@ -136,8 +136,10 @@ cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--fsync-contention', choices=['capture', 'post'])
 parser.add_argument('--expect-prepost-busy', action='store_true')
+parser.add_argument('--ingress-bytes', type=int, choices=(4095, 4096, 7631, 65536, 131072), default=131072)
+parser.add_argument('--expect-ordinary-ingress', action='store_true')
 cases.add_argument('--group-directory', action='store_true')
-cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'interrupt-reuse', 'scrub', 'parent-cut', 'parent-damage'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'success-cut', 'owner-loss', 'timeout', 'interrupt', 'interrupt-reuse', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--paged-check', choices=['reuse-damage', 'cut-first', 'cut-second'],
                     help='verify physical allocation pages in the wide directory case')
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
@@ -151,6 +153,8 @@ if (args.held_read or args.read_width or args.held_write or args.held_close or a
     parser.error('hosted cases require --provider')
 if args.fsync_contention and args.provider is None:
     parser.error('--fsync-contention requires --provider')
+if args.expect_ordinary_ingress and args.write_ingress != 'success':
+    parser.error('--expect-ordinary-ingress requires --write-ingress success')
 if args.expect_prepost_busy and not args.fsync_contention:
     parser.error('--expect-prepost-busy requires --fsync-contention')
 if args.buffered_read and not (args.held_read or args.read_width):
@@ -387,7 +391,8 @@ def hosted_ingress(first, A, B, C):
         assert line == expected, (expected, line, process.poll())
 
     def actor(path, tag, mode='success'):
-        return sp.Popen([sys.executable, __file__, '--ingress-actor', path, tag, mode], stdout=sp.PIPE, bufsize=0)
+        return sp.Popen([sys.executable, __file__, '--ingress-actor', path, tag, mode, str(len(B))],
+                        stdout=sp.PIPE, bufsize=0)
 
     def selectors():
         with member.open('rb') as f:
@@ -408,13 +413,24 @@ def hosted_ingress(first, A, B, C):
         fault = args.write_ingress in ('parent-cut', 'parent-damage')
         arm = root / 'parent-arm'
         mount('hosted-ingress', extra_env=dict(LD_PRELOAD=str(args.shim), QA_PARENT_ARM=str(arm),
-              QA_PARENT_MEMBER=str(member), QA_PARENT_OFFSET=str(a_offset), QA_PARENT_MODE=args.write_ingress)
+              QA_PARENT_MEMBER=str(member), QA_PARENT_OFFSET=str(a_offset),
+              QA_PARENT_PAYLOAD_BYTES=str(len(B)), QA_PARENT_MODE=args.write_ingress)
               if fault else None)
         baseline = selectors()
         waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
         interrupt = args.write_ingress in ('interrupt', 'interrupt-reuse')
         a = actor(point / 'target', 'b', 'interrupt' if interrupt else args.write_ingress)
         line(a, b'issued')
+        if args.expect_ordinary_ingress:
+            line(a, b'written')
+            line(a, b'synced')
+            assert a.wait(timeout=5) == 0 and not held.exists() and not peer.exists()
+            export()
+            mount('ordinary-ingress-reopen', '--read-only')
+            assert (point / 'file').read_bytes() == A and (point / 'target').read_bytes() == B
+            export()
+            print('ordinary write and exact recovery without a provider transfer:', len(B), flush=True)
+            return
         until(lambda: held.is_file() and held.stat().st_size != 0, a)
         assert int(held.read_text()) == a_offset and locations(B) == [] and selectors() == baseline
         assert (point / 'target').stat().st_size == 0
@@ -483,7 +499,7 @@ def hosted_ingress(first, A, B, C):
             assert (point / 'target').read_bytes() == b''
             print('interrupted ingress returned EINTR; the transferred body remained unselected', flush=True)
             if args.write_ingress == 'interrupt-reuse':
-                replacement = hashlib.shake_256(b'd').digest(128 << 10)
+                replacement = hashlib.shake_256(b'd').digest(len(B))
                 prior = selectors()
                 held.unlink()
                 retry = actor(point / 'target', 'd')
@@ -530,7 +546,14 @@ def hosted_ingress(first, A, B, C):
 
                 corrupt_and_restore(b_offset, check_exact_damage)
                 scrub(*target, clean=True)
-            export()
+            if args.write_ingress == 'success-cut':
+                owner.kill()
+                assert owner.wait(timeout=5) == -9
+                owner = None
+                if mounted():
+                    sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+            else:
+                export()
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
         mount('ingress-reopen', '--read-only')
         assert (point / 'file').read_bytes() == A
@@ -978,7 +1001,7 @@ try:
         grouped_directory(result[0], A)
         sys.exit(0)
     if args.write_ingress:
-        hosted_ingress(result[0], A, B, C)
+        hosted_ingress(result[0], A, B[:args.ingress_bytes], C[:args.ingress_bytes])
         sys.exit(0)
     if args.held_close:
         hosted_write(result[0], A, hashlib.shake_256(b'close').digest(4096))
