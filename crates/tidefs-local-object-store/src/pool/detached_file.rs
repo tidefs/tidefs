@@ -193,7 +193,7 @@ impl Pool {
         let birth = self.allocate_placement_receipt_generation()?;
         if birth == 0 || birth & DETACHED_FILE_BIRTH != 0 { return Err(invalid()); }
         let body = DetachedBody { slot, birth, len: bytes.len() as u64, key,
-            sum: checksum64(bytes).get(), digest: *blake3::hash(bytes).as_bytes() };
+            sum: crate::checksum64(bytes).get(), digest: *blake3::hash(bytes).as_bytes() };
         let write = self.devices[0].store_mut().post_detached_body(
             self.detached_file.hosted_writer.as_ref().unwrap(), body, bytes)?;
         Ok(Some(PendingDetachedFileWrite { body, write }))
