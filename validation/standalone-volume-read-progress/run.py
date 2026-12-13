@@ -720,7 +720,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 direct_write(devices['primary'], data, at)
                 direct_check(devices['primary'], data, at)
         if pair_map_split:
-            direct_write(devices['primary'], payload('primary-right')[:BLOCK], pair_map_split)
+            direct_write(devices['primary'], payload('primary-right'), pair_map_split)
         wide_pending = pending_read and pending_read.startswith('wide-')
         if wide_pending:
             direct_write(devices['primary'], payload('primary-tail') + payload('primary-tail'), ALLOCATION)
@@ -868,7 +868,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
             sync_arm, sync_held, sync_gate = arm, held, gate
             if hold_pair_map:
-                kept_side = 'sibling' if pair_refused_leader else 'primary'
+                kept_side = ('sibling' if pair_refused_leader else
+                             'primary-right' if pair_mirror and pair_map_split else 'primary')
                 allocation, _ = allocation_positions(image, payload(kept_side))
                 node, _ = map_positions(image, allocation, pair_map_level, bottom=True)
                 node_offset = row / 'pair-map-offset'
@@ -898,7 +899,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                             return original
                 if pair_mirror:
                     # The receipt can direct the guarded read to either copy.
-                    peer_allocation, _ = allocation_positions(images[1], payload('primary'))
+                    peer_allocation, _ = allocation_positions(images[1], payload(kept_side))
                     peer_node, _ = map_positions(images[1], peer_allocation, pair_map_level, bottom=True)
                     peer_offset = row / 'pair-map-peer-offset'
                     peer_offset.write_text(str(peer_node))
@@ -1256,8 +1257,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if serial:
                     check_wide(devices['serial'])
                 if pair_map_split:
-                    label = 'primary-right-overwrite' if successor else 'primary-right'
-                    direct_check(devices['primary'], payload(label)[:BLOCK], pair_map_split)
+                    expected = bytearray(payload('primary-right'))
+                    if successor:
+                        expected[:BLOCK] = payload('primary-right-overwrite')[:BLOCK]
+                    direct_check(devices['primary'], expected, pair_map_split)
+                    direct_check(devices['primary'], bytes(BLOCK), pair_map_split + ALLOCATION)
 
             if flush_pair == 'fault-one':
                 # Selection on one member may be enough for recovery to
@@ -2002,15 +2006,15 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if args.first_follower_during_sync and not (args.encode_during_sync and args.first_flush_pair):
             parser.error('--first-follower-during-sync needs --encode-during-sync --first-flush-pair')
-        if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair or args.pair_mirror):
-            parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3 or 4')
+        if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair):
+            parser.error('--pair-map-split needs a populated pair with --pair-map-level 3 or 4')
         if args.pair_map_level and not args.flush_pair:
             parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
-        if args.short_mirror_map and (not args.pair_mirror or not args.hold_pair_map or args.pair_map_level):
-            parser.error('--short-mirror-map needs a flat mirror --hold-pair-map')
+        if args.short_mirror_map and (not args.pair_mirror or not args.hold_pair_map):
+            parser.error('--short-mirror-map needs a mirror --hold-pair-map')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):
             parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
