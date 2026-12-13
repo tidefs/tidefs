@@ -1095,6 +1095,14 @@ fn handle_pool_import(
 
     let config = named_device_pool_config(&devices, &pool_name)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error));
+    // Reusing an owner bypasses the importer's per-device admission.
+    if config.device_tree.leaf_count() != devices.len() {
+        exit_pool_import_error(
+            &pool_name,
+            json,
+            "pool import requires every supplied device to be a selected Pool member",
+        );
+    }
     super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "pool",
         "import",

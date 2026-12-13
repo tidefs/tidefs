@@ -1,4 +1,4 @@
-From Coq Require Import Bool List.
+From Coq Require Import Arith.PeanoNat Bool List.
 
 (* Operator entrypoints select a route before any member or owner is touched. *)
 Inductive MountEntry := BareDirectoryMount | PoolBackedMount.
@@ -241,3 +241,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions successful_read_only_repeat_requires_read_only_owner.
 Print Assumptions unrestricted_repeat_accepts_existing_access.
+
+(* Discovery selects distinct present leaves from the supplied paths.
+   A reachable owner cannot make an unused explicit path admissible. *)
+Definition repeat_explicit_import supplied selected request_read_only owner_read_only :=
+  Nat.eqb supplied selected && repeat_local_import request_read_only owner_read_only.
+
+Theorem repeat_explicit_import_refuses_unused_path supplied selected requested owner :
+  selected < supplied -> repeat_explicit_import supplied selected requested owner = false.
+Proof.
+  intro H. assert (supplied <> selected) as Different by
+    (intros ->; now apply Nat.lt_irrefl in H).
+  apply Nat.eqb_neq in Different. now unfold repeat_explicit_import; rewrite Different.
+Qed.
+
+Print Assumptions repeat_explicit_import_refuses_unused_path.
