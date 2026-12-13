@@ -12,10 +12,12 @@ from dram import DramControl, DramFrame
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
 from ports import RingCursor, StageReader
-from virtqueue import QueueCommit, QueueDma, SplitQueue
+from virtio import FunctionState, VirtioCard
+from virtqueue import BlockSpan, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
+TOPS = dict(queue_interrupt=QueueInterrupt, block_span=BlockSpan, virtio_card=VirtioCard, function_state=FunctionState,
+            split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
             dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
             frame_hash=FrameHash, frame_check=FrameCheck,
             ring_cursor=RingCursor, stage_reader=StageReader)
@@ -28,7 +30,7 @@ def build(top, path):
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
             ports.add(signal)
-    if top != 'frame_check':
+    if top not in ('frame_check', 'block_span'):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
         ports.add(module.cd_sys.clk)

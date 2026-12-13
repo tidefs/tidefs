@@ -41342,11 +41342,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: drive both virtio functions through BARs.**
-Wire the LiteX queues to the modelled PCIe endpoint in `gateware` and
-check control transitions in `proofs`. Exercise feature negotiation,
-queue setup, notifications, interrupts and independent function reset
-with traffic in flight. Leave PCIe link and endpoint IP outside TideFS.
+**Taken — FPGA gateware maintainer: execute the block request on the card.**
+Replace scripted block decisions with the LiteX request path in `gateware`.
+Compare the device's sector, length, direction, flush and error decisions
+with `tidefs-guest-volume` and `proofs/guest-queue`. Exercise BAR-to-DMA
+read, write and flush. Never publish success for an unconfirmed write.
+Leave the software backend and PCIe endpoint outside this slice.
+
+The [dual-function BAR replay](../gateware/frame/README.md#connect-the-virtio-functions)
+passed on source and mapped 7-series logic. The filesystem priority queue
+completed while the ordinary queue stalled and block reset waited for DMA
+and service drain. The front end alone mapped to 4,310 flip-flops, 84
+RAM64M cells and an estimated 9,147 logic cells. The test drives a decoded
+endpoint, not a PCIe link or guest driver. Service replies are still scripted.
 
 The [LiteX split-ring owner](../gateware/frame/README.md#own-a-guest-split-ring)
 passed 31 transactions on source and mapped 7-series logic. Block I/O and

@@ -115,6 +115,52 @@ readback, corrupts a return and attempts reuse during drain. The
 [control proof](../../proofs/frame-join/README.md#untagged-ddr-returns)
 checks the handshakes independently of the memory contents.
 
+### Connect the virtio functions
+
+[The LiteX card front end](rtl/virtio.py) drives one virtio-blk queue on
+function 0 and two virtio-fs queues on function 1. Filesystem queue 0 handles
+priority requests and queue 1 handles ordinary requests. The [BAR replay](rtl/card_tb.sv)
+drives all three engines through the decoded PCIe interface. It supplies
+scripted service replies, not a filesystem or a volume.
+
+To elaborate the front end in a scratch directory, run:
+
+```sh
+work=$(mktemp -d)
+python3 -B gateware/frame/rtl/build.py virtio_card "$work/card.v"
+```
+
+The endpoint must provide modern virtio capabilities in its configuration
+space, including PCI configuration access to the BAR. Use these byte offsets
+in a separate 4 KiB BAR on each function:
+
+| Offset | Region | Access |
+| --- | --- | --- |
+| `0x000` | Common configuration | 56 bytes, including the three 64-bit queue pointers |
+| `0x100` | Notifications | Write the 16-bit queue number at `0x100 + 4 * number` |
+| `0x200` | Interrupt status | Read the low byte to clear this function's pending interrupts |
+| `0x300` | Device configuration | Block capacity in sectors and transfer limits, or the 36-byte padded tag `tidefs` and one request queue |
+
+Present one transaction per `bar_valid` edge. Use an aligned byte offset
+in `bar_address`, little-endian lanes in `bar_data`, and `bar_enable` for
+the accessed bytes. Sample `bar_result` before that edge. The endpoint
+routes each function's level interrupt and supplies independent DMA contexts.
+Keep the sector count and authorized apertures fixed for the attachment.
+
+Both functions require `VERSION_1`, `ACCESS_PLATFORM` and `ORDER_PLATFORM`.
+The block function also requires `SIZE_MAX` and `SEG_MAX`. It offers `FLUSH`
+but doesn't authorize volatile writes when the driver declines it. Each
+queue accepts a power-of-two size up to 64. Enable all queues on a function
+before setting `DRIVER_OK`. There is no MSI-X, packed ring or indirect table.
+These are the [guest reference](../../openspec/changes/design-verified-tidefs/guest-interfaces.md)
+request layouts, not a claim that arbitrary descriptor layouts work.
+
+To reset one function, write zero to device status or assert its `flr` input.
+Wait for status zero or `reset_done` before releasing the mapping. A fault
+raises a configuration interrupt and fences that function until reset. A
+queue interrupt comes from the flags read after used-index retirement.
+The other function retains its own queues and interrupt state.
+
 ### Own a guest split ring
 
 [SplitQueue](rtl/virtqueue.py) fetches a direct descriptor chain, checks its
@@ -131,7 +177,7 @@ engine, not a PCIe endpoint or a storage backend.
 2. Assert `poll` when `ready` is high. An empty poll pulses `empty`. Otherwise
    the engine copies the direct chain and checks all extents before sending
    the request. The block layout allows a 16-byte header, up to 32 data
-   segments totalling 128 KiB in one direction, and a one-byte status. The
+   segments of up to 4 KiB each in one direction, and a one-byte status. The
    file layout allows up to 36 spans, starting with a 40-byte header or a
    single 48-byte `FORGET`. The file service must check the opcode and sizes.
 3. Accept the low `request_size` bytes on `request_valid && request_ready`
@@ -140,10 +186,11 @@ engine, not a PCIe endpoint or a storage backend.
    `reply_valid`, then supply the low `output_size` bytes on each output
    handshake. Block success fills the grant exactly. A block error writes
    only status. File replies may be shorter than the grant.
-4. Wait for `published` before notifying the host. A DMA fault or malformed
-   chain fences the queue. Assert `stop` to cancel, then wait for `stopped`
-   before unmapping. The service must drain on `service_flush` and signal
-   `service_idle`. Don't use `cold_reset` with live transfers.
+4. After `published`, poll again for notification suppression and more
+   work. Use `interrupt`, not `published`, to notify the host. A DMA fault
+   or malformed chain fences the queue. Assert `stop` to cancel, then wait
+   for `stopped` before unmapping. The service must drain on `service_flush`
+   and signal `service_idle`. Don't use `cold_reset` with live transfers.
 
 The endpoint accepts `dma_valid && dma_ready` and must report exactly one
 later `ack_valid` per accepted command. It transfers `dma_size` bytes at

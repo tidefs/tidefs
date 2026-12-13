@@ -163,3 +163,17 @@ with a reset case and an inductive step for each module.
 These are control proofs, not a proof of the descriptor walker, service
 semantics or host memory ordering. The [split-ring replay](../../gateware/frame/README.md#own-a-guest-split-ring)
 checks the wiring, including faults on the release store itself.
+
+[FunctionState.sv](FunctionState.sv) checks the function controls in the
+same run. `function_step` checks the status sequence, the feature and queue
+gates, the read-to-clear ISR and reset while a queue is draining.
+`interrupt_step` checks that the completion latch survives until the flags
+read or cancellation and that suppression blocks the interrupt.
+`segment_check` compares the RTL predicate with a 4 KiB limit per block
+data segment, a maximum of 32 segments, and one data direction per request.
+The two clocked checks cover reset and an inductive step. The segment check
+covers all binary inputs.
+
+The proof treats setup validity, drain and retirement as inputs. The
+[BAR replay](../../gateware/frame/README.md#connect-the-virtio-functions)
+checks the wiring. Neither check exercises a PCIe link or a guest driver.

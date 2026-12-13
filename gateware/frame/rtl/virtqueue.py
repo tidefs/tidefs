@@ -84,10 +84,47 @@ def overlaps(a, a_end, b, b_end):
     return (a < b_end) & (b < a_end)
 
 
+class BlockSpan(LiteXModule):
+    """Use the same per-segment limits as the block configuration BAR."""
+
+    SIZE_MAX = 4096
+    SEG_MAX = 32
+
+    def __init__(self):
+        self.size, self.count, self.writable = Signal(32), Signal(6), Signal()
+        self.input_bytes, self.capacity = Signal(18), Signal(18)
+        self.allowed = Signal()
+        used = Mux(self.writable, self.capacity, self.input_bytes - 16)
+        self.comb += self.allowed.eq(
+            (self.count > 0) & (self.count <= self.SEG_MAX) &
+            (self.size > 0) & (self.size <= self.SIZE_MAX) &
+            (self.input_bytes >= 16) & (used + self.size <= self.SEG_MAX * self.SIZE_MAX) &
+            Mux(self.writable, self.input_bytes == 16, self.capacity == 0))
+
+
+def table_ranges(desc, avail, used, slots):
+    return [(desc, end_of(desc, slots << 4)),
+            (avail, end_of(avail, (slots << 1) + 6)),
+            (used, end_of(used, (slots << 3) + 6))]
+
+
+class QueueInterrupt(LiteXModule):
+    """Remember a completion until the post-release flags read retires."""
+
+    def __init__(self):
+        self.clear, self.published, self.polled, self.suppress = (Signal() for _ in range(4))
+        self.due, self.interrupt = Signal(), Signal()
+        self.comb += self.interrupt.eq(self.due & self.polled & ~self.suppress & ~self.clear)
+        self.sync += If(self.clear | self.polled,
+            self.due.eq(0)
+        ).Elif(self.published,
+            self.due.eq(1))
+
+
 class SplitQueue(LiteXModule):
     """One direct split ring, fixed mapping, one service request at a time."""
 
-    def __init__(self):
+    def __init__(self, protected=()):
         self.dma = dma = QueueDma()
         self.commit = commit = QueueCommit()
         self.cold_reset, self.stop, self.stopped = dma.cold_reset, Signal(), Signal()
@@ -96,6 +133,7 @@ class SplitQueue(LiteXModule):
         self.desc, self.avail, self.used = Signal(64), Signal(64), Signal(64)
         self.slots, self.start_cursor = Signal(8), Signal(16)
         self.poll, self.ready, self.empty, self.fault = Signal(), Signal(), Signal(), Signal()
+        self.interrupt = Signal()
         self.published, self.cursor, self.head = commit.published, Signal(16), Signal(16)
         self.dma_valid, self.dma_ready, self.dma_write = dma.dma_valid, dma.dma_ready, dma.dma_write
         self.dma_address, self.dma_size, self.dma_data = dma.dma_address, dma.dma_size, dma.dma_data
@@ -126,14 +164,12 @@ class SplitQueue(LiteXModule):
         desc, avail, used = Signal(64), Signal(64), Signal(64)
         block, slots = Signal(), Signal(8)
         slot = self.cursor[:7] & (slots - 1)[:7]
-        ranges = [(desc, end_of(desc, slots << 4)),
-                  (avail, end_of(avail, (slots << 1) + 6)),
-                  (used, end_of(used, (slots << 3) + 6))]
+        ranges = table_ranges(desc, avail, used, slots)
         layout = ((slots != 0) & (slots <= 128) & ((slots & (slots - 1)) == 0) &
                   (desc[:4] == 0) & (avail[:1] == 0) & (used[:2] == 0))
         for i, (start, end) in enumerate(ranges):
             layout = layout & (start >= dma.base) & (end <= dma.limit)
-            for previous, stop_at in ranges[:i]:
+            for previous, stop_at in (*ranges[:i], *protected):
                 layout = layout & ~overlaps(start, end, previous, stop_at)
 
         # Walk once. Every subsequent address comes from private memory.
@@ -147,16 +183,18 @@ class SplitQueue(LiteXModule):
         bit = C(1, 128) << current[:7]
         valid_index = (current < slots) & ((seen & bit) == 0)
         within = (address >= dma.base) & (end_of(address, size) <= dma.limit)
-        for start, end in ranges:
+        for start, end in (*ranges, *protected):
             within = within & ~overlaps(address, end_of(address, size), start, end)
         # Block has a separate header and status and at most 32 data spans.
         # Filesystem service parses its own operation-specific argument layout.
         first = count == 0
-        data_ok = ((size > 0) & (size <= 131072) & (count <= 32) &
-                   (Mux(writable, self.capacity, self.input_bytes - 16) + size <= 131072) &
-                   Mux(writable, self.input_bytes == 16, self.capacity == 0))
+        self.span_check = span_check = BlockSpan()
+        self.comb += [
+            span_check.size.eq(size), span_check.count.eq(count), span_check.writable.eq(writable),
+            span_check.input_bytes.eq(self.input_bytes), span_check.capacity.eq(self.capacity),
+        ]
         block_ok = Mux(first, (size == 16) & (flags == 1),
-                       Mux(more, data_ok, writable & (size == 1)))
+                       Mux(more, span_check.allowed, writable & (size == 1)))
         # The high-priority queue also admits single-descriptor FORGET.
         prefix = (size == 40) | ((size == 48) & ~more)
         file_ok = ((count < 36) & (size > 0) & (size <= 131072) &
@@ -181,7 +219,16 @@ class SplitQueue(LiteXModule):
         take = Mux(available < 16, available, 16)
         amount = Signal(5)
         next_index = self.cursor + 1
-        pending = (self.ack_data[:16] - self.cursor)[:16]
+        # Reuse the post-publication poll to sample suppression *after*
+        # the release store. The driver may reenable notifications mid-chain.
+        pending = (self.ack_data[16:32] - self.cursor)[:16]
+        self.interrupt_control = irq = QueueInterrupt()
+        polled = (state == index) & dma.retired
+        self.comb += [
+            irq.clear.eq(cancel), irq.published.eq(commit.published),
+            irq.polled.eq(polled), irq.suppress.eq(self.ack_data[0]),
+            self.interrupt.eq(irq.interrupt),
+        ]
         written, code = Signal(32), Signal(8)
         reply_ok = Mux(block,
             Mux(self.reply_status == 0, self.reply_length == self.capacity,
@@ -206,7 +253,7 @@ class SplitQueue(LiteXModule):
 
         self.comb += [
             If((state == resume) & layout, *transfer(used + 2, 2))
-            .Elif(state == index, *transfer(avail + 2, 2))
+            .Elif(state == index, *transfer(avail, 4))
             .Elif(state == head, *transfer(avail + 4 + (slot << 1), 2))
             .Elif((state == fetch) & valid_index, *transfer(desc + (current << 4), 16))
             .Elif(state == read, *transfer(span + offset, take))

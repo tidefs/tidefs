@@ -8,7 +8,7 @@ module queue_test;
   reg [63:0] base=GPA, limit=GPA+8192, desc=GPA, avail=GPA+256, used=GPA+512;
   reg [7:0] slots=8;
   reg [15:0] start_cursor=16'hffff;
-  wire stopped, ready, empty, fault, published, service_flush;
+  wire stopped, ready, empty, fault, published, interrupt, service_flush;
   wire [15:0] cursor, head;
   wire dma_valid, dma_write;
   wire [63:0] dma_address;
@@ -185,9 +185,11 @@ module queue_test;
       if(cut==OK) begin
         // The wrapped cursor must see no second head, not replay the first.
         poll=1; tick; poll=0; tick;
-        if(dma_valid!==1 || dma_address!==GPA+258 || dma_write || dma_size!==2)
+        if(dma_valid!==1 || dma_address!==GPA+256 || dma_write || dma_size!==4)
           $fatal(1,"missed repoll");
-        dma_ready=1; tick; ack_valid=1; ack_data=0; tick; ack_valid=0; #1;
+        dma_ready=1; tick; ack_valid=1; ack_data=0; #1;
+        if(interrupt!==1) $fatal(1,"missed completion interrupt");
+        tick; ack_valid=0; #1;
         if(!empty || !ready || published || cursor!==0) $fatal(1,"wrapped empty queue");
       end
       if(fault) begin tick; if(!fault || dma_valid || ready) $fatal(1,"fault not fenced"); end

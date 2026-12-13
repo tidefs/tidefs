@@ -56,6 +56,34 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Drive two modern virtio functions
+
+At `057038626` the split-ring owner still takes a trusted setup pulse.
+Replace that test-only control boundary on the card with common, notify,
+ISR and device configuration regions on each function. Use the modern
+PCI layout in the [guest reference](guest-interfaces.md), not the software
+backend's vhost-user negotiation. The endpoint decodes function and BAR,
+orders host transactions and provides distinct DMA contexts. The first
+profile uses level interrupts, fixed apertures and no MSI-X, indirect,
+packed or event-index features. Require `VERSION_1`, `ACCESS_PLATFORM` and
+`ORDER_PLATFORM` for host DMA. Bound block segment size and count. Freeze
+configuration for the attachment. A host reset can't reassign a live DMA
+mapping.
+
+Use three queue engines. A filesystem forget must not wait on a stalled
+ordinary request. Within the filesystem function, reject overlaps with
+*either* queue's tables. Keep independent interrupts and drain state per
+function. A kick arriving during binding or service must survive to a
+poll. A failed transfer can be ambiguous: fence the function and require
+reset, never synthesize a retry. Don't report a reset as complete while
+another transfer or service can still reference the old attachment.
+
+Measure the cost of the independent engines and exercise concurrent work
+through the actual BARs. A smaller multiplexed engine is not an acceptable
+substitute if it blocks priority work or makes one function's reset depend
+on traffic from the other. The endpoint model does not prove PCIe link
+behavior or real driver attachment.
+
 ### Own a split ring on the card
 
 At `6cfc2bfb7` only the software binding reads the guest ring. Use a single

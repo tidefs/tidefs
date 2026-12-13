@@ -13,3 +13,8 @@ cargo run --quiet --locked -p tidefs-frame-rtl-replay --example queue_vectors --
 (cd "$work" && vvp sim) >"$work/log" || { cat "$work/log" >&2; exit 1; }
 cat "$work/log"
 grep -qx 'PASSED 31 split-ring transactions' "$work/log"
+python3 -B "$here/build.py" virtio_card "$work/card.v"
+iverilog -g2012 -Wall -o "$work/bar" -s card_test "$work/card.v" "$here/card_tb.sv"
+vvp "$work/bar" >"$work/bar-log" || { cat "$work/bar-log" >&2; exit 1; }
+cat "$work/bar-log"
+grep -qx 'PASSED virtio BAR, three queues, IRQ suppression, isolation and reset' "$work/bar-log"

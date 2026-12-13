@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Modern virtio PCI functions behind a decoded endpoint BAR."""
+
+from litex.gen import LiteXModule
+from migen import C, Case, Cat, If, Mux, Signal
+
+from virtqueue import BlockSpan, SplitQueue, table_ranges
+
+
+# Require VERSION_1, ACCESS_PLATFORM and ORDER_PLATFORM on a physical bus.
+PLATFORM = 0x13
+
+
+class FunctionState(LiteXModule):
+    """One reset domain. Status zero is a release of the old mapping."""
+
+    def __init__(self):
+        self.cold_reset, self.flr = Signal(), Signal()
+        self.status_write, self.value, self.status = Signal(), Signal(8), Signal(8)
+        self.supported, self.configured, self.drained = Signal(), Signal(), Signal()
+        self.fault, self.read_isr, self.completion = Signal(), Signal(), Signal()
+        self.run, self.draining, self.clear, self.isr = Signal(), Signal(), Signal(), Signal(2)
+        reset = self.flr | (self.status_write & (self.value == 0)) | self.draining
+        failed = self.status_write & self.value[7]
+        running = self.status == 15
+        self.comb += [
+            self.clear.eq(self.cold_reset | (reset & self.drained)),
+            self.run.eq(running & ~self.cold_reset & ~reset & ~self.fault & ~failed),
+        ]
+        # A simultaneous completion must survive an ISR read. A DMA fault
+        # needs a configuration interrupt, not a fabricated queue completion.
+        self.sync += [
+            If(self.read_isr, self.isr.eq(0)),
+            If(self.clear,
+                self.status.eq(0), self.isr.eq(0), self.draining.eq(0)
+            ).Elif(reset,
+                self.draining.eq(1), self.isr.eq(0)
+            ).Elif(running & self.fault,
+                self.status.eq(0x4f), self.isr[1].eq(1)
+            ).Elif(failed,
+                self.status[7].eq(1)
+            ).Else(
+                If(self.completion & running, self.isr[0].eq(1)),
+                If(self.status_write,
+                    Case(self.status, {
+                        0: If(self.value == 1, self.status.eq(1)),
+                        1: If(self.value == 3, self.status.eq(3)),
+                        3: If((self.value == 11) & self.supported, self.status.eq(11)),
+                        11: If((self.value == 15) & self.configured, self.status.eq(15)),
+                    })),
+            ),
+        ]
+
+
+class RingRegisters:
+    """Immutable from queue_enable until the entire function drains."""
+
+    def __init__(self):
+        self.enabled, self.size = Signal(), Signal(16)
+        self.desc, self.avail, self.used = Signal(64), Signal(64), Signal(64)
+
+    def ranges(self):
+        return table_ranges(self.desc, self.avail, self.used, self.size[:8])
+
+
+class VirtioFunction(LiteXModule):
+    """One modern PCI function. All BAR addresses name aligned dwords."""
+
+    def __init__(self, block):
+        self.control = ctrl = FunctionState()
+        self.base, self.limit = Signal(64), Signal(64)
+        self.valid, self.write = Signal(), Signal()
+        self.address, self.enable = Signal(12), Signal(4)
+        self.data, self.result = Signal(32), Signal(32)
+        self.irq, self.reset_done = Signal(), Signal()
+        self.queues = []
+        regs = [RingRegisters() for _ in range(1 if block else 2)]
+        device_select, driver_select, select = Signal(32), Signal(32), Signal(16)
+        features, platform = Signal(32), Signal(32)
+        # Bound segment count and size. FLUSH is optional:
+        # the service still owes stable writes when the driver declines it.
+        offered = 0x206 if block else 0
+        required = 6 if block else 0
+        address, data = self.address, self.data
+        lo = data[:16]
+        write = self.valid & self.write & ~ctrl.draining
+        word = write & (self.enable == 15)
+        half = write & (self.enable == 3)
+        self.comb += [
+            ctrl.status_write.eq(write & (address == 0x14) & (self.enable == 1)),
+            ctrl.value.eq(data[:8]),
+            ctrl.supported.eq((platform == PLATFORM) & ((features & ~C(offered, 32)) == 0) &
+                              ((features & required) == required)),
+            ctrl.read_isr.eq(self.valid & ~self.write & (address == 0x200) & self.enable[0]),
+            self.irq.eq(ctrl.isr != 0), self.reset_done.eq(ctrl.clear & ~ctrl.cold_reset),
+        ]
+        self.sync += If(ctrl.clear,
+            device_select.eq(0), driver_select.eq(0), select.eq(0), features.eq(0), platform.eq(0)
+        ).Else(
+            If(word & (address == 0), device_select.eq(data)),
+            If(word & (address == 8), driver_select.eq(data)),
+            If(word & (address == 12) & (ctrl.status == 3),
+                If(driver_select == 0, features.eq(data)).Elif(driver_select == 1, platform.eq(data))),
+            If(write & (address == 0x14) & (self.enable == 12), select.eq(data[16:])),
+        )
+        read = {
+            0: device_select, 4: Mux(device_select == 0, offered, Mux(device_select == 1, PLATFORM, 0)),
+            8: driver_select, 12: Mux(driver_select == 0, features, Mux(driver_select == 1, platform, 0)),
+            0x10: 0xffff | (len(regs) << 16), 0x14: Cat(ctrl.status, C(0, 8), select),
+            0x200: ctrl.isr,
+        }
+        if block:
+            self.sectors = Signal(64)
+            self.flush_negotiated = Signal()
+            self.comb += self.flush_negotiated.eq(features[9] & ctrl.run)
+            read.update({0x300: self.sectors[:32], 0x304: self.sectors[32:],
+                         0x308: BlockSpan.SIZE_MAX, 0x30c: BlockSpan.SEG_MAX})
+        else:
+            # Static tag, zero padded to 36 bytes, followed by one request queue.
+            read.update({0x300: int.from_bytes(b'tide', 'little'),
+                         0x304: int.from_bytes(b'fs', 'little'), 0x324: 1})
+
+        configured, drained = C(1, 1), C(1, 1)
+        failed, completion = C(0, 1), C(0, 1)
+        for number, r in enumerate(regs):
+            protected = [] if block else regs[1 - number].ranges()
+            q = SplitQueue(protected)
+            self.submodules += q
+            self.queues.append(q)
+            configured = configured & r.enabled
+            drained = drained & q.stopped & q.service_idle
+            failed = failed | q.fault
+            completion = completion | q.interrupt
+            selected = select == number
+            pending = Signal()
+            kick = (half & (address == 0x100 + 4 * number) & (lo == number) & ctrl.run)
+            self.comb += [
+                q.cold_reset.eq(ctrl.cold_reset), q.stop.eq(~ctrl.run),
+                q.bind_valid.eq(ctrl.run & q.stopped), q.block.eq(int(block)),
+                q.base.eq(self.base), q.limit.eq(self.limit), q.start_cursor.eq(0),
+                q.desc.eq(r.desc), q.avail.eq(r.avail), q.used.eq(r.used), q.slots.eq(r.size[:8]),
+                q.poll.eq(pending & q.ready),
+            ]
+            # A kick can race a poll. Revisit the ring after every publication
+            # to service all heads covered by one notification.
+            self.sync += If(ctrl.clear, pending.eq(0)).Elif(kick | q.published,
+                pending.eq(1)).Elif(q.poll, pending.eq(0))
+            fields = {0x18: Cat(r.size, C(0xffff, 16)), 0x1c: r.enabled | (number << 16)}
+            valid_size = (lo > 0) & (lo <= 64) & ((lo & (lo - 1)) == 0)
+            writes = [If(half & (address == 0x18), r.size.eq(Mux(valid_size, lo, 0))),
+                      If(half & (address == 0x1c) & (lo == 1) & (r.size != 0), r.enabled.eq(1))]
+            for i, pointer in enumerate((r.desc, r.avail, r.used)):
+                for halfword in range(2):
+                    off = 0x20 + 8 * i + 4 * halfword
+                    bits = pointer[32 * halfword:32 * (halfword + 1)]
+                    fields[off] = bits
+                    writes.append(If(word & (address == off), bits.eq(data)))
+            self.sync += If(ctrl.clear,
+                r.enabled.eq(0), r.size.eq(64), r.desc.eq(0), r.avail.eq(0), r.used.eq(0)
+            ).Elif(selected & (ctrl.status == 11) & ~r.enabled, *writes)
+            for offset, value in fields.items():
+                read[offset] = Mux(selected, value, read.get(offset, 0))
+        self.comb += [
+            ctrl.configured.eq(configured), ctrl.drained.eq(drained),
+            ctrl.fault.eq(failed), ctrl.completion.eq(completion),
+            Case(address, {a: self.result.eq(v) for a, v in read.items()}),
+        ]
+
+
+class VirtioCard(LiteXModule):
+    """Function 0: one block queue. Function 1: hiprio and file requests."""
+
+    def __init__(self):
+        self.cold_reset = Signal()
+        self.bar_valid, self.bar_write, self.bar_function = Signal(), Signal(), Signal()
+        self.bar_address, self.bar_enable = Signal(12), Signal(4)
+        self.bar_data, self.bar_result = Signal(32), Signal(32)
+        self.blk = blk = VirtioFunction(True)
+        self.fs = fs = VirtioFunction(False)
+        self.sectors = blk.sectors
+        self.flush_negotiated = blk.flush_negotiated
+        self.comb += self.bar_result.eq(Mux(self.bar_function, fs.result, blk.result))
+        for number, (prefix, f) in enumerate((('blk', blk), ('fs', fs))):
+            self.comb += [
+                f.valid.eq(self.bar_valid & (self.bar_function == number)),
+                f.write.eq(self.bar_write), f.enable.eq(self.bar_enable),
+                f.address.eq(self.bar_address), f.data.eq(self.bar_data),
+                f.control.cold_reset.eq(self.cold_reset),
+            ]
+            setattr(self, prefix + '_flr', f.control.flr)
+            for field in ('base', 'limit', 'irq', 'reset_done'):
+                setattr(self, prefix + '_' + field, getattr(f, field))
+        # Keep DMA channels separate until the endpoint assigns its own tags.
+        for prefix, q in zip(('blk', 'hip', 'fs'), blk.queues + fs.queues):
+            for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_size',
+                          'dma_data', 'ack_valid', 'ack_failed', 'ack_data', 'service_flush',
+                          'service_idle', 'request_valid', 'request_ready', 'request_data',
+                          'request_size', 'request_last', 'input_bytes', 'capacity', 'reply_valid',
+                          'reply_ready', 'reply_length', 'reply_status', 'output_valid',
+                          'output_ready', 'output_size', 'output_data'):
+                setattr(self, prefix + '_' + field, getattr(q, field))
