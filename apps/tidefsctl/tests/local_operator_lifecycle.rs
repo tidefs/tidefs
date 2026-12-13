@@ -230,7 +230,44 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "supervised-import");
-    json(pool.create().arg("--no-mount"));
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime_dir = Path::new("/run/tidefs/pools").join(&uuid);
+    let import_claim = Path::new("/run/tidefs/import").join(uuid);
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    for (flag, value) in [
+        ("--encryption-passphrase", "unused-test-input"),
+        ("--encryption-salt", "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"),
+    ] {
+        let public = ctl()
+            .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
+            .arg(&pool.mount)
+            .args([flag, value, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap();
+        let probe = ctl()
+            .args(["filesystem", "probe-selected-root", &pool.name])
+            .arg(&pool.mount)
+            .args([flag, value, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap();
+        for output in [public, probe] {
+            assert_eq!(output.status.code(), Some(2), "mount accepted {flag}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+        }
+        assert!(!runtime_dir.exists());
+        assert!(!import_claim.exists());
+    }
+    assert_eq!(digest(), before);
     fs::create_dir(&pool.mount).unwrap();
     let log_path = work.path().join("foreground.log");
     let log = File::create(&log_path).unwrap();
