@@ -3405,6 +3405,11 @@ removed the unretained one; cold reopen verified the retained snapshot,
 the source and clone bytes, and exported labels. Clone commands and live
 snapshot operations are separate.
 
+**Taken — session e384, retained identity across offline volume snapshot destroy.**
+Carry the exact read-only admission through writable recovery. Refuse to
+delete a same-name replacement and verify the replacement survives reopen.
+Live destroy and the source volume's own destroy admission are separate.
+
 **Snapshot properties can be read on exported members.** Linux QA verified
 that `snapshot get --devices` reports the captured 4 MiB capacity after the
 source volume grows to 8 MiB and authenticates a retained filesystem snapshot.
