@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'NativeAliasUnlink.refused_alias_unlink_unchanged', 'NativeAliasUnlink.prepared_alias_unlink_invisible',
                 'NativeAliasUnlink.selected_alias_unlink_exact', 'NativeAliasUnlink.repair_selects_only_exact_unlink',
                 'NativeAliasUnlink.repair_refuses_undecremented_count',
+                'NativeAliasUnlink.writer_cannot_enter_detach', 'NativeAliasUnlink.clean_writer_alias_removal',
+                'NativeAliasUnlink.pending_range_cannot_stage_alias',
                 'NativeRetainedFrontier.warm_requires_exact_frontier', 'NativeRetainedFrontier.changed_boundary_fences',
                 'NativeRetainedFrontier.append_and_checkpoint_invalidate', 'NativeRetainedFrontier.fence_cannot_reacquire',
                 'NativeRetainedFrontier.only_confirmation_establishes_frontier', 'NativeRetainedFrontier.new_placement_excludes_old',

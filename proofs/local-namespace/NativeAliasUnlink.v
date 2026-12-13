@@ -79,6 +79,47 @@ Section NativeAliasUnlink.
     - exact Held.
   Qed.
 
+  (* Linux samples write access under the mount's I/O mutex. The
+     authenticated resident projection, not the sampled Linux link count,
+     decides which publication path that access may enter. *)
+  Definition keeps_inode (directory : bool) (old_links : nat) : bool :=
+    negb directory && (1 <? old_links).
+
+  Definition permits_remove directory old_links (write_access : bool) : bool :=
+    negb write_access || keeps_inode directory old_links.
+
+  Theorem writer_cannot_enter_detach directory old_links :
+    keeps_inode directory old_links = false ->
+    permits_remove directory old_links true = false.
+  Proof. exact (fun NotKept => NotKept). Qed.
+
+  Theorem clean_writer_alias_removal old removed survivor target :
+    survivor <> removed -> names old removed = Some target ->
+    names old survivor = Some target -> open_identity old = target ->
+    1 < links old -> 0 < slots old ->
+    let next := observe true old (admit old removed target true) in
+    permits_remove false (links old) true = true /\
+    names next removed = None /\ names next survivor = Some target /\
+    0 < links next /\ allocation next = allocation old /\
+    payload next = payload old /\ open_identity next = target.
+  Proof.
+    intros Apart Removed Survivor Held Links Slots.
+    pose proof (selected_alias_unlink_exact old removed survivor target
+      Apart Removed Survivor Held Links Slots) as Exact.
+    split.
+    - unfold permits_remove, keeps_inode; simpl. now apply Nat.ltb_lt.
+    - cbv zeta in Exact. tauto.
+  Qed.
+
+  Theorem pending_range_cannot_stage_alias old removed target :
+    admit old removed target false = None /\
+    observe true old (admit old removed target false) = old.
+  Proof.
+    assert (admit old removed target false = None) as Refused.
+    { apply refused_alias_unlink_unchanged. now right; right. }
+    now rewrite Refused.
+  Qed.
+
   (* exact abstracts the authenticated replan, not a check of counts alone. *)
   Variable exact : view -> view -> bool.
   Hypothesis exact_sound : forall x y, exact x y = true -> x = y.
@@ -124,3 +165,6 @@ Print Assumptions prepared_alias_unlink_invisible.
 Print Assumptions selected_alias_unlink_exact.
 Print Assumptions repair_selects_only_exact_unlink.
 Print Assumptions repair_refuses_undecremented_count.
+Print Assumptions writer_cannot_enter_detach.
+Print Assumptions clean_writer_alias_removal.
+Print Assumptions pending_range_cannot_stage_alias.

@@ -440,9 +440,31 @@ parent edit and the updated file inode together instead. Remove only the named
 edge, decrement the parent entry count and inode link count, and update times
 and revisions. Preserve the inode allocation, file layout, content receipts and
 all other names. An open read descriptor still points to the live inode; do
-not create a detached pin. Keep the existing refusal of open writers until the
-interaction with the pending range journal is covered. Do not route the
-non-last-link case through garbage collection or create a new wire format.
+not create a detached pin. Do not route the non-last-link case through
+reclamation or create a new wire format.
+
+The signed `tidefs/tidefs@2076d7804` mount refuses `unlinkat` when the alias
+has an otherwise admitted `O_RDWR` descriptor, even without pending writes.
+On the same Linux kernel, ext4 removes the alias and lets the descriptor write
+and sync through the original inode. Move the open-writer check into the
+native unlink boundary. Under the existing mount I/O mutex, pass the sampled
+Linux write-access bit to Rust and permit it only for the regular-file alias
+branch, using the checked resident link count. The planner still verifies the
+selected root against that projection and refuses a nonempty selected range
+journal before staging anything. Do not fold a journal implicitly, admit a
+writable detached inode, or use the Linux cached link count for this decision.
+A racing open that has not passed the mount's `.open` check cannot gain write
+access after the final unlink: it must take the same mutex and check the
+published Linux link count. Publication updates the retained inode in place;
+subsequent admitted writes use its new live root, not a path lookup.
+
+In addition to the earlier crash tests, require that a clean held writer
+can write at EOF and sync after alias removal, using the descriptor opened
+through the removed name. Before the cut, the surviving name must read the
+new bytes with the same inode and one link. Cold native and host FUSE opens
+must see those exact bytes and no alias. Exercise pending-journal and
+open-writer final-link refusals without an unlink changing media. This change
+only removes the disproved restriction; it does not clear performance.
 
 Use the existing checked directory removal and signed graph publication. The
 ordinary foreground edit adds one changed inode to the unlink graph. It does

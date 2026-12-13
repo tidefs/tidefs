@@ -7706,11 +7706,11 @@ undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
 **Taken — session b851, native non-final unlink with a clean open writer.**
-Check the approved hard-link and open-description contract on the exact
-signed native mount and matched ext4. Hold a writable descriptor with no
-pending I/O, unlink the other name, then verify the surviving inode, link
-count, data and sync. This slice does not claim last-link writable orphans,
-rename victims, pending range journals, or the shared manifest layout.
+Remove the blanket refusal for a clean writable descriptor only when the
+checked native unlink will leave a positive link count. Verify the survivor,
+held descriptor and cold readback. Keep the pending-range and final-link
+refusals; this slice does not claim writable orphan support, rename victims,
+or the shared manifest layout.
 
 **Open — native alias unlink refuses an otherwise admitted writable FD.**
 After a disconnected install of `tidefs/tidefs@2076d7804`, an `O_RDWR`
