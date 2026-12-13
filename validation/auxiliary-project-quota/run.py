@@ -75,6 +75,7 @@ RECEIPT_QUOTA_LIMIT = sys.argv[4:] == ['receipt-quota-limit']
 RECEIPT_QUOTA_CHARGE = sys.argv[4:] == ['receipt-quota-charge']
 INSTALL_PACK_CHARGE = sys.argv[4:] == ['install-pack-charge']
 RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
+RETIRE_QUOTA_CHARGE = sys.argv[4:] == ['retire-quota-charge']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
 STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
@@ -95,7 +96,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1479,10 +1480,21 @@ def install_pack_charge(left, right):
           f'opens={reads}, both members reopened exact', flush=True)
 
 
-def retire_quota_owner(left, right):
+def retire_quota_owner(left, right, *, change_charge=False):
     marker = 'user.tidefs.pack-quota-owner'
     owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
     foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    control = change_charge and os.environ.get('TIDEFS_TEST_RETIRE_CHARGE_CONTROL') == '1'
+    foreign_group = 24602
+
+    def group_charge():
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(foreign_group)],
+                              text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    if change_charge:
+        sp.run([ROOT / 'quota', '--group', DEVICE, str(foreign_group), '16'], check=True, timeout=10)
+        assert group_charge() == (16, 0)
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48',
                   require_quota_owner=True)
     os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
@@ -1495,19 +1507,34 @@ def retire_quota_owner(left, right):
             inode, payload = pack.stat().st_ino, pack.read_bytes()
             charged = project_charge(21)
             assert charged == (before[0], before[1] + len(payload))
-            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+            if change_charge:
+                os.chown(pack, -1, foreign_group)
+                assert group_charge() == (16, len(payload))
+                assert pack.stat().st_gid == foreign_group and left.directory.stat().st_gid == 24601
+            else:
+                os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
             assert project_charge(21) == charged
             exact(a, 0x21)
         report = log.read_text()
         print(report, end='', flush=True)
         assert 'shutdown phase: backend flush complete' in report
         retained = pack.exists()
+        expected_marker = owner if change_charge else foreign
+        assert os.getxattr(left.directory, marker) == expected_marker
         print(f'OWNER-RETIRE retained={retained} charge={project_charge(21)}', flush=True)
-        assert retained, 'previous owner unlinked a pack after the marker changed'
-        assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
-        assert project_charge(21) == charged and os.getxattr(left.directory, marker) == foreign
-        assert 'auxiliary pack detach retirement stopped:' in report and 'auxiliary pack quota owner mismatch' in report
-        assert ' retired=0 ' in report
+        if control:
+            assert not retained and not left.packs() and ' retired=1 ' in report
+            assert project_charge(21) == before and group_charge() == (16, 0)
+        else:
+            assert retained, 'previous owner unlinked a pack after the quota contract changed'
+            assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
+            assert project_charge(21) == charged
+            assert 'auxiliary pack detach retirement stopped:' in report and ' retired=0 ' in report
+            if change_charge:
+                assert 'auxiliary pack quota identity mismatch' in report
+                assert group_charge() == (16, len(payload)) and pack.stat().st_gid == foreign_group
+            else:
+                assert 'auxiliary pack quota owner mismatch' in report
         assert_pack_reads(sibling, b, 0x32)
         assert right.diskseq == seq
         with left.attached('retire-owner-reopen', readonly=True) as (a, _):
@@ -1515,7 +1542,8 @@ def retire_quota_owner(left, right):
             exact(a, 0, BLOCK)
     with right.attached('retire-neighbor-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
-    print('PASS: changed marker preserved the exact pack and quota charge; both volumes reopened exact', flush=True)
+    print(f'PASS: {"old build unlinked" if control else "retained exact"} pack after quota drift; '
+          'sibling stayed warm and both volumes reopened exact', flush=True)
 
 
 def stage_quota_identity(left, right):
@@ -3683,8 +3711,8 @@ if INSTALL_PACK_CHARGE:
     install_pack_charge(left, right)
     sys.exit(0)
 
-if RETIRE_QUOTA_OWNER:
-    retire_quota_owner(left, right)
+if RETIRE_QUOTA_OWNER or RETIRE_QUOTA_CHARGE:
+    retire_quota_owner(left, right, change_charge=RETIRE_QUOTA_CHARGE)
     sys.exit(0)
 
 if LIVE_QUOTA_OWNER:
