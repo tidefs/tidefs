@@ -8447,12 +8447,21 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
-**Taken — session b851, clustered FUSE voter-machine cuts on the signed pending-alias package.**
-Repeat clustered FUSE fixed-size overwrite under a lost committed reply
-and minority on exact signed `tidefs/tidefs@149c5fa8f`, using the actual
-Linux voter kernels and raw scratch members. Check exact replay and a
-fresh holder after committed return. This does not claim independent
-hardware, filesystem component lengths, or block voter restart work.
+**The signed `149c5fa8f` package passes two clustered FUSE voter-machine cuts.**
+The offline-installed CLI and Linux 7.3.8 kernel ran the mounted
+fixed-size overwrite with voters on three Linux VMs. The relay held the
+second durable reply on the established connection; recovery after the
+leader VM was killed preserved the overwrite on the original descriptor.
+All three cold members verified two committed edits, ending at index 4.
+In the minority case the Linux mount refused read, write, file sync and
+directory sync. All three cold members verified only the acknowledged
+edit, at index 3. Both histories checked committed grant return and
+exact readback through a replacement FUSE holder.
+
+Guest b851 `m5-signed-pending-alias-fuse-voter.yLE80L` evidence manifest:
+`99147edecf696a92cc9b7d4786b0cf10b9194a6e0a3c76252aab2f0b4e223f96`.
+The VMs share one physical host. These checks do not qualify physical
+fencing, clustered native carriers, or other clustered adapters.
 
 **The signed `149c5fa8f` package passes the local M4 guest handoffs.**
 The offline-installed CLI and virtiofs worker passed all seven guest
