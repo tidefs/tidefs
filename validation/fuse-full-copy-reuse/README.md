@@ -140,6 +140,25 @@ A block barrier failure after an accepted write is not treated as a clean
 admission refusal. The workload is not a power-loss test or a performance
 comparison.
 
+## Named overwrite after a full FUSE copy
+
+In the same private namespace, replace `--passes 6 --mixed` with
+`--named-after-fill`. The uncapped first copy must still hit `ENOSPC` and
+sync every accepted file. To reject a smaller fill on a candidate build,
+pass a `--first-fill-reference` captured in this mode for the same profile.
+
+With FUSE idle, one direct ublk descriptor must complete 192 aligned
+4 KiB overwrites with an `fsync` after each. The fixture kills the FUSE
+owner before detach or export, then checks the exact files, ACLs, guard,
+and entire volume using a fresh mount and ublk attachment. The independent
+read-only FUSE mount must leave the member unchanged.
+
+`NAMED-POST-FILL-COLD-EXACT` also prints after a clean write-admission
+refusal with exact recovery. Only `NAMED-POST-FILL-RECOVERY-PASS` means all
+192 writes and flushes completed and the cold checks passed. A failed
+flush after an accepted write is not a clean refusal. This gate does not
+check concurrent refill, physical power loss or performance.
+
 ## Checkpoint prefix barrier failure
 
 On the authorized Linux guest, use a fresh, disposable 32 MiB loop member.

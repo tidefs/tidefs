@@ -23,6 +23,7 @@ FIRST_WRITE_BYTES = 128 << 10
 BLOCK_BYTES = 4096
 VOLUME_BYTES = 8 << 20
 MIXED_FIRST_FLOOR = 257687552
+NAMED_POST_FILL_WRITES = 192
 
 
 def contents(phase, name):
@@ -141,14 +142,14 @@ class NamedVolume:
                 os.close(fd)
         print('named exact bytes:', len(expected), hashlib.sha256(expected).hexdigest(), flush=True)
 
-    def overwrite(self):
+    def overwrite(self, *, count=None):
         stage = 'open'
         try:
             with mmap.mmap(-1, BLOCK_BYTES) as page:
                 fd = os.open(self.device, os.O_RDWR | os.O_DIRECT)
                 try:
                     counter = 0
-                    while not self.stopped.is_set():
+                    while not self.stopped.is_set() and (count is None or counter < count):
                         value = 0x80 + counter % 96
                         counter += 1
                         page[:] = bytes([value]) * BLOCK_BYTES
@@ -159,7 +160,7 @@ class NamedVolume:
                         os.fsync(fd)
                         self.acks.append((begin, time.monotonic_ns()))
                         self.extents[0] = value
-                        if self.stopped.wait(.025):
+                        if count is None and self.stopped.wait(.025):
                             break
                 finally:
                     os.close(fd)
@@ -195,7 +196,7 @@ def check_first_fill(reference, measured):
 
 
 def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor, mixed,
-         first_fill_reference):
+         first_fill_reference, named_after_fill):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -211,7 +212,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     def ctl(*args):
         return sp.run([cli, *args], env=env, check=True, timeout=60)
 
-    named = NamedVolume(cli, ctl, case, env, pool) if mixed else None
+    named = NamedVolume(cli, ctl, case, env, pool) if mixed or named_after_fill else None
     short_refills = []
     refill_intervals = []
 
@@ -303,7 +304,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         return name
 
     try:
-        for phase in ('first', 'second'):
+        for phase in (('first',) if named_after_fill else ('first', 'second')):
             source = case / phase / 'filler'
             sources.append(source)
             source.mkdir(parents=True)
@@ -311,7 +312,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
                 name = f'blob-{n:03}'
                 (source / name).write_bytes(contents(phase, name))
         source_order = os.listdir(sources[0])
-        assert source_order == os.listdir(sources[1]), 'copy source order differs'
+        if len(sources) == 2:
+            assert source_order == os.listdir(sources[1]), 'copy source order differs'
         with image.open('xb') as f:
             f.truncate(256 << 20)
         if loop_member:
@@ -351,8 +353,11 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         if named is not None:
             previous_seq = named.attach('live', owner_log=case / 'live.log')
             named.verify()
-            named.start_overwrites()
-        if first_write:
+            if mixed:
+                named.start_overwrites()
+        if named_after_fill:
+            source, current = sources[0], first
+        elif first_write:
             current = first.copy()
             if truncate_donor:
                 # Choose a different full file, retain its inode and check
@@ -381,7 +386,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
                     assert not short, ('false exhaustion after successful truncate', number,
                                        len(short), short[:12])
 
-        if named is not None:
+        if mixed:
             named.stop_overwrites()
             flushes = [sum(a < end and b > start for a, b in named.acks)
                        for start, end in refill_intervals]
@@ -405,6 +410,16 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             sync(path)
         verify_image(current, phase_for)
         assert guard_image() == saved_guard
+        if named_after_fill:
+            # No file operation can replenish a named turn during this phase.
+            # A failed sync has no exact successor oracle; only pwrite ENOSPC
+            # may continue to the cold check with the last acknowledged image.
+            named.overwrite(count=NAMED_POST_FILL_WRITES)
+            if named.failure is not None:
+                stage, error = named.failure
+                assert stage == 'pwrite' and isinstance(error, OSError) and error.errno == errno.ENOSPC, named.failure
+            print('post-fill named flushes:', len(named.acks), flush=True)
+            named.verify()
         owner.kill()
         assert owner.wait(timeout=12) == -signal.SIGKILL
         owner = None
@@ -438,7 +453,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         ctl('pool', 'export', pool)
         assert owner.wait(timeout=12) == 0 and not mounted()
         owner = None
-        if mixed:
+        if named is not None:
             with image.open('rb') as raw:
                 before = hashlib.file_digest(raw, 'sha256').digest()
         start('cold-read-only', ['--read-only'])
@@ -450,14 +465,20 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         if named is not None:
             with image.open('rb') as raw:
                 assert hashlib.file_digest(raw, 'sha256').digest() == before, 'read-only import changed member'
-            print('FUSE-BLOCK-COLD-EXACT', profile, passes, flush=True)
-            first_bytes = sum(size for size, _ in first.values())
-            assert (first_bytes >= MIXED_FIRST_FLOOR and not short_refills
-                    and named.failure is None and all(flushes)), (
-                'mixed refill gate failed after exact recovery',
-                {'first_bytes': first_bytes, 'required_first_bytes': MIXED_FIRST_FLOOR,
-                 'short_refills': short_refills, 'named_failure': named.failure,
-                 'named_flushes_per_refill': flushes})
+            if named_after_fill:
+                print('NAMED-POST-FILL-COLD-EXACT', profile, flush=True)
+                assert len(named.acks) == NAMED_POST_FILL_WRITES and named.failure is None, (
+                    'post-fill named admission failed after exact recovery',
+                    len(named.acks), named.failure)
+            else:
+                print('FUSE-BLOCK-COLD-EXACT', profile, passes, flush=True)
+                first_bytes = sum(size for size, _ in first.values())
+                assert (first_bytes >= MIXED_FIRST_FLOOR and not short_refills
+                        and named.failure is None and all(flushes)), (
+                    'mixed refill gate failed after exact recovery',
+                    {'first_bytes': first_bytes, 'required_first_bytes': MIXED_FIRST_FLOOR,
+                     'short_refills': short_refills, 'named_failure': named.failure,
+                     'named_flushes_per_refill': flushes})
     finally:
         if named is not None:
             named.stopped.set()
@@ -491,6 +512,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     carrier = 'loop' if loop_member else 'file'
     if first_write:
         print('FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS', profile, carrier, flush=True)
+    elif named_after_fill:
+        print('NAMED-POST-FILL-RECOVERY-PASS', profile, carrier, flush=True)
     elif mixed:
         print('FUSE-BLOCK-REFILL-RECOVERY-PASS', profile, passes, carrier, flush=True)
     else:
@@ -505,6 +528,8 @@ parser.add_argument('scratch', type=Path)
 parser.add_argument('profile', choices=('strict', 'writeback'))
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--passes', type=int, default=2)
+mode.add_argument('--named-after-fill', action='store_true',
+                  help='check 192 durable named overwrites after one full, synced FUSE copy')
 mode.add_argument('--first-write', action='store_true',
                   help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
@@ -517,6 +542,8 @@ parser.add_argument('--truncate-donor', action='store_true',
 args = parser.parse_args()
 if args.truncate_donor and not args.first_write:
     parser.error('--truncate-donor requires --first-write')
+if args.named_after_fill and (not args.loop_member or args.mixed):
+    parser.error('--named-after-fill requires --loop-member without --mixed')
 if args.mixed and (not args.loop_member or args.first_write or args.passes != 6):
     parser.error('--mixed requires --loop-member --passes 6')
 if args.passes < 2:
@@ -534,4 +561,4 @@ if args.first_fill_reference is not None:
     if not isinstance(reference, dict):
         parser.error('expected a first-fill reference object')
 test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
-     args.truncate_donor, args.mixed, reference)
+     args.truncate_donor, args.mixed, reference, args.named_after_fill)

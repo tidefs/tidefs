@@ -36571,6 +36571,23 @@ claim open; test a funded earlier or two-stage placement at the same fill,
 not another retry that changes neither the placement nor the reserve.
 Evidence: `92ac6aa17dc4532dc831d99d320757beb11aba837469dc7d9ff9098c8159740e`.
 
+The [post-fill admission gate](../validation/fuse-full-copy-reuse/README.md#named-overwrite-after-a-full-fuse-copy)
+now repeats this check with owner loss rather than clean detach. On the
+same stock binary both profiles again filled 257,556,480 bytes, refused
+on the first direct write, and returned a failing gate status only after
+exact cold recovery and a byte-identical read-only import. Gate evidence:
+`e1f020e9c2491565494abbf7f4c5b06c1f4d7cfd7d15a26a28b5a4e841b7473f`.
+
+A separate stock same-binary comparison held the individual file lengths
+fixed at that fill and used the existing 512 KiB chunk override. Both
+profiles then completed all 192 named flushes and recovered exactly after
+owner loss. Letting those larger chunks fill the pool with uncapped
+sources instead wrote 258,736,128 bytes and again refused the first
+named write in both profiles. No runtime or default changed: packing
+more tightly helps only if admission leaves the gained space usable for
+the next turn. Comparative evidence:
+`f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
+
 **Measured — no stock append window fits the captured fuller pool.**
 On a trace-only build of `0695b160f`, Strict and Writeback both completed
 61 files and accepted 257,687,552 file bytes on a 256 MiB loop member.
