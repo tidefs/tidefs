@@ -980,6 +980,16 @@ Proof.
   apply andb_true_iff in E as [M P]. apply Nat.leb_le in P. repeat split; try assumption; lia.
 Qed.
 
+(* The standalone edit cannot finish its detached read stage until the
+   whole mirror pin has dropped. An observation does not open admission. *)
+Definition mirror_edit_rejoins left_pin right_pin turn_closed :=
+  negb (left_pin || right_pin || turn_closed).
+
+Theorem mirror_edit_rejoins_only_after_release_and_open left right closed :
+  mirror_edit_rejoins left right closed = true ->
+  left = false /\ right = false /\ closed = false.
+Proof. now destruct left, right, closed. Qed.
+
 (* A bounded edit consumes the two-path observation as a whole. A stale
    peer on either path leaves all fresh leaves for guarded recapture. *)
 Definition mirror_edit_reuse {Plan : Type} current nodes (plan : Plan) :=

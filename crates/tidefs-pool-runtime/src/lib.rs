@@ -4373,7 +4373,7 @@ impl<'data, N> VerifiedVolumeEditPath<'data, N> {
 }
 
 impl<'volume, 'data> VerifiedLocalVolumeLeaves<'volume, 'data> {
-    /// The pins covered I/O only. If any birth changed, recapture all fresh leaves.
+    /// The pins covered I/O only. If any birth changed, discard all fresh observations.
     pub fn finish(self, runtime: &PoolRuntime) -> Result<PlannedLocalVolumeEdit<'volume, 'data>> {
         let Self { mut write, verified } = self;
         write.volume.check_flush_predecessor(runtime, false)?;
@@ -4486,15 +4486,9 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         self.fresh_leaf_ranges().next().is_some()
     }
 
+    /// Pin bounded fresh leaves before dropping the owner. Standalone
+    /// callers must have open checkpoint admission and rejoin it after I/O.
     pub fn pin_fresh_leaves(self, runtime: &PoolRuntime) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_leaf_path(runtime, false)
-    }
-
-    pub fn pin_mounted_fresh_leaves(self, runtime: &PoolRuntime) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_leaf_path(runtime, true)
-    }
-
-    fn pin_fresh_leaf_path(self, runtime: &PoolRuntime, mounted: bool) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
             if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
@@ -4506,7 +4500,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             self.volume.check_flush_predecessor(runtime, false)?;
             let map = self.volume.root.map_root.expect("fresh leaf has committed map");
             let pool = runtime.pool();
-            let pin = if mounted && runtime.can_protect_coupled_raw_root() && !runtime.can_protect_ordinary_root() {
+            let pin = if runtime.can_protect_coupled_raw_root() && !runtime.can_protect_ordinary_root() {
                 pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(LocalVolumeLeafRead::Mirror)
             } else {
                 pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(LocalVolumeLeafRead::Singleton)
