@@ -1535,26 +1535,11 @@ fn named_device_pool_config(
     Ok((config, selected))
 }
 
-fn assemble_device_pool_config(device_paths: &[PathBuf], operation: &str) -> tidefs_pool_scan::PoolConfig {
-    let (config, _) = discover_device_pool_config(device_paths).unwrap_or_else(|error| {
-        eprintln!("tidefsctl pool {operation}: {error}");
-        process::exit(1);
-    });
-    config
-}
-
 fn check_device_pool_name(pool: &str, config: &tidefs_pool_scan::PoolConfig) -> Result<(), String> {
     if config.pool_name != pool {
         return Err(format!("devices belong to pool '{}', not '{pool}'", config.pool_name));
     }
     Ok(())
-}
-
-fn ensure_device_pool_name(pool: &str, operation: &str, config: &tidefs_pool_scan::PoolConfig) {
-    check_device_pool_name(pool, config).unwrap_or_else(|error| {
-        eprintln!("tidefsctl pool {operation}: {error}");
-        process::exit(1);
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2003,8 +1988,11 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
         }
     };
 
-    let config = assemble_device_pool_config(&device_paths, "export");
-    ensure_device_pool_name(&pool_name, "export", &config);
+    let (config, selected) = named_device_pool_config(&device_paths, &pool_name)
+        .unwrap_or_else(|error| {
+            eprintln!("tidefsctl pool export: {error}");
+            process::exit(1);
+        });
     // The live owner receives only the export options, not the supplied paths.
     if config.device_tree.leaf_count() != device_paths.len() {
         eprintln!("tidefsctl pool export: every supplied device must be a selected Pool member");
@@ -2018,10 +2006,7 @@ fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: b
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         false,
         || {
-            // The live owner does not open the requester's paths. Check the
-            // same physical-range rule that offline export applies itself.
-            #[cfg(target_os = "linux")]
-            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+            verify_live_pool_member_inputs(&config, &selected)
                 .unwrap_or_else(|error| {
                     eprintln!("tidefsctl pool export: {error}");
                     process::exit(1);
@@ -2991,7 +2976,7 @@ mod tests {
         assert_eq!(report.filesystem.file_count, 1);
         drop(read_only);
 
-        let labels = assemble_device_pool_config(&devices, "integrity-check-test");
+        let (labels, _) = discover_device_pool_config(&devices).expect("scan fixture labels");
         assert_eq!(
             labels.state,
             tidefs_types_pool_label_core::PoolState::Exported,

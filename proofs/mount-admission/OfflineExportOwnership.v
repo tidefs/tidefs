@@ -154,6 +154,21 @@ Proof. unfold live_inspection_admitted; apply andb_false_r. Qed.
 Print Assumptions live_inspection_refuses_unused_input.
 Print Assumptions live_inspection_refuses_overlapping_ranges.
 
+(* Forwarding export can stop a mounted owner. Its reachability does not
+   waive feature or layout validation on the paths in the request. *)
+Definition live_export_admitted supplied selected reachable disjoint supported layout_valid :=
+  live_inspection_admitted supplied selected reachable disjoint && supported && layout_valid.
+
+Theorem live_export_requires_selected_features_and_layouts
+    supplied selected reachable disjoint supported layout_valid :
+  live_export_admitted supplied selected reachable disjoint supported layout_valid = true ->
+  supported = true /\ layout_valid = true.
+Proof.
+  unfold live_export_admitted. rewrite !andb_true_iff. intros [[_ H] L]; auto.
+Qed.
+
+Print Assumptions live_export_requires_selected_features_and_layouts.
+
 (* Count selected and opened members, not every path passed by the caller.
    A blank device cannot contribute to this count. *)
 Definition admits_offline_store (opened : nat) (complete_singleton : bool) :=
