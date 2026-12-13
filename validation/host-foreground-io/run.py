@@ -199,6 +199,7 @@ assert scenario in ('read', 'serial-read-control', 'startup-refusal', 'write',
                     'detached-file-mounted-selector-queued', 'detached-file-mounted-selector-queued-loss',
                     'detached-file-mounted-selector-prepare-release',
                     'detached-file-mounted-selector-prepare-provider-loss',
+                    'detached-file-mounted-selector-prepare-first-ack',
                     'detached-file-mounted-selector-prepare-cut',
                     'detached-file-mounted-selector-release', 'detached-file-mounted-selector-first-cut',
                     'detached-file-mounted-selector-second-cut', 'detached-file-mounted-selector-lose-first',
@@ -218,6 +219,7 @@ late_open = '-selector-open' in scenario or checkpoint_prepare
 queued_selector = '-selector-queued' in scenario or scenario.endswith('-selector-open-loss')
 queued_loss = queued_selector and scenario.endswith('-loss')
 prepare_loss = checkpoint_prepare and scenario.endswith('-provider-loss')
+prepare_first_ack = checkpoint_prepare and scenario.endswith('-first-ack')
 resumed_selector = scenario.startswith('detached-file-receipt-resumed-selector')
 resumed_control = resumed_selector and scenario.endswith('-control')
 host_selector = mounted_selector or scenario.startswith('detached-file-host-selector')
@@ -459,7 +461,7 @@ if scenario == 'startup-refusal':
     raise SystemExit(0)
 
 
-with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') as scratch:
+with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir=os.environ.get('QA_SCRATCH', '/var/tmp')) as scratch:
     row = Path(scratch)
     gate, arm, ready = (row / label for label in ('gate', 'arm', 'ready'))
     os.mkfifo(gate, 0o600)
@@ -980,17 +982,31 @@ with tempfile.TemporaryDirectory(prefix='host-foreground-io-', dir='/var/tmp') a
                             assert (row / 'selector-start').exists()
                         assert select([second.stdout], [], [], 6)[0] and second.stdout.readline() == b'write\n'
                         assert arrived(second, 16, b_inode) and sibling.exists()
-                        second.stdin.write(b's')
-                        second.stdin.flush()
-                        out, err = second.communicate(timeout=10)
-                        assert second.returncode == 0 and out == b'sync\n', (out, err)
-                        if late_open:
-                            a.kill()  # No export barrier supplies the fsync result.
+                        if prepare_first_ack:
+                            selected_a = choices()
+                            assert selected_a[0] == selected_a[1]
+                            assert int.from_bytes(selected_a[0][:8], 'little') == int.from_bytes(prior[0][:8], 'little') + 1
+                            assert not arrived(second, 20, b_inode) and second.poll() is None
+                            # B received WRITE success but stays open without a
+                            # file sync, close, directory sync, or export.
+                            a.kill()
+                            assert choices() == selected_a
                         else:
-                            a.export()
+                            second.stdin.write(b's')
+                            second.stdin.flush()
+                            out, err = second.communicate(timeout=10)
+                            assert second.returncode == 0 and out == b'sync\n', (out, err)
+                            if late_open:
+                                a.kill()  # No export barrier supplies the fsync result.
+                            else:
+                                a.export()
                         a.start('--read-only')
-                        a.exact()
-                        assert first.read_bytes() == held_payload and other.read_bytes() == other_payload
+                        for _ in range(2 if prepare_first_ack else 1):
+                            a.exact()
+                            assert first.read_bytes() == held_payload
+                            assert other.read_bytes() == (b'' if prepare_first_ack else other_payload)
+                        if prepare_first_ack:
+                            print('cut after A fsync and B WRITE acknowledgments, before B fsync: exact A and guard, B empty', flush=True)
                     a.export()
                     if not (queued_loss or (host_selector and scenario.endswith('-cut'))):
                         peer.export()
