@@ -7426,6 +7426,11 @@ inode edits, and native performance are still open.
 Evidence manifest (`m3-native-hard-link-candidate.xlfhVb`):
 `e85c7b1fd56b9a6491939ac88afbc5274e64ddff53aad16bc478385ebc3d33ec`.
 
+**Taken — session b851, signed package for native hard links.**
+Build and install `928cef72c` into an empty disconnected store. Use its
+own CLI, kernel and modules for the ordinary native hard-link and rename
+recovery rows, without mixing staged kernel modules into the package.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
