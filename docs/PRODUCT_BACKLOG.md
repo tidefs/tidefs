@@ -26176,6 +26176,11 @@ releasing holds now refuse that ambiguity without changing either count.
 Explicit members still select their Pool. When one owner remains, name-only
 operations work again and do not change the exported Pool.
 
+**Taken — snajpagent 326b, qualified live snapshot holds.**
+Route `snapshot hold`, `release`, and `holds` for `POOL/FILESYSTEM@SNAP`
+to the exact mounted filesystem. Refuse an unavailable child without acting
+on the primary; preserve bare operands and offline hold behavior.
+
 **Name-only snapshot destroy and rollback require a unique live Pool.** Linux
 reproduced deletion from one of two same-name live Pools. Both operations now
 refuse before contacting either owner. The two inventories and live files stay
