@@ -1198,3 +1198,18 @@ Theorem short_cross_leaf_read_preserves_precedence {Reply : Type} standalone
   contiguous = Some reply \/
   (contiguous = None /\ standalone = true /\ scatter = Some reply).
 Proof. destruct contiguous, standalone; cbn [short_cross_leaf_read]; intuition congruence. Qed.
+
+(* The same-leaf fallback obeys the same precedence as the cross-leaf
+   path, and admits sparse pairs only within the allocation bound. *)
+Theorem short_same_leaf_pair_requires_bound {Reply : Type} standalone allocations
+    (contiguous sparse : option Reply) reply :
+  short_cross_leaf_read standalone contiguous
+    (if allocations <=? 2 then sparse else None) = Some reply ->
+  contiguous = Some reply \/
+  (contiguous = None /\ standalone = true /\ allocations <= 2 /\ sparse = Some reply).
+Proof.
+  intros H. apply short_cross_leaf_read_preserves_precedence in H as [H|[Hc [Hs Hb]]].
+  - now left.
+  - destruct (allocations <=? 2) eqn:E; try discriminate.
+    apply Nat.leb_le in E. now right.
+Qed.

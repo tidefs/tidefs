@@ -5253,6 +5253,18 @@ impl PoolVolume {
                 read,
             }));
         }
+        if defer_pair_receipt {
+            let end = within + len;
+            if let [left, right] = overlapping_volume_spans(spans, within, end) {
+                // Shared bindings already tried the bounded plan. Only try a
+                // distinct pair here, after the short contiguous plan declines.
+                if left.reference.object_key != right.reference.object_key {
+                    if let Some(read) = self.prepare_padded_pair(pool, within..end, [left, right], [0; 2])? {
+                        return Ok(LocalExportBlockRead::Detached(read));
+                    }
+                }
+            }
+        }
         let mut bytes = vec![0; len];
         read_volume_spans(pool, spans, within, &mut bytes)?;
         Ok(LocalExportBlockRead::Complete(bytes))
@@ -11952,7 +11964,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_volume_read_short_shared_pair_stays_standalone() {
+    fn prepared_volume_read_short_sparse_pair_stays_standalone() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -11974,12 +11986,29 @@ mod tests {
                 _ => panic!("short shared pair must detach only for standalone"),
             }
         }
-        // A distinct second allocation across this wide gap stays guarded.
-        volume.write_blocks(&pool, 5, &[9; BLOCK]).unwrap();
+        volume.write_blocks(&pool, 5, &[9; 2 * BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
-        let map = volume.prepare_volume_map_read(&pool, 1, 6, true)
+        let expected = volume.read_blocks(&pool, 1, 7).unwrap();
+        for standalone in [true, false] {
+            let map = volume.prepare_volume_map_read(&pool, 1, 7, standalone)
+                .unwrap().unwrap().read().unwrap();
+            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                (true, LocalExportBlockRead::Detached(read)) => {
+                    assert!(read.defers_range_receipt());
+                    assert_eq!(read.read().unwrap().unwrap(), expected);
+                }
+                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                _ => panic!("distinct sparse pair must detach only for standalone"),
+            }
+        }
+        // A short contiguous read of the second allocation keeps the old plan.
+        let map = volume.prepare_volume_map_read(&pool, 5, 2, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(matches!(map.finish(&pool, true).unwrap(), Some(LocalExportBlockRead::Complete(_))));
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected the contiguous read plan");
+        };
+        assert!(!read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), vec![9; 2 * BLOCK]);
     }
 
     #[test]
