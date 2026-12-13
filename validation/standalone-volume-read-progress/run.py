@@ -366,7 +366,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, three_bottom_flush):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -531,8 +531,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             elif pair_map_level and volume != 'guard':
                 level = pair_map_level
             size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
-            if three_bottom_flush and volume == "primary":
-                size = 3 * PAIR_BOUNDARIES["branch"]
+            if bottom_flush_width and volume == "primary":
+                size = bottom_flush_width * PAIR_BOUNDARIES["branch"]
             if cross_leaf_map and volume == "primary":
                 size = max(size, pair_boundary + ALLOCATION + BLOCK)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
@@ -540,8 +540,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         # With the normal edit in branch zero, four 64 GiB branches need ten
         # descendants below the five-level root. Only four leaves are dirty.
         wide_offsets = [branch * PAIR_BOUNDARIES['outer'] for branch in range(1, 4)] if wide_flush_map else []
-        if three_bottom_flush:
-            wide_offsets = [branch * PAIR_BOUNDARIES['branch'] for branch in (1, 2)]
+        if bottom_flush_width:
+            wide_offsets = [branch * PAIR_BOUNDARIES['branch'] for branch in range(1, bottom_flush_width)]
         for at in wide_offsets:
             direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
@@ -1033,7 +1033,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map:
             seeded = payload('primary-right' if pair_boundary and absent_neighbor != 'right' else 'primary')
-            if three_bottom_flush:
+            if bottom_flush_width:
                 seeded = payload(f'wide-{wide_offsets[-1]}')
             allocation, receipt = allocation_positions(image, seeded[:MAPPED_PADDING_DATA] if mapped_padding else seeded)
         if hold_receipt:
@@ -1526,8 +1526,11 @@ if __name__ == "__main__":
                             help='hold a fresh overwrite during the committed leaf read')
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
-        parser.add_argument('--three-bottom-flush', action='store_true',
-                            help='hold the third bottom node of a two-level standalone FLUSH')
+        bottom_hold = parser.add_mutually_exclusive_group()
+        bottom_hold.add_argument('--bottom-flush-width', type=int, choices=range(3, 8), default=0,
+                                 help='hold the last bottom node of a two-level standalone FLUSH')
+        bottom_hold.add_argument('--three-bottom-flush', action='store_const', const=3, dest='bottom_flush_width',
+                                 help='equivalent to --bottom-flush-width 3')
         parser.add_argument('--flush-map-level', type=int, choices=range(1, 6), default=0,
                             help='hold the bottom predecessor map at the given root level (zero-based)')
         parser.add_argument('--edit-pair-boundary', choices=PAIR_BOUNDARIES,
@@ -1624,11 +1627,11 @@ if __name__ == "__main__":
             parser.error('--interior-read requires a clean map hold')
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
-        if args.three_bottom_flush and (not args.flush_primary or not args.hold_volume_map
+        if args.bottom_flush_width and (not args.flush_primary or not args.hold_volume_map
                                         or args.flush_map_level != 1 or pair_boundary
                                         or args.wide_flush_map or args.pair_mirror or args.unseeded_primary
                                         or args.primary_blocks != 1):
-            parser.error('--three-bottom-flush requires a two-level standalone map hold')
+            parser.error('the bottom-node probe requires a two-level standalone map hold')
         if args.flush_map_level and not args.flush_primary:
             parser.error('--flush-map-level requires --flush-primary')
         if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
@@ -1756,4 +1759,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.three_bottom_flush)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width)
