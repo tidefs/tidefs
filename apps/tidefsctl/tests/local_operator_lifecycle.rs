@@ -801,6 +801,92 @@ fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "destroy-claim");
+    let peer = work.path().join("member-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer.clone()];
+    let created = json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    assert_eq!(created["state"], "EXPORTED");
+    pool.mount_again_on(&[], &[&peer]);
+    let name = pool.name.clone();
+    let target = |leaf| format!("{name}/{leaf}");
+    for leaf in ["victim", "parent", "parent/child"] {
+        success(ctl().args(["filesystem", "create", &target(leaf), "--no-mount"]).output().unwrap());
+    }
+    let witness = pool.mount.join("witness");
+    fs::write(&witness, b"surviving file bytes").unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let digest = || members.each_ref().map(|member| {
+        blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
+    });
+    let member_write = |row: &str| {
+        ["write(", "writev(", "pwrite64(", "pwritev(", "pwritev2("].iter().any(|op| row.contains(op))
+            && members.iter().any(|member| row.contains(&format!("<{}>", member.display())))
+    };
+    let trace = work.path().join("destroy.trace");
+    let run = |leaf, key: &str| {
+        let output = Command::new("strace")
+            .args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
+            .arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["filesystem", "destroy", &target(leaf), "--force", "--json", "--devices"])
+            .args(&members)
+            .env(KEY, key)
+            .output().unwrap();
+        (output, fs::read_to_string(&trace).unwrap())
+    };
+    let before = digest();
+    for (leaf, key, reason) in [
+        ("missing", "42", "does not exist"),
+        ("parent", "42", "recursive or live filesystem destruction"),
+        ("victim", "43", "root authentication"),
+    ] {
+        let (output, trace) = run(leaf, &key.repeat(32));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(!trace.lines().any(member_write), "refusal wrote a member: {leaf}");
+        assert!(!claim.exists());
+        assert_eq!(digest(), before);
+    }
+
+    let (output, trace) = run("victim", &"42".repeat(32));
+    let report: Value = serde_json::from_slice(&success(output)).unwrap();
+    assert_eq!(report["destroyed_entries"], 1, "{report}");
+    let mut under_claim = false;
+    let mut saw_writes = false;
+    for row in trace.lines() {
+        if row.contains(&format!("\"{}\"", claim.display())) && row.ends_with("= 0") {
+            under_claim = row.contains("rename");
+        }
+        if member_write(row) {
+            assert!(under_claim, "member write outside import claim: {row}");
+            saw_writes = true;
+        }
+    }
+    assert!(saw_writes && !under_claim && !claim.exists());
+    pool.mount_again_on(&["--read-only"], &[&peer]);
+    assert_eq!(fs::read(witness).unwrap(), b"surviving file bytes");
+    let catalog = json(ctl().args(["filesystem", "list", "--pool", &name]));
+    let rows = catalog["items"].as_array().unwrap();
+    for leaf in ["parent", "parent/child"] {
+        assert!(rows.iter().any(|row| row["name"] == target(leaf)), "{catalog}");
+    }
+    assert!(!rows.iter().any(|row| row["name"] == target("victim")), "{catalog}");
+    pool.export();
+}
+
+#[test]
 fn offline_pool_properties_read_a_block_only_catalog() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-only-properties");
