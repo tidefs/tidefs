@@ -3766,6 +3766,11 @@ or encryption envelope it did not use. Linux checks now verify JSON refusal
 with and without explicit members, unchanged member bytes, and reuse of the
 same owner when the standard lock directory is specified.
 
+**Taken — snajpagent 1c37, JSON for invalid userspace mount targets.**
+Make `filesystem mount` and `filesystem umount` report malformed dataset
+operands in the requested format before routing to an owner. Preserve the
+existing text diagnostic and leave the kernel mount path unchanged.
+
 **Userspace filesystem mount preserves JSON on preflight refusal.** On
 Linux, `--range-writes` without a kernel owner and a non-UTF-8 mountpoint
 now return one JSON error when requested. Text diagnostics are unchanged.
