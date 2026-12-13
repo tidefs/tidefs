@@ -1134,6 +1134,7 @@ fn live_snapshot_send_refuses_existing_destinations() {
     assert_unknown_snapshot_send_format(ctl().args([
         "snapshot", "send", &pool.name, "--output",
     ]).arg(&bad_format_output), &bad_format_output);
+    assert_missing_snapshot_send_destination(ctl().args(["snapshot", "send", &pool.name]));
 
     let on_mount = pool.mount.join("same-pool.vfs");
     let send_on_mount = || {
@@ -1167,6 +1168,19 @@ fn assert_unknown_snapshot_send_format(command: &mut Command, destination: &Path
 }
 
 #[cfg(feature = "replication-io")]
+fn assert_missing_snapshot_send_destination(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    let requirement = if cfg!(feature = "remote-snapshot") {
+        "--output or --target-addr required"
+    } else {
+        "--output required"
+    };
+    assert_eq!(error.trim(), format!("tidefsctl snapshot send: {requirement}"));
+}
+
+#[cfg(feature = "replication-io")]
 #[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
@@ -1174,6 +1188,22 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
 
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "send-read-only");
+    assert_missing_snapshot_send_destination(
+        ctl().args(["snapshot", "send", &pool.name, "--devices"])
+            .arg(work.path().join("missing-member")),
+    );
+    #[cfg(feature = "remote-snapshot")]
+    {
+        // A remote-only destination passes admission; the missing source
+        // then stops the request before any network work.
+        let output = ctl()
+            .args(["snapshot", "send", &pool.name, "--devices"])
+            .arg(work.path().join("missing-member"))
+            .args(["--target-addr", "127.0.0.1:1", "--node-id", "1", "--server-node-id", "2"])
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("missing-member"), "{output:?}");
+    }
     File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     let output_path = work.path().join("stream.vfs");
