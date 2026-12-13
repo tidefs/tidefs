@@ -13200,11 +13200,14 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
-**Taken — snajpagent deeb, read-only offline snapshot send.** Hold the
-exact exported roster and import claim through stream encoding. Use the
-already-selected root without flushing or recovering it writable. Verify
-full and incremental local output, no member writes, and held-claim refusal.
-Live sender, receiver, and network transport semantics stay unchanged.
+**Offline snapshot send no longer opens its selected source writable.** The
+old `snapshot send --devices` could initialize a fresh root and emit a stream.
+The Linux CLI now refuses that case without changing the member. On an
+exported filesystem, full and incremental VFSSEND1 and VFSSEND2 output
+contained the committed bytes; the incremental streams named the retained
+base. The tests verified unchanged source bytes, plus refusal without an
+output file on a held import claim or malformed base. The live sender still
+flushes before reading. This check does not exercise receiving or transport.
 
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
