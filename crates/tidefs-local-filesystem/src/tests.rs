@@ -720,6 +720,53 @@ fn mirror_sync_crossing_refuses_a_replaced_second_seed() {
 }
 
 #[test]
+#[cfg(not(feature = "policy-observation"))]
+fn mirror_sync_crossing_hole_preserves_zero_bytes_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = [dir.path().join("member.img"), dir.path().join("peer.img")];
+    for member in &members {
+        fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), &members, "manifest-mirror", PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let grain = content_chunk_size() as usize;
+    for (path, hole, boundary) in [("/data-to-hole", 1, 1), ("/hole-to-data", 1, 2)] {
+        let inode = fs.create_file(path, 0o600).unwrap().inode_id;
+        let mut expected = vec![0x31; 3 * grain];
+        expected[hole * grain..(hole + 1) * grain].fill(0);
+        fs.write_file_by_inode(inode, 0, &expected).unwrap();
+        fs.sync_inode(inode).unwrap();
+        let assert_hole = |fs: &LocalFileSystem| {
+            let layout = current_content_manifest(fs, path);
+            assert!(find_chunk_in_manifest(&layout, hole as u64).is_none_or(ContentChunkRef::is_hole));
+        };
+        assert_hole(&fs);
+        let edge = grain / 8;
+        let start = boundary * grain - edge;
+        let mut patch = vec![0; 2 * edge];
+        if boundary == hole {
+            patch[..edge].fill(0x52);
+        } else {
+            patch[edge..].fill(0x52);
+        }
+        fs.write_file_by_inode(inode, start as u64, &patch).unwrap();
+        let manifest = fs.prepare_sync_mirror_manifest(inode).unwrap().unwrap().read().unwrap().unwrap();
+        let mut image = fs.pin_mirror_partial_image(inode, &manifest).unwrap().unwrap();
+        image.replacement_manifest = Some(manifest);
+        let prepared = image.encode().unwrap().unwrap();
+        assert!(fs.detached_file_image_is_current(inode, &image));
+        fs.flush_write_buffer_with_prepared(inode, Some(prepared)).unwrap();
+        fs.sync_inode(inode).unwrap();
+        assert_hole(&fs);
+        expected[start..start + patch.len()].copy_from_slice(&patch);
+        assert_eq!(fs.read_file(path).unwrap(), expected);
+    }
+}
+
+#[test]
 fn detached_crossing_with_one_full_side_stays_within_two_chunks() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
