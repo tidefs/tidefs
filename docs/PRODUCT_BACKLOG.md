@@ -747,6 +747,10 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
+     **Taken — session six:** specify how live and offline creates
+     distinguish the selected dataset and policy from an abandoned
+     attempt after a lost reply. Scope: the placement contract and
+     `NamedDatasetIdentity.v`. No new CLI or format support.
      **Status:** [separate membership from verified protection](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#separate-pool-membership-from-verified-protection).
      On the [installed mirror](../validation/mounted-repair-workers/README.md#pool-status-with-one-damaged-copy)
      status stayed `Online` after scrub found an unreadable block. Keep
