@@ -44,15 +44,26 @@ Print Assumptions lookup_io_cannot_be_a_late_timestamp.
 Print Assumptions live_success_returns_applied_attributes.
 Print Assumptions missing_late_timestamp_is_the_only_fallback.
 
-(* On a writable Linux noatime mount the kernel has already suppressed
-   read-atime updates. The shape alone cannot suppress an explicit setter. *)
-Definition dispatch_as_read (atime_only linux_noatime read_only : bool) :=
-  if linux_noatime then if read_only then atime_only else false else atime_only.
+(* Local Linux reads handle access time separately. An explicit setter
+   with mtime omitted cannot be classified as a read by its shape. *)
+Definition dispatch_as_read (atime_only linux guest noatime read_only : bool) :=
+  if linux then
+    if read_only then atime_only else
+    if guest then if noatime then false else atime_only else false
+  else atime_only.
 
-Theorem writable_linux_noatime_reaches_setattr atime_only :
-  dispatch_as_read atime_only true false = false.
+Theorem writable_local_linux_reaches_setattr atime_only noatime :
+  dispatch_as_read atime_only true false noatime false = false.
 Proof. reflexivity. Qed.
 
-Theorem read_only_atime_notification_stays_suppressed linux_noatime :
-  dispatch_as_read true linux_noatime true = true.
-Proof. destruct linux_noatime; reflexivity. Qed.
+Theorem writable_linux_noatime_reaches_setattr atime_only guest :
+  dispatch_as_read atime_only true guest true false = false.
+Proof. destruct guest; reflexivity. Qed.
+
+Theorem guest_with_read_atime_retains_classification atime_only :
+  dispatch_as_read atime_only true true false false = atime_only.
+Proof. reflexivity. Qed.
+
+Theorem read_only_atime_notification_stays_suppressed linux guest noatime :
+  dispatch_as_read true linux guest noatime true = true.
+Proof. destruct linux; reflexivity. Qed.

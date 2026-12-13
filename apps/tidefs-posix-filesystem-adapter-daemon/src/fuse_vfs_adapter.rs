@@ -5386,13 +5386,13 @@ impl FuseVfsAdapter {
         attr: &SetAttr,
         fh: Option<u64>,
     ) -> Result<FuseAttrOut, Errno> {
-        // The writable Linux noatime mount already suppresses kernel atime
-        // updates on read. A SETATTR that changes only atime can be an
-        // explicit utimensat with mtime omitted; don't discard it by shape.
-        let explicit_on_noatime = cfg!(target_os = "linux")
+        // Local Linux reads handle atime separately from SETATTR. A setter
+        // with mtime omitted can include ctime when kernel writeback is on.
+        // Do not infer a read from that shape on a writable local mount.
+        let explicit_linux_setattr = cfg!(target_os = "linux")
             && !self.read_only
-            && self.timestamp_policy == TimestampPolicy::NoAtime;
-        if !explicit_on_noatime && is_fuse_read_atime_setattr(attr, fh) {
+            && (!self.guest_transport || self.timestamp_policy == TimestampPolicy::NoAtime);
+        if !explicit_linux_setattr && is_fuse_read_atime_setattr(attr, fh) {
             return self.dispatch_fuse_read_atime_setattr(ctx, unique, ino, attr);
         }
         self.dispatch_setattr(ctx, unique, ino, attr, fh)
@@ -13889,8 +13889,9 @@ mod tests {
     }
 
     #[test]
-    fn fuse_callback_atime_only_setattr_records_read_without_ctime() {
-        let fixture = adapter_fixture();
+    fn guest_fuse_callback_atime_only_setattr_records_read_without_ctime() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.guest_transport = true;
         let ctx = root_ctx();
         let (inode, _adapter_fh, _engine_fh) = create_adapter_file_handle(
             &fixture.adapter,
@@ -13939,8 +13940,9 @@ mod tests {
     }
 
     #[test]
-    fn fuse_callback_atime_only_setattr_with_file_handle_records_read_without_ctime() {
-        let fixture = adapter_fixture();
+    fn guest_fuse_callback_atime_only_setattr_with_file_handle_records_read_without_ctime() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.guest_transport = true;
         let ctx = root_ctx();
         let (inode, adapter_fh, _engine_fh) = create_adapter_file_handle(
             &fixture.adapter,
@@ -14013,8 +14015,9 @@ mod tests {
     }
 
     #[test]
-    fn fuse_callback_atime_ctime_setattr_records_read_without_ctime() {
-        let fixture = adapter_fixture();
+    fn guest_fuse_callback_atime_ctime_setattr_records_read_without_ctime() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.guest_transport = true;
         let ctx = root_ctx();
         let (inode, _adapter_fh, _engine_fh) = create_adapter_file_handle(
             &fixture.adapter,
@@ -14064,8 +14067,9 @@ mod tests {
     }
 
     #[test]
-    fn fuse_callback_specific_atime_ctime_uses_kernel_atime_without_ctime() {
-        let fixture = adapter_fixture();
+    fn guest_fuse_callback_specific_atime_ctime_uses_kernel_atime_without_ctime() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.guest_transport = true;
         let ctx = root_ctx();
         let (inode, _adapter_fh, _engine_fh) = create_adapter_file_handle(
             &fixture.adapter,
