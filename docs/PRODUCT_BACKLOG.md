@@ -593,6 +593,10 @@ evidence that it used combined file preparation.
     member after an acknowledged ublk overwrite](../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement).
     Recovery must include the complete live volume and retained snapshot,
     not merely a readable root or healthy status.
+    **Taken — session six:** check what each allowed survivor must see
+    to distinguish a prepared overwrite from a successful sync. Scope:
+    `MirrorCheckpointPrepare.v` and the mirrored overwrite design in
+    `docs/design/transaction-writeback.md`, not the publisher implementation.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
