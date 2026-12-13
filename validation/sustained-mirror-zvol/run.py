@@ -59,6 +59,8 @@ def stage(opts, power, dst):
                 (root / 'mounted-flush-phases').touch()
             if opts.mounted_prepare_phases:
                 (root / 'mounted-prepare-phases').touch()
+            if opts.mounted_prepare_sync:
+                (root / 'mounted-prepare-sync').touch()
         for binary in binaries:
             for path in power['elf_runtime_paths'](binary):
                 target = path.relative_to('/')
@@ -122,7 +124,8 @@ def measure(opts, power, dst, arm, run):
         cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
         result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
         if opts.mounted_flush_phases or opts.mounted_prepare_phases:
-            result.update(trace['read_flush_trace'](capture, writes, opts.mounted_prepare_phases))
+            result.update(trace['read_flush_trace'](capture, writes, opts.mounted_prepare_phases,
+                                                    opts.mounted_prepare_sync))
         elif trace:
             result.update(trace['read_trace'](capture, writes, result, opts.mounted_checkpoint_phases))
     else:
@@ -206,6 +209,8 @@ def main():
                         help='correlate member I/O with sync calls in the smoke guest')
     parser.add_argument('--mounted-write-trace', action='store_true',
                         help='trace one exact TideFS mixed run, not timed acceptance')
+    parser.add_argument('--mounted-prepare-sync', action='store_true',
+                        help='measure sync syscalls inside the joined member barrier routines')
     phases = parser.add_mutually_exclusive_group()
     phases.add_argument('--mounted-flush-phases', action='store_true',
                         help='attribute volume fsync on the installed 6c4eb1c3d build')
@@ -214,6 +219,8 @@ def main():
     phases.add_argument('--mounted-checkpoint-phases', action='store_true',
                         help='attribute checkpoint subphases on the recorded 29a174f2f build')
     opts = parser.parse_args()
+    if opts.mounted_prepare_sync and not opts.mounted_prepare_phases:
+        parser.error('--mounted-prepare-sync requires --mounted-prepare-phases')
     if opts.mounted_checkpoint_phases:
         trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
         if not opts.mounted_write_trace or opts.cli_sha256 != trace['PHASE_CLI']:

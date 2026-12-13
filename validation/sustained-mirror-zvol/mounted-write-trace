@@ -20,12 +20,24 @@ case "$1" in
                 "$name" "$offset" "$name" "$offset" >>"$t/uprobe_events"
         done </mounted-write-offsets
         echo 1 >"$t/events/mounted_write/enable"
+        if [ -f /mounted-prepare-sync ]; then
+            for call in fsync fdatasync; do
+                echo 1 >"$t/events/syscalls/sys_enter_$call/enable"
+                echo 1 >"$t/events/syscalls/sys_exit_$call/enable"
+            done
+        fi
         : >"$t/trace"
         echo M2:mixed-write-probes-armed
         echo 1 >"$t/tracing_on";;
     stop)
         echo 0 >"$t/tracing_on"
-        echo 0 >"$t/events/mounted_write/enable";;
+        echo 0 >"$t/events/mounted_write/enable"
+        if [ -f /mounted-prepare-sync ]; then
+            for call in fsync fdatasync; do
+                echo 0 >"$t/events/syscalls/sys_enter_$call/enable"
+                echo 0 >"$t/events/syscalls/sys_exit_$call/enable"
+            done
+        fi;;
     report)
         port=
         for dev in /sys/class/virtio-ports/*; do

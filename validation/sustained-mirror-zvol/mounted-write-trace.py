@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Attribute nested wall time in one mounted volume's serial writes."""
+from bisect import bisect_left, bisect_right
 import re
 import subprocess as sp
 import zlib
@@ -41,6 +42,10 @@ PREPARE = {'pair': 'run_direct_mirror_member_pair17h689de89c362870d4E',
            'prefix': r'load_prepublication_readback17h17582c386cdeabeeE\.llvm\.1443978062441104289'}
 EVENT = re.compile(r'^\s*.+?-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+'
                    r'([a-z]+)_(in|out): ')
+
+
+SYNC_EVENT = re.compile(r'^\s*.+?-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+sys_(f(?:data)?sync)'
+                        r'(?:\(fd: (?:\d+|0x[0-9a-f]+)\)| -> (0x[0-9a-f]+|-?\d+))$')
 
 
 def probe_offsets(binary, phases=False, flush=False, prepare=False):
@@ -176,8 +181,9 @@ def read_trace(path, rows, summary, phases=False):
     return result
 
 
-def read_flush_trace(path, rows, prepare=False):
-    trace = unpack_trace(path, 24 if prepare else 8, 120 if prepare else 48)
+def read_flush_trace(path, rows, prepare=False, sync=False):
+    trace = unpack_trace(path, 32 if sync else 24 if prepare else 8,
+                         160 if sync else 120 if prepare else 48)
     prepare_names = (PREPARE.keys() - {'member'}) | {'membera', 'memberb'} if prepare else set()
     (cut,) = (int(row.split()[3]) for row in rows if row.startswith('M2:mixed-file-sync '))
     ((count, start, end, _, _),) = (tuple(map(int, row.split()[1:])) for row in rows
@@ -188,11 +194,22 @@ def read_flush_trace(path, rows, prepare=False):
         r'^# entries-in-buffer/entries-written:\s+(\d+)/(\d+)\s', row)))
     available, written = map(int, counts)
     events, windows = [], []
+    sync_events = {} if sync else None
+    sync_rows = 0
     for row in trace:
         if not row.strip() or row.lstrip().startswith('#'):
             continue
         if match := re.fullmatch(r'sync-window ([0-9]+) ([0-9]+)', row):
             windows.append(tuple(map(int, match.groups())))
+            continue
+        if sync and not windows and (match := SYNC_EVENT.fullmatch(row.rstrip())):
+            task, seconds, micros, name, result = match.groups()
+            tick = int(seconds) * 1_000_000_000 + int(micros) * 1000
+            stream = sync_events.setdefault(task, [])
+            if stream and stream[-1][0] > tick:
+                raise RuntimeError('unordered guest sync syscalls')
+            stream.append((tick, name, result))
+            sync_rows += 1
             continue
         match = EVENT.match(row)
         if windows or not match or match[4] not in FLUSH.keys() | prepare_names:
@@ -200,7 +217,7 @@ def read_flush_trace(path, rows, prepare=False):
         thread, seconds, micros, event, edge = match.groups()
         tick = int(seconds) * 1_000_000_000 + int(micros) * 1000
         events.append((thread, tick, event, edge))
-    if len(events) != available or available != written or len(windows) != count:
+    if len(events) + sync_rows != available or available != written or len(windows) != count:
         raise RuntimeError('missing or lost mounted flush records')
     if not windows or windows[-1][1] != end or any(not prior <= entry < reply for prior, (entry, reply) in
                                      zip([start] + [reply for _, reply in windows[:-1]], windows)):
@@ -269,11 +286,34 @@ def read_flush_trace(path, rows, prepare=False):
     result = dict(mounted_flush_calls=current, mounted_flush_tail_calls=calls,
                   mounted_flush_tail_exclusive_ms={name: ns / 1e6 for name, ns in parts.items()})
     if prepare:
-        result.update(read_prepare_frames(events, tid, prepare_frames, totals['prepare']))
+        result.update(read_prepare_frames(events, tid, prepare_frames, totals['prepare'], sync_events))
     return result
 
 
-def read_prepare_frames(events, owner, frames, prepare_total):
+def barrier_syscalls(stream, start, end, routine):
+    lo = bisect_left(stream, start, key=lambda event: event[0])
+    hi = bisect_right(stream, end, key=lambda event: event[0])
+    spans = []
+    pending = None
+    for tick, name, result in stream[lo:hi]:
+        if result is None:
+            if pending is not None:
+                raise RuntimeError('reentered guest sync syscall')
+            pending = tick, name
+        elif pending is None or pending[1] != name or int(result, 0) != 0:
+            raise RuntimeError(f'unmatched or failed guest sync syscall: {name} -> {result}')
+        else:
+            spans.append((pending[0], tick, None, name))
+            pending = None
+    required = 'fdatasync' if routine == 'witness' else 'fsync'
+    if pending is not None or not any(name == required for _, _, _, name in spans):
+        raise RuntimeError(f'incomplete {routine} guest sync syscall coverage')
+    if routine == 'witness' and len(spans) != 1:
+        raise RuntimeError('single-attempt witness has more than one sync syscall')
+    return spans
+
+
+def read_prepare_frames(events, owner, frames, prepare_total, sync_events=None):
     # Pair entries with returns per task first: a mirror worker need not run
     # on the owner's CPU, and both seals may be active at the same time.
     leaves = {'witness', 'strict', 'prefix'}
@@ -297,17 +337,16 @@ def read_prepare_frames(events, owner, frames, prepare_total):
     completed.sort()
     position = 0
     pair_total = seal_total = prefix_total = barrier_total = pair_count = concurrent = 0
+    sync_total = 0
+    sync_count = dict.fromkeys(('fdatasync', 'fsync'), 0)
 
     def elapsed(spans, cut):
-        # Exactly two spans for paired work; one is used for the owner frame.
-        first, *second = sorted((a, b) for a, b, _, _ in spans)
-        if not second:
-            return max(0, first[1] - max(cut, first[0]))
-        ((c, d),) = second
-        a, b = first
-        if b < c:
-            return max(0, b - max(cut, a)) + max(0, d - max(cut, c))
-        return max(0, max(b, d) - max(cut, a))
+        elapsed_ns = 0
+        covered_through = cut
+        for start, end in sorted((a, b) for a, b, _, _ in spans):
+            elapsed_ns += max(0, end - max(covered_through, start))
+            covered_through = max(covered_through, end)
+        return elapsed_ns
 
     for begin, end, lower in frames:
         while position < len(completed) and completed[position][0] < begin:
@@ -328,6 +367,7 @@ def read_prepare_frames(events, owner, frames, prepare_total):
                 != sum(v[2] == owner for v in seals)):
             raise RuntimeError('mounted joined prepare needs both member seals')
         matched = {name: [] for name in ('barrier', 'prefix')}
+        syncs = []
         for a, b, task, _ in seals:
             owned = [v for v in frame if v[2] == task and v[3] in leaves and a <= v[0] and v[1] <= b]
             owned.sort()
@@ -335,6 +375,12 @@ def read_prepare_frames(events, owner, frames, prepare_total):
                 raise RuntimeError(f'mirror seal did not complete barrier then prefix: {owned}')
             matched['barrier'].append(owned[0])
             matched['prefix'].append(owned[1])
+            if sync_events is not None:
+                start_sync, stop_sync, _, routine = owned[0]
+                syncs.extend(barrier_syscalls(sync_events.get(task, []), start_sync, stop_sync, routine))
+        for _, stop_sync, _, name in syncs:
+            sync_count[name] += int(stop_sync > lower)
+        sync_total += elapsed(syncs, lower)
         if hi > lower:
             pair_count += 1
             concurrent += int(seals[0][2] != seals[1][2])
@@ -344,8 +390,15 @@ def read_prepare_frames(events, owner, frames, prepare_total):
         prefix_total += elapsed(matched['prefix'], lower)
     if not pair_count or not 0 < seal_total <= pair_total <= prepare_total:
         raise RuntimeError('joined readback union exceeds the owner preparation frame')
-    return dict(mounted_prepare_pairs=pair_count, mounted_prepare_off_owner_pairs=concurrent,
+    result = dict(mounted_prepare_pairs=pair_count, mounted_prepare_off_owner_pairs=concurrent,
                 mounted_prepare_tail_ms={name: ns / 1e6 for name, ns in
                     dict(before_after_pair=prepare_total-pair_total, pair=pair_total,
                          pair_outside_seals=pair_total-seal_total, seal_union=seal_total,
                          barrier_routine_union=barrier_total, prefix_readback_union=prefix_total).items()})
+    if sync_events is not None:
+        if not 0 < sync_total <= barrier_total:
+            raise RuntimeError('guest sync syscall union exceeds the paired barrier union')
+        result['mounted_prepare_tail_sync_calls'] = sync_count
+        result['mounted_prepare_tail_ms'].update(sync_syscall_union=sync_total / 1e6,
+                                                barrier_outside_sync=(barrier_total-sync_total) / 1e6)
+    return result
