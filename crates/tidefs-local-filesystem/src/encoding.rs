@@ -2153,6 +2153,23 @@ mod tests {
     }
 
     #[test]
+    fn chunk_frame_binding_uses_the_selected_identity_and_borrows_plain_bytes() {
+        let bytes = b"detached chunk payload";
+        let policy = ContentCompressionPolicy::default();
+        let mut inode = sample_file_inode(0, BTreeMap::new());
+        for (id, version, index) in [(12, 4, 1), (93, 7, 42)] {
+            let payload = prepare_chunk_payload(bytes, &policy).unwrap();
+            assert!(matches!(&payload.stored, Cow::Borrowed(input) if input.as_ptr() == bytes.as_ptr()));
+            inode.inode_id = InodeId::new(id);
+            inode.data_version = version;
+            assert_eq!(
+                payload.bind(inode.inode_id, version, index),
+                expected_chunk_frame(&inode, index, 0, bytes),
+            );
+        }
+    }
+
+    #[test]
     fn chunk_frame_invalid_policy_is_refused_before_codec_dispatch() {
         let inode = sample_file_inode(0, BTreeMap::new());
         let policy = ContentCompressionPolicy {
