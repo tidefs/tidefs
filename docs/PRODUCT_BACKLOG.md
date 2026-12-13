@@ -1082,9 +1082,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     30.545 to 55.911 writes/s across revisions, short of OpenZFS at
     419.567 writes/s. Volume `pwrite` fell to 15–16 s after the last file
     sync; the remaining volume `fsync` took 58–60 s. File throughput and
-    cold readiness still missed the target. Recheck the published build
-    and isolate the patch against its exact parent before attributing
-    the timing gain. Active handoffs still verify the selected queue.
+    cold readiness still missed the target. The exact installed `master`
+    revision recovered in all three pairs but reached 48.399 writes/s
+    against 409.744 for OpenZFS. Its post-file volume sync took 61–70 s.
+    Isolate the patch against its exact parent before attributing the
+    timing gain. Active handoffs still verify the selected queue.
     **Taken — session four: measure the remaining mounted volume sync.**
     In the mixed FUSE/ublk workload, trace the installed volume `fsync`
     after the last file sync. Separate owner-side map preparation, mirror

@@ -1028,8 +1028,8 @@ After the last file `fsync`, TideFS spent 14.980–16.098 s in volume
 in `pwrite` and 61.649–73.263 s in `fsync`. This is a comparison between
 revisions, not a patch-only measurement. File sync and the remaining
 volume `fsync` still dominate. The candidate missed the performance target
-and the 5% repeatability bound; the exact published revision and the
-no-patch parent of the candidate are being tested separately.
+and the 5% repeatability bound. The exact published build repeated the
+recovery result below; the no-patch parent is a separate control.
 
 The [design](../../docs/design/pool-writeback-and-reuse.md#nominate-before-preparing-the-optional-file-drain)
 limits this change to an optional volume-triggered turn with no eligible
@@ -1050,12 +1050,32 @@ refused corrupted file and volume data, and passed the native FUSE hard
 link and block map-height recovery checks. These are local gates, not
 performance or clustered acceptance.
 
+**Untraced matched runs on `master`.** All three pairs using that exact
+installed revision recovered the live file and volume, the saved file,
+the clone and the volume rollback. The matched runs on Linux
+`7.0.0-44-generic` still missed the performance and repeatability gates.
+
+| Median | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Sustained writes/s through export | 48.399 | 409.744 |
+| File writes/s | 7.417 | 348.500 |
+| Volume writes/s | 43.161 | 365.558 |
+| Volume write-and-sync p95 (ms) | 141.372 | 3.087 |
+| Import to the first verified read (s) | 20.916 | 6.368 |
+
+After the final file reply, volume `pwrite` took 16.558–18.750 s and
+volume `fsync` took 60.919–69.834 s. The remaining sync cost is not part
+of the reclaimed `pwrite` time. The later no-patch control is needed to
+measure what the reclaim change alone contributed.
+
 | Published install evidence | SHA-256 |
 | --- | --- |
 | Signed transfer manifest | `2718838ea91c06f03d91907ab57995bfa38286769ffd9248757c5b91d4574a6a` |
 | Installed CLI | `76c1d845871b5b54afae99e9655b6c67275ef191ea8b650f35bee6d36079cf44` |
 | Receiver runtime manifest | `c9dd20395da82e54dbc42be2b4486c462964bc9086d4f86ba4eae2ce8c08dd3b` |
 | Receiver and local gate log | `4bb12e40e304a5fa965b749761197329ebc6a8b2ed5277c385f63af85bf4e8e5` |
+| Three untraced pairs | `03a668f133630bdc30f83490fe1c55a11a69a9b4abef100489bf8c55650f327a` |
+| Write and cold recovery console manifest | `f8e2bd3e34d3407faa5015a1c8d6cd224594c2c9881ade2c914f89ff9702b155` |
 
 | Evidence | SHA-256 |
 | --- | --- |
