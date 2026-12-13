@@ -1570,8 +1570,8 @@ fn flush_ready_volume(
 }
 
 fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -> Result<(), BackendError> {
-    // Keep the chance to pin a populated singleton map. Empty maps and
-    // complete mirrors already need no detached predecessor read here.
+    // Keep the direct pin path for populated singletons. A mirror pack
+    // keeps its existing serial permit through any detached map read.
     if runtime.pack_before_wait && volume.can_prepare_local_flush()
         && (runtime.pack_populated_before_wait || !volume.can_capture_local_flush_map())
     {
@@ -1608,19 +1608,17 @@ fn verify_standalone_early_map<'owner, 'volume>(
     mut prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
     guard: MutexGuard<'owner, PoolRuntime>,
 ) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
-    if guard.can_protect_ordinary_root() {
-        if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
-            let admission = guard.standalone_checkpoint_admission();
-            drop(guard);
-            let read = pinned.read();
-            admission.read_stage_finished();
-            if let Some(read) = read {
-                prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
-            }
-            return Ok((lock_pool_runtime(runtime)?, prepared));
-        }
+    let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? else {
+        return Ok((guard, prepared));
+    };
+    let admission = guard.standalone_checkpoint_admission();
+    drop(guard);
+    let read = pinned.read();
+    admission.read_stage_finished();
+    if let Some(read) = read {
+        prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
     }
-    Ok((guard, prepared))
+    Ok((lock_pool_runtime(runtime)?, prepared))
 }
 
 fn flush_standalone_volume<'a>(
@@ -1630,10 +1628,25 @@ fn flush_standalone_volume<'a>(
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
-        let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
-        if pinned.is_some() || (volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root()) {
-            let permit = if pinned.is_some() {
-                None
+        let pack = volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root();
+        let permit = if pack && !guard.can_protect_ordinary_root() {
+            // The mirror already paid this preparation permit on the serial
+            // path. Holding both read pins does not replace it.
+            let Ok(permit) = runtime.early_serial.try_lock() else {
+                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        let pinned = if permit.is_some() {
+            volume.pin_standalone_flush_map(&guard)
+        } else {
+            volume.pin_local_flush_map(&guard)
+        }.map_err(map_pool_runtime_error)?;
+        if pinned.is_some() || pack {
+            let permit = if pinned.is_some() || permit.is_some() {
+                permit
             } else {
                 let Ok(permit) = runtime.early_serial.try_lock() else {
                     return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);

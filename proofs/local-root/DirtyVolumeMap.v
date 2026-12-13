@@ -940,6 +940,18 @@ Theorem mirror_pair_work_bounded left right :
   left <= 8 -> right <= 8 -> 2 * (1 + left + (1 + right)) <= 36.
 Proof. lia. Qed.
 
+(* The serial permit is not conferred by the mirror pins. No permit means
+   the guarded path, even if the bounded map fits. *)
+Definition serial_mirror_detaches permit pins := permit && pins.
+
+Theorem serial_mirror_needs_permit_and_pins permit pins :
+  serial_mirror_detaches permit pins = true <-> permit = true /\ pins = true.
+Proof. apply andb_true_iff. Qed.
+
+Theorem serial_mirror_work_bounded descendants :
+  descendants <= 8 -> 2 * (1 + descendants) <= 18.
+Proof. lia. Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=

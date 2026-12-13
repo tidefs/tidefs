@@ -5019,7 +5019,12 @@ impl ParkedLocalVolumeFlush {
 #[must_use]
 pub struct PinnedLocalFlushMap {
     plan: LocalFlushMapPlan,
-    walk: PreparedMemberNodeWalk,
+    walk: LocalFlushMapRead,
+}
+
+enum LocalFlushMapRead {
+    Singleton(PreparedMemberNodeWalk),
+    Mirror(PreparedMirrorMapPair),
 }
 
 /// The two roots keep separate bindings and path budgets on the shared pin.
@@ -5089,7 +5094,16 @@ impl PinnedFlushPredecessor {
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
-        self.plan.read(self.walk.map_walk())
+        let Self { plan, walk } = self;
+        match walk {
+            LocalFlushMapRead::Singleton(walk) => plan.read(walk.map_walk()),
+            // Only the first position is populated by the serial caller.
+            LocalFlushMapRead::Mirror(walks) => {
+                let mut plan = Some(plan);
+                let [read, _] = walks.read(|_, walk| plan.take()?.read_mirror(walk));
+                read
+            }
+        }
     }
 }
 
@@ -5262,7 +5276,7 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
     /// the map is still needed; the live owner must recheck it at selection.
     pub fn pin_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         if matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_)) {
-            self.volume.pin_local_flush_map(runtime)
+            self.volume.pin_standalone_flush_map(runtime)
         } else {
             Ok(None)
         }
@@ -6663,7 +6677,21 @@ impl PoolVolume {
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         let Some(plan) = self.plan_local_flush_map(runtime)? else { return Ok(None); };
         let walk = runtime.pool().prepare_published_member_node_walk(plan.map.object_key, plan.map.digest);
-        Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk }))
+        Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Singleton(walk) }))
+    }
+
+    /// Standalone serial admission can also verify a bounded map on both
+    /// mirror members. The caller must already hold its preparation permit.
+    pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        if runtime.can_protect_ordinary_root() {
+            return self.pin_local_flush_map(runtime);
+        }
+        if !runtime.can_protect_coupled_raw_root() || !self.local_flush_map_fits(self.root.geometry.map_level()) {
+            return Ok(None);
+        }
+        let Some(plan) = self.plan_local_flush_map(runtime)? else { return Ok(None); };
+        let walk = runtime.pool().prepare_mirror_map_pair([Some((plan.map.object_key, plan.map.digest)), None]);
+        Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Mirror(walk) }))
     }
 
     /// Select both authoritative map references under the same owner, then
