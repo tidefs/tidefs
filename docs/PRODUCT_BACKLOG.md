@@ -10327,6 +10327,18 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Checked retained payload and receipt bindings across a native append.**
+`NativeRetainedPairs.v` shows that a confirmed nonrotating append preserves
+both records of each retained node when neither uses a replaceable authority
+key and the append cannot shadow live keys. The proof composes these old
+bindings with checked reads of changed successor pages. It assumes exact
+record identities and compatible decode authority; it does not certify
+unread media or cover retirement, relocation, epoch changes, or rotation.
+Coq 8.20.1 checked the namespace suite (220 closed results), and production
+expressions were unchanged. Guest b851
+`m3-native-retained-pairs.TCsSBA/namespace.log` SHA-256:
+`f6581395f72418a38e7f15d0af97496cb7c140fe4ed52253ccaf0d2120767a9a`.
+
 **Checked bounded verification of a native move's selected successor.**
 `NativeMoveReadback.v` requires the exact confirmed root and cursor, then
 checks the planned changed pages and their child bindings. It proves that

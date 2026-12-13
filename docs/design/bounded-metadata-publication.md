@@ -516,6 +516,25 @@ an index, test unread media for corruption, or model reclamation. If the
 owner cannot prove the retained binding at rotation, after an independent
 append, or after a failure, take the cold path before reusing it.
 
+For the nonrotating ordinary append, the [retained-pair model] supplies
+that invariant from the predecessor and the checked raw transition. Each
+kept node must bind both an immutable payload record and its placement
+receipt. The [publisher] already rejects staged payload **and** receipt
+keys that would shadow existing live rows; authority records are the
+exception and cannot serve as retained page bindings. If placement and
+verification authority remain compatible, the checked append preserves
+both bindings for every kept subtree without enumerating its pages again.
+The model composes this result with the changed-page readback above.
+
+Do not apply this reasoning when a transition retires a dependency,
+rewrites its receipt, or changes the member, placement epoch, or span.
+Then re-admit the affected certificate before reusing it. The model takes
+exact immutable record identities and authenticated decoding as inputs;
+it does not prove that the kernel implementation enforces the raw
+transition or that an unread record has not suffered latent corruption.
+
+[retained-pair model]: ../../proofs/local-namespace/NativeRetainedPairs.v
+[publisher]: ../../kmod/src/ordinary/publish.rs
 [readback model]: ../../proofs/local-namespace/NativeMoveReadback.v
 [same-leaf model]: ../../proofs/local-namespace/NativeMoveLeaf.v
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
