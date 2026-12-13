@@ -747,6 +747,9 @@ evidence that it used combined file preparation.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
+   - **Taken — session six:** specify dataset policy binding for clone,
+     promotion and rollback in the placement contract. Check what must
+     stay protected when a source pin disappears. Design and model only.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
