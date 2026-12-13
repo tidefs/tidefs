@@ -2855,6 +2855,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
+        owner.filesystem.authenticated_content_allocation_cache
+            .set_retained_budget(read_cache_budget.clone(), dataset.into());
         let catalog = owner.store.committed_dataset_catalog().snapshot()
             .expect("new Pool catalog");
         let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
@@ -4631,7 +4633,7 @@ impl PoolDatasetOwner {
             key,
             recovery_policy,
         )?;
-        let (engine, _, _) = Self::assemble_filesystem_engine(
+        let (mut engine, _, _) = Self::assemble_filesystem_engine(
             &mut self.store,
             &pool_path,
             path,
@@ -4646,6 +4648,8 @@ impl PoolDatasetOwner {
         )?;
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
+        engine.authenticated_content_allocation_cache
+            .set_retained_budget(read_cache_budget.clone(), id.into());
         self.parked_filesystems.insert(id, Box::new(engine));
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(id);
@@ -19447,13 +19451,14 @@ impl PoolDatasetOwner {
         current_entries: BTreeMap<ObjectKey, u64>,
     ) -> Result<()> {
         let retained_roots = snapshot_retained_roots(&self.filesystem.state);
-        let mut reserved_entries = match self
+        let allocated = match self
             .filesystem
             .authenticated_content_allocation_cache
             .retained_entries(&retained_roots)
-            .cloned()
         {
-            Some(entries) => entries,
+            Some(entries) => allocation_union_bytes(
+                current_entries.iter(), entries.iter().map(|(key, bytes)| (key, bytes)),
+            )?,
             None => {
                 let entries = protected_committed_content_entries_pool(
                     self.store.pool_mut(),
@@ -19462,12 +19467,10 @@ impl PoolDatasetOwner {
                 )?;
                 self.filesystem
                     .authenticated_content_allocation_cache
-                    .record_retained_entries(retained_roots, entries.clone());
-                entries
+                    .record_retained_entries(retained_roots, &entries);
+                allocation_union_bytes(current_entries.iter(), entries.iter())?
             }
         };
-        merge_allocation_entries(&mut reserved_entries, current_entries);
-        let allocated = allocation_bytes(&reserved_entries)?;
         if allocated > self.filesystem.allocator_policy.content_capacity_bytes {
             return Err(FileSystemError::NoSpace {
                 resource: LocalStorageResource::ContentBytes,

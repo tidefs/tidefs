@@ -51,6 +51,29 @@ struct AuthenticatedInodeAllocation {
     entries: BTreeMap<ObjectKey, u64>,
 }
 
+#[derive(Debug)]
+struct RetainedAllocation {
+    roots: Box<[CommittedRootSummary]>,
+    entries: Box<[(ObjectKey, u64)]>,
+    // Release only after the two allocations above have been dropped.
+    _charge: Option<RetainedAllocationCharge>,
+}
+
+#[derive(Debug)]
+struct RetainedAllocationCharge {
+    governor: tidefs_cache_core::Governor,
+    dataset: tidefs_cache_core::BudgetPartitionKey,
+    bytes: u64,
+}
+
+impl Drop for RetainedAllocationCharge {
+    fn drop(&mut self) {
+        self.governor.release_for_partition(
+            self.dataset, tidefs_cache_core::BudgetCategory::InodeState, self.bytes,
+        );
+    }
+}
+
 /// Mount-local allocation maps already authenticated through current Pool
 /// receipt authority.
 ///
@@ -65,8 +88,8 @@ struct AuthenticatedInodeAllocation {
 #[derive(Debug, Default)]
 pub(crate) struct AuthenticatedContentAllocationCache {
     live_inodes: BTreeMap<InodeId, AuthenticatedInodeAllocation>,
-    retained_roots: Option<Vec<CommittedRootSummary>>,
-    retained_entries: BTreeMap<ObjectKey, u64>,
+    retained: Option<RetainedAllocation>,
+    budget: Option<(tidefs_cache_core::Governor, tidefs_cache_core::BudgetPartitionKey)>,
 }
 
 impl AuthenticatedContentAllocationCache {
@@ -98,20 +121,46 @@ impl AuthenticatedContentAllocationCache {
             .retain(|inode_id, _| live_inodes.contains(inode_id));
     }
 
+    pub(crate) fn set_retained_budget(
+        &mut self, governor: tidefs_cache_core::Governor, dataset: tidefs_cache_core::BudgetPartitionKey,
+    ) {
+        self.retained = None;
+        self.budget = Some((governor, dataset));
+    }
+
     pub(crate) fn retained_entries(
         &self,
         retained_roots: &[CommittedRootSummary],
-    ) -> Option<&BTreeMap<ObjectKey, u64>> {
-        (self.retained_roots.as_deref() == Some(retained_roots)).then_some(&self.retained_entries)
+    ) -> Option<&[(ObjectKey, u64)]> {
+        let entry = self.retained.as_ref()?;
+        (entry.roots.as_ref() == retained_roots).then_some(entry.entries.as_ref())
     }
 
     pub(crate) fn record_retained_entries(
         &mut self,
-        retained_roots: Vec<CommittedRootSummary>,
-        entries: BTreeMap<ObjectKey, u64>,
+        roots: Vec<CommittedRootSummary>,
+        entries: &BTreeMap<ObjectKey, u64>,
     ) {
-        self.retained_roots = Some(retained_roots);
-        self.retained_entries = entries;
+        self.retained = None;
+        // Both boxed slices have exact lengths; neither carries tree nodes
+        // or spare vector capacity into the cache. An empty answer costs no bytes.
+        let Some(bytes) = roots.len().checked_mul(std::mem::size_of::<CommittedRootSummary>())
+            .zip(entries.len().checked_mul(std::mem::size_of::<(ObjectKey, u64)>()))
+            .and_then(|(roots, rows)| roots.checked_add(rows))
+            .and_then(|bytes| u64::try_from(bytes).ok()) else { return; };
+        let charge = if let Some((governor, dataset)) = &self.budget {
+            if governor.admit_for_partition(*dataset, tidefs_cache_core::BudgetCategory::InodeState, bytes).is_err() {
+                return;
+            }
+            Some(RetainedAllocationCharge { governor: governor.clone(), dataset: *dataset, bytes })
+        } else {
+            None
+        };
+        self.retained = Some(RetainedAllocation {
+            roots: roots.into_boxed_slice(),
+            entries: entries.iter().map(|(&key, &bytes)| (key, bytes)).collect(),
+            _charge: charge,
+        });
     }
 
     pub(crate) fn forget_released_root<'a>(
@@ -119,16 +168,16 @@ impl AuthenticatedContentAllocationCache {
         root: &CommittedRootSummary,
         mut retained: impl Iterator<Item = &'a CommittedRootSummary>,
     ) {
-        if self.retained_roots.as_ref().is_some_and(|roots| roots.contains(root))
+        if self.retained.as_ref().is_some_and(|entry| entry.roots.contains(root))
             && !retained.any(|other| other == root)
         {
-            self.retained_roots = None;
-            self.retained_entries = BTreeMap::new();
+            self.retained = None;
         }
     }
 
     pub(crate) fn invalidate(&mut self) {
-        *self = Self::default();
+        self.live_inodes.clear();
+        self.retained = None;
     }
 }
 
@@ -634,6 +683,34 @@ pub(crate) fn merge_allocation_entries(
             .entry(key)
             .and_modify(|existing| *existing = (*existing).max(bytes))
             .or_insert(bytes);
+    }
+}
+
+/// Sum the union of two sorted, unique allocation streams without copying
+/// either input. A shared key owns the larger of the two record widths.
+pub(crate) fn allocation_union_bytes<'a>(
+    current: impl Iterator<Item = (&'a ObjectKey, &'a u64)>,
+    retained: impl Iterator<Item = (&'a ObjectKey, &'a u64)>,
+) -> Result<u64> {
+    use std::cmp::Ordering;
+
+    let mut current = current.peekable();
+    let mut retained = retained.peekable();
+    let mut bytes = 0_u64;
+    loop {
+        let next = match (current.peek().copied(), retained.peek().copied()) {
+            (Some((a, x)), Some((b, y))) => match a.cmp(b) {
+                Ordering::Less => { current.next(); *x }
+                Ordering::Greater => { retained.next(); *y }
+                Ordering::Equal => { current.next(); retained.next(); *x.max(y) }
+            },
+            (Some((_, x)), None) => { current.next(); *x }
+            (None, Some((_, y))) => { retained.next(); *y }
+            (None, None) => return Ok(bytes),
+        };
+        bytes = bytes.checked_add(next).ok_or(FileSystemError::SizeOverflow {
+            requested: u64::MAX,
+        })?;
     }
 }
 
@@ -1312,6 +1389,30 @@ mod tests {
     }
 
     #[test]
+    fn sorted_union_matches_the_materialized_max_union() {
+        let keys: Vec<_> = (0_u8..5).map(|id| ObjectKey::from_name(&[id])).collect();
+        for left in 0_u8..32 {
+            let current: BTreeMap<_, _> = keys.iter().copied().enumerate()
+                .filter(|(index, _)| left & (1 << index) != 0)
+                .map(|(index, key)| (key, index as u64 * 8)).collect();
+            for right in 0_u8..32 {
+                let mut retained: BTreeMap<_, _> = keys.iter().copied().enumerate()
+                    .filter(|(index, _)| right & (1 << index) != 0)
+                    .map(|(index, key)| (key, (5 - index) as u64 * 8)).collect();
+                let boxed: Box<[_]> = retained.iter().map(|(&key, &bytes)| (key, bytes)).collect();
+                let scanned = allocation_union_bytes(current.iter(), boxed.iter().map(|(key, bytes)| (key, bytes))).unwrap();
+                merge_allocation_entries(&mut retained, current.clone());
+                assert_eq!(scanned, allocation_bytes(&retained).unwrap());
+            }
+        }
+        let max = BTreeMap::from([(keys[0], u64::MAX)]);
+        let shared = BTreeMap::from([(keys[0], 1)]);
+        let distinct = BTreeMap::from([(keys[1], 1)]);
+        assert_eq!(allocation_union_bytes(max.iter(), shared.iter()).unwrap(), u64::MAX);
+        assert!(matches!(allocation_union_bytes(max.iter(), distinct.iter()), Err(FileSystemError::SizeOverflow { .. })));
+    }
+
+    #[test]
     fn authenticated_allocation_cache_reuses_only_exact_content_identity() {
         let record = test_record(42, 7, 123);
         let key = content_object_key_for_version(record.inode_id, record.data_version);
@@ -1319,8 +1420,8 @@ mod tests {
         let mut cache = AuthenticatedContentAllocationCache::default();
 
         assert!(cache.retained_entries(&[]).is_none());
-        cache.record_retained_entries(Vec::new(), BTreeMap::new());
-        assert_eq!(cache.retained_entries(&[]), Some(&BTreeMap::new()));
+        cache.record_retained_entries(Vec::new(), &BTreeMap::new());
+        assert_eq!(cache.retained_entries(&[]), Some([].as_slice()));
 
         cache.record_live_entries(&record, entries.clone());
         assert_eq!(cache.live_entries(&record), Some(&entries));
