@@ -1050,6 +1050,9 @@ evidence that it used combined file preparation.
      8 MiB volume rewrite. Keep the idle case: fixing only volume
      admission cannot cover both failures. Check each file conversion
      against the remaining per-member obligations too.
+     **Taken — session six:** retry the unpaid reservation after a
+     fresh import of the matched images. Check file and ublk recovery
+     in `validation/local-volume-snapshot-identity`. No Runtime changes.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
