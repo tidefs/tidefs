@@ -8237,18 +8237,18 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         let geometry = || json(&mut offline(&["volume", "get", &name, "space.capacity"]));
         assert_eq!(property()["value"], false);
         assert_eq!(geometry()["value"], 8 << 20);
-        let digest = || {
-            members
-                .iter()
-                .map(|member| {
-                    blake3::Hasher::new()
-                        .update_reader(File::open(member).unwrap())
-                        .unwrap()
-                        .finalize()
-                })
-                .collect::<Vec<_>>()
+        let member_state = || {
+            members.iter().map(|member| {
+                let file = File::open(member).unwrap();
+                let modified = file.metadata().unwrap().modified().unwrap();
+                let digest = blake3::Hasher::new().update_reader(file).unwrap().finalize();
+                (digest, modified)
+            }).collect::<Vec<_>>()
         };
-        let before = digest();
+        let before = member_state();
+        let clear = ["volume", "set", &name, "access.readonly=-"];
+        assert_eq!(json(&mut offline(&clear))["clear"], true);
+        assert_eq!(member_state(), before, "clearing a missing volume override must not write");
         let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
         let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
         let set = ["volume", "set", &name, "access.readonly=on"];
@@ -8257,7 +8257,7 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
             Path::new("/run/tidefs/import"),
             config.pool_uuid,
             |_| {
-                let output = offline(&set).output().unwrap();
+                let output = offline(&clear).output().unwrap();
                 assert_eq!(output.status.code(), Some(1), "{output:?}");
                 assert!(output.stdout.is_empty(), "{output:?}");
                 assert!(
@@ -8278,7 +8278,7 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         }
         if mirrored {
             let output = ctl()
-                .args(set)
+                .args(clear)
                 .arg("--devices")
                 .arg(&members[0])
                 .env_remove(KEY)
@@ -8287,9 +8287,16 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
         }
-        assert_eq!(digest(), before);
+        assert_eq!(member_state(), before);
         assert_eq!(json(&mut offline(&set))["value"], true);
-        assert_eq!(property()["value"], true);
+        let persisted = property();
+        assert_eq!(persisted["value"], true);
+        assert_eq!(persisted["source"], "local");
+        let after = member_state();
+        assert_eq!(json(&mut offline(&set))["value"], true);
+        assert_eq!(member_state(), after, "repeating a volume override must not write");
+        assert_eq!(json(&mut offline(&clear))["clear"], true);
+        assert_eq!(property()["source"], "default");
         assert_eq!(geometry()["value"], 8 << 20);
         assert_eq!(
             json(&mut offline(&["pool", "status", &pool.name]))["state"],
