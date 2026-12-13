@@ -15422,9 +15422,12 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
-**Taken — snajpagent, local snapshot send occupied output preflight.**
-Refuse an occupied local `--output` before reading the source; retain the
-publisher's no-replacement guarantee and remote optional-copy semantics.
+**Local snapshot send refuses occupied output before reading the source.**
+Previously, a missing member masked an already occupied output path. Linux
+checks now refuse an existing file or dangling symlink first and leave both
+unchanged. A fresh same-mount destination still works. Publication still
+refuses replacement if the path appears after the check. The optional local
+copy of a remote send is unchanged.
 
 **Offline snapshot send no longer opens its selected source writable.** The
 old `snapshot send --devices` could initialize a fresh root and emit a stream.
