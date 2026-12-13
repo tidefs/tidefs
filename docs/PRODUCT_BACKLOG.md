@@ -24464,6 +24464,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, mixed file sizes at the Pool payload ceiling.**
+Remember separate lengths for neighboring whole files in the local FUSE
+read cache. Compare rotating files of more than four lengths. Keep the
+history within 128 bytes and check each inode and length before a grant.
+
 **A sibling grant preserves other refusals from the same whole-file group.**
 [Eight neighboring files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)
 warmed in two passes instead of nine. Deferrals fell from 36 to eight
