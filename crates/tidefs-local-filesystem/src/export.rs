@@ -5,15 +5,14 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 
-use tidefs_dataset_lifecycle::DatasetId;
 use tidefs_inode_attributes::timestamp::TimestampPolicy;
-use tidefs_local_object_store::{pool::{Pool, PoolRedundancyPolicy}, StoreError};
+use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreError};
 use tidefs_recovery_loop::RecoveryPolicy;
 use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
-use crate::records::{ContentLayout, RootCommitRecord};
+use crate::records::ContentLayout;
 use crate::recovery::{
     load_state_from_transaction_pool_for_dataset, root_commit_from_summary,
     scrub_pool_transaction_for_dataset,
@@ -21,6 +20,11 @@ use crate::recovery::{
 use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
+
+enum RetainedSnapshotVerification {
+    Read,
+    Scrub,
+}
 
 fn occupied_snapshot_output() -> std::io::Error {
     std::io::Error::new(
@@ -310,21 +314,19 @@ impl LocalFileSystem {
     /// Authenticate one retained filesystem transaction without switching the
     /// mounted state.
     pub fn verify_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
-        self.verify_retained_snapshot_with(name, |pool, dataset, root, key| {
-            load_state_from_transaction_pool_for_dataset(pool, dataset, root, key).map(drop)
-        })
+        self.verify_retained_snapshot_with(name, RetainedSnapshotVerification::Read)
     }
 
     /// Verify the retained transaction without substituting a surviving copy
     /// or reconstructing a damaged shard of its metadata.
     pub fn scrub_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
-        self.verify_retained_snapshot_with(name, scrub_pool_transaction_for_dataset)
+        self.verify_retained_snapshot_with(name, RetainedSnapshotVerification::Scrub)
     }
 
     fn verify_retained_snapshot_with(
         &self,
         name: &str,
-        verify: impl FnOnce(&Pool, DatasetId, &RootCommitRecord, crate::RootAuthenticationKey) -> Result<()>,
+        verification: RetainedSnapshotVerification,
     ) -> Result<SnapshotSummary> {
         let key = crate::helpers::snapshot_name_bytes(name)?;
         let record =
@@ -344,15 +346,20 @@ impl LocalFileSystem {
                 });
             }
         }
-        self.ensure_snapshot_record_authority(record)?;
         let summary = record.summary();
         let root = root_commit_from_summary(&summary.source_root);
-        verify(
-            pool,
-            self.object_keyspace().dataset_id(),
-            &root,
-            self.root_authentication_key,
-        )?;
+        let dataset = self.object_keyspace().dataset_id();
+        let auth = self.root_authentication_key;
+        match verification {
+            RetainedSnapshotVerification::Read => {
+                self.ensure_snapshot_record_authority(record)?;
+                load_state_from_transaction_pool_for_dataset(pool, dataset, &root, auth)?;
+            }
+            RetainedSnapshotVerification::Scrub => {
+                self.scrub_snapshot_record_authority(record)?;
+                scrub_pool_transaction_for_dataset(pool, dataset, &root, auth)?;
+            }
+        }
         Ok(summary)
     }
 

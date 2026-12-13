@@ -59,6 +59,14 @@ Print Assumptions pass_requires_the_exact_retained_root.
 Print Assumptions damaged_retained_root_never_falls_back_to_live.
 Print Assumptions scrub_cannot_change_published_state.
 
+Definition verified_snapshot_chain catalog descriptor copies_of_source transaction :=
+  catalog && descriptor && copies_of_source && transaction.
+
+Theorem verified_chain_requires_both_typed_roots catalog descriptor source transaction :
+  verified_snapshot_chain catalog descriptor source transaction = true ->
+  descriptor = true /\ source = true.
+Proof. destruct catalog, descriptor, source, transaction; cbn; intuition discriminate. Qed.
+
 (* Report a selected scope independently of the verification result, but
    only return evidence for a completed scan. Catalog refusal has no scope. *)
 Inductive SnapshotScope := FilesystemSnapshot | VolumeSnapshot.

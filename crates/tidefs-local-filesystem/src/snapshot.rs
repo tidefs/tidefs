@@ -425,6 +425,31 @@ impl LocalFileSystem {
     }
 
     pub(crate) fn ensure_snapshot_record_authority(&self, record: &SnapshotRecord) -> Result<()> {
+        self.ensure_snapshot_record_catalog_authority(record)?;
+        self.ensure_snapshot_record_typed_root(record)
+    }
+
+    pub(crate) fn scrub_snapshot_record_authority(&self, record: &SnapshotRecord) -> Result<()> {
+        use tidefs_pool_runtime::{DatasetRootKind, PoolRuntime};
+
+        self.ensure_snapshot_record_catalog_authority(record)?;
+        let source_id = DatasetId::from_bytes(self.mounted_dataset_id());
+        let id = snapshot_record_dataset_id_for_dataset(record, source_id);
+        let snapshot = snapshot_record_typed_root_for_dataset(record, source_id)?;
+        let expected = PoolRuntime::dataset_root_reference(
+            id, DatasetRootKind::Snapshot, snapshot.snapshot_generation, &snapshot.encode(),
+        );
+        if self.store.dataset_root(id) != Some(&expected) {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot authority typed root does not match snapshot record",
+            });
+        }
+        self.store.verify_scrub_root(expected)?;
+        self.store.verify_scrub_root(snapshot.source_reference)?;
+        Ok(())
+    }
+
+    fn ensure_snapshot_record_catalog_authority(&self, record: &SnapshotRecord) -> Result<()> {
         if !snapshot_record_retains_data(record) {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot authority record does not retain data",
@@ -441,7 +466,6 @@ impl LocalFileSystem {
                 reason: "snapshot authority catalog entry does not match snapshot record",
             });
         }
-        self.ensure_snapshot_record_typed_root(record)?;
         Ok(())
     }
 

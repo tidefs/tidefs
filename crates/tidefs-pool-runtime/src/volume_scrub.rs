@@ -23,6 +23,14 @@ pub struct VolumeScrubReport {
 }
 
 impl PoolRuntime {
+    /// Check every current placement target of a captured immutable root.
+    pub fn verify_scrub_root(&self, reference: DatasetRootRef) -> Result<()> {
+        if self.publication_requires_reopen() {
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        VolumeScrubPlacement::capture(&self.pool).verify_root(&self.pool, reference)
+    }
+
     /// Resolve and pin a committed snapshot by its exact path. `None` means
     /// the named source is a filesystem and its engine owns verification.
     pub fn begin_volume_snapshot_scrub(&self, path: &str) -> Result<Option<VolumeScrub>> {
