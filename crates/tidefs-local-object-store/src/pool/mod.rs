@@ -15596,6 +15596,44 @@ impl Pool {
         Ok(receipt)
     }
 
+    /// Finish an interrupted canonical receipt write without republishing the
+    /// member that already selected it or replacing either root allocation.
+    fn finish_missing_split_root_receipt(
+        &mut self,
+        predecessor: &PlacementReceipt,
+        successor: &PlacementReceipt,
+        survivor: usize,
+        candidate: usize,
+    ) -> Result<bool> {
+        let [old, new] = [predecessor.encode()?, successor.encode()?];
+        let [source, replacement] = [&self.devices[survivor], &self.devices[candidate]];
+        let (Some(source_store), Some(candidate_store)) = (
+            source.single_raw_receipt_store(), replacement.single_raw_receipt_store(),
+        ) else { return Ok(false); };
+        let Some(source_choice) = source_store.read_raw_canonical_choice()? else { return Ok(false); };
+        let candidate_choice = candidate_store.read_raw_canonical_choice()?;
+        let lagging = match candidate_choice {
+            None if source_choice.bytes == new
+                && source_choice.parent.as_ref().and_then(Option::as_ref) == Some(&old) => candidate,
+            Some(choice) if source_choice.bytes == old && choice.bytes == new
+                && choice.parent == Some(None) => survivor,
+            _ => return Ok(false),
+        };
+
+        let key = Self::canonical_root_key();
+        let (Some(source_root), Some(candidate_root)) = (source.get(key)?, replacement.get(key)?)
+        else { return Ok(false); };
+        if source_root.len() as u64 != predecessor.payload_len
+            || digest32(&source_root) != predecessor.payload_digest
+            || candidate_root != source_root
+        {
+            return Ok(false);
+        }
+        self.write_placement_receipt(&[lagging], successor)?;
+        self.verify_placement_receipt_publication(&[survivor, candidate], successor)?;
+        Ok(true)
+    }
+
     fn rebuild_missing_member_receipts(
         &mut self,
         mut evidence: DeviceReplacementEvidenceMarker,
@@ -15827,6 +15865,23 @@ impl Pool {
             }
 
             if current.as_ref() != Some(&predecessor) {
+                if key == Self::canonical_root_key() {
+                    if let Some(successor) = current.as_ref().filter(|receipt| {
+                        receipt.generation > predecessor.generation
+                            && receipt.payload_len == predecessor.payload_len
+                            && receipt.payload_digest == predecessor.payload_digest
+                            && exact_successor(receipt)
+                            && receipt.targets.iter().all(|target| target.stored_digest == receipt.payload_digest)
+                    }) {
+                        if self.finish_missing_split_root_receipt(
+                            &predecessor, successor, survivor_runtime_index, evidence.device_index,
+                        )? {
+                            subjects_completed = subjects_completed.saturating_add(1);
+                            verified_receipt_count = verified_receipt_count.saturating_add(1);
+                            continue;
+                        }
+                    }
+                }
                 subjects_failed = subjects_failed.saturating_add(1);
                 continue;
             }
