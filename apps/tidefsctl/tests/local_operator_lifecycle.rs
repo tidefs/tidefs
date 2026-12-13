@@ -4359,7 +4359,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, PoolLabelV1, POOL_LABEL_SIZE,
+        features, PoolLabelV1, PoolLifecycleKindV1, PoolLifecycleRecordV1, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -4377,6 +4377,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let mut second = vec![0; POOL_LABEL_SIZE];
     File::open(&copied[0]).unwrap().read_exact_at(&mut original, 0).unwrap();
     File::open(&copied[1]).unwrap().read_exact_at(&mut second, 0).unwrap();
+    let first_layout = decode_device_layout_v1_bytes(&original).unwrap();
     let original = decode_label(&original).unwrap();
     let label = decode_label(&second).unwrap();
     assert_eq!(label.commit_group, original.commit_group);
@@ -4527,6 +4528,26 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     label.pool_state = tidefs_types_pool_label_core::PoolState::Active;
     write_second_label(label);
     refuse("pool_state");
+
+    // Both records are well formed and name the same roster. Rewrite both
+    // redundant copies so no complete lifecycle family can win selection.
+    let second_label = decode_label(&second).unwrap();
+    let member_guids = [original.device_guid, second_label.device_guid];
+    for (index, (label, layout)) in [(original, first_layout), (second_label, layout)].into_iter().enumerate() {
+        assert_eq!(label.device_index as usize, index);
+        let lifecycle = Some(PoolLifecycleRecordV1::new(
+            index as u64 + 1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
+        ).unwrap());
+        let label = seal_label_with_all_extensions(label, layout.as_ref(), Some(&member_guids), lifecycle).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, layout.as_ref(), Some(&member_guids), lifecycle, &mut bytes).unwrap();
+        let member = File::options().write(true).open(&copied[index]).unwrap();
+        for offset in [0, member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+            member.write_all_at(&bytes, offset).unwrap();
+        }
+        member.sync_all().unwrap();
+    }
+    refuse("pool_lifecycle_v1");
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
