@@ -52,12 +52,21 @@ impl Pool {
         Ok(())
     }
 
+    /// Compute the exact destination key without allocating backing space.
+    pub fn named_pack_content_key(&self, bytes: &[u8]) -> ObjectKey {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"TideFS ordinary volume local pack\0");
+        hash.update(&self.pool_guid());
+        hash.update(bytes);
+        ObjectKey::from_bytes32(*hash.finalize().as_bytes())
+    }
+
     /// Durably prepare one bounded pack without changing placement.
     pub fn prepare_named_pack(&self, bytes: &[u8]) -> Result<PreparedNamedPack> {
         self.ensure_writable("prepare a named pack")?;
         let directory = self.pack_directory()?;
         directory.verify_path()?;
-        directory.prepare(self.pool_guid(), bytes)
+        directory.prepare(self.pool_guid(), self.named_pack_content_key(bytes), bytes)
     }
 
     /// Give the exact sealed inode a durable name in the Pool's private
@@ -253,16 +262,11 @@ impl Directory {
         Ok((writer, reader))
     }
 
-    fn prepare(&self, pool: [u8; 16], bytes: &[u8]) -> Result<PreparedNamedPack> {
+    fn prepare(&self, pool: [u8; 16], key: ObjectKey, bytes: &[u8]) -> Result<PreparedNamedPack> {
         let len = bytes.len() as u64;
         if len == 0 || len > LIMIT || len % PAGE != 0 {
             return Err(StoreError::InvalidOptions { reason: "invalid sealed pack length" });
         }
-        let mut hash = blake3::Hasher::new();
-        hash.update(b"TideFS ordinary volume local pack\0");
-        hash.update(&pool);
-        hash.update(bytes);
-        let key = ObjectKey::from_bytes32(*hash.finalize().as_bytes());
         let name = key.to_string();
         let err = |error| pack_io(&self.path, error);
         let selected = self.custody(false).and_then(|dir| Self::existing(&dir, &name));

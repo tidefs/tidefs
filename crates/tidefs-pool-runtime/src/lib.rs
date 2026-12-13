@@ -3576,9 +3576,19 @@ impl PoolRuntime {
 
     fn publish_root_with_required_dependencies(
         &mut self,
+        next: CanonicalPoolRoot,
+        entries: &[(ObjectKey, &[u8])],
+        protected_data: Option<u64>,
+    ) -> Result<()> {
+        self.publish_funded_root(next, entries, protected_data, None)
+    }
+
+    fn publish_funded_root(
+        &mut self,
         mut next: CanonicalPoolRoot,
         entries: &[(ObjectKey, &[u8])],
         protected_data: Option<u64>,
+        secure_external: Option<&mut dyn FnMut(&Pool) -> tidefs_local_object_store::Result<()>>,
     ) -> Result<()> {
         // With fixed-width member rows, preparing dependencies changes
         // the frontiers, not the size of the canonical encoding.
@@ -3586,16 +3596,18 @@ impl PoolRuntime {
         let len = encode_pool_root(&next).len();
         let protected_data = protected_data.map(|bytes| self.protect_root_growth(bytes, len)).transpose()?;
         let mut started = false;
-        let result = self.pool.put_canonical_root_with_dependencies(
-            entries,
-            len,
-            protected_data,
-            &mut started,
-            |frontiers| {
-                next.member_next_records = frontiers;
-                encode_pool_root(&next)
-            },
-        );
+        let encode = |frontiers| {
+            next.member_next_records = frontiers;
+            encode_pool_root(&next)
+        };
+        let result = if let Some(secure) = secure_external {
+            let protected = protected_data.ok_or(PoolRuntimeError::CorruptRoot(
+                "external dependency requires protected root admission",
+            ))?;
+            self.pool.put_canonical_root_with_external_dependency(entries, len, protected, &mut started, secure, encode)
+        } else {
+            self.pool.put_canonical_root_with_dependencies(entries, len, protected_data, &mut started, encode)
+        };
         match result {
             Ok(pool_barrier_complete) => self.finish_root_publication(next, len, pool_barrier_complete),
             Err(error) if started => {

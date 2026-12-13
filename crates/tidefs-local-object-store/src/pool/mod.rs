@@ -2054,13 +2054,17 @@ pub struct PrepublicationLeaf {
 
 type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 
-enum BatchParent<'a> {
+enum BatchParent<'a, 'external> {
     Immutable {
         parents: &'a [PrepublicationParent],
         encode: &'a mut EncodeBatchParent<'a>,
         protected_data: Option<u64>,
     },
-    Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
+    Checkpoint {
+        plan: &'a mut RootAppendPlan,
+        serial_member_write: Option<&'a mut bool>,
+        secure_external: Option<&'a mut (dyn FnMut(&Pool) -> Result<()> + 'external)>,
+    },
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
 }
@@ -9839,7 +9843,7 @@ impl Pool {
         &mut self,
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
-        parent: Option<BatchParent<'_>>,
+        parent: Option<BatchParent<'_, '_>>,
     ) -> Result<PreparedDependencyBatch> {
         Ok(self.prepare_prepublication_batch(class, entries, parent, None)?
             .expect("ordinary batches do not defer"))
@@ -9849,7 +9853,7 @@ impl Pool {
         &mut self,
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
-        mut parent: Option<BatchParent<'_>>,
+        mut parent: Option<BatchParent<'_, '_>>,
         mut staging: Option<&mut ReplacementCommitCredit>,
     ) -> Result<Option<PreparedDependencyBatch>> {
         let operation = match class {
@@ -10066,12 +10070,14 @@ impl Pool {
             }
         }
         let mut newly_staged = BTreeSet::new();
-        let (checkpoint, mut shared, protected_staging, serial_member_write) = match parent {
-            Some(BatchParent::Checkpoint(plan, start)) => (Some(plan), None, None, start),
-            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None),
-            Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
-            Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None),
-            _ => (None, None, None, None),
+        let (checkpoint, mut shared, protected_staging, serial_member_write, secure_external) = match parent {
+            Some(BatchParent::Checkpoint { plan, serial_member_write, secure_external }) => {
+                (Some(plan), None, None, serial_member_write, secure_external)
+            }
+            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None, None),
+            Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None, None),
+            Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None, None),
+            _ => (None, None, None, None, None),
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
@@ -10195,6 +10201,12 @@ impl Pool {
                             .ok_or(StoreError::NoSpace)
                     })?;
                     self.check_write_admission(class, growth)?;
+                }
+                // Complete external custody only after this exact root plan
+                // and all its raw dependencies are funded. Do not select or
+                // start appending a root that refers to unbound storage.
+                if let Some(secure) = secure_external {
+                    secure(self)?;
                 }
                 if shared.is_none() {
                     self.reserve_placement_receipt_generations(count)?;
@@ -10747,7 +10759,7 @@ impl Pool {
         &mut self,
         expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
-        parent: BatchParent<'_>,
+        parent: BatchParent<'_, '_>,
         credit: &mut ReplacementCommitCredit,
     ) -> Result<Option<SealedReplacementDependencies>> {
         // The replacement checks a bounded batch of live records. Defer
@@ -11198,7 +11210,26 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         let first_birth = self.put_canonical_root_after_dependencies(
-            entries, len, protected_data, None, CanonicalWriteStart::RootAppend(root_write_started), encode,
+            entries, len, protected_data, None, CanonicalWriteStart::RootAppend(root_write_started), None, encode,
+        )?;
+        self.canonical_root_barrier_complete(first_birth)
+    }
+
+    /// Fund the ordinary protected root and raw dependencies before admitting
+    /// its external dependency. The callback holds this same Pool; it must
+    /// return only after durable custody and must not change raw authority.
+    pub fn put_canonical_root_with_external_dependency(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        root_write_started: &mut bool,
+        secure: &mut dyn FnMut(&Pool) -> Result<()>,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        let first_birth = self.put_canonical_root_after_dependencies(
+            entries, len, Some(protected_data), None,
+            CanonicalWriteStart::RootAppend(root_write_started), Some(secure), encode,
         )?;
         self.canonical_root_barrier_complete(first_birth)
     }
@@ -11224,6 +11255,7 @@ impl Pool {
         protected_data: Option<u64>,
         verified_predecessor: Option<PlacementReceipt>,
         mut write_start: CanonicalWriteStart<'_>,
+        secure_external: Option<&mut dyn FnMut(&Pool) -> Result<()>>,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<Option<u64>> {
         if protected_data.is_some()
@@ -11263,7 +11295,7 @@ impl Pool {
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
-            Some(BatchParent::Checkpoint(&mut plan, serial_start)),
+            Some(BatchParent::Checkpoint { plan: &mut plan, serial_member_write: serial_start, secure_external }),
         )?;
         self.finish_canonical_root_dependencies(batch)?;
         let bytes = encode(self.raw_member_next_records());
@@ -11382,7 +11414,7 @@ impl Pool {
         let mut started = false;
         let result = self.put_canonical_root_after_dependencies(
             &[], len, Some(protected_data), Some(predecessor),
-            CanonicalWriteStart::SerialMember(&mut started), encode,
+            CanonicalWriteStart::SerialMember(&mut started), None, encode,
         ).and_then(|first_birth| {
             Ok(CanonicalRootReplacement::Selected {
                 pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,

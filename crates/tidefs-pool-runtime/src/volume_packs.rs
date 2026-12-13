@@ -98,15 +98,7 @@ impl PoolVolume {
         if moved.is_empty() {
             return Ok(false);
         }
-        let prepared = runtime.pool.prepare_named_pack(&bytes)?;
-        let pack = prepared.key();
-        // Validation-only cut after destination custody, before any successor
-        // root dependencies or selectors are written.
-        #[cfg(feature = "root-sync-fault")]
-        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("staged") {
-            println!("NAMED-PACK-STAGED {pack}");
-            loop { std::thread::park(); }
-        }
+        let pack = runtime.pool.named_pack_content_key(&bytes);
         for (index, page) in moved {
             spans[index].pack_page = Some(page);
             spans[index].reference.object_key = pack;
@@ -117,39 +109,60 @@ impl PoolVolume {
             &mut VolumeMapSource::Guarded(&runtime.pool), self.dataset_id,
             self.root.map_root, map_level, &[(chunk, leaf)], &mut objects,
         )?;
-        let EncodedVolumeRoot { root, reference, bytes } =
+        let EncodedVolumeRoot { root, reference, bytes: root_bytes } =
             self.encode_successor(next_generation(self.root.generation)?, map);
-        objects.push((reference.object_key, bytes));
+        objects.push((reference.object_key, root_bytes));
         let entries = objects.iter().map(|(key, payload)| (*key, payload.as_slice())).collect::<Vec<_>>();
         let next = runtime.next_dataset_root(reference)?;
         runtime.validate_root_publication(&next)?;
         let credit = runtime.held_administrative_payload_bytes()?;
         #[cfg(feature = "root-sync-fault")]
-        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("pack-publication") {
-            let fixture = runtime.root.pack_directory.as_ref().unwrap().parent().unwrap();
-            if !fixture.join("publication-resume").exists() {
-                std::fs::write(fixture.join("publication-prepared"), pack.to_string()).unwrap();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while !fixture.join("publication-resume").exists() {
-                    assert!(std::time::Instant::now() < deadline);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+        let fixture = runtime.root.pack_directory.as_ref().unwrap().parent().unwrap().to_owned();
+        let mut secure = |pool: &Pool| {
+            let prepared = pool.prepare_named_pack(&bytes)?;
+            if prepared.key() != pack {
+                return Err(StoreError::InvalidOptions { reason: "funded pack key changed" });
+            }
+            #[cfg(feature = "root-sync-fault")]
+            if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("staged") {
+                println!("NAMED-PACK-STAGED {pack}");
+                loop { std::thread::park(); }
+            }
+            #[cfg(feature = "root-sync-fault")]
+            if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("pack-publication") {
+                let fixture = fixture.as_path();
+                if !fixture.join("publication-resume").exists() {
+                    std::fs::write(fixture.join("publication-prepared"), pack.to_string()).unwrap();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !fixture.join("publication-resume").exists() {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                 }
             }
-        }
-        runtime.pool.secure_prepared_named_pack(&prepared)?;
-        // The isolated Linux crash carrier pauses at the actual raw selector
-        // I/O; armed only after successful pack preparation and validation.
+            pool.secure_prepared_named_pack(&prepared)?;
+            // The isolated Linux crash carrier pauses at the actual raw selector
+            // I/O; armed only after successful pack preparation and validation.
+            #[cfg(feature = "root-sync-fault")]
+            if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("selector") {
+                println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
+                std::fs::File::create("/arm").expect("arm isolated selector crash test");
+            }
+            Ok(())
+        };
         #[cfg(feature = "root-sync-fault")]
-        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("selector") {
-            println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
-            std::fs::File::create("/arm").expect("arm isolated selector crash test");
-        }
+        let inject_uncertain = std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("uncertain");
         #[cfg(feature = "root-sync-fault")]
-        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("uncertain") {
+        if inject_uncertain {
             println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
             runtime.fail_next_root_sync_for_test(std::io::Error::other("injected pack publication completion failure"));
         }
-        runtime.publish_root_with_required_dependencies(next, &entries, Some(credit))?;
+        let published = runtime.publish_funded_root(next, &entries, Some(credit), Some(&mut secure));
+        #[cfg(feature = "root-sync-fault")]
+        if inject_uncertain {
+            runtime.next_root_sync_failure = None;
+        }
+        published?;
         self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);
