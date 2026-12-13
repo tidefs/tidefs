@@ -14,7 +14,8 @@ use std::process;
 
 use clap::{Args, Subcommand};
 use tidefs_local_filesystem::{
-    HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+    BookmarkEntryIdentity, BookmarkSummary, HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig,
+    LocalStorageAllocatorPolicy,
     RecoveryPolicy, RootAuthenticationKey, SnapshotDescriptor, SnapshotHoldChange, SnapshotKind,
     SnapshotRetentionPolicy, SnapshotRetentionReport,
     SnapshotSummary,
@@ -2450,6 +2451,31 @@ fn handle_bookmark(cmd: SnapshotBookmarkCommand) {
     }
 }
 
+fn create_admitted_bookmark(
+    fs: &mut LocalFileSystem,
+    bookmark: &str,
+    source: &str,
+    admitted: BookmarkEntryIdentity,
+) -> Result<BookmarkSummary, String> {
+    let recovered = fs.check_bookmark_create(bookmark, source).map_err(|error| error.to_string())?;
+    if recovered != admitted {
+        return Err("bookmark source identity changed during writable recovery".into());
+    }
+    fs.create_bookmark(bookmark, source).map_err(|error| error.to_string())
+}
+
+fn delete_admitted_bookmark(
+    fs: &mut LocalFileSystem,
+    bookmark: &str,
+    admitted: BookmarkEntryIdentity,
+) -> Result<SnapshotSummary, String> {
+    let recovered = fs.check_bookmark_delete(bookmark).map_err(|error| error.to_string())?;
+    if recovered != admitted {
+        return Err("bookmark identity changed during writable recovery".into());
+    }
+    fs.delete_bookmark(bookmark).map_err(|error| error.to_string())
+}
+
 fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot bookmark create");
 
@@ -2464,7 +2490,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     };
     let create = |fs: &mut LocalFileSystem| {
         fs.create_bookmark(&bookmark_name, &source_name)
-            .map_err(describe_error)
+            .map_err(|error| describe_error(error.to_string()))
     };
     let result = if let Some(devices) = args
         .devices
@@ -2482,9 +2508,10 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
             |fs| {
                 fs.check_bookmark_create(&bookmark_name, &source_name)
                     .map(ControlFlow::Continue)
-                    .map_err(describe_error)
+                    .map_err(|error| describe_error(error.to_string()))
             },
-            |fs, ()| create(fs),
+            |fs, admitted| create_admitted_bookmark(fs, &bookmark_name, &source_name, admitted)
+                .map_err(describe_error),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(
@@ -2519,7 +2546,8 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         LivePoolAdminArg::String(bookmark_name.clone()),
     )]);
     let describe_error = |error| format!("failed to delete bookmark '{bookmark_name}': {error}");
-    let delete = |fs: &mut LocalFileSystem| fs.delete_bookmark(&bookmark_name).map_err(describe_error);
+    let delete = |fs: &mut LocalFileSystem| fs.delete_bookmark(&bookmark_name)
+        .map_err(|error| describe_error(error.to_string()));
     let result = if let Some(devices) = args
         .devices
         .as_deref()
@@ -2536,9 +2564,9 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
             |fs| {
                 fs.check_bookmark_delete(&bookmark_name)
                     .map(ControlFlow::Continue)
-                    .map_err(describe_error)
+                    .map_err(|error| describe_error(error.to_string()))
             },
-            |fs, ()| delete(fs),
+            |fs, admitted| delete_admitted_bookmark(fs, &bookmark_name, admitted).map_err(describe_error),
         )
     } else {
         let mut fs = open_filesystem_with_live_args(

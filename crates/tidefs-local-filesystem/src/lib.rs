@@ -694,8 +694,8 @@ pub use crate::fsck::{FsckCategory, FsckFinding, FsckReport, FsckSeverity};
 use crate::orphan_cleanup::OrphanCleanupStats;
 pub use crate::records::SnapshotKind;
 pub use crate::snapshot::{
-    BookmarkSummary, CloneSummary, HoldInfo, PromoteReport, SnapshotDescriptor, SnapshotHoldChange,
-    SnapshotPruneAdmission, SnapshotRetentionPolicy, SnapshotRetentionReport,
+    BookmarkEntryIdentity, BookmarkSummary, CloneSummary, HoldInfo, PromoteReport, SnapshotDescriptor,
+    SnapshotHoldChange, SnapshotPruneAdmission, SnapshotRetentionPolicy, SnapshotRetentionReport,
 };
 #[cfg(feature = "replication-io")]
 pub use crate::snapshot::{

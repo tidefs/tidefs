@@ -1020,26 +1020,48 @@ impl LocalFileSystem {
 // Bookmark operations
 // ---------------------------------------------------------------------------
 
+/// Identity of a catalog entry used as the source or target of a bookmark edit.
+/// Holds are deliberately not part of the identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BookmarkEntryIdentity {
+    snapshot: SnapshotSummary,
+    kind: SnapshotKind,
+    origin: Option<Vec<u8>>,
+}
+
+impl BookmarkEntryIdentity {
+    fn from_record(record: &SnapshotRecord) -> Self {
+        Self {
+            snapshot: record.summary(),
+            kind: record.kind,
+            origin: record.origin.clone(),
+        }
+    }
+}
+
 impl LocalFileSystem {
     /// Validate bookmark creation on the selected root without opening a writer.
-    pub fn check_bookmark_create(&self, bookmark: &str, source: &str) -> Result<()> {
-        self.bookmark_create_input(bookmark, source).map(|_| ())
+    pub fn check_bookmark_create(&self, bookmark: &str, source: &str) -> Result<BookmarkEntryIdentity> {
+        self.bookmark_create_input(bookmark, source)
+            .map(|(_, _, record)| BookmarkEntryIdentity::from_record(record))
     }
 
     fn bookmark_create_input(
         &self,
         bookmark: &str,
         source: &str,
-    ) -> Result<(Vec<u8>, Vec<u8>, SnapshotSummary)> {
+    ) -> Result<(Vec<u8>, Vec<u8>, &SnapshotRecord)> {
         let bookmark_bytes = snapshot_name_bytes(bookmark)?;
         let source_bytes = snapshot_name_bytes(source)?;
-        let summary = self.snapshot_summary(source)?;
+        let record = self.state.snapshots.get(&source_bytes).ok_or_else(|| {
+            FileSystemError::SnapshotNotFound { name: source.to_string() }
+        })?;
         if self.state.snapshots.contains_key(&bookmark_bytes) {
             return Err(FileSystemError::SnapshotAlreadyExists {
                 name: bookmark.to_string(),
             });
         }
-        Ok((bookmark_bytes, source_bytes, summary))
+        Ok((bookmark_bytes, source_bytes, record))
     }
 
     /// Create a lightweight bookmark that references a snapshot without
@@ -1058,13 +1080,14 @@ impl LocalFileSystem {
 
         let (bookmark_bytes, source_bytes, source) =
             self.bookmark_create_input(bookmark_name, source_snapshot)?;
+        let root = source.root.clone();
 
         self.begin_mutation("create bookmark")?;
         let created_at_generation = self.bump_generation();
 
         let record = SnapshotRecord {
             name: bookmark_bytes.clone(),
-            root: source.source_root.clone(),
+            root,
             created_at_generation,
             kind: SnapshotKind::Bookmark,
             origin: Some(source_bytes),
@@ -1090,8 +1113,9 @@ impl LocalFileSystem {
     }
 
     /// Validate bookmark deletion on the selected root without opening a writer.
-    pub fn check_bookmark_delete(&self, name: &str) -> Result<()> {
-        self.bookmark_delete_input(name).map(|_| ())
+    pub fn check_bookmark_delete(&self, name: &str) -> Result<BookmarkEntryIdentity> {
+        self.bookmark_delete_input(name)
+            .map(|(_, record)| BookmarkEntryIdentity::from_record(record))
     }
 
     fn bookmark_delete_input(&self, name: &str) -> Result<(Vec<u8>, &SnapshotRecord)> {
