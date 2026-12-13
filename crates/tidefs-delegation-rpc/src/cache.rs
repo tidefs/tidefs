@@ -36,26 +36,55 @@ struct Entry {
     data: Box<[u8]>,
 }
 
-/// Bounded FIFO of verified immutable payloads. A witnessed fill preserves
-/// its matching sibling if both fit. No lookup by mutable offset, path or
-/// naked digest, and no loan of unpinned cache memory to callers.
+/// Bounded retention of verified immutable payloads. A witnessed fill
+/// preserves its matching sibling if both fit. The full-size peer cache
+/// gives recently published hits a second chance. No lookup by mutable
+/// offset, path or naked digest, and no loan of cache memory to callers.
 pub struct VolumeCache {
     state: Mutex<CacheState>,
 }
 struct CacheState {
     frames: VecDeque<Entry>,
-    limit: usize,
     payload_limit: usize,
     payload_bytes: usize,
+    recent: u32,
+    limit: u8,
+    hand: u8,
 }
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CacheState>()
+    == std::mem::size_of::<(VecDeque<Entry>, usize, usize, usize)>());
 impl CacheState {
     // A canonical frame reference does not include its pool. Every retained
     // payload lookup, including duplicate detection, must check both.
     fn payload(&self, pool: [u8; 16], frame: &FrameRef) -> Option<&[u8]> {
-        self.frames
-            .iter()
-            .find(|e| e.pool == pool && e.frame == *frame)
+        self.frames.iter().find(|e| e.pool == pool && e.frame == *frame)
             .map(|e| e.data.as_ref())
+    }
+    fn slot(&self, pool: [u8; 16], frame: &FrameRef) -> Option<usize> {
+        self.frames.iter().position(|e| e.pool == pool && e.frame == *frame)
+    }
+
+    // At full count, select a victim without moving entries or growing the
+    // table. Byte-only pressure uses the bounded front-removal path.
+    fn clock_victim(&mut self, pool: [u8; 16], sibling: FrameRef) -> usize {
+        // One turn clears all eligible second chances. At most one entry
+        // can be the exact sibling, so two more visits must find a victim.
+        for _ in 0..CACHE_FRAMES + 2 {
+            let i = usize::from(self.hand);
+            self.hand = ((i + 1) % CACHE_FRAMES) as u8;
+            let entry = &self.frames[i];
+            if entry.pool == pool && entry.frame == sibling {
+                continue;
+            }
+            let bit = 1u32 << i;
+            let touched = self.recent & bit != 0;
+            self.recent &= !bit;
+            if !touched {
+                return i;
+            }
+        }
+        unreachable!("at most one exact sibling in a full cache")
     }
     fn insert(
         &mut self,
@@ -65,14 +94,15 @@ impl CacheState {
         data: impl FnOnce() -> Box<[u8]>,
     ) {
         let len = frame.payload_len as usize;
-        if self.limit == 0 || self.payload_limit == 0 || len > self.payload_limit
+        let limit = usize::from(self.limit);
+        if limit == 0 || self.payload_limit == 0 || len > self.payload_limit
             || self.payload(pool, &frame).is_some()
         {
             return;
         }
-        if self.frames.capacity() < self.limit {
+        if self.frames.capacity() < limit {
             // Fund the entire table in advance, but allocate only after a fill.
-            self.frames.reserve_exact(self.limit - self.frames.len());
+            self.frames.reserve_exact(limit - self.frames.len());
             // These allocations must spend at most the table allowance even
             // if a VecDeque implementation reserves more than requested.
             if self.frames.capacity() > CACHE_FRAMES {
@@ -80,13 +110,30 @@ impl CacheState {
                 return;
             }
         }
-        while self.frames.len() == self.limit || self.payload_bytes > self.payload_limit - len {
+        if limit == CACHE_FRAMES && self.frames.len() == limit {
+            if let Some(sibling) = sibling {
+                let i = self.clock_victim(pool, sibling);
+                let entry = &mut self.frames[i];
+                let remaining = self.payload_bytes - entry.data.len();
+                if remaining <= self.payload_limit - len {
+                    // Release the old payload before allocating the new one.
+                    drop(std::mem::take(&mut entry.data));
+                    self.payload_bytes = remaining;
+                    let data = data();
+                    assert_eq!(len, data.len(), "verified payload length");
+                    *entry = Entry { pool, frame, data };
+                    self.payload_bytes += len;
+                    return;
+                }
+            }
+        }
+        while self.frames.len() == limit || self.payload_bytes > self.payload_limit - len {
             let front = &self.frames[0];
-            let preserve = self.limit > 1 && front.pool == pool && sibling == Some(front.frame);
+            let preserve = limit > 1 && front.pool == pool && sibling == Some(front.frame);
             if preserve && self.frames.len() == 1 {
                 return;
             }
-            // If the oldest is the sibling, the next-oldest is eligible.
+            // If the front is the sibling, the next entry is eligible.
             self.remove(usize::from(preserve));
         }
         let data = data();
@@ -98,11 +145,15 @@ impl CacheState {
     fn remove(&mut self, slot: usize) {
         let entry = self.frames.remove(slot).expect("resident frame");
         self.payload_bytes -= entry.data.len();
+        self.recent = 0;
+        self.hand = 0;
     }
 
     fn clear(&mut self) {
         self.frames = VecDeque::new();
         self.payload_bytes = 0;
+        self.recent = 0;
+        self.hand = 0;
     }
 }
 impl Default for VolumeCache {
@@ -110,9 +161,11 @@ impl Default for VolumeCache {
         Self {
             state: Mutex::new(CacheState {
                 frames: VecDeque::new(),
-                limit: CACHE_FRAMES,
                 payload_limit: usize::MAX,
                 payload_bytes: 0,
+                recent: 0,
+                limit: CACHE_FRAMES as u8,
+                hand: 0,
             }),
         }
     }
@@ -137,14 +190,16 @@ impl VolumeCache {
 
     /// Set the retained payload budget (0..=32 frames). Zero retains no
     /// payload; authenticated reads still publish their private results.
-    /// Shrinking drops the oldest payloads immediately. This neither revokes
+    /// Shrinking drops excess payloads immediately. This neither revokes
     /// a grant nor bounds in-flight buffers.
     pub fn set_frame_limit(&self, limit: usize) -> Result<(), CacheReadError> {
         if limit > CACHE_FRAMES {
             return Err(CacheReadError::Range);
         }
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
-        state.limit = limit;
+        state.limit = limit as u8;
+        state.recent = 0;
+        state.hand = 0;
         if limit == 0 {
             state.clear();
             return Ok(());
@@ -254,6 +309,7 @@ impl VolumeCache {
         staged.bytes.resize(VOLUME_BLOCK_BYTES, 0);
         let pool = offer.scope.pool;
         let mut missing = [false; 2];
+        let mut hits = [None; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
         let mut zero_tail = None;
@@ -267,8 +323,11 @@ impl VolumeCache {
                 Some(state) => state,
                 None => self.state.lock().map_err(|_| CacheReadError::Poisoned)?,
             };
-            if let Some(bytes) = state.payload(pool, &frame_ref) {
-                dst.copy_from_slice(bytes);
+            if let Some(i) = state.slot(pool, &frame_ref) {
+                dst.copy_from_slice(&state.frames[i].data);
+                if usize::from(state.limit) == CACHE_FRAMES {
+                    hits[part] = Some(i as u8);
+                }
                 snapshot = Some(state);
                 continue;
             }
@@ -301,7 +360,7 @@ impl VolumeCache {
             }
         }
         drop(snapshot);
-        staged.fills = Some(Fills::Witnessed { pool, refs, missing });
+        staged.fills = Some(Fills::Witnessed { pool, refs, missing, hits });
         Ok(staged)
     }
 }
@@ -331,6 +390,7 @@ enum Fills {
         pool: [u8; 16],
         refs: [FrameRef; 2],
         missing: [bool; 2],
+        hits: [Option<u8>; 2],
     },
 }
 impl PreparedRead<'_> {
@@ -364,7 +424,17 @@ impl PreparedRead<'_> {
                             state.insert(e.pool, e.frame, None, || e.data);
                         }
                     }
-                    Some(Fills::Witnessed { pool, refs, missing }) => {
+                    Some(Fills::Witnessed { pool, refs, missing, hits }) => {
+                        if usize::from(state.limit) == CACHE_FRAMES {
+                            for (i, frame) in hits.iter().zip(refs.iter()) {
+                                if let Some(i) = i.map(usize::from) {
+                                    // A fill may have changed the slot since prepare.
+                                    if state.frames.get(i).is_some_and(|e| e.pool == *pool && e.frame == *frame) {
+                                        state.recent |= 1u32 << i;
+                                    }
+                                }
+                            }
+                        }
                         // With one slot, keeping either matching fragment
                         // saves one fetch on another read of this block. Do
                         // not evict it just to retain its sibling instead.
