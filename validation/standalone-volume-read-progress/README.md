@@ -317,6 +317,13 @@ third volume used for the clean FLUSH moves the append limit to 220.
 Use `--expired-turn wait` on the baseline. Both runs must preserve the
 selector during the hold and reopen all three volumes exactly.
 
+To release the read pin before expiry while the clean FLUSH still holds
+the Pool lock, instrument with `instrument-leaf-wake.py SOURCE deadline`
+and use `--expired-turn wake-overlap`. The original `BLKZEROOUT` must
+return `ENOSPC` during the held sync and reopen the predecessor. With
+`--expired-turn wake-wait`, the baseline waits for the sync, applies the
+zeroing after expiry, and reopens the successor.
+
 The default Nix install from `tidefs/tidefs@bc1e6f5b7156fe14cda2f4db7242a2d88149636d`
 passed both zeroout cases and the ordinary write control on Linux
 `7.0.0-44-generic`. The same package passed `--ordinary-ublk-map` in KVM:
