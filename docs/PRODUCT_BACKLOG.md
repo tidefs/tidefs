@@ -32637,6 +32637,17 @@ reopened with both writes. This is a later cut on a Pool with space, not a
 proof of reserved recovery credit under pressure or physical power loss.
 Evidence SHA-256: `299d425bd82a842f9e92d2cea222837ae6cb9e7f7077f4f3d4c53a5a69fabae3`.
 
+On a copied fixture, a torn first receipt image and a still-blank mate
+blocked the earlier candidate even though the selected root had never
+covered an inline write. The corrected candidate reopened the exact
+prior 8 MiB and FUSE guard in both profiles. Read-only import did not
+change the member. A later writable import used the ordinary checkpoint
+without reusing either receipt image; a fresh read-only import verified
+the new bytes. The codec still refuses loss of both valid images after
+selected coverage, and refuses a checksummed foreign image at any cut.
+The tear was staged on detached scratch media, not by cutting device
+power. Evidence SHA-256: `b846ceb89f40ff3f39e6dcc843975cac06e8c8d51a6f28ddab8ef9ccb65308de`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
