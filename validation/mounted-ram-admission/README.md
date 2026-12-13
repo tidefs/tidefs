@@ -782,6 +782,12 @@ so the owner can keep it on its first return. The first 360-read batch
 misses 77 times and later batches miss 72 times. Each batch fills 72
 windows. The script checks bytes, hits, misses, fills and Pool charges.
 
+Use `--shift counters` to check the same workload in text and JSON
+status. Across four batches expect 288 `window_displacements` and 283
+`window_history_misses`. Five of the moving pages start without history.
+The script reimports the Pool, checks that both counters start at zero
+and compares the file with its original bytes.
+
 In a separate trace, follow the mounted owner with `strace -f -yy`
 after the six warmup reads. Count the bytes returned by member file
 reads during the first 60 requests. The old build made 24 reads of

@@ -19963,9 +19963,9 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show displacement and return activity per Pool.**
-Expose successful three-window replacements and misses on displaced
-ranges in text and JSON. Keep demand evidence separate from payload hits.
+**Pool status separates returning offsets from payload hits.** The
+mounted `--shift counters` workload recorded 288 replacements and 283
+misses on displaced windows. Both counters reset on reimport.
 
 **The mounted cache remembers displaced read windows.** In the
 [moving-range comparison](../validation/mounted-ram-admission/README.md#returning-to-a-displaced-window),

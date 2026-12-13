@@ -450,6 +450,14 @@ repeat. A history match does not supply bytes or count as a payload hit.
 Measure repeated member reads, payload hits, retained credit and the
 cost of the larger hint on the existing moving-range workload.
 
+At `tidefs/tidefs@741e343d2`, a history match looked like any other
+payload miss in Pool status. Count a miss that matches a displaced
+window before the engine read. Count a displacement only after replacing
+a distinct range in an existing triple. Those are subsets of misses and
+window fills respectively. Either event can occur without the other.
+Use two saturating counters in the existing per-mount stats. Merge live
+and retired mounts at status time. No extra work on payload hits.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

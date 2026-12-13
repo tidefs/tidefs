@@ -101,6 +101,10 @@ pub(crate) struct ReadCacheStats {
     window_fills: u64,
     window_fill_bytes: u64,
     window_refused_fills: u64,
+    // Misses that found demand history, and fills that replaced a
+    // distinct third window. A history match supplies no payload.
+    window_history_misses: u64,
+    window_displacements: u64,
 }
 
 impl ReadCacheStats {
@@ -121,6 +125,8 @@ impl ReadCacheStats {
             window_fills: self.window_fills.saturating_add(other.window_fills),
             window_fill_bytes: self.window_fill_bytes.saturating_add(other.window_fill_bytes),
             window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
+            window_history_misses: self.window_history_misses.saturating_add(other.window_history_misses),
+            window_displacements: self.window_displacements.saturating_add(other.window_displacements),
         }
     }
 }
@@ -132,7 +138,9 @@ impl fmt::Display for ReadCacheStats {
             self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)?;
         write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={}",
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
-            self.window_refused_fills)
+            self.window_refused_fills)?;
+        write!(f, " window_history_misses={} window_displacements={}",
+            self.window_history_misses, self.window_displacements)
     }
 }
 
@@ -781,6 +789,10 @@ impl ReadCache {
                 older_delta: 0, cycle: false, displaced: [0; DISPLACED_PAGES],
             });
         miss.cycle = false;
+        let history = page != 0 && miss.displaced.contains(&page);
+        if history {
+            self.stats.window_history_misses = self.stats.window_history_misses.saturating_add(1);
+        }
         let repeat = if page == 0 {
             std::mem::replace(&mut miss.header, true)
         } else if page == miss.body {
@@ -788,7 +800,7 @@ impl ReadCache {
         } else {
             miss.cycle = miss.older_delta != 0
                 && miss.previous_body.checked_add_signed(i32::from(miss.older_delta)) == Some(page);
-            let repeat = page == miss.previous_body || miss.cycle || miss.displaced.contains(&page);
+            let repeat = page == miss.previous_body || miss.cycle || history;
             if pair_distance(page, miss.body, u64::from(size.get())).is_some() {
                 miss.older_delta = if miss.previous_body == 0 || page == miss.previous_body {
                     0
@@ -863,6 +875,7 @@ impl ReadCache {
                 let outgoing = entry.replace_third(page, data)?;
                 // A miss on another inode can move this hint during I/O.
                 if outgoing != page {
+                    self.stats.window_displacements = self.stats.window_displacements.saturating_add(1);
                     if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| {
                         hint.ino == ino && hint.generation == generation && hint.size.get() as usize == len
                     }) {
@@ -1479,6 +1492,48 @@ mod tests {
         assert_eq!(cache.used_bytes(), 12288);
         assert_eq!(cache.stats.hits, 3);
         assert_eq!(cache.stats.misses, 2);
+    }
+
+    #[test]
+    fn history_misses_and_displacements_count_independent_events() {
+        let mut cache = interior_cycle([4, 8, 12], 12288);
+        let offset = 12 * WINDOW_UNIT;
+        assert_eq!(cache.stats.window_displacements, 0);
+        // Refreshing a range that another reader installed displaces nothing.
+        cache.fill(1, Some(12), &[12; 4096], 9);
+        assert_eq!(cache.stats.window_displacements, 0);
+        cache.fill(1, Some(17), &[17; 4096], 9);
+        assert_eq!(cache.stats.window_displacements, 1);
+        assert_eq!(cache.stats.window_history_misses, 0);
+        // A backend error on the first attempt means no fill. Both probes
+        // must count as misses, including the immediate retry.
+        for attempt in 1..=2 {
+            assert_eq!(cache.get_through_eof(1, offset, 4096, 9), None);
+            assert_eq!(cache.repeated_window(1, offset, 4096, 9), Some(12));
+            assert_eq!(cache.stats.window_history_misses, attempt);
+            assert_eq!(cache.stats.misses, attempt);
+            assert_eq!(cache.stats.window_displacements, 1);
+            assert_eq!(cache.stats.hits, 0);
+        }
+        cache.fill(1, Some(12), &[12; 4096], 9);
+        assert!(cache.get_through_eof(1, offset, 4096, 9).is_some());
+        cache.invalidate(1);
+        let retired = cache.stats;
+        assert_eq!(retired.window_history_misses, 2);
+        assert_eq!(retired.window_displacements, 2);
+        let combined = retired.plus(retired);
+        assert_eq!(combined.window_history_misses, 4);
+        assert_eq!(combined.window_displacements, 4);
+        let full = ReadCacheStats {
+            misses: u64::MAX,
+            fills: u64::MAX,
+            window_fills: u64::MAX,
+            window_history_misses: u64::MAX,
+            window_displacements: u64::MAX,
+            ..ReadCacheStats::default()
+        };
+        assert_eq!(full.plus(retired).window_history_misses, u64::MAX);
+        assert_eq!(full.plus(retired).window_displacements, u64::MAX);
     }
 
     #[test]

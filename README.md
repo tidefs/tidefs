@@ -298,6 +298,16 @@ and `window_refused_fills`. These counts are part of the corresponding
 Pool totals. A short read from a whole file counts as a whole-file hit.
 A cached header counts as a window even though it starts at offset zero.
 
+To check whether readers return to displaced ranges, compare these
+`mounted_read_cache.activity` counters over the same interval:
+
+- `window_displacements` counts fills that replaced a distinct range
+  in a three-window entry. These fills reuse storage and don't count as
+  whole-entry evictions.
+- `window_history_misses` counts misses at offsets the owner remembers
+  displacing. The owner still needs to read the bytes. A retry can add
+  another miss without a fill, so don't treat the ratio as a hit rate.
+
 To see what the Pool holds now, check `mounted_read_cache.residency`.
 `whole_files` and `whole_file_bytes` cover complete files. `windows` and
 `window_bytes` cover partial copies, including headers. `table_bytes`

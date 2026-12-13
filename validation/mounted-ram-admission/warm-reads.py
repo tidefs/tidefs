@@ -182,6 +182,8 @@ def compare_shift(pool, other, mode):
         assert start['three_window_entries'] == 1 and start['zero_chance_bytes'] == 3 * PAGE
         # Hits give the entry two eviction chances, without changing its charge.
         hot = dict(start, zero_chance_bytes=0, two_chance_bytes=3 * PAGE)
+        if mode == 'counters':
+            pool.activity(window_history_misses=0, window_displacements=0)
         for run in range(4):
             for name, fd in readers[::1 if run % 2 == 0 else -1]:
                 before = pool.activity() if name == 'fuse' else arc()
@@ -200,11 +202,24 @@ def compare_shift(pool, other, mode):
                     assert changed['window_hits'] == count - misses
                     assert changed['misses'] == misses
                     assert changed['window_fills'] == count // 5
+                    if mode == 'counters':
+                        assert changed['window_history_misses'] == count // 5 - (5 if run == 0 else 0)
+                        assert changed['window_displacements'] == count // 5
+                        fields = pool.status(text=True).split('activity since import: ', 1)[1].splitlines()[0].split()
+                        for key in ('window_history_misses', 'window_displacements'):
+                            assert f'{key}={after[key]}' in fields, (fields, after)
                     now = pool.payload_residency(windows=3, window_bytes=3 * PAGE)
                     assert now == hot, (now, hot)
                 else:
                     assert changed['window_hits'] < count * 3 // 5
+    if mode == 'counters':
+        pool.activity(window_history_misses=283, window_displacements=288)
     pool.export()
+    if mode == 'counters':
+        pool.mount('cold', '--read-only')
+        pool.activity(window_history_misses=0, window_displacements=0)
+        assert pool.file.read_bytes() == PAYLOAD
+        pool.export()
 
 
 def reopen_batch(path, count):
@@ -303,7 +318,7 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--shift', choices=('control', 'retain', 'history'),
+    mode.add_argument('--shift', choices=('control', 'retain', 'history', 'counters'),
                       help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache'),
                       help='check three interior ranges as UID/GID 65534')

@@ -790,3 +790,33 @@ Proof. unfold displaced_pages. simpl. auto. Qed.
 Print Assumptions displaced_pages_bounded.
 Print Assumptions displacement_only_remembers_seen.
 Print Assumptions displaced_page_returns.
+
+(* Distinguish probe evidence from filled copies. The first pair counts
+   misses and history matches. The second counts window fills and actual
+   displacements. A failed read can advance only the first pair. *)
+Definition history_activity := ((nat * nat) * (nat * nat))%type.
+Definition history_bounds (stats : history_activity) :=
+  window_subset (fst stats) /\ window_subset (snd stats).
+Definition probe_history cap (stats : history_activity) matched :=
+  (count_payload cap (fst stats) 1 matched, snd stats).
+Definition fill_history cap (stats : history_activity) displaced :=
+  (fst stats, count_payload cap (snd stats) 1 displaced).
+Theorem probe_history_only_counts_misses cap stats matched :
+  history_bounds stats -> history_bounds (probe_history cap stats matched) /\
+  snd (probe_history cap stats matched) = snd stats.
+Proof.
+  intros [M F]. split; [split; [apply count_payload_preserves_subset |] |]; auto.
+Qed.
+Theorem fill_history_only_counts_windows cap stats displaced :
+  history_bounds stats -> history_bounds (fill_history cap stats displaced) /\
+  fst (fill_history cap stats displaced) = fst stats.
+Proof.
+  intros [M F]. split; [split; [|apply count_payload_preserves_subset] |]; auto.
+Qed.
+Theorem merge_history_bounds cap a b :
+  history_bounds a -> history_bounds b ->
+  history_bounds (merge_counts cap (fst a) (fst b), merge_counts cap (snd a) (snd b)).
+Proof. intros [MA FA] [MB FB]. split; apply window_subset_after_merge; assumption. Qed.
+Print Assumptions probe_history_only_counts_misses.
+Print Assumptions fill_history_only_counts_windows.
+Print Assumptions merge_history_bounds.
