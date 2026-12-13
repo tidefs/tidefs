@@ -1243,11 +1243,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
     preserved the exact previous volume on a fresh open. This test uses
     ordinary volume writes on disposable members; it does not rerun both
     historical mixed FUSE/ublk crash pairs or qualify a physical power cut.
-    **Taken — session e384, mixed mirror rollback check:** repeat the
-    installed concurrent FUSE/ublk crash-and-rollback journey on two thick
-    64 MiB members, preserving exact live and retained bytes. This claim
-    covers the mixed `validation/power-cut` journey only, not allocator
-    redesign, grants, or export-close work.
+    The [mixed refusal reproducer](../validation/power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite)
+    on `ae0f63423` preserved both synced prefixes, the saved file and
+    clone after a guest cut and exported cleanly. Offline rollback still
+    refused for space. The full concurrent workload stopped before its
+    crash marker.
+    **Taken — session e384, mixed offline rollback:** trace why named
+    inventory retirement cannot pay for rollback on the diagnostic pair.
+    Preserve the recovery reserve. This does not claim changes to mounted
+    overwrite admission, file grants or final export.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
