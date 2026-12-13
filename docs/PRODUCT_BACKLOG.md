@@ -2810,9 +2810,10 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
-**Taken — snajpagent bb61, JSON for Pool destroy name refusals.** Return the
-normal destroy error object when member labels do not match the requested
-Pool name. Verify normal destroy and label zeroing make no changes on refusal.
+**Pool destroy reports a wrong name in the requested format.** The Linux CLI
+test supplies the exact UUID but a different Pool name. Both normal destroy
+and label zeroing refuse in text and JSON, with the entire member unchanged.
+The original name and UUID still authorize verified label zeroing.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
