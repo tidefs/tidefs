@@ -1355,6 +1355,9 @@ struct SnapshotSendHeaderIds {
 impl SnapshotSendHeaderIds {
     fn parse(args: &SnapshotSendArgs) -> Result<Self, String> {
         let parse = |arg: Option<&str>, flag: &str| {
+            if arg.is_some() && matches!(args.format, SnapshotSendFormat::Vfssend1) {
+                return Err(format!("{flag} requires --format vfssend2"));
+            }
             arg.map(decode_send_hex::<16>)
                 .transpose()
                 .map(Option::unwrap_or_default)

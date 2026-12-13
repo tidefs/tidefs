@@ -1276,6 +1276,33 @@ fn assert_invalid_snapshot_send_base(command: &mut Command, destination: &Path) 
 
 #[cfg(feature = "replication-io")]
 #[test]
+fn snapshot_send_refuses_v2_header_ids_before_discovery_on_v1() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "send-v1-id-options");
+    let member = work.path().join("missing-member");
+    let destination = work.path().join("stream.vfs");
+    for (flag, id) in [
+        ("--pool-id", "00112233445566778899aabbccddeeff"),
+        ("--dataset-id", "00000000000000000000000000000000"),
+    ] {
+        for explicit_devices in [false, true] {
+            let mut command = ctl();
+            command.args(["snapshot", "send", &pool.name, "--output"]).arg(&destination);
+            if explicit_devices {
+                command.arg("--devices").arg(&member).args(["--format", "vfssend1"]);
+            }
+            let output = command.args([flag, id]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("{flag} requires --format vfssend2")), "{output:?}");
+            assert!(!destination.exists());
+        }
+    }
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};

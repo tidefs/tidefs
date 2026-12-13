@@ -6197,6 +6197,13 @@ fn live_snapshot_send_plan(
     fs: &mut PoolDatasetOwner,
 ) -> Result<LiveSnapshotSendPlan, String> {
     let format = LiveSnapshotSendFormat::parse(args)?;
+    if format == LiveSnapshotSendFormat::Vfssend1 {
+        for (key, flag) in [("pool_id", "--pool-id"), ("dataset_id", "--dataset-id")] {
+            if args.get(key).is_some_and(|value| !value.is_null()) {
+                return Err(format!("snapshot send: {flag} requires --format vfssend2"));
+            }
+        }
+    }
     let pool_id = live_admin_hex_16_or_default(args, "pool_id")
         .map_err(|err| format!("snapshot send: invalid pool-id: {err}"))?;
     let dataset_id = live_admin_hex_16_or_default(args, "dataset_id")
@@ -12602,6 +12609,28 @@ mod tests {
         assert!(!decoded.incremental);
         assert!(decoded.total_records > 0);
         assert!(decoded.payload_bytes > 0);
+    }
+
+    #[cfg(feature = "replication-io")]
+    #[test]
+    fn live_snapshot_send_refuses_v2_header_ids_on_v1() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let fs = PoolDatasetOwner::open(root.path().join("store")).expect("open fs");
+        let engine = VfsLocalFileSystem::new(fs);
+        let output = root.path().join("stream.vfs");
+        for (key, flag, id) in [
+            ("pool_id", "--pool-id", "00112233445566778899aabbccddeeff"),
+            ("dataset_id", "--dataset-id", "00000000000000000000000000000000"),
+        ] {
+            let mut args = json!({"output": output, "format": "vfssend1"});
+            args[key] = json!(id);
+            let response = live_snapshot_admin(&engine, "send", args, true);
+            assert_eq!(response["ok"], false, "{response}");
+            assert_eq!(response["exit_code"], 1, "{response}");
+            assert!(response["error"].as_str().is_some_and(|error| error
+                .contains(&format!("{flag} requires --format vfssend2"))), "{response}");
+            assert!(!output.exists());
+        }
     }
 
     #[cfg(feature = "replication-io")]

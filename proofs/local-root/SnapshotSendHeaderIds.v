@@ -34,3 +34,20 @@ Proof. reflexivity. Qed.
 Theorem omission_uses_the_default {Id : Type} (zero : Id) :
   prepare zero Omitted Omitted = Some (zero, zero).
 Proof. reflexivity. Qed.
+
+(* VFSSEND1 cannot record either identity. Accepting a supplied identity
+   would silently discard it, even when that identity is well formed. *)
+Definition admits_id_options {Id : Type} (v2 : bool) (pool dataset : input Id) : bool :=
+  if v2 then true else
+    match pool, dataset with
+    | Omitted, Omitted => true
+    | _, _ => false
+    end.
+
+Theorem v1_admission_requires_omission {Id : Type} (pool dataset : input Id) :
+  admits_id_options false pool dataset = true <-> pool = Omitted /\ dataset = Omitted.
+Proof. destruct pool, dataset; simpl; intuition discriminate. Qed.
+
+Theorem v2_admits_id_options_for_decoding {Id : Type} (pool dataset : input Id) :
+  admits_id_options true pool dataset = true.
+Proof. reflexivity. Qed.
