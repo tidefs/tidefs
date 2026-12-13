@@ -866,6 +866,33 @@ pub struct DeviceLayoutV1 {
     pub data_segment_size: u64,
 }
 
+impl DeviceLayoutV1 {
+    /// Return the declared policy only when it reproduces the entire record.
+    pub fn validated_policy(&self) -> crate::Result<DeviceLayoutPolicy> {
+        let policy = match self.policy {
+            DeviceLayoutPolicyDiscriminant::Slice0Small => DeviceLayoutPolicy::Slice0Small,
+            DeviceLayoutPolicyDiscriminant::Auto => DeviceLayoutPolicy::Auto,
+            DeviceLayoutPolicyDiscriminant::Custom => DeviceLayoutPolicy::Custom {
+                data_segment_size: self.data_segment_size,
+                metadata_segment_size: self.metadata_segment_size,
+                journal_segment_size: self.poolmap_segment_size,
+            },
+        };
+        let expected =
+            policy
+                .compute(self.device_size_bytes)
+                .map_err(|_| crate::StoreError::InvalidOptions {
+                    reason: "pool label DeviceLayoutV1 record is invalid",
+                })?;
+        if expected != *self {
+            return Err(crate::StoreError::InvalidOptions {
+                reason: "pool label DeviceLayoutV1 record does not match layout policy",
+            });
+        }
+        Ok(policy)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DeviceLayoutV1 wire-format constants
 // ---------------------------------------------------------------------------

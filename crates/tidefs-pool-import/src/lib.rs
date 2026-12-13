@@ -3015,6 +3015,7 @@ fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
             layout.device_size_bytes,
         ));
     }
+    layout.validated_policy().map_err(|error| error.to_string())?;
     Ok(())
 }
 

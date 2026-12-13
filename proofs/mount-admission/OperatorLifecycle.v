@@ -284,15 +284,18 @@ Proof.
   rewrite H. now destruct owner.
 Qed.
 
-(* A present layout must decode and describe the selected member capacity.
+(* A present layout must decode, describe the selected member capacity,
+   and match the layout produced by its declared policy.
    This does not add a layout requirement to labels without the extension. *)
-Definition may_reuse_selected_layout owner present decoded capacity_matches : bool :=
-  owner && (negb present || (decoded && capacity_matches)).
+Definition may_reuse_selected_layout owner present decoded capacity_matches policy_matches : bool :=
+  owner && (negb present || (decoded && capacity_matches && policy_matches)).
 
-Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches :
-  decoded = false \/ capacity_matches = false ->
-  may_reuse_selected_layout owner true decoded capacity_matches = false.
-Proof. destruct owner, decoded, capacity_matches; cbn; intuition discriminate. Qed.
+Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches policy_matches :
+  decoded = false \/ capacity_matches = false \/ policy_matches = false ->
+  may_reuse_selected_layout owner true decoded capacity_matches policy_matches = false.
+Proof. destruct owner, decoded, capacity_matches, policy_matches; cbn; intuition discriminate. Qed.
+
+Print Assumptions invalid_selected_layout_denies_reuse.
 
 (* A nonempty selection agrees on a transaction group exactly when its
    smallest and largest groups agree. Ownership cannot resolve disagreement. *)

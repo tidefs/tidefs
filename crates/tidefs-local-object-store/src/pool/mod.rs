@@ -50,8 +50,7 @@ use crate::device::{
 use crate::device_health::{DeviceHealth, DeviceHealthState, DeviceHealthTransition};
 use crate::device_layout::{
     decode_device_layout_v1, encode_device_layout_v1, DeviceClassPolicy, DeviceLayoutPolicy,
-    DeviceLayoutPolicyDiscriminant, DeviceLayoutStats, DeviceLayoutV1, DeviceMediaClass,
-    WriteAllocator,
+    DeviceLayoutStats, DeviceLayoutV1, DeviceMediaClass, WriteAllocator,
 };
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
@@ -4408,7 +4407,7 @@ fn inspect_pool_store_bootstrap(
                 reason: "fresh Pool bootstrap layout capacity does not match member",
             });
         }
-        validate_device_layout_policy_record(&layout)?;
+        layout.validated_policy()?;
 
         let actual_capacity =
             member
@@ -20811,7 +20810,7 @@ fn normalize_imported_device_layout(
     device: &Device,
     layout: &DeviceLayoutV1,
 ) -> Result<DeviceLayoutV1> {
-    let policy = validate_device_layout_policy_record(layout)?;
+    let policy = layout.validated_policy()?;
     if !device_config.backing.is_byte_addressable_pool_member() {
         return Ok(*layout);
     }
@@ -20872,30 +20871,6 @@ fn validate_read_only_label_geometry(
     }
 
     Ok(())
-}
-
-fn validate_device_layout_policy_record(layout: &DeviceLayoutV1) -> Result<DeviceLayoutPolicy> {
-    let policy = match layout.policy {
-        DeviceLayoutPolicyDiscriminant::Slice0Small => DeviceLayoutPolicy::Slice0Small,
-        DeviceLayoutPolicyDiscriminant::Auto => DeviceLayoutPolicy::Auto,
-        DeviceLayoutPolicyDiscriminant::Custom => DeviceLayoutPolicy::Custom {
-            data_segment_size: layout.data_segment_size,
-            metadata_segment_size: layout.metadata_segment_size,
-            journal_segment_size: layout.poolmap_segment_size,
-        },
-    };
-    let expected =
-        policy
-            .compute(layout.device_size_bytes)
-            .map_err(|_| StoreError::InvalidOptions {
-                reason: "pool label DeviceLayoutV1 record is invalid",
-            })?;
-    if expected != *layout {
-        return Err(StoreError::InvalidOptions {
-            reason: "pool label DeviceLayoutV1 record does not match layout policy",
-        });
-    }
-    Ok(policy)
 }
 
 #[cfg(test)]
