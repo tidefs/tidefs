@@ -15399,9 +15399,11 @@ without a destination fail immediately. Local file output still works. A
 remote-only destination still passes admission in the remote-enabled build;
 that test stops at source discovery and does not exercise transport.
 
-**Taken — snajpagent, incremental snapshot send base syntax admission.**
-Refuse missing and malformed `--from-root` before discovery or owner routing.
-Keep exact authenticated root selection and wire encoding unchanged.
+**Incremental snapshot send validates the base key before discovery.**
+The old offline CLI tried to open a missing member before reporting a missing
+or malformed `--from-root`. Linux tests verify early refusal without output
+for invalid keys on live and offline sends. Valid keys still resolve against
+the authenticated source and produce the same VFSSEND1 and VFSSEND2 deltas.
 
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
