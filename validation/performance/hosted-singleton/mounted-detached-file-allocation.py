@@ -62,6 +62,22 @@ if len(sys.argv) == 3 and sys.argv[1] == '--write-timeout-actor':
             assert error.errno == errno.EIO, error
     sys.exit(0)
 
+if len(sys.argv) == 3 and sys.argv[1] == '--close-actor':
+    fd = os.open(sys.argv[2], os.O_RDWR)
+    data = hashlib.shake_256(b'close').digest(4096)
+    assert os.write(fd, data) == len(data)
+    print('written', flush=True)
+    try:
+        os.close(fd)
+    except OSError as error:
+        print(f'error {errno.errorcode[error.errno]}', flush=True)
+        sys.exit(1)
+    print('closed', flush=True)
+    with open(sys.argv[2], 'rb', buffering=0) as f:
+        os.fsync(f.fileno())
+    print('synced', flush=True)
+    sys.exit(0)
+
 if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
     with open(sys.argv[2], 'r+b', buffering=0) as f:
         data = hashlib.shake_256(b'b').digest(128 << 10)
@@ -117,6 +133,7 @@ cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout', 'progress'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
+cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
 parser.add_argument('--buffered-read', action='store_true')
@@ -125,7 +142,7 @@ parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if (args.cut or args.write_ingress in ('parent-cut', 'parent-damage')) and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
     parser.error('fault cases require an absolute --shim path to the interposer')
-if (args.held_read or args.read_width or args.held_write or args.write_ingress) and not args.provider:
+if (args.held_read or args.read_width or args.held_write or args.held_close or args.write_ingress) and not args.provider:
     parser.error('hosted cases require --provider')
 if args.buffered_read and not (args.held_read or args.read_width):
     parser.error('--buffered-read requires a held-read or read-width case')
@@ -487,6 +504,8 @@ def hosted_ingress(first, A, B, C):
 
 def hosted_write(first, A, B):
     global owner
+    close = args.held_close is not None
+    outcome = args.held_close if close else args.held_write
     runtime = root / 'host'
     held, release = (root / mark for mark in ('held', 'release'))
     runtime.mkdir(mode=0o700)
@@ -523,7 +542,7 @@ def hosted_write(first, A, B):
                          stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
         line(guard, b'open')
         baseline = selectors()
-        verb = '--write-timeout-actor' if args.held_write == 'timeout' else '--write-actor'
+        verb = '--close-actor' if close else ('--write-timeout-actor' if outcome == 'timeout' else '--write-actor')
         actor = sp.Popen([sys.executable, __file__, verb, point / 'target'],
                          stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
         line(actor, b'written')
@@ -537,17 +556,18 @@ def hosted_write(first, A, B):
         # The read may reply while FLUSH/RELEASE still waits for the writer.
         assert not select([actor.stdout], [], [], 0)[0] and selectors() == baseline
         print('host WRITE held at detached slot', offset, 'no selector changed; same-mount read exact', flush=True)
-        if args.held_write != 'success':
-            if args.held_write == 'timeout':
+        if outcome != 'success':
+            if outcome == 'timeout':
                 line(actor, b'error EIO', timeout=7)
-                line(actor, b'error EIO')
-                assert actor.wait(timeout=5) == 0
+                if not close:
+                    line(actor, b'error EIO')
+                assert actor.wait(timeout=5) == int(close)
                 assert selectors() == baseline and locations(B) == []
-                print('fsync and retry refused before WRITE worker release', flush=True)
+                print('close refused' if close else 'fsync and retry refused before WRITE worker release', flush=True)
             owner.kill()
             assert owner.wait(timeout=5) == -9
             owner = None
-            if args.held_write == 'owner-loss':
+            if outcome == 'owner-loss':
                 assert actor.wait(timeout=5) != 0 and b'synced' not in actor.stdout.read()
             if mounted():
                 sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
@@ -563,6 +583,8 @@ def hosted_write(first, A, B):
             assert selectors() == baseline
         else:
             os.write(gate, b'g')
+            if close:
+                line(actor, b'closed')
             line(actor, b'synced')
             assert actor.wait(timeout=5) == 0
             assert sum(a != b for a, b in zip(selectors(), baseline)) == 2
@@ -573,7 +595,7 @@ def hosted_write(first, A, B):
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE']
         mount('hosted-write-reopen', '--read-only')
         assert (point / 'file').read_bytes() == A
-        assert (point / 'target').read_bytes() == (B if args.held_write == 'success' else b'')
+        assert (point / 'target').read_bytes() == (B if outcome == 'success' else b'')
         export()
     finally:
         os.write(gate, b'g' * 8)
@@ -697,6 +719,9 @@ try:
     assert (point / 'file').read_bytes() == A
     if args.write_ingress:
         hosted_ingress(result[0], A, B, C)
+        sys.exit(0)
+    if args.held_close:
+        hosted_write(result[0], A, hashlib.shake_256(b'close').digest(4096))
         sys.exit(0)
     if args.held_write:
         hosted_write(result[0], A, B)

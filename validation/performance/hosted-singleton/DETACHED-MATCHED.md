@@ -210,3 +210,39 @@ the instrumented WRITE provider used in the existing width test.
 | Mounted barrier faults | `bf11a4c45495ba14fa5030a2001cd5c38c70d2e40828d09b464e4f6611952c56` |
 | 18 diagnostic rows | `d0b65b389a395763bb84810edb988874955b201c0bcd6212d2079c056470f31e` |
 | 32 untraced rows | `34644cf5088e8c6356081e5f069e749b910ffa23a325197226290f98a1a5c7ed` |
+
+## Route an ordinary buffered close through the shared WRITE service
+
+An ordinary buffered write can return before the body is placed. For a new
+file with one complete, untransformed leaf, the trial close holds the exact
+dirty image while the shared WRITE worker transfers its body. The Pool
+still verifies the member write and materializes the file. The close reply
+still uses the close path for cache reconciliation and lock release. It
+neither clears the adapter dirty tracker nor replaces an explicit sync.
+The ordinary predecessor path remains in use for other file shapes.
+
+Run the mounted fixture with `--held-close success`, `--held-close owner-loss`
+or `--held-close timeout`, and the instrumented WRITE provider. In all three
+cases, the 4 KiB write returned before the worker was held by `close(2)`.
+The selector copies stayed unchanged during the held transfer. A second
+file on the same mount returned exact bytes while close remained pending.
+Success returned from close and then explicit sync; cold import verified
+both files. Timeout returned `EIO` on close. After owner loss in the latter
+two cases, a fresh import refused while the old worker held member custody;
+after release it verified the guard and empty predecessor. The existing
+hosted fsync and two-write ingress cases also passed on this binary.
+
+The fixture used a RAM-backed, file-device singleton. It does not show
+serial extraction throughput, independent close progress, physical power
+loss, or a change to the default production mount. The offloaded write
+still pays its worker round trip and the ordered owner seal. The fixed-slot
+arena cannot sustain a stock source archive; qualifying that workload
+requires scalable allocation and less work per close, not more slots in
+this fixture.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime and model | `a4ebd2cbeb5afccd84e4d8d74f038ad2ea97a33e` |
+| CLI | `e5e212d68902269f87e1432ccfd09a23e481a72bc65d898b1a7729cb7cbb1ccd` |
+| Build and five mounted runs | `e5e5a4b3a968bdc0884be49a24547e6bf4e2b9ea28ceec5642bad315a86624dc` |
+| Six closed Rocq theorems | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
