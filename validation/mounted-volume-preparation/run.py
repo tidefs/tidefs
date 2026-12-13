@@ -526,6 +526,7 @@ def scenario(cli, work, mode):
         'flush-map-outer-branches': OUTER_RADIX_BOUNDARY,
         'flush-map-deep-branches': DEEP_RADIX_BOUNDARY,
         'flush-map-top-branches': FIFTH_LEVEL_BOUNDARY,
+        'flush-map-last-branches': SIXTH_LEVEL_BOUNDARY,
     }.get(branch_actor)
     if branch_offset is not None:
         branch_actor = 'flush-map-two-branches'
@@ -534,6 +535,7 @@ def scenario(cli, work, mode):
     branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
     branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
     third_branch = mode == 'flush-map-three-branches-serial'
+    short_map = mode == 'flush-map-six-level-last-branches-short'
     map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
@@ -653,6 +655,9 @@ def scenario(cli, work, mode):
                 if map_wait or node_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if edit_leaf_hold else f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
+                if short_map:
+                    mounted_env.update(TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'),
+                                       TIDEFS_TEST_VOLUME_NODE_READS=str(row / 'map-reads'))
                 if receipt_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                                        TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(row / 'receipt-offset'))
@@ -1437,7 +1442,11 @@ def scenario(cli, work, mode):
             fuse = start('cold' if cold else 'file', file)
             if mixed_read:
                 writer = start('file', writer_path)
-            if gated and pending_read:
+            if short_map:
+                (row / 'arm').touch(exist_ok=False)
+                go(block)
+                go(fuse)
+            elif gated and pending_read:
                 (row / 'arm').touch(exist_ok=False)
                 go(fuse)
                 wait_until((row / 'held').exists, [fuse, owner])
@@ -1518,6 +1527,10 @@ def scenario(cli, work, mode):
                 done(block)
             if not dual:
                 done(fuse)
+            if short_map:
+                assert (row / 'short-map').exists(), 'short read was not injected'
+                assert len((row / 'map-reads').read_bytes()) >= 2, 'guarded path did not reread the map'
+                print('short pinned map read fell back to the guarded map', flush=True)
             if node_hold:
                 check_volume_node(member, disks['volume'], at, node_hold)
             if receipt_hold:
@@ -1634,7 +1647,7 @@ def scenario(cli, work, mode):
                 assert writer_path.read_bytes() == FILE
             export()
             print('exact FUSE and ublk bytes after reopen', flush=True)
-            if gated:
+            if gated and not short_map:
                 assert overlap == mode.endswith('overlap')
         except Exception:
             for path in sorted(row.glob('*.log')):
@@ -1713,6 +1726,10 @@ if __name__ == '__main__':
                                              'flush-map-six-level-deep-branches-serial',
                                              'flush-map-six-level-deep-branches-overlap',
                                              'flush-map-six-level-top-branches-serial',
+                                             'flush-map-six-level-top-branches-overlap',
+                                             'flush-map-six-level-last-branches-serial',
+                                             'flush-map-six-level-last-branches-overlap',
+                                             'flush-map-six-level-last-branches-short',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
