@@ -16,12 +16,13 @@ pub(crate) fn scope_filesystem_key(id: [u8; 16], key: [u8; 32]) -> [u8; 32] {
 pub(crate) const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 pub(crate) const POOL_ROOT_VERSION: u16 = 2;
 pub(crate) const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
+pub(crate) const POOL_ROOT_VERSION_RECLAIM_DEBT: u16 = 4;
 pub(crate) const BINDING_BYTES: usize = 16 + 32 * 3;
 const ROW_BYTES: usize = 16 + 1 + 8 + 32 + 32 + 8;
 
 pub(crate) struct Root<'a> {
     #[allow(dead_code)] // Read by the bounded native writer.
-    version: u16,
+    pub(crate) version: u16,
     pub(crate) generation: u64,
     pub(crate) catalog: &'a [u8],
     pub(crate) properties: &'a [u8],
@@ -54,11 +55,11 @@ fn take_rows<'a>(rest: &mut &'a [u8], n: usize, width: usize) -> Result<&'a [u8]
 impl<'a> Root<'a> {
     #[allow(dead_code)] // Used by native admission without pack custody.
     pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_layout(bytes, false)
+        Self::decode_layout(bytes, false, false)
     }
 
     #[allow(dead_code)] // The native consumer does not admit pack-backed pools.
-    pub(crate) fn decode_layout(bytes: &'a [u8], packs: bool) -> Result<Self, &'static str> {
+    pub(crate) fn decode_layout(bytes: &'a [u8], packs: bool, reclaim_debt: bool) -> Result<Self, &'static str> {
         const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
         if bytes.len() < HEADER + 32 || &bytes[..8] != POOL_ROOT_MAGIC {
             return Err("bad Pool-root header");
@@ -69,7 +70,9 @@ impl<'a> Root<'a> {
         }
         let mut rest = &payload[8..];
         let version = u16::from_le_bytes(read(&mut rest)?);
-        if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM) {
+        if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM)
+            && !(reclaim_debt && version == POOL_ROOT_VERSION_RECLAIM_DEBT)
+        {
             return Err("unsupported Pool-root version");
         }
         let generation = u64::from_le_bytes(read(&mut rest)?);
@@ -82,7 +85,7 @@ impl<'a> Root<'a> {
         if flags > 2 || (flags == 2 && !packs) {
             return Err("unsupported Pool-root authority");
         }
-        let indexes = if version == POOL_ROOT_VERSION_RECLAIM {
+        let indexes = if version != POOL_ROOT_VERSION {
             u32::from_le_bytes(read(&mut rest)?) as usize
         } else {
             0

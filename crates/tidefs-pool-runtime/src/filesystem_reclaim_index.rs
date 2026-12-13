@@ -60,6 +60,13 @@ pub struct DebtIndex<'a> {
     pub active: Option<(usize, &'a [u8; 32])>,
 }
 
+pub fn empty_debt_index(base: [u8; 32]) -> [u8; 8 + 32 + 2 * ROW_BYTES] {
+    let mut bytes = [0; 8 + 32 + 2 * ROW_BYTES];
+    bytes[..8].copy_from_slice(DEBT_MAGIC);
+    bytes[8..40].copy_from_slice(&base);
+    bytes
+}
+
 pub fn debt_index(bytes: &[u8]) -> Result<DebtIndex<'_>> {
     const LEN: usize = 8 + 32 + 2 * ROW_BYTES;
     fn batch(bytes: &[u8]) -> Result<Option<(usize, &[u8; 32])>> {

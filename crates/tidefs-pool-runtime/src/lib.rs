@@ -47,7 +47,7 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 use blake3;
 mod pool_root_wire;
-use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
+use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM, POOL_ROOT_VERSION_RECLAIM_DEBT};
 mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
@@ -556,6 +556,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
+    reclaim_debt_format: bool,
     file_reservations: FileReservations,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
     pack_directory: Option<PathBuf>,
@@ -715,12 +716,18 @@ impl PoolRuntime {
                     dataset_roots: BTreeMap::new(),
                     file_reservations: FileReservations::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
+                    reclaim_debt_format: false,
                     volume_reclaim_cursors: Vec::new(),
                     pack_directory: None,
                     replicated_volume: None,
                     member_next_records: BTreeMap::new(),
                 },
             };
+        // This experiment only qualifies the migrated format for reading.
+        // Refuse at the Pool owner, before deferred selector or volume recovery.
+        if root.reclaim_debt_format && !pool.is_read_only() {
+            return Err(PoolRuntimeError::InvalidFilesystem("selected reclaim debt format requires read-only open"));
+        }
         if pool.is_offline_rebake() && (pending_selection.is_some() || root.generation == 0
             || root.pack_directory.is_some() || root.replicated_volume.is_some()
             || !root.volume_reclaim_cursors.is_empty())
@@ -2089,6 +2096,39 @@ impl PoolRuntime {
         } else {
             self.publish_with_dependencies(next, &entries, true)
         }
+    }
+
+    /// Select a debt envelope around the exact, verified flat predecessor.
+    /// Local filesystem code verifies every referenced row before entering
+    /// this operation, holding the same owner across both steps.
+    pub fn select_verified_flat_reclaim_base(&mut self, generation: u64, base: [u8; 32]) -> Result<bool> {
+        self.ensure_publishable()?;
+        let id = ROOT_DATASET_ID;
+        if self.pool.is_read_only() || !self.can_protect_ordinary_root()
+            || self.pending_metadata.is_some() || self.root.reclaim_debt_format
+            || self.root.dataset_roots.len() != 1 || self.root.filesystem_reclaim_indexes.len() != 1
+            || !self.root.volume_reclaim_cursors.is_empty()
+            || self.raw_canonical_selection.is_none()
+            || self.raw_canonical_selection != self.pool.raw_canonical_selection()
+            || self.pool.raw_singleton_read_pins_active()
+            || self.root.generation != generation
+            || self.root.filesystem_reclaim_indexes.get(&id) != Some(&base)
+        {
+            return Ok(false);
+        }
+        let envelope = filesystem_reclaim_index::empty_debt_index(base);
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        next.reclaim_debt_format = true;
+        let mut entries = Vec::with_capacity(1);
+        append_reclaim_update(&mut next, FilesystemReclaimQueueUpdate {
+            dataset_id: id, index: &envelope, pages: &[],
+        }, &mut entries)?;
+        self.validate_root_publication(&next)?;
+        let held = self.held_administrative_payload_bytes()?;
+        self.publish_root_with_required_dependencies(next, &entries, Some(held))?;
+        self.publication_requires_reopen = true;
+        Ok(true)
     }
 
     /// Complete one exact plain-object retirement set and select the queue
@@ -7645,7 +7685,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
-    let version = if root.filesystem_reclaim_indexes.is_empty() {
+    let version = if root.reclaim_debt_format {
+        POOL_ROOT_VERSION_RECLAIM_DEBT
+    } else if root.filesystem_reclaim_indexes.is_empty() {
         POOL_ROOT_VERSION
     } else {
         POOL_ROOT_VERSION_RECLAIM
@@ -7658,7 +7700,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
     bytes.push(if root.pack_directory.is_some() { 2 } else { u8::from(root.replicated_volume.is_some()) });
-    if version == POOL_ROOT_VERSION_RECLAIM {
+    if version != POOL_ROOT_VERSION {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
     }
     bytes.extend_from_slice(&catalog);
@@ -7711,7 +7753,7 @@ fn volume_pack_path(bytes: &[u8]) -> Result<PathBuf> {
 }
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    let wire = pool_root_wire::Root::decode_layout(bytes, true).map_err(PoolRuntimeError::CorruptRoot)?;
+    let wire = pool_root_wire::Root::decode_layout(bytes, true, true).map_err(PoolRuntimeError::CorruptRoot)?;
     let pack_directory = wire.pack_directory.map(volume_pack_path).transpose()?;
     let catalog = DatasetCatalog::decode(wire.catalog)?;
     let pool_properties = PropertySet::from_key_value_blob(wire.properties);
@@ -7815,6 +7857,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         pool_properties,
         dataset_roots,
         filesystem_reclaim_indexes,
+        reclaim_debt_format: wire.version == POOL_ROOT_VERSION_RECLAIM_DEBT,
         file_reservations,
         volume_reclaim_cursors,
         pack_directory,
@@ -9689,6 +9732,7 @@ mod tests {
             dataset_roots: BTreeMap::new(),
             file_reservations: FileReservations::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
+            reclaim_debt_format: false,
             volume_reclaim_cursors: Vec::new(),
             pack_directory: None,
             replicated_volume: None,
