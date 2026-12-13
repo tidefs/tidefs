@@ -276,6 +276,33 @@ return the grant. The size warning is separate from the first write error.
   that the attempted growth failed for lack of space. The holder reports
   the first write error without a stale-size warning.
 
+<a id="unsent-write"></a>
+**Distinguish a failed connection from a lost reply.** Run `voter.py`
+with `--mounted --overwrite --cut-edit-connect`. The relay closes each
+of the three edit connections before contacting a voter. It lets the
+inode check through. An extending `pwrite` must return `EIO`. After the
+relay restores the routes, `fsync` must leave the file and all three
+journals unchanged. A different write on the same descriptor must work.
+
+Add `--reply-cut retry` to test the opposite case on the same mount.
+The voters commit the second successful edit, but the relay drops the
+reply. Block every edit connection again during `fsync`. Both sync and
+the next read must return `EIO`. Restore the routes and retry sync.
+Check the bytes, commands, apply positions and member images to rule
+out a second publication.
+
+On Linux `6.8.0-147-generic` with three voters in one VM, the CLI from
+`tidefs/tidefs@8e9a2d3dc` appended `UNSENT` during the first sync. With
+the queue fix, the file stayed unchanged. The later committed overwrite
+remained pending through 12 failed connections. Another sync recovered
+it without a second publication. Minority refusal, cold readback and
+grant return passed.
+
+In a separate capacity run, the first write failed at the inode check
+with `UnexpectedEof` on the first route. The mount submitted no edit.
+The baseline and the fixed build both reached `ENOSPC` on write eight
+in the next comparison. This does not explain the earlier `EIO`.
+
 <a id="write-timeout-after-truncation"></a>
 **Write timeout after truncation.** In one `--resize` run the first
 write after `O_TRUNC` returned `EIO` before the planned reply cut. All

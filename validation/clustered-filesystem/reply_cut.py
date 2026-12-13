@@ -19,6 +19,13 @@ class HeldReply:
         self.edit_streams = {}
 
 
+class EditConnectCut:
+    protocol = EDIT
+
+    def __init__(self):
+        self.blocked = Event()
+
+
 class EditGate:
     protocol = EDIT
 
@@ -166,6 +173,10 @@ class Exchange(BaseRequestHandler):
                     return
             protocol = relay.hold.protocol if relay.hold else EDIT
             selected = relay.offers_alpn(hello, protocol)
+            if selected and isinstance(relay.hold, EditConnectCut) and relay.hold.blocked.is_set():
+                # Drop the ClientHello before opening the voter connection.
+                relay.result.put(relay.slot)
+                return
             # The refill cut spans one synchronous write. A connection
             # opened before the cut served an earlier request.
             opened_during_cut = relay.cutting.is_set()
@@ -230,7 +241,7 @@ class Exchange(BaseRequestHandler):
                         relay.result.put((relay.slot, len(buffered)))
                         relay.hold.retired.set()
                         client.sendall(buffered)
-                    if dropped and relay.hold:
+                    if dropped and isinstance(relay.hold, (HeldReply, QueueReply)):
                         # The voter finished its reply. Let the test stop it
                         # before the holder sees EOF and tries the next route.
                         if protocol == EDIT and isinstance(relay.hold, HeldReply):

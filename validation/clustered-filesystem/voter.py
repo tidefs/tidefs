@@ -23,7 +23,8 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import EDIT, RETURN_REPLIES, DelayedEdit, EditGate, HeldReply, ObservationStreams, QueueReply, relays
+from reply_cut import (EDIT, RETURN_REPLIES, DelayedEdit, EditConnectCut, EditGate, HeldReply,
+                       ObservationStreams, QueueReply, relays)
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -157,6 +158,8 @@ def main():
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
     p.add_argument('--delay-edit-reply', action='store_true',
                    help='deliver the first overwrite reply only after the voter closes its idle stream')
+    p.add_argument('--cut-edit-connect', action='store_true',
+                   help='fail all edit connections before growth and, with --reply-cut retry, during recovery')
     p.add_argument('--stall-edit-followers', action='store_true',
                    help='pause both followers just before the leader checks the first overwrite')
     p.add_argument('--hold-follower-apply', action='store_true',
@@ -294,9 +297,11 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
-    interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply))
+    interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
+                         args.cut_edit_connect))
     if interruptions:
-        if (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream or args.measure_read
+        if (not args.overwrite or cut_leader or args.observe_stream or args.measure_read
+                or (args.reply_cut and not (args.cut_edit_connect and args.reply_cut == 'retry'))
                 or args.mount_refused or interruptions > 1):
             p.error('each edit interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
@@ -824,6 +829,8 @@ def main():
         hold = DelayedEdit()
     if args.stall_edit_followers:
         hold = EditGate()
+    if args.cut_edit_connect:
+        hold = EditConnectCut()
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
@@ -879,6 +886,35 @@ def main():
         require(streams.interrupted_all(), f'{step} missed an interrupted route')
         require(connections <= 4 * len(SLOTS), f'{step} exceeded four sweeps')
         return elapsed
+
+    def fail_before_send(action, reason):
+        hold.blocked.set()
+        try:
+            fail_with(errno.EIO, action, reason)
+        finally:
+            hold.blocked.clear()
+        attempts = []
+        while not dropped.empty():
+            attempts.append(dropped.get_nowait())
+        # An explicit sync can probe again during the election window.
+        require(len(attempts) in (3, 6, 9, 12) and all(
+            sorted(attempts[i:i+3]) == list(SLOTS) for i in range(0, len(attempts), 3)),
+            f'expected complete sweeps of refused connections: {attempts}')
+        return len(attempts)
+
+    def unsent_growth(fd):
+        prior = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+        attempts = fail_before_send(lambda: os.pwrite(fd, b'UNSENT', len(DATA)),
+                                    'write succeeded without an edit connection')
+        require(attempts == 3, 'mount retried the unsent write')
+        for s in SLOTS:
+            check_retry_commands(journal(s), prior)
+        os.fsync(fd)
+        observed = os.pread(fd, len(DATA) + 7, 0)
+        require(observed == DATA, f'sync published an unsent write: {observed[len(DATA):]!r}')
+        for s in SLOTS:
+            check_retry_commands(journal(s), prior)
+        print('all three edit connections failed before send; fsync preserved the original file', flush=True)
 
     def stalled_overwrite(fd):
         leader, term = current_leader()
@@ -2017,6 +2053,8 @@ def main():
                 if args.delay_edit_reply:
                     original = current_leader()
                     hold.leader = original[0]
+                if args.cut_edit_connect:
+                    unsent_growth(opened.fileno())
                 if args.stall_edit_followers:
                     stalled_overwrite(opened.fileno())
                 elif not args.hold_follower_apply:
@@ -2163,6 +2201,12 @@ def main():
             if args.hold_follower_apply:
                 edits = overwrite_during_apply(opened.fileno(), mutate)
             elif args.reply_cut and not pending_sync:
+                if args.cut_edit_connect:
+                    fd = opened.fileno()
+                    attempts = fail_before_send(lambda: os.fsync(fd), 'sync confirmed an unknown write')
+                    fail_with(errno.EIO, lambda: os.pread(fd, len(DATA), 0),
+                              'failed connections erased an earlier pending write')
+                    print(f'lost reply still pending after {attempts} refused connections', flush=True)
                 if reopen:
                     via = 'fresh directory fsync'
                     recover_truncating_open(mount)
@@ -2416,6 +2460,10 @@ def main():
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
+        if args.cut_edit_connect:
+            failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
+            require(len(failures) == 1 and 'edit; no pending request at failure' in failures[0]
+                    and 'during connect' in failures[0], f'wrong unsent edit diagnostic: {failures}')
         if refill:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
             slot = next(s for s, n in exchanges if n > 68)
@@ -2459,7 +2507,7 @@ def main():
             # Detach the known test mount without another observation and
             # let the holder report its first EIO before killing it.
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
-                      or args.observe_stream or args.stall_edit_followers or args.hold_follower_apply)
+                      or args.observe_stream or interruptions)
             if (report and client.poll() is None) or mount.is_mount():
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:
