@@ -379,3 +379,54 @@ that path from progressing.
 | Diagnostic CLI | `f268b99a6d1eff2a2e19366d5fac0735ba5005da99dd71cf5174a02ff324b926` |
 | Matched trial log | `7f0a80eb758e22ac081434648aad6a44da44e9650dd3bfdafbbd415f40ee196c` |
 | Diagnostic trial log | `c8c1a88c5c417293a35194f5587e416b730d5a77de5715070c78b65faea25e78` |
+
+## Retire metadata before append pressure
+
+An ordinary singleton can retire metadata without forcing a raw inventory
+checkpoint. The trial gave an in-place overwrite one chance to retire up
+to 16 exact rows under the current mounted owner when its selected index
+exceeded the 32-page allowance. It used the authenticated protection walk,
+freshly read the selected queue, and priced the deletion and replacement
+queue together. It used the existing Pool publisher and kept the
+ordinary `fsync` check. The allowance was a predecessor check, not a
+reservation or a limit on the next selected queue.
+
+The 128 KiB control ran in the same binary with the trial disabled. With
+the previous extent-only drain, the 48-write workload stalled after six
+writes. Early retirement completed all 48. Each successful batch in the
+48-write runs removed 16 rows, issued 161–182 counted reads, and consumed
+30,159–32,425 bytes of append credit. The batch changed logical retirement
+and the selected queue; the measurement does not establish physical reuse.
+
+| Overwrite size | Target writes | Mode | Completed | Write plus `fsync` p95 | Early batches selected |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 128 KiB | 48 | Control | 48 | 11.73, 12.03 ms | 0 |
+| 128 KiB | 48 | Early | 48 | 20.83, 20.60 ms | 20 each |
+| 4 KiB | 48 | Control | 48 | 9.74 ms | 0 |
+| 4 KiB | 48 | Early | 48 | 16.88 ms | 18 |
+| 128 KiB | 192 | Control | 192 | 45.45 ms | 0 |
+| 128 KiB | 192 | Early | 52 | 21.02 ms for completed writes | 22 |
+| 128 KiB | 192 | Early, diagnostic repeats | 192 each | 28.19, 28.48 ms | 87, 88 |
+
+The first long trial stopped after nine refusals. Each of those batches
+issued zero counted writes and left append credit unchanged. A diagnostic
+repeat refused a 66,307-byte plan at the prefix-fit check despite about
+248 MiB of member append room. The next client attempt succeeded. The
+other repeat did not refuse. This identifies one legal-placement refusal;
+it does not identify the cause of the earlier persistent stall. The two
+completed diagnostic repeats took 3.34–3.40 s against 3.01 s for the control.
+
+Every refusal preserved the last acknowledged bytes and size. After an
+owner kill, both import modes recovered those bytes and an unrelated
+guard. The trial did not inject page damage, test power loss, or establish
+progress across raw span boundaries. Keep the runtime off `master`.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Release trial source | `8e7f588b88030f5c332cdba612062c05e0aed108` |
+| Diagnostic source on `experiment/early-metadata-retirement` | `b9e7a661d2b29af8a215e5a7f279e094e6be233e` |
+| Release CLI | `66c20456eda18b5e28da5d863cdc1efbdb4926b06a5d5c8e5d6e351b97e0b740` |
+| Diagnostic CLI | `b86fb261215f42c24f822f4bac56aa8aa30a17ceed8e675635b897b010a8f91f` |
+| Matched short runs | `8bd21e9f3344da7d5b1fbaca25b9cfe847fdae92edea10e9f7d59cc699f22884` |
+| Reordered and longer comparison | `2b961178acd6aa4eebab2e131db151e8834ec5e239ad25a65936ae2b921d1cf3` |
+| Diagnostic repeats | `5880341d34133352719790e0edb061f00f0372e0858f9660ab4c28bf6a6983f6` |

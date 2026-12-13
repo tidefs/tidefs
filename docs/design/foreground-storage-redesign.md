@@ -510,6 +510,16 @@ legal placements and report debt removed after selection. Do not equate
 an available worker, an extent-only drain, or a wider read allowance
 with progress on metadata debt.
 
+The [early exact retirement trial](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#retire-metadata-before-append-pressure)
+used the existing deletion and queue-selection path before the inventory
+checkpoint was due. It removed rows, but each handoff reread the selected
+queue and spent another append prefix. One probe refused that prefix
+with ample aggregate credit. Use legal placement for the entire
+retirement and successor plan, rather than a byte balance alone. Move
+forward with the bounded base and debt representation. The existing
+retirement batch is a correctness reference, not the foreground design.
+
+
 Count the retirement turn's **net change in verification work**. A turn
 can remove some rows and still add debt for the metadata it replaces.
 For each hard limit (selected pages, verification bytes, and replay
