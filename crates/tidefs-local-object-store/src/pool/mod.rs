@@ -3093,6 +3093,8 @@ pub struct Pool {
     /// transform keys; callers must supply device configuration again when
     /// resuming after reopen.
     replacement_evidence: Option<DeviceReplacementEvidenceMarker>,
+    /// A mounted birth-driven scan needs more history after a miss in this inventory.
+    raw_birth_checkpoint_attempt: Option<RawBirthCheckpointAttempt>,
     /// Highest complete lifecycle record selected with the current label
     /// topology. A cleared record retains the monotonic sequence so stale
     /// label copies cannot resurrect an earlier operation.
@@ -4907,11 +4909,31 @@ fn select_highest_complete_pool_topology(
     Ok(Some((configs, selected)))
 }
 
+const RAW_BIRTH_CHECKPOINT_LEAD: usize = 128;
+const RAW_BIRTH_CHECKPOINT_RETRY: usize = 32;
+
+#[derive(Debug, Clone, Copy)]
+struct RawBirthCheckpointAttempt {
+    inventory: (u64, [u64; 2]),
+    births: usize,
+}
+
+impl RawBirthCheckpointAttempt {
+    fn due(self, limit: usize, previous: Option<Self>) -> bool {
+        (limit.saturating_sub(RAW_BIRTH_CHECKPOINT_LEAD)..=limit).contains(&self.births)
+            && previous.is_none_or(|last| {
+                last.inventory != self.inventory
+                    || self.births >= last.births.saturating_add(RAW_BIRTH_CHECKPOINT_RETRY)
+            })
+    }
+}
+
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
 pub struct RawNamedRetirement<'pool> {
     pool: &'pool mut Pool,
     canonical: crate::store::RawPoolCheckpointProjection,
     append_demand: Option<u64>,
+    birth_pressure: bool,
     older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
 
@@ -4934,7 +4956,7 @@ impl RawNamedRetirement<'_> {
             // The mirror does not remove older births of the mutable legacy
             // file queue. It may retire independently verified immutable keys.
             self.pool.select_raw_mirror_named_retirement(
-                self.canonical, self.older_replacements, named, files, permits_file_payload,
+                self.canonical, self.older_replacements, self.birth_pressure, named, files, permits_file_payload,
             ).map_err(Into::into)
         }
     }
@@ -5130,6 +5152,7 @@ impl Pool {
             health_transitions: Vec::new(),
             replacement: None,
             replacement_evidence: None,
+            raw_birth_checkpoint_attempt: None,
             label_lifecycle: None,
             allocator: None,
             locked: false,
@@ -6042,6 +6065,7 @@ impl Pool {
             health_transitions: Vec::new(),
             replacement: None,
             replacement_evidence: None,
+            raw_birth_checkpoint_attempt: None,
             label_lifecycle: selected_lifecycle,
             allocator: None,
             locked,
@@ -18352,6 +18376,29 @@ impl Pool {
         self.raw_checkpoint_roster_ready() && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
+    /// A full writable mirror can attempt the existing scan before canonical
+    /// history reaches the mounted cap. This hint does not authorize reuse.
+    pub fn has_raw_mirror_birth_checkpoint_work(&self, limit: usize) -> bool {
+        self.raw_mirror_birth_checkpoint_attempt(limit).is_some()
+    }
+
+    fn raw_mirror_birth_checkpoint_attempt(&self, limit: usize) -> Option<RawBirthCheckpointAttempt> {
+        if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
+            || self.mutation_requires_reopen()
+        {
+            return None;
+        }
+        let a = self.devices[0].store();
+        let b = self.devices[1].store();
+        let root = Self::canonical_root_key();
+        let receipt = canonical_root_receipt_key();
+        let births = a.version_locations(root).len().max(a.version_locations(receipt).len())
+            .max(b.version_locations(root).len()).max(b.version_locations(receipt).len());
+        let inventory = (self.placement_epoch, [a.raw_birth_checkpoint_epoch()?, b.raw_birth_checkpoint_epoch()?]);
+        let attempt = RawBirthCheckpointAttempt { inventory, births };
+        attempt.due(limit, self.raw_birth_checkpoint_attempt).then_some(attempt)
+    }
+
     /// Pressure and attempt eligibility before waiting for read pins.
     /// A positive result is not a quote or a grant to reuse space.
     pub fn raw_singleton_checkpoint_needed(&self) -> bool {
@@ -18805,9 +18852,27 @@ impl Pool {
         limit: usize,
         current_digest: [u8; 32],
         demand: Option<u64>,
+        visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
+        self.begin_raw_named_retirement_with_pressure(limit, current_digest, demand, false, visit)
+    }
+
+    /// Like the ordinary scan, with an earlier mounted turn for a complete
+    /// mirror near the birth limit. The caller must settle its file and volume state.
+    pub fn begin_raw_named_retirement_with_pressure<E: From<StoreError>>(
+        &mut self,
+        limit: usize,
+        current_digest: [u8; 32],
+        demand: Option<u64>,
+        mounted: bool,
         mut visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
         let singleton = self.has_single_raw_checkpoint_inventory();
+        let birth_attempt = if mounted && demand.is_none() {
+            self.raw_mirror_birth_checkpoint_attempt(limit)
+        } else {
+            None
+        };
         let append_demand = if let Some(demand) = demand {
             if !singleton || !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen()
                 || self.properties.low_watermark_bytes != 0 || !self.pending_deletions.is_empty()
@@ -18821,9 +18886,12 @@ impl Pool {
             if !self.devices[0].store().raw_retirement_checkpoint_due() { return Ok(None); }
             Some(demand)
         } else {
-            if !self.has_raw_online_checkpoint_work() { return Ok(None); }
+            if !self.has_raw_online_checkpoint_work() && birth_attempt.is_none() { return Ok(None); }
             None
         };
+        if let Some(attempt) = birth_attempt {
+            self.raw_birth_checkpoint_attempt = Some(attempt);
+        }
         let projection = if singleton {
             self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
                 digest32(bytes) == current_digest
@@ -18859,7 +18927,10 @@ impl Pool {
                 return Ok(None);
             }
         }
-        Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements, append_demand }))
+        Ok(Some(RawNamedRetirement {
+            pool: self, canonical: projection, older_replacements, append_demand,
+            birth_pressure: birth_attempt.is_some(),
+        }))
     }
 
     fn completed_missing_rebuild_source(&self, idx: usize, epoch: u64) -> Option<&DeviceReplacementEvidenceMarker> {
@@ -19069,6 +19140,7 @@ impl Pool {
         &mut self,
         mut canonical: crate::store::RawPoolCheckpointProjection,
         older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
+        birth_pressure: bool,
         named: &BTreeSet<ObjectKey>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
@@ -19211,7 +19283,12 @@ impl Pool {
         for (idx, (omissions, replacements)) in omissions.into_iter().zip(older_replacements).enumerate() {
             let store = self.devices[idx].store_mut();
             canonical.older_replacements = replacements;
-            let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
+            let attempt = if birth_pressure {
+                store.begin_raw_birth_checkpoint()
+            } else {
+                store.begin_raw_online_checkpoint(None)
+            };
+            let Some(attempt) = attempt else { continue; };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
                 &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], None)? else { continue; };
             if !named.iter().all(|key| already_retired.contains(key)
@@ -19224,7 +19301,7 @@ impl Pool {
         // A later root can reuse an immutable page. Strict reads need both
         // copies, so even a quiet or pinned peer must not be left behind.
         // A cut between installations still requires omission witnesses.
-        if shared_name && plans.len() != 2 {
+        if (shared_name || birth_pressure) && plans.len() != 2 {
             return Ok((0, Vec::new()));
         }
         let mut bytes = 0u64;

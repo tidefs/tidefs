@@ -4,7 +4,7 @@ use super::*;
 
 // Bound a single scan independently of inode count or media capacity. Exhaustion
 // leaves canonical nomination history intact and permits independent file work.
-const MAX_ROOT_BIRTHS: usize = 1024;
+pub(super) const MAX_ROOT_BIRTHS: usize = 1024;
 const MAX_GRAPH_KEYS: usize = 32_768;
 // Exclusive offline rollback can wait for a longer complete scan. Keep
 // the same graph budget and never spend a partial nomination history.
@@ -175,7 +175,8 @@ pub(super) fn checkpoint(
     if runtime.pending_metadata.is_some() {
         return Ok((0, Vec::new()));
     }
-    let ordinary_due = runtime.pool.has_raw_online_checkpoint_work();
+    let ordinary_due = runtime.pool.has_raw_online_checkpoint_work()
+        || (caller == CheckpointCaller::Mounted && runtime.has_mounted_raw_mirror_birth_checkpoint_work());
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }
@@ -201,6 +202,7 @@ pub(super) fn checkpoint(
     match select(
         runtime,
         caller == CheckpointCaller::Mounted && !named_mirror,
+        caller == CheckpointCaller::Mounted,
         root_birth_limit,
         None,
         latest,
@@ -221,7 +223,7 @@ pub(super) fn checkpoint(
 /// scan as the idle worker. There is no mounted file retirement authority
 /// at this ingress boundary, and a detached pin parks the attempt.
 pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
-    match select(runtime, false, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
+    match select(runtime, false, false, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
         Ok(Some((bytes, _))) if bytes != 0 => Ok(true),
         Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
@@ -231,6 +233,7 @@ pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, dem
 fn select(
     runtime: &mut PoolRuntime,
     can_drain_selected_cursor: bool,
+    mounted: bool,
     root_birth_limit: usize,
     demand: Option<u64>,
     latest: Option<ObjectKey>,
@@ -325,10 +328,11 @@ fn select(
     let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
     let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     let generation = runtime.root.generation;
-    let selection = runtime.pool.begin_raw_named_retirement(
+    let selection = runtime.pool.begin_raw_named_retirement_with_pressure(
         root_birth_limit,
         expected,
         demand,
+        mounted,
         |pool, bytes| -> RetirementScanResult<()> {
             let root = decode_pool_root(bytes)?;
             if root.generation >= generation || root.replicated_volume.is_some() {

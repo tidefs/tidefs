@@ -215,6 +215,10 @@ impl Active {
         self.selection.encode(self.id)
     }
 
+    pub(super) fn needs_repair(self) -> bool {
+        self.repair_copy.is_some()
+    }
+
     pub(super) fn repair_if_needed(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(offset) = self.repair_copy {
             // Cold recovery authorizes reconstructing this mate from the

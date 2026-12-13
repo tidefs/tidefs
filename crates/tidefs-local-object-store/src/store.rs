@@ -10419,15 +10419,29 @@ impl LocalObjectStore {
             && !self.snapshot_extent_pin_set_dirty
     }
 
+    fn raw_checkpoint_authority_ready(&self) -> bool {
+        !self.read_only
+            && !self.raw_span_transition_uncertain
+            // A cold reader can select from a split pair. The existing
+            // writer barrier must repair its mate before online planning.
+            && self.raw_span.is_some_and(|span| !span.needs_repair())
+            && self.raw_checkpoint_authority_settled()
+            && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair())
+            && self.supports_raw_retirement()
+    }
+
+    pub(crate) fn raw_birth_checkpoint_epoch(&self) -> Option<u64> {
+        let active = self.raw_span?;
+        (self.raw_checkpoint_authority_ready() && !self.raw_read_pins_active()
+            && self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent))
+            .then(|| active.epoch())
+    }
+
     fn raw_online_checkpoint_has_pressure(&self, demand: u64) -> bool {
         let Some(active) = self.raw_span else {
             return false;
         };
-        !self.read_only
-            && !self.raw_span_transition_uncertain
-            && self.raw_checkpoint_authority_settled()
-            && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair())
-            && self.supports_raw_retirement()
+        self.raw_checkpoint_authority_ready()
             && self
                 .pool_member_append_capacity()
                 .is_some_and(|(capacity, left)| {
@@ -10462,6 +10476,11 @@ impl LocalObjectStore {
         self.begin_raw_checkpoint_attempt(Some(request), demand, false)
     }
 
+    pub(crate) fn begin_raw_birth_checkpoint(&mut self) -> Option<RawCheckpointAttempt> {
+        self.raw_birth_checkpoint_epoch()?;
+        self.record_raw_checkpoint_attempt(None, true)
+    }
+
     fn begin_raw_checkpoint_attempt(
         &mut self, request: Option<[u8; 32]>, demand: u64, spend_ordinary: bool,
     ) -> Option<RawCheckpointAttempt> {
@@ -10474,6 +10493,12 @@ impl LocalObjectStore {
         } else if !self.raw_online_checkpoint_due() {
             return None;
         }
+        self.record_raw_checkpoint_attempt(request, spend_ordinary)
+    }
+
+    fn record_raw_checkpoint_attempt(
+        &mut self, request: Option<[u8; 32]>, spend_ordinary: bool,
+    ) -> Option<RawCheckpointAttempt> {
         let active = self.raw_span?;
         let frontier = (self.next_sequence, active.epoch());
         let previous_ordinary = self.raw_checkpoint_attempts().map(|attempt| attempt.ordinary_spent);

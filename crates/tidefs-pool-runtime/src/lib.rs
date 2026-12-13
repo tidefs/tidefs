@@ -3360,6 +3360,12 @@ impl PoolRuntime {
         self.pending_payload.total() != 0 && self.pool.has_complete_raw_protection_mirror()
     }
 
+    /// Whether a settled complete mirror is near the mounted history-scan bound.
+    pub fn has_mounted_raw_mirror_birth_checkpoint_work(&self) -> bool {
+        !self.raw_mirror_checkpoint_waits_for_payload_claims()
+            && self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
+    }
+
     /// Nominate obsolete Pool-owned graph objects from verified superseded
     /// roots and select the existing raw inventory under this same owner.
     /// A complete scan is required before spending its nomination history.

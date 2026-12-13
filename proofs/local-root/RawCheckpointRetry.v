@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Arith Bool Lia.
 
 (* One unchanged replay frontier. Record a terminal plan even when none fits,
    but do not cache a lease refusal as a geometric result. A busy pin or an
@@ -214,3 +214,65 @@ Print Assumptions grant_refusal_keeps_independent_ordinary_turn.
 Print Assumptions grant_refusal_does_not_repeat_same_request.
 Print Assumptions grant_refusal_still_spends_shared_request_budget.
 Print Assumptions late_pin_preserves_both_turn_classes.
+
+(* The mounted mirror may ask for the same bounded scan before byte pressure.
+   Birth counts come from local Store history on both exact members. The
+   count is a scheduling input, not a proof of retirement or of free space.
+   [settled_pair] includes no peer claim (checked by Runtime), an exact
+   writable roster, and both Stores settled and unpinned. The window key
+   contains both inventory epochs and the Pool placement epoch; a successful
+   inventory may reset the retained count without resetting Pool generation. *)
+Definition near_birth_limit (a b : nat) :=
+  (896 <=? Nat.max a b) && (Nat.max a b <=? 1024).
+
+Definition may_retry_birth_scan (same_window : bool) (last current : nat) :=
+  negb same_window || (last + 32 <=? current).
+
+Definition mount_birth_scan settled_pair a b same_window last :=
+  settled_pair && near_birth_limit a b && may_retry_birth_scan same_window last (Nat.max a b).
+
+Theorem birth_scan_checks_both_counts ready a b same last :
+  mount_birth_scan ready a b same last = true -> ready = true /\ a <= 1024 /\ b <= 1024.
+Proof.
+  unfold mount_birth_scan, near_birth_limit.
+  repeat rewrite andb_true_iff.
+  intros [[Hready [_ Hcap]] _]. apply Nat.leb_le in Hcap.
+  split; [exact Hready|split].
+  - eapply Nat.le_trans; [apply Nat.le_max_l|exact Hcap].
+  - eapply Nat.le_trans; [apply Nat.le_max_r|exact Hcap].
+Qed.
+
+Theorem unchanged_inventory_needs_thirty_two_more_births ready a b last :
+  mount_birth_scan ready a b true last = true -> last + 32 <= Nat.max a b.
+Proof.
+  unfold mount_birth_scan, may_retry_birth_scan. simpl.
+  rewrite andb_true_iff. intros [_ H]. now apply Nat.leb_le.
+Qed.
+
+Theorem early_scan_cannot_spin_at_unchanged_birth_count ready a b :
+  mount_birth_scan ready a b true (Nat.max a b) = false.
+Proof.
+  unfold mount_birth_scan, may_retry_birth_scan. simpl.
+  destruct (Nat.leb_spec (Nat.max a b + 32) (Nat.max a b)); [lia | now rewrite andb_false_r].
+Qed.
+
+Print Assumptions birth_scan_checks_both_counts.
+Print Assumptions unchanged_inventory_needs_thirty_two_more_births.
+Print Assumptions early_scan_cannot_spin_at_unchanged_birth_count.
+
+(* Cold reads may select an inventory from one exact witness. That recovered
+   view does not grant another online checkpoint a live predecessor pair.
+   Store barriers still own repair and validate both copies. *)
+Definition pair_ready_for_scan (settled repair_pending : bool) :=
+  settled && negb repair_pending.
+
+Theorem recovered_span_with_mate_repair_cannot_start_scan settled :
+  pair_ready_for_scan settled true = false.
+Proof. unfold pair_ready_for_scan. now rewrite andb_false_r. Qed.
+
+Theorem completed_span_repair_does_not_consume_scan_eligibility settled :
+  pair_ready_for_scan settled false = settled.
+Proof. unfold pair_ready_for_scan. now rewrite andb_true_r. Qed.
+
+Print Assumptions recovered_span_with_mate_repair_cannot_start_scan.
+Print Assumptions completed_span_repair_does_not_consume_scan_eligibility.
