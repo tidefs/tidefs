@@ -30070,10 +30070,13 @@ idle FUSE mount, not mixed refill or physical power loss. Profile the
 shared-owner named flush path before choosing an optimization.
 Evidence: `e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.
 
-**Taken — session six:** split the installed shared-owner singleton
-overwrite into caller write and sync time. Check member I/O and reopen
-on the free-space control to guide the common publisher design. No
-standalone, low-space or runtime changes.
+**Before the shared publisher change:** the [caller split](../validation/standalone-zvol-read/README.md#where-the-caller-waits)
+on installed `86ef45722` placed 97.4–98.0% of the extra time against
+OpenZFS after `pwrite` returned. The loop member averaged three flushes
+per overwrite versus one. All eight pairs reopened with exact bytes.
+**Taken — session six:** repeat the split on the integrated two-barrier
+publisher. Check the remaining gap on the same host, not a different
+machine's absolute times. No runtime edits.
 
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the

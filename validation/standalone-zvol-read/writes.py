@@ -50,22 +50,43 @@ def seed(dev, first, guard):
         os.fsync(fd)
 
 
-def measure(dev, payloads):
+def member_io(member):
+    # Linux block stat sectors are 512 bytes, independent of zvol block size.
+    stat = list(map(int, Path('/sys/class/block', Path(member).name, 'stat').read_text().split()))
+    return dict(read_bytes=512 * stat[2], write_bytes=512 * stat[6],
+                writes=stat[4], flushes=stat[15])
+
+
+def measure(dev, payloads, *, member=None):
     before = block.cpu()
     latencies = []
+    writes = []
     with block.direct(dev, os.O_RDWR) as fd, mmap.mmap(-1, PAGE) as page:
+        if member is not None:
+            initial = member_io(member)
         start = time.perf_counter_ns()
         for data in payloads:
             page[:] = data
             begin = time.perf_counter_ns()
             assert os.pwrite(fd, page, 0) == PAGE
+            if member is not None:
+                written = time.perf_counter_ns()
             os.fsync(fd)
             latencies.append(time.perf_counter_ns() - begin)
+            if member is not None:
+                writes.append(written - begin)
         elapsed = time.perf_counter_ns() - start
+        if member is not None:
+            final = member_io(member)
     delta = [a - b for a, b in zip(block.cpu(), before)]
-    return dict(ops=len(latencies), iops=len(latencies) * 1e9 / elapsed,
-                p95_ms=sorted(latencies)[math.ceil(.95 * len(latencies)) - 1] / 1e6,
-                steal_pct=100 * delta[7] / max(1, sum(delta)), latency_ns=latencies)
+    row = dict(ops=len(latencies), iops=len(latencies) * 1e9 / elapsed,
+               p95_ms=sorted(latencies)[math.ceil(.95 * len(latencies)) - 1] / 1e6,
+               steal_pct=100 * delta[7] / max(1, sum(delta)), latency_ns=latencies)
+    if member is not None:
+        counters = {k: final[k] - initial[k] for k in initial}
+        assert min(counters.values()) >= 0, counters
+        row.update(pwrite_ns=writes, member_io=counters)
+    return row
 
 
 @contextlib.contextmanager
@@ -179,14 +200,15 @@ def run(args):
             test = work / f'{arm}-{i}'
             test.mkdir(mode=0o700)
             image = test / 'member.img'
-            with fixture.fixture.loop_device(image, settle=False) as member:
+            # A udev probe can still hold the new loop member at Pool creation.
+            with fixture.fixture.loop_device(image, settle=Path('/run/udev/control').is_socket()) as member:
                 cmd = (named(cli, f'tfwrite{names}{i}', member, test, args.profile) if arm == 'named'
                        else zfs(f'zfwrite{names}{i}', member, test, args.zvol_id))
                 with cmd as attached:
                     with attached('live') as dev:
                         seed(dev, first, guard)
                         check_volume(dev, expected(first, guard))
-                        row = measure(dev, payload)
+                        row = measure(dev, payload, member=member if args.split else None)
                         check_volume(dev, expected(payload[-1], guard))
                         old = (Path('/sys/class/block', dev.name, 'diskseq')).read_text()
                     with attached('reopen') as dev:
@@ -211,6 +233,10 @@ p.add_argument('work', type=Path)
 p.add_argument('zvol_id', type=Path)
 p.add_argument('profile', choices=('strict', 'writeback'))
 p.add_argument('--samples', type=int, default=192)
+p.add_argument('--split', action='store_true',
+               help='time pwrite within each sample and count loop member I/O over the batch')
 args = p.parse_args()
+if not __debug__:
+    p.error('run without -O: assertions perform and verify block I/O')
 os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
 run(args)

@@ -400,3 +400,49 @@ is not parity; use tighter runs before reporting smaller changes. This
 is not a contended, near-full, or power-loss benchmark. Raw samples and
 whole-volume checks are in evidence
 `e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.
+
+### Where the caller waits
+
+Append `--split` to the command above for both profiles. The extra clock
+read follows `pwrite` and precedes `fsync`. Subtract each `pwrite_ns`
+sample from its paired `latency_ns` before summarizing. `member_io` counts
+loop-device completions and bytes across the timed batch, before readback.
+It includes concurrent background work, excludes later drain and cannot
+identify individual persistence barriers or physical device traffic.
+
+**Before the two-barrier publisher**, 97.4–98.0% of the extra time per
+operation fell between write return and sync return. This is the difference
+in mean sync times divided by the difference in mean total times within
+each of eight matched pairs, not a subtraction of percentiles.
+
+Installed `86ef45722`, same kernel, OpenZFS versions and setup as above,
+four alternating pairs per profile, 192 operations per arm. Each cell below
+lists one metric across the four runs. Phase times are means per run.
+
+| Profile and carrier | IOPS | p95 (ms) | Write (µs) | Sync (µs) |
+| --- | --- | --- | --- | --- |
+| Strict ublk | 181, 180, 170, 177 | 5.92, 6.23, 6.58, 6.41 | 178, 180, 192, 173 | 5333, 5377, 5677, 5477 |
+| Strict zvol | 522, 496, 504, 488 | 2.04, 2.12, 2.14, 2.20 | 89, 93, 112, 98 | 1822, 1918, 1867, 1947 |
+| Writeback ublk | 165, 171, 170, 168 | 6.68, 6.38, 6.51, 6.80 | 208, 178, 183, 185 | 5830, 5644, 5693, 5751 |
+| Writeback zvol | 456, 505, 478, 484 | 2.42, 2.14, 2.27, 2.17 | 109, 98, 106, 102 | 2079, 1877, 1980, 1960 |
+
+Median throughput ratios were 0.357 and 0.352. Median p95 ratios were
+2.97 for both. Every ublk batch recorded 576 member flushes, 5,120 KiB
+read and 4,708 KiB written. Every zvol batch recorded 192 flushes, zero
+reads and 1,536 KiB written. The timing window does not price all work
+deferred by either system.
+
+Strict without `--split` also missed parity (168 vs 490 median IOPS,
+6.88 vs 2.30 ms p95). Maximum p95 deviations reached 8.96% with the
+split and 46.79% without. Do not compare absolute times across hosts or
+infer small gains. Every complete run verified all 8 MiB after reopen.
+An initial run stopped before TideFS timing on a busy loop member. On
+hosts with a udev control socket the runner now waits for device setup
+before Pool creation, outside the measured interval.
+
+| SHA-256 | Artifact |
+| --- | --- |
+| `36aabbc5383ae84b9a37012bedb6ed06f225b808ebc389b083cc90eb4e517d1c` | Installed CLI |
+| `6de6f387e44b0929c790d5393809600adb818af5c52d20c0677ea1f34350524b` | Strict split |
+| `1c0a0f5b51ea8168673e644c3b634b4be59f4679444f1b6d2fb1c4e4e829c721` | Writeback split |
+| `be185bcc617571e1036c40d2640909d4d4800d6f66a89e8ffa7d3960e4a88748` | Strict unsplit |
