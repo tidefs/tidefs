@@ -18430,9 +18430,13 @@ The release build with `d70d2a4e1` ran on Linux 7.0.0-44. The
 [disconnected install](../validation/power-cut/README.md#repeat-after-retired-receipts-can-extend-the-current-window)
 also passed on Linux 7.3.8. These runs cover VM loss, not physical power loss.
 
-**Taken — session two, replay the saved rebuilt pair that failed during grant spending.**
-Check the same remaining balances and final readback on that layout, not
-just on fresh mirrors.
+**The saved rebuilt pair also spent both grants.** The same release binary
+resumed from a copy of the saved 96 MiB members, without rebuilding again.
+It recovered both 4 MiB prefixes, both 4 MiB balances and the 63 MiB volume
+prefix. The files reached 8 MiB each. After another guest cut, both files
+and the volume matched and both balances were zero. This exercises the
+layout that had stopped during spending. It does not show that every
+partial write schedule can finish.
 
 **Rebuild and grant recovery history.**
 After the guest acknowledges both file prefixes and the volume fill, remove
