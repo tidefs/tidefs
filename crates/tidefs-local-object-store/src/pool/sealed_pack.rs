@@ -114,6 +114,28 @@ impl Pool {
         Ok(())
     }
 
+    /// Release one sealed backing inode after the Runtime has excluded it from
+    /// all selected and held graphs. Recheck the exact raw selection before
+    /// changing the backing namespace. No prepared or historical fallback.
+    pub fn retire_unreferenced_named_pack(
+        &mut self, current_digest: [u8; 32], key: ObjectKey,
+    ) -> Result<bool> {
+        self.ensure_writable("retire a named pack")?;
+        let unverified = || StoreError::InvalidOptions {
+            reason: "cannot verify the selected raw Pool root for pack retirement",
+        };
+        let selected = self.raw_canonical_selection().ok_or_else(unverified)?;
+        let mut credit = super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 };
+        let receipt = self.verify_replacement_selection(selected, &mut credit)?
+            .ok_or_else(unverified)?;
+        if receipt.payload_digest != current_digest {
+            return Err(unverified());
+        }
+        let directory = self.pack_directory()?;
+        directory.verify_path()?;
+        directory.retire(key, |bytes| self.named_pack_content_key(bytes) == key)
+    }
+
     /// Test the kernel's write-to-verity path before selecting this
     /// directory. The one-page probe has no name, key, or placement reference.
     pub fn probe_named_pack_directory(&self) -> Result<()> {
@@ -306,6 +328,55 @@ impl Directory {
             return Err(err(io::Error::other("sealed pack readback differs")));
         }
         Ok(PreparedNamedPack { key, file, pool })
+    }
+
+    fn retire(&self, key: ObjectKey, owns_bytes: impl FnOnce(&[u8]) -> bool) -> Result<bool> {
+        let err = |error| pack_io(&self.path, error);
+        let custody = match self.custody(false) {
+            Ok(custody) => custody,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(err(error)),
+        };
+        let name = key.to_string();
+        let selected = match Self::existing(&custody, &name) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Confirm a retry of an unlink whose directory sync failed.
+                custody.sync_all().map_err(err)?;
+                return Ok(false);
+            }
+            Err(error) => return Err(err(error)),
+        };
+        let held = selected.metadata().map_err(err)?;
+        if !tidefs_linux_fsverity::enforced(&selected).map_err(err)? {
+            return Err(err(io::Error::other("named pack custody is unsealed")));
+        }
+        let mut bytes = vec![0; held.len() as usize];
+        selected.read_exact_at(&mut bytes, 0).map_err(err)?;
+        if !owns_bytes(&bytes) {
+            return Err(err(io::Error::other("named pack key does not bind this Pool and inode bytes")));
+        }
+        // Both mutations are below the held private, exclusively locked
+        // directory. The operator must not change its namespace out of band.
+        match Self::existing(&self.dir, &name) {
+            Ok(staging) => {
+                let named = staging.metadata().map_err(err)?;
+                if !include!("named_pack_same_inode.inc") || held.nlink() != 2 {
+                    return Err(err(io::Error::other("unexpected staging link for named pack")));
+                }
+                fs::unlinkat(&self.dir, name.as_str(), AtFlags::empty())
+                    .map_err(|error| err(error.into()))?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && held.nlink() == 1 => {}
+            Err(error) => return Err(err(error)),
+        }
+        // Keep the exact custody entry until there can be no alias after
+        // recovery. A cut before its final sync can only repeat retirement.
+        self.dir.sync_all().map_err(err)?;
+        fs::unlinkat(&custody, name.as_str(), AtFlags::empty())
+            .map_err(|error| err(error.into()))?;
+        custody.sync_all().map_err(err)?;
+        Ok(true)
     }
 
     fn open_sealed(&self, key: ObjectKey) -> Result<File> {

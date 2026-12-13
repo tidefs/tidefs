@@ -28,6 +28,12 @@ enum Action {
         #[arg(long)]
         instance: String,
     },
+    /// Retire an unreachable pack by its 64-digit hexadecimal custody name.
+    Retire {
+        key: String,
+        #[arg(long)]
+        instance: String,
+    },
 }
 
 impl Args {
@@ -53,6 +59,11 @@ impl Args {
                 args.0.insert("chunk".into(), U64(chunk));
                 args.0.insert("instance".into(), Text(instance));
                 "move"
+            }
+            Action::Retire { key, instance } => {
+                args.0.insert("key".into(), Text(key));
+                args.0.insert("instance".into(), Text(instance));
+                "retire"
             }
         };
         args.0.insert("action".into(), Text(action.into()));

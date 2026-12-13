@@ -8,17 +8,20 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender, TrySendError},
     time::{Duration, Instant},
 };
+use tidefs_local_object_store::ObjectKey;
 use tidefs_pool_runtime::PoolRuntimeError;
 
 pub enum NamedPackAction {
     Status,
     Configure(PathBuf),
     Move(u64),
+    Retire(ObjectKey),
 }
 
 pub struct NamedPackObservation {
     pub directory: Option<PathBuf>,
     pub moved: Option<bool>,
+    pub retired: Option<bool>,
     pub publication_requires_reopen: bool,
 }
 
@@ -91,17 +94,23 @@ impl PoolVolumeBackend {
                 return Err("named packs are controlled on the original attachment only".into());
             }
             let describe = |error: PoolRuntimeError| error.to_string();
-            let moved = match action {
-                NamedPackAction::Status => None,
+            let (moved, retired) = match action {
+                NamedPackAction::Status => (None, None),
                 NamedPackAction::Configure(path) => {
                     runtime.configure_named_pack_directory(&path).map_err(describe)?;
-                    None
+                    (None, None)
                 }
-                NamedPackAction::Move(chunk) => Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?),
+                NamedPackAction::Move(chunk) => (
+                    Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?), None,
+                ),
+                NamedPackAction::Retire(key) => (
+                    None, Some(runtime.retire_named_pack(key).map_err(describe)?),
+                ),
             };
             Ok(NamedPackObservation {
                 directory: runtime.named_pack_directory().map(PathBuf::from),
                 moved,
+                retired,
                 publication_requires_reopen: runtime.publication_requires_reopen(),
             })
         })();

@@ -1862,6 +1862,13 @@ fn named_local_packs(
             "configure" => NamedPackAction::Configure(required_request_arg_str(&request.args, "directory")?.into()),
             "move" => NamedPackAction::Move(request_arg_u64(&request.args, "chunk")?
                 .ok_or_else(|| LivePoolAdminError::malformed("local-pack move requires chunk"))?),
+            "retire" => {
+                let key = required_request_arg_str(&request.args, "key")?;
+                let key = blake3::Hash::from_hex(key).map_err(|_| LivePoolAdminError::malformed(
+                    "local-pack retire requires a 64-digit hexadecimal key",
+                ))?;
+                NamedPackAction::Retire(tidefs_local_object_store::ObjectKey::from_bytes32(*key.as_bytes()))
+            }
             _ => return Err(LivePoolAdminError::malformed("unknown local-pack action")),
         };
         Ok((volume, instance, action))
@@ -1873,14 +1880,19 @@ fn named_local_packs(
     match control.request(volume, action, instance) {
         Ok(result) if request.output.wants_json() => LivePoolAdminResponse::ok_machine_json(json!({
             "pool": request.pool, "volume": volume, "instance": control.instance(),
-            "directory": result.directory, "moved": result.moved,
+            "directory": result.directory, "moved": result.moved, "retired": result.retired,
             "publication_requires_reopen": result.publication_requires_reopen,
         }).to_string()),
         Ok(result) => {
             let directory = result.directory.as_deref().and_then(Path::to_str).unwrap_or("not configured");
             let moved = match result.moved { Some(true) => "; moved", Some(false) => "; nothing to move", None => "" };
+            let retired = match result.retired {
+                Some(true) => "; retired",
+                Some(false) => "; already absent",
+                None => "",
+            };
             let fenced = if result.publication_requires_reopen { "; publication fenced (recovery required)" } else { "" };
-            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
+            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{retired}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
         }
         Err(error) => LivePoolAdminResponse::error(1, format!("block local-packs: {error}")),
     }

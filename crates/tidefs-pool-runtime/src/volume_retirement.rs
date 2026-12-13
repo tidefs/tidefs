@@ -283,6 +283,36 @@ fn select(
     })?))
 }
 
+/// Scan the same typed graph that protects named raw retirement. Only
+/// selected roots and live pins matter after exact singleton selection is
+/// confirmed; older append nominations are not cold recovery authorities.
+#[cfg(target_os = "linux")]
+pub(super) fn named_pack_is_reachable(runtime: &PoolRuntime, key: ObjectKey) -> Result<bool> {
+    let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pins.roots.len().saturating_add(runtime.root.dataset_roots.len()) > MOUNTED_RELEASE_SCAN_LIMIT {
+        return Err(PoolRuntimeError::InvalidVolume("named pack retirement exceeds the root scan budget"));
+    }
+    let held = pins.roots.values().copied().collect::<Vec<_>>();
+    drop(pins);
+    let scan = || -> RetirementScanResult<bool> {
+        let mut live = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        live.add_roots(&runtime.pool, &runtime.root, false)?;
+        // No new pin or advancement is possible under this owner. A
+        // concurrent drop only makes this observation conservative.
+        for root in held {
+            live.add_volume(&runtime.pool, root, false)?;
+        }
+        Ok(live.packs.iter().any(|(selected, ..)| *selected == key))
+    };
+    match scan() {
+        Ok(reachable) => Ok(reachable),
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+        Err(VolumeRetirementScanError::Deferred) => Err(PoolRuntimeError::InvalidVolume(
+            "named pack retirement exceeds the graph scan budget",
+        )),
+    }
+}
+
 enum VolumeRetirementScanError {
     Deferred,
     Untrusted(PoolRuntimeError),

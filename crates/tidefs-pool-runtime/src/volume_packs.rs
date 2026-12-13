@@ -35,6 +35,20 @@ impl PoolRuntime {
         result
     }
 
+    /// Retire one exact, unreachable backing pack. Holding the owner keeps
+    /// publication and read pin acquisition out of the scan/unlink interval.
+    pub fn retire_named_pack(&mut self, key: ObjectKey) -> Result<bool> {
+        self.check_named_pack_owner()?;
+        if self.root.pack_directory.is_none() {
+            return Err(PoolRuntimeError::InvalidVolume("named packs are not configured"));
+        }
+        if volume_retirement::named_pack_is_reachable(self, key)? {
+            return Err(PoolRuntimeError::InvalidVolume("named pack is retained by a selected root or open reader"));
+        }
+        let current = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
+        Ok(self.pool.retire_unreferenced_named_pack(current, key)?)
+    }
+
     fn check_named_pack_owner(&self) -> Result<()> {
         self.ensure_publishable()?;
         if self.pool.is_read_only() || !self.can_protect_ordinary_root()
