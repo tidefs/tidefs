@@ -30159,6 +30159,16 @@ for each unit instead of using larger chunks to hide it. Matched fixture
 and Linux logs SHA-256:
 `02bb46e0d210a31a41723a7f9a002cedc76c91efdc04aa231f5664ff10770fbf`.
 
+**Taken — session three, reduce singleton mapped receipt bytes.**
+Test a compact representation only for non-selecting singleton mapped
+receipts. Reconstruct the exact ordinary receipt, including the original
+replay seal, before validation; do not make a second source of placement
+authority. Keep canonical receipts, native and stock media, the recovery
+floor, content chunk size, and the filesystem manifest unchanged for this
+trial. Verify on Linux that it both preserves first fill and completes
+every refill with the named writer active. A production format still
+requires common admission on both carriers and measured small-read cost.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
