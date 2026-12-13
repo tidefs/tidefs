@@ -2,6 +2,8 @@
 //! One admitted arena writer reserves whole grains and publication credit.
 //! A worker holds only the positioned operation and exact import custody.
 
+pub mod edit;
+
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
 use std::{collections::BTreeSet, fs::File, io, os::unix::fs::FileExt, sync::Arc};
 use tidefs_canonical_frame::overwrite_arena::{Choice, ARENA_SLOTS, GRAIN_BYTES};

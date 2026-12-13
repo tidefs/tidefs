@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Bounded copy-on-write insertion and replacement. The Pool's reserved
+//! metadata allocator supplies positions, in child-before-parent order.
+
+use tidefs_canonical_frame::{
+    overwrite_arena::{page::{child_slot, ExpectedPage, Key, Tree, SLOT_LIMIT}, root::TreeRoot, ArenaRef},
+    DatasetId, FRAME_BYTES,
+};
+
+pub const POINT_PAGES: usize = 9;
+
+pub trait Staging {
+    type Error;
+
+    fn read(&mut self, reference: ArenaRef, frame: &mut [u8; FRAME_BYTES]) -> Result<(), Self::Error>;
+    fn allocate(&mut self) -> Result<ArenaRef, Self::Error>;
+    fn stage(&mut self, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug)]
+pub enum Error<E> {
+    Storage(E),
+    Page(tidefs_canonical_frame::overwrite_arena::page::PageError),
+    Conflict,
+    Bound,
+}
+
+/// Require an exact predecessor row, or require absence for an insertion.
+/// Neither a successful plan nor an error releases the caller's held slots.
+pub fn change<S: Staging>(
+    staging: &mut S, root: TreeRoot, dataset: DatasetId, tree: Tree,
+    previous: Option<&[u8]>, replacement: &[u8],
+) -> Result<TreeRoot, Error<S::Error>> {
+    let key = tree.row_key(replacement).ok_or(Error::Conflict)?;
+    if previous.is_some_and(|row| tree.row_key(row) != Some(key)) { return Err(Error::Conflict); }
+    let mut edit = Edit { staging, previous, replacement, key, spent: 0 };
+    let expected = root.expected(dataset, tree);
+    let (left, right) = edit.change_page(expected)?;
+    let Some(right) = right else {
+        return Ok(TreeRoot { reference: left.reference, level: left.level });
+    };
+    let root = ExpectedPage { level: expected.level + 1, ..expected };
+    let root = edit.write(root, &[child_slot(left), child_slot(right)].concat())?;
+    Ok(TreeRoot { reference: root.reference, level: root.level })
+}
+
+struct Edit<'a, S> {
+    staging: &'a mut S,
+    previous: Option<&'a [u8]>,
+    replacement: &'a [u8],
+    key: Key,
+    spent: usize,
+}
+
+impl<S: Staging> Edit<'_, S> {
+    fn write(&mut self, mut expected: ExpectedPage, rows: &[u8]) -> Result<ExpectedPage, Error<S::Error>> {
+        if self.spent == POINT_PAGES { return Err(Error::Bound); }
+        self.spent += 1;
+        let mut frame = [0; FRAME_BYTES];
+        expected.reference = self.staging.allocate().map_err(Error::Storage)?;
+        expected.reference = expected.encode(rows, &mut frame).map_err(Error::Page)?;
+        self.staging.stage(expected.reference, &frame).map_err(Error::Storage)?;
+        Ok(expected)
+    }
+
+    fn change_page(&mut self, expected: ExpectedPage) -> Result<(ExpectedPage, Option<ExpectedPage>), Error<S::Error>> {
+        let mut frame = [0; FRAME_BYTES];
+        self.staging.read(expected.reference, &mut frame).map_err(Error::Storage)?;
+        let page = expected.verify(&frame).map_err(Error::Page)?;
+        if expected.level == 0 {
+            let mut rows: Vec<_> = page.leaves().collect();
+            match (rows.binary_search_by_key(&self.key, |row| expected.tree.row_key(row).expect("verified row width")), self.previous) {
+                (Ok(i), Some(previous)) if rows[i] == previous => rows[i] = self.replacement,
+                (Err(i), None) => rows.insert(i, self.replacement),
+                _ => return Err(Error::Conflict),
+            }
+            let split_key = (rows.len() > SLOT_LIMIT).then(|| expected.tree.row_key(rows[SLOT_LIMIT / 2]).expect("verified row width"));
+            return self.pack(expected, rows.concat(), expected.tree.leaf_bytes(), split_key);
+        }
+        let mut children: Vec<_> = page.children().collect();
+        let index = children.partition_point(|child| child.lower <= self.key).checked_sub(1).ok_or(Error::Conflict)?;
+        let (left, right) = self.change_page(children[index])?;
+        children[index] = left;
+        if let Some(right) = right { children.insert(index + 1, right); }
+        let split_key = (children.len() > SLOT_LIMIT).then(|| children[SLOT_LIMIT / 2].lower);
+        let slots: Vec<_> = children.into_iter().map(child_slot).collect();
+        self.pack(expected, slots.concat(), slots[0].len(), split_key)
+    }
+
+    fn pack(
+        &mut self, expected: ExpectedPage, rows: Vec<u8>, width: usize, split: Option<Key>,
+    ) -> Result<(ExpectedPage, Option<ExpectedPage>), Error<S::Error>> {
+        let Some(middle) = split else { return self.write(expected, &rows).map(|page| (page, None)); };
+        // A root split creates a higher level. Refuse before staging its
+        // sibling pages when that higher level could not be represented.
+        if expected.is_root && expected.level >= if expected.tree == Tree::Retirement { 1 } else { 3 } {
+            return Err(Error::Bound);
+        }
+        let (left_rows, right_rows) = rows.split_at(width * (SLOT_LIMIT / 2));
+        let left = self.write(ExpectedPage { is_root: false, upper: Some(middle), ..expected }, left_rows)?;
+        let right = self.write(ExpectedPage { is_root: false, lower: middle, ..expected }, right_rows)?;
+        Ok((left, Some(right)))
+    }
+}

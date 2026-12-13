@@ -11,7 +11,7 @@ const PAYLOAD: usize = HEADER + SLOT_LIMIT * INTERNAL_BYTES;
 const OPEN_END: u64 = 1;
 const MAX_LEVEL: u16 = 3;
 
-type Key = [u8; 32];
+pub type Key = [u8; 32];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
@@ -41,6 +41,10 @@ impl Tree {
             Self::PhysicalGrain | Self::Retained => 1,
             Self::Inode => 2,
         }
+    }
+
+    pub fn row_key(self, row: &[u8]) -> Option<Key> {
+        (row.len() == self.leaf_bytes()).then(|| self.leaf_key(row))
     }
 
     /// Leaves store little-endian fields. Fence keys put the same unsigned
@@ -175,8 +179,7 @@ impl ExpectedPage {
                 let open_end = flags == OPEN_END && i + 1 == count;
                 let child = decode_child(row, open_end);
                 if bound != Some(child.lower) || child.upper.is_some_and(|high| child.lower >= high)
-                    || child.reference.slot >= ARENA_SLOTS || child.reference.epoch == 0
-                    || child.reference.sequence == 0 || child.reference.slot == self.reference.slot
+                    || !child.reference.precedes(self.reference)
                     || (open_end && row[32..64] != [0; 32])
                     || slots[..i * width].chunks_exact(width)
                         .any(|prior| super::u64_at(prior, 64) == child.reference.slot)
@@ -211,6 +214,15 @@ fn decode_child(row: &[u8], open_end: bool) -> Child {
             digest: row[88..120].try_into().unwrap(),
         },
     }
+}
+
+/// Encode the exact bounds and reference of one authenticated child slot.
+pub fn child_slot(child: ExpectedPage) -> [u8; INTERNAL_BYTES] {
+    let mut bytes = [0; INTERNAL_BYTES];
+    bytes[..32].copy_from_slice(&child.lower);
+    if let Some(upper) = child.upper { bytes[32..64].copy_from_slice(&upper); }
+    super::root::write_reference(&mut bytes[64..], child.reference);
+    bytes
 }
 
 pub struct VerifiedPage<'a> {
