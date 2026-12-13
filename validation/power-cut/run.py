@@ -848,23 +848,50 @@ def ordinary_ublk_prefix(opts):
     with disk.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'mixed-seed:volume-first', disk, cut_when=('M2:mixed-file-volume-acked',))
-    split = opts.artifacts / 'first-selector.raw'
-    shutil.copyfile(disk, split)
-    no_ack = ('M2:mixed-unexpected-ack',)
-    warm = 'M2:ublk-shared-prefix-warm-acked'
-    boot(opts, 'mixed-interrupt:volume-first', disk,
-         cut_when=(warm, 'M2:mixed-sync-issued', 'M2:ublk-shared-dependencies-durable '),
-         forbid=no_ack)
-    boot(opts, 'mixed-interrupt:volume-first', split,
-         extra_cmdline='tidefs_count_prepared_root=1', console='mixed-first-selector',
-         cut_when=(warm, 'M2:mixed-sync-issued', 'M2:mixed-first-member-selected '),
-         expect=('M2:ublk-prepared-root-read-once ',),
-         forbid=no_ack + ('M2:ublk-prepared-root-reread ',))
-    boot(opts, 'mixed-advance:volume-first', disk,
-         expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
-    boot(opts, 'mixed-selected:volume-first', split,
-         expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
-    boot(opts, 'mixed-final:volume-first', disk,
+    copies = {arm: opts.artifacts / (arm + '.raw') for arm in ('first', 'second', 'readback')}
+    for member in copies.values():
+        shutil.copyfile(disk, member)
+    markers = {'first': 'ublk-shared-before-first-selector',
+               'second': 'ublk-shared-before-second-selector',
+               'readback': 'ublk-shared-joint-selector-readback'}
+    normal_a, normal_b, witness = 282624, 286720, 290816
+    selected = {}
+    for arm, member in copies.items():
+        seen = boot(opts, 'mixed-interrupt:volume-first', member,
+                    extra_cmdline=f'tidefs_ublk_prefix_cut={arm}', console=f'mixed-cut-{arm}',
+                    cut_when=('M2:ublk-shared-prefix-warm-acked', 'M2:mixed-sync-issued',
+                              'M2:ublk-prepared-root-read-once ', f'M2:{markers[arm]} '),
+                    forbid=('M2:mixed-unexpected-ack',))
+        line, = (line for line in seen if line.startswith(f'M2:{markers[arm]} '))
+        generation = int(line.rsplit('generation=', 1)[1])
+        with member.open('r+b') as raw:
+            a, b, w = [os.pread(raw.fileno(), 80, offset) for offset in (normal_a, normal_b, witness)]
+            if any(len(copy) != 80 or not any(copy[8:16]) for copy in (a, b, w)):
+                raise RuntimeError(f'{arm}: missing receipt selector')
+            if int.from_bytes(w[:8], 'little') != generation:
+                raise RuntimeError(f'{arm}: witness generation differs from the intended cut')
+            normals = (a, b)
+            new = normals.count(w)
+            # The first write is visible in the guest before the second
+            # starts, but no selecting barrier protects it yet. Inspect
+            # what actually survived QEMU rather than adding a test sync.
+            if new not in {'first': (0,), 'second': (0, 1), 'readback': (2,)}[arm] or any(
+                copy != w and int.from_bytes(copy[:8], 'little') != generation - 1 for copy in normals
+            ) or (new == 0 and a != b) or (arm == 'second' and normals[(generation & 1) ^ 1] == w):
+                raise RuntimeError(f'{arm}: staged and selected choices disagree with the cut')
+            selected[arm] = bool(new)
+            print(f'M2:ublk-shared-cut-normal-copies {arm} {new}', flush=True)
+            if arm == 'readback':
+                for offset in (normal_a, normal_b):
+                    if os.pwrite(raw.fileno(), bytes(80), offset) != 80:
+                        raise RuntimeError('short selector erasure')
+                os.fsync(raw.fileno())
+                print('M2:ublk-shared-witness-only-after-erasing-normal-pair', flush=True)
+    for arm, member in copies.items():
+        state = 'selected' if selected[arm] else 'advance'
+        boot(opts, f'mixed-{state}:volume-first', member, console=f'mixed-recover-{arm}',
+             expect=('M2:mixed-recovered-and-advanced', 'M2:mixed-clean-export'))
+    boot(opts, 'mixed-final:volume-first', copies['first'],
          expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
 
 

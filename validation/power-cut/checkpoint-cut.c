@@ -416,6 +416,7 @@ static _Thread_local uint64_t selector_generation;
 static _Thread_local unsigned char selector_bytes[80];
 static _Thread_local unsigned char selector_prior[80];
 static _Thread_local int named_pack_selector;
+static _Thread_local int singleton_prefix_selector;
 
 // Lose completion of the resize's selecting barrier, not a trailing
 // full sync that the verified raw singleton can omit.
@@ -654,6 +655,16 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     }
     if (fd == selector_fd && offset == selector_offset && n == sizeof(selector_bytes)) {
         if (memcmp(buf, selector_bytes, sizeof(selector_bytes))) _exit(36);
+        if (singleton_prefix_selector) {
+            unsigned char peer[80], witness[80];
+            off64_t peer_offset = 282624 + ((selector_offset - 282624) ^ 4096);
+            if (real(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
+                real(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
+                memcmp(peer, selector_bytes, sizeof(peer)) ||
+                memcmp(witness, selector_bytes, sizeof(witness))) _exit(35);
+            mark("ublk-shared-joint-selector-readback", selector_offset, selector_generation);
+            for (;;) pause();
+        }
         if (named_pack_selector) {
             unsigned char peer[80], witness[80];
             off64_t peer_offset = 282624 + ((selector_offset - 282624) ^ 4096);
@@ -951,11 +962,36 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                     memcmp(buf, selector_bytes, count)) _exit(35);
                 return real(fd, buf, count, offset);
             }
-            if (access("/count-prepared-root-readback", F_OK) == 0) {
-                if (fd != root_readback.fd || le64toh(birth) != root_readback.receipt_birth ||
-                    root_readback.prefixes != 1) _exit(87);
-                mark(root_readback.extra ? "ublk-prepared-root-reread" : "ublk-prepared-root-read-once",
-                     root_readback.root, root_readback.prefixes + root_readback.extra);
+            if (access("/ordinary-ublk-prefix", F_OK) == 0) {
+                unsigned char peer[80], witness[80];
+                off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
+                ssize_t (*get)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+                if (!get || fd != root_readback.fd || le64toh(birth) != root_readback.receipt_birth ||
+                    root_readback.prefixes != 1 || root_readback.extra) _exit(87);
+                if (get(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
+                    get(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
+                    memcmp(witness, buf, sizeof(witness))) _exit(35);
+                if (selector_fd != -1) {
+                    unsigned char prior[80];
+                    if (fd != selector_fd || offset == selector_offset ||
+                        memcmp(selector_bytes, buf, count) || memcmp(peer, buf, sizeof(peer)) ||
+                        get(fd, prior, sizeof(prior), offset) != sizeof(prior) ||
+                        memcmp(prior, selector_prior, sizeof(prior))) _exit(35);
+                    if (!access("/ublk-prefix-before-second", F_OK)) {
+                        mark("ublk-shared-before-second-selector", offset, selector_generation);
+                        for (;;) pause();
+                    }
+                    return real(fd, buf, count, offset);
+                }
+                if (get(fd, selector_prior, sizeof(selector_prior), offset) != sizeof(selector_prior) ||
+                    memcmp(selector_prior, peer, sizeof(peer)) ||
+                    le64_at(selector_prior) + 1 != selector_generation) _exit(35);
+                mark("ublk-prepared-root-read-once", root_readback.root, root_readback.prefixes);
+                if (!access("/ublk-prefix-before-first", F_OK)) {
+                    mark("ublk-shared-before-first-selector", offset, selector_generation);
+                    for (;;) pause();
+                }
+                singleton_prefix_selector = 1;
             }
             if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
                 pthread_mutex_lock(&mirror_lock);

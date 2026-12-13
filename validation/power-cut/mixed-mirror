@@ -113,8 +113,15 @@ if [ "${mode#pressure-reopen}" != "$mode" ]; then
     $bb grep -q 'pool_state=EXPORTED' /layout.log
 fi
 if [ "$mode" = interrupt ]; then
-    if [ -f /mixed-single-prefix ] && $bb grep -qw 'tidefs_count_prepared_root=1' /proc/cmdline; then
-        : > /cut-selector; : > /observe-receipt; : > /count-prepared-root-readback
+    if [ -f /ordinary-ublk-prefix ]; then
+        : > /cut-selector; : > /count-prepared-root-readback
+        if $bb grep -qw tidefs_ublk_prefix_cut=first /proc/cmdline; then
+            : > /ublk-prefix-before-first
+        elif $bb grep -qw tidefs_ublk_prefix_cut=second /proc/cmdline; then
+            : > /ublk-prefix-before-second
+        else
+            $bb grep -qw tidefs_ublk_prefix_cut=readback /proc/cmdline
+        fi
     elif [ -f /mixed-receipt ]; then
         : > /cut-selector; : > /observe-receipt
         if [ "$($bb cat /mixed-receipt)" = prepare ]; then

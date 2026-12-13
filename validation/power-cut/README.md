@@ -426,14 +426,20 @@ changes and syncs an existing guard page on the same ublk descriptor.
 This gives the cold owner a receipt-generation reservation before the next
 write is armed. Both recovery arms must retain that exact guard change.
 
-The first cut requires a completed member barrier for one positioned append
-containing new dependency/receipt pairs, the Pool root and its unselected
-receipt. A fresh owner must see the acknowledged data, not the interrupted
-write. The other cut requires the first selector sync, one read of the
-complete prepared prefix and no separate read of the prepared root frame.
-A fresh owner must see the exact selected successor. Both recovery arms
-advance the file and volume and export cleanly; a subsequent reopen checks
-the final bytes. This is a guest interruption, not a physical power cut.
+The fixture follows the bounded singleton path. It observes one full
+readback of the prepared prefix, with no separate read of the prepared
+root frame, and matches the witness and normal selector bytes to the same
+receipt birth. It kills QEMU with the second sync unanswered:
+
+| Stop point | Required cold result |
+| --- | --- |
+| Before the first normal write | Both normal copies still select the predecessor. Ignore the newer witness. |
+| Before the second normal write | The first copy is visible in the guest. If it survives the cut, reopen the exact successor; if not, reopen the exact predecessor. There is no intervening sync. |
+| At the first normal readback after the joint barrier | Both normal copies and the witness select the successor. Erase both normal copies offline and reopen the exact successor via the witness. |
+
+Every fresh owner checks the entire file and volume, advances both and
+exports cleanly. The first arm reopens again to check the final bytes.
+This tests guest interruption, not physical power loss.
 
 ## Named ublk: read a fragmented range
 
