@@ -856,6 +856,24 @@ Proof.
   rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. tauto.
 Qed.
 
+(* Buffered positioned admission can retain only the committed layout.
+   Recheck EOF, the only dirty extent, and strict overlap under the owner. *)
+Definition mirror_buffered_overwrite {A : Type}
+    same_eof one_extent same_chunk current (lo hi dirty_lo dirty_hi : nat) (layout : A) :=
+  if same_eof && one_extent && same_chunk && current && (lo <? dirty_hi) && (dirty_lo <? hi)
+  then Some layout else None.
+
+Theorem mirror_buffered_overwrite_requires_live_overlap {A : Type}
+    same_eof one_extent same_chunk current lo hi dirty_lo dirty_hi (layout : A) :
+  mirror_buffered_overwrite same_eof one_extent same_chunk current lo hi dirty_lo dirty_hi layout = Some layout ->
+  same_eof = true /\ one_extent = true /\ same_chunk = true /\ current = true /\
+  lo < dirty_hi /\ dirty_lo < hi.
+Proof.
+  unfold mirror_buffered_overwrite.
+  destruct (_ && _) eqn:ok; try discriminate.
+  rewrite !andb_true_iff, !Nat.ltb_lt in ok. tauto.
+Qed.
+
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared
    encoding is not the selected checkpoint or an fsync acknowledgement. *)
