@@ -7218,6 +7218,71 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn live_pool_properties_refuse_unused_supplied_devices() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-property-roster");
+    json(pool.create().arg("--no-mount"));
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let blank_digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&blank).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = blank_digest();
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import")
+        .join(imported["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let get = |paths: &[&Path]| {
+        let mut command = ctl();
+        command.args(["pool", "get", &pool.name, "perf.write-workers"]);
+        if !paths.is_empty() {
+            command.arg("--devices").args(paths);
+        }
+        command
+    };
+    let set = |value: &str, paths: &[&Path]| {
+        ctl().args(["pool", "set", &pool.name, value, "--devices"])
+            .args(paths).output().unwrap()
+    };
+    success(set("perf.write-workers=2", &[&pool.member]));
+    assert_eq!(json(&mut get(&[&pool.member]))["value"], 2);
+
+    let reason = "every supplied device must be a selected Pool member";
+    for paths in [[pool.member.as_path(), blank.as_path()], [&blank, &pool.member]] {
+        let refused = set("perf.write-workers=3", &paths);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(reason), "{refused:?}");
+
+        let refused = get(&paths).arg("--json").output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(report, serde_json::json!({"ok": false, "operation": "get", "error": reason}));
+
+        let refused = ctl().args(["pool", "list-props", &pool.name, "--devices"])
+            .args(paths).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(reason), "{refused:?}");
+    }
+    assert_eq!(json(&mut get(&[]))["value"], 2);
+    let listed = success(ctl().args(["pool", "list-props", &pool.name, "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert!(String::from_utf8_lossy(&listed).contains("perf.write-workers"));
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(blank_digest(), before);
+    pool.export();
+    assert_eq!(json(&mut get(&[&pool.member]))["value"], 2);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_pool_status_refuses_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-status-roster");
