@@ -4411,6 +4411,10 @@ device transform. Explicit list and hold now refuse before contacting the
 owner. Member bytes, modification times, the claim, and the hold count stay
 unchanged. Unencrypted paths and name-only operations still work.
 
+**Taken — session e384, validate selected device layouts in ordinary snapshot preflight.**
+Refuse malformed selected device layouts before routing to a live owner
+or opening an offline inspection. Keep existing import and recovery checks.
+
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
 image. Both `dataset list` and `pool status` now refuse that image before
