@@ -140,6 +140,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "dataset create volume",
     "dataset defrag",
     "filesystem create",
+    #[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
+    "filesystem guest",
     "filesystem mount",
     "filesystem probe-canonical-fuse",
     "filesystem probe-selected-root",

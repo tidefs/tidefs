@@ -651,6 +651,7 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
         #[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
         FilesystemCommand::Guest(args) => {
+            let _guard = super::authz::require_local_only("filesystem guest");
             if let Err(error) = guest::run(args) {
                 eprintln!("tidefsctl filesystem guest: {error}");
                 process::exit(1);

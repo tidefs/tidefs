@@ -731,8 +731,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "filesystem seal-key",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "seal filesystem keys through owner authority or explicit devices",
+        routing: RoutingSemantics::LiveOwner,
+        summary: "seal filesystem keys through the imported Pool owner; explicit devices only identify the owner",
     },
     CommandSurface {
         path: "filesystem upgrade",
@@ -811,8 +811,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "volume seal-key",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "seal volume keys through owner authority or explicit devices",
+        routing: RoutingSemantics::LiveOwner,
+        summary: "seal volume keys through the imported Pool owner; explicit devices only identify the owner",
     },
     CommandSurface {
         path: "volume get",
@@ -835,8 +835,8 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
         path: "pool rotate-key",
         class: CommandClass::PublicOperator,
-        routing: RoutingSemantics::LiveOwnerOrOfflineInput,
-        summary: "rotate the Pool wrapping key through owner authority or explicit devices",
+        routing: RoutingSemantics::LiveOwner,
+        summary: "rotate the wrapping key through the imported Pool owner; explicit devices only identify the owner",
     },
     #[cfg(feature = "receive-merge")]
     CommandSurface {

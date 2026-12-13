@@ -1,6 +1,18 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith.PeanoNat Bool.Bool.
 
+(* CLI locality is checked before accepting a handoff. A local context is
+   necessary but does not confer authority over a peer or Pool. *)
+Definition may_acquire_pool (local_context peer_bound : bool) : bool :=
+  local_context && peer_bound.
+
+Theorem pool_claim_requires_local_context_and_bound_peer local_context peer_bound :
+  may_acquire_pool local_context peer_bound = true ->
+  local_context = true /\ peer_bound = true.
+Proof. apply andb_true_iff. Qed.
+
+Print Assumptions pool_claim_requires_local_context_and_bound_peer.
+
 (* The supervisor chooses a fixed persona and a named filesystem. The
    admitted Pool owner supplies the exact dataset and inherited policy.
    Wire parsing, memory bounds and Pool durability are separate premises. *)

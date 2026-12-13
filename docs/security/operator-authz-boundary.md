@@ -106,6 +106,7 @@ product-grade.
 | `dataset create filesystem` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a filesystem using the same options as filesystem create |
 | `dataset create volume` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a volume using the same options as volume create |
 | `dataset defrag` | `public-operator` | `live-owner` | `local-only` | `visible` | merge compatible extent-map entries in a named mounted filesystem |
+| `filesystem guest` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one exclusively owned local filesystem to a preauthorized virtiofs peer |
 | `filesystem mount` | `public-operator` | `live-owner` | `local-only` | `visible` | mount a filesystem through the imported Pool owner |
 | `filesystem umount` | `public-operator` | `live-owner` | `local-only` | `visible` | unmount a filesystem without exporting its Pool |
 | `filesystem list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list filesystems through owner authority or explicit devices |
@@ -120,6 +121,7 @@ product-grade.
 | `volume create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create block volumes through owner authority or explicit devices |
 | `volume attach` | `public-operator` | `live-owner` | `local-only` | `visible` | expose one named block volume through its imported Pool owner |
 | `volume detach` | `public-operator` | `live-owner` | `local-only` | `visible` | drain one named block volume without exporting its Pool |
+| `volume scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | verify one committed local volume without repair |
 | `volume list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list block volumes through owner authority or explicit devices |
 | `volume resize` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | resize block volumes through owner authority or explicit devices |
 | `volume destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy block volumes through owner authority or explicit devices |
@@ -149,6 +151,8 @@ product-grade.
 | `cluster volume-status` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | query authenticated block quorum reservations without opening local Pool or holder state |
 | `cluster volume-recover-return` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | replay a checkpointed block holder return without reopening admission |
 | `cluster volume-recall` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request an exact block grant recall without confirming drain or return |
+| `cluster volume-maintenance` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | quorum-confirmed block acquisition hold or exact resume |
+| `cluster volume-learner` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | admit, serve or confirm a nonvoting block learner without changing quorum |
 | `cluster volume-retire-holder` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | commit permanent retirement for this block holder without releasing any grants |
 | `cluster volume-create-deployment` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | publish a checked public block deployment bundle without changing membership |
 | `cluster volume-install-seed` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | install one exact exported block seed onto a blank Linux member without enrollment |

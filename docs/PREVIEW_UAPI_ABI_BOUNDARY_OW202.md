@@ -105,6 +105,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `block attach-writer` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | attach a managed Linux ublk writer authorized by the configured quorum |
 | `block attach-reader` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | attach a read-only clustered volume with quorum authority and RDMA payloads |
 | `block cluster-guest` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | serve a quorum-owned writer to one local vhost-user-blk VMM |
+| `block guest` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one ordinary local Pool volume to a private local VMM socket |
 | `block guest-read-only` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one verified read-only volume from an explicit member to a private local VMM socket |
 | `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |
@@ -118,13 +119,14 @@ Command groups must not claim stronger stability than the class recorded here:
 | `dataset create filesystem` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a filesystem using the same options as filesystem create |
 | `dataset create volume` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create a volume using the same options as volume create |
 | `dataset defrag` | `public-operator` | `live-owner` | `local-only` | `visible` | merge compatible extent-map entries in a named mounted filesystem |
+| `filesystem guest` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one exclusively owned local filesystem to a preauthorized virtiofs peer |
 | `filesystem mount` | `public-operator` | `live-owner` | `local-only` | `visible` | mount a filesystem through the imported Pool owner |
 | `filesystem umount` | `public-operator` | `live-owner` | `local-only` | `visible` | unmount a filesystem without exporting its Pool |
 | `filesystem list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list filesystems through owner authority or explicit devices |
 | `filesystem destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy filesystems through owner authority or explicit devices |
 | `filesystem rename` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rename filesystems through owner authority or explicit devices |
 | `filesystem set-strategy` | `public-operator` | `live-owner-or-offline-input` | `local-only-when-mutating` | `visible` | set filesystem feature strategy through owner authority or explicit devices |
-| `filesystem seal-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | seal filesystem keys through owner authority or explicit devices |
+| `filesystem seal-key` | `public-operator` | `live-owner` | `local-only` | `visible` | seal filesystem keys through the imported Pool owner; explicit devices only identify the owner |
 | `filesystem upgrade` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | enable supported filesystem features through owner authority or explicit devices |
 | `filesystem get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read filesystem properties through owner authority or explicit devices |
 | `filesystem set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set filesystem properties through owner authority or explicit devices |
@@ -132,15 +134,16 @@ Command groups must not claim stronger stability than the class recorded here:
 | `volume create` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | create block volumes through owner authority or explicit devices |
 | `volume attach` | `public-operator` | `live-owner` | `local-only` | `visible` | expose one named block volume through its imported Pool owner |
 | `volume detach` | `public-operator` | `live-owner` | `local-only` | `visible` | drain one named block volume without exporting its Pool |
+| `volume scrub` | `public-operator` | `live-owner` | `unguarded` | `visible` | verify one committed local volume without repair |
 | `volume list` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list block volumes through owner authority or explicit devices |
 | `volume resize` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | resize block volumes through owner authority or explicit devices |
 | `volume destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy block volumes through owner authority or explicit devices |
 | `volume rename` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rename block volumes through owner authority or explicit devices |
-| `volume seal-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | seal volume keys through owner authority or explicit devices |
+| `volume seal-key` | `public-operator` | `live-owner` | `local-only` | `visible` | seal volume keys through the imported Pool owner; explicit devices only identify the owner |
 | `volume get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read volume properties through owner authority or explicit devices |
 | `volume set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set volume properties through owner authority or explicit devices |
 | `volume list-props` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list volume property definitions and effective values |
-| `pool rotate-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rotate the Pool wrapping key through owner authority or explicit devices |
+| `pool rotate-key` | `public-operator` | `live-owner` | `local-only` | `visible` | rotate the wrapping key through the imported Pool owner; explicit devices only identify the owner |
 | `merge resolve` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | resolve receive conflicts into a local inventory document |
 | `merge validate` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | validate a resolved receive conflict inventory read-only |
 | `merge show` | `public-operator` | `passive-diagnostic` | `unguarded` | `visible` | display a receive conflict inventory read-only |
@@ -161,6 +164,8 @@ Command groups must not claim stronger stability than the class recorded here:
 | `cluster volume-status` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | query authenticated block quorum reservations without opening local Pool or holder state |
 | `cluster volume-recover-return` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | replay a checkpointed block holder return without reopening admission |
 | `cluster volume-recall` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request an exact block grant recall without confirming drain or return |
+| `cluster volume-maintenance` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | quorum-confirmed block acquisition hold or exact resume |
+| `cluster volume-learner` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | admit, serve or confirm a nonvoting block learner without changing quorum |
 | `cluster volume-retire-holder` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | commit permanent retirement for this block holder without releasing any grants |
 | `cluster volume-create-deployment` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | publish a checked public block deployment bundle without changing membership |
 | `cluster volume-install-seed` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | install one exact exported block seed onto a blank Linux member without enrollment |
