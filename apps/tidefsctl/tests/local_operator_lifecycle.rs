@@ -5768,6 +5768,7 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
     let snapshot = format!("{volume}@base");
     let missing = format!("{volume}@missing");
     let clone = format!("{}/copy", pool.name);
+    let nested = format!("{volume}/nested");
     let offline = |args: &[&str]| {
         ctl().args(args).arg("--devices").arg(&pool.member).output().unwrap()
     };
@@ -5778,9 +5779,11 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
         blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
     };
     let before = digest();
+    let modified = fs::metadata(&pool.member).unwrap().modified().unwrap();
     for (out, reason) in [
         (create(&clone, &missing), "not found"),
         (create(&volume, &snapshot), "target already exists"),
+        (create(&nested, &snapshot), "parent dataset is not a filesystem"),
     ] {
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(out.stdout.is_empty(), "{out:?}");
@@ -5798,9 +5801,14 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
         },
     ).unwrap();
     assert_eq!(digest(), before);
+    assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), modified);
     assert!(String::from_utf8_lossy(&success(create(&clone, &snapshot))).contains("volume clone 'copy'"));
     let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
-    assert!(catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == clone), "{catalog}");
+    let rows = catalog["items"].as_array().unwrap();
+    for present in [&clone, &snapshot] {
+        assert!(rows.iter().any(|row| row["name"] == *present), "{catalog}");
+    }
+    assert!(!rows.iter().any(|row| row["name"] == nested), "{catalog}");
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
 }
 
@@ -6228,6 +6236,34 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     pool.mount_dataset_again(dataset, &["--read-only"], &extra_members);
     assert_eq!(fs::read(file).unwrap(), b"new live bytes");
     pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_volume_clone_requires_a_filesystem_destination_parent() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-clone-parent");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let target = |name| format!("{}/{name}", pool.name);
+    let source = target("source");
+    let snapshot = format!("{source}@base");
+    json(ctl().args(["volume", "create", &source, "--size", "1MiB"]));
+    json(ctl().args(["filesystem", "create", &target("directory"), "--no-mount"]));
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let create = |path| ctl().args(["snapshot", "clone", "create", &target(path), &snapshot])
+        .output().unwrap();
+    let list = || json(ctl().args(["volume", "list", "--pool", &pool.name]))["items"].clone();
+    let before = list();
+    let refused = create("source/nested");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("parent dataset is not a filesystem"), "{refused:?}");
+    assert_eq!(list(), before);
+    success(create("directory/nested"));
+    pool.export();
+    let reopened = json(ctl().args(["volume", "get", &target("directory/nested"), "space.capacity", "--devices"])
+        .arg(&pool.member));
+    assert_eq!(reopened["value"], 1 << 20, "{reopened}");
 }
 
 #[test]
