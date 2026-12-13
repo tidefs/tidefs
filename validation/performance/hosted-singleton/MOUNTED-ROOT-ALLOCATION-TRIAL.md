@@ -164,3 +164,40 @@ both members, and the fixture checks each returned payload in full.
 | --- | --- |
 | Cross-Pool runner | `8af7e26b0719ddbf2429ef12f3a0833db5082786015f1668364554602f1e1406` |
 | Linux mounted width run | `a7d7441dde703892676f55dd989d7793a8270565c94cde54e13516112cc529fc` |
+
+## Shared WRITE transfers a body before the Pool selects it
+
+The Pool reserves a free detached slot and sends one framed body to the
+existing host WRITE service. After transfer, the Pool syncs and reads back
+that exact frame. The normal file commit then selects both the file and its
+allocation. The worker does not write root selectors or append a receipt.
+
+To reproduce, build the CLI and `tidefs-host-append-write` with the same
+features as the READ trial. In a disposable source copy, run
+`python3 validation/local-read-progress/instrument-append-provider.py .` and
+rebuild the worker. Use that worker as `--provider` and the uninstrumented
+CLI. Run `--held-write success` and `--held-write owner-loss` separately.
+
+- Before transfer, both selector copies were unchanged and file `fsync`
+  had not replied. A same-mount read on a previously opened handle returned
+  the exact unrelated file bytes.
+- After transfer and `fsync` success, both selectors changed. The new
+  body occupied offset 129757184 at birth 4100. Read-only import verified
+  the acknowledged content.
+- After a process cut, the worker still wrote the reserved frame, but
+  neither selector changed. Read-only import recovered the empty target
+  and the exact unrelated file.
+
+The trial covers one fresh, plain 128 KiB buffered write followed by `fsync`.
+It holds other mutations during the transfer, and it does not qualify
+same-Pool write/write concurrency or power-loss recovery. Opening a new
+read handle during the reservation can wait; the passing read used an
+already-open handle.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Linux implementation | `e817863706ebf0d841934d6cae69720922876953` |
+| Linux CLI | `146dd830790a58dd19d936a72c9bf8b10254841ad38001cbf5840108a0be1ec1` |
+| Instrumented WRITE provider | `ae8090fbc66dd5399331a519ec98961ce946d8c427c2b6acc261cba9300ed13d` |
+| Linux runner | `0d67ddaa9bddb98c74842fb1418d13019d6666145bc90fef488f80a163301f31` |
+| Linux mounted log | `f674960234ae1fb89d49639f944be078e171a65a4bb7a468aa81801abe90ed7c` |

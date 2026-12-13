@@ -14,9 +14,12 @@ import sys
 import time
 from select import select
 
-if len(sys.argv) == 3 and sys.argv[1] == '--read-actor':
+if len(sys.argv) == 3 and sys.argv[1] in ('--read-actor', '--ready-read-actor'):
     fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
     try:
+        if sys.argv[1] == '--ready-read-actor':
+            print('open', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
         with mmap.mmap(-1, 128 << 10) as data:
             try:
                 count = os.preadv(fd, [data], 0)
@@ -27,6 +30,19 @@ if len(sys.argv) == 3 and sys.argv[1] == '--read-actor':
         os.close(fd)
     sys.exit(0)
 
+if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
+    with open(sys.argv[2], 'r+b', buffering=0) as f:
+        data = hashlib.shake_256(b'b').digest(128 << 10)
+        assert f.write(data) == len(data)
+        print('written', flush=True)
+        try:
+            os.fsync(f.fileno())
+        except OSError as error:
+            print(f'error {errno.errorcode[error.errno]}', flush=True)
+            sys.exit(1)
+        print('synced', flush=True)
+    sys.exit(0)
+
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
 parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
@@ -35,13 +51,14 @@ cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
 cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
+cases.add_argument('--held-write', choices=['success', 'owner-loss'])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
     parser.error('--cut requires an absolute --shim path to the selector interposer')
-if (args.held_read or args.read_width) and not args.provider:
-    parser.error('--held-read and --read-width require --provider')
+if (args.held_read or args.read_width or args.held_write) and not args.provider:
+    parser.error('hosted cases require --provider')
 cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
 root.mkdir()
@@ -226,6 +243,91 @@ def cross_pool_read(first, A, B):
             sp.run(['umount', '--lazy', '--no-canonicalize', point_b], timeout=10, check=True)
 
 
+def hosted_write(first, A, B):
+    global owner
+    runtime = root / 'host'
+    held, release = (root / mark for mark in ('held', 'release'))
+    runtime.mkdir(mode=0o700)
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    worker = actor = guard = None
+
+    def until(check, process, timeout):
+        deadline = time.monotonic() + timeout
+        while not check():
+            assert process.poll() is None and time.monotonic() < deadline, 'provider rendezvous timed out'
+            time.sleep(.005)
+
+    def selectors():
+        with member.open('rb') as f:
+            return [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720)]
+
+    def line(process, expected):
+        assert select([process.stdout], [], [], 3)[0], expected
+        actual = process.stdout.readline().strip()
+        assert actual == expected, actual
+
+    try:
+        write('target', b'')
+        export()
+        marks = dict(QA_APPEND_A=str(member), QA_APPEND_HELD=str(held), QA_APPEND_RELEASE=str(release))
+        with (root / 'provider.log').open('xb') as log:
+            worker = sp.Popen([args.provider.resolve(strict=True), runtime, '1'], env=dict(env, **marks),
+                              stdout=log, stderr=sp.STDOUT)
+        until((runtime / 'append-write').is_socket, worker, 3)
+        env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(runtime)
+        mount('hosted-write')
+        guard = sp.Popen([sys.executable, __file__, '--ready-read-actor', point / 'file'],
+                         stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+        line(guard, b'open')
+        baseline = selectors()
+        actor = sp.Popen([sys.executable, __file__, '--write-actor', point / 'target'],
+                         stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0)
+        line(actor, b'written')
+        until(lambda: held.is_file() and held.stat().st_size != 0, actor, 2)
+        offset = int(held.read_text())
+        assert offset == first[0] + 132 * 1024, (offset, first)
+        assert selectors() == baseline and locations(B) == []
+        guard.stdin.write(b'g')
+        guard.stdin.flush()
+        line(guard, f'data {len(A)} {hashlib.sha256(A).hexdigest()}'.encode())
+        # The read may reply while FLUSH/RELEASE still waits for the writer.
+        assert not select([actor.stdout], [], [], 0)[0] and selectors() == baseline
+        print('host WRITE held at detached slot', offset, 'no selector changed; same-mount read exact', flush=True)
+        if args.held_write == 'owner-loss':
+            owner.kill()
+            assert owner.wait(timeout=5) == -9
+            owner = None
+            assert actor.wait(timeout=5) != 0 and b'synced' not in actor.stdout.read()
+            if mounted():
+                sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+            assert not mounted()
+            os.write(gate, b'g')
+            until(lambda: bool(locations(B)), worker, 3)
+            assert selectors() == baseline
+        else:
+            os.write(gate, b'g')
+            line(actor, b'synced')
+            assert actor.wait(timeout=5) == 0
+            assert sum(a != b for a, b in zip(selectors(), baseline)) == 2
+            [(actual, birth)] = locations(B)
+            assert actual == offset and birth > first[1]
+            print('selected hosted slot', actual, birth, flush=True)
+            export()
+        del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE']
+        mount('hosted-write-reopen', '--read-only')
+        assert (point / 'file').read_bytes() == A
+        assert (point / 'target').read_bytes() == (B if args.held_write == 'success' else b'')
+        export()
+    finally:
+        os.write(gate, b'g' * 8)
+        os.close(gate)
+        for process in (actor, guard, worker):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+
 def hosted_case(first, original, A, B, C):
     runtime = root / 'host'
     held, release, released = (root / mark for mark in ('held', 'release', 'released'))
@@ -320,6 +422,9 @@ try:
     first, first_birth = result[0]
     print('first', first, first_birth, flush=True)
     assert (point / 'file').read_bytes() == A
+    if args.held_write:
+        hosted_write(result[0], A, B)
+        sys.exit(0)
     if args.held_read:
         hosted_case(result[0], result, A, B, C)
         sys.exit(0)
