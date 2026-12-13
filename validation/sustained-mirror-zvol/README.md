@@ -422,6 +422,36 @@ The two carrier logs matched byte for byte. Rocq independently checked
 | Parent six-boot console manifest | `a6db3974279fec2381ef028c727e0cd28cfc8a5c81bd24f8915aca40273975d6` |
 | Trial six-boot console manifest | `4f4653ceefa76f44aa400cde585eb70f140f4f7f0330db5a01478166629e1d7f` |
 
+#### The parent also timed out after rollback at 1 GiB
+
+Another same-media replay sampled the guest's block and file-cache counters
+at the start and end of the first mount, the offline rollback and the
+second mount. Both readiness waits kept their original 500-poll limit.
+The parent reached the first verified read and completed rollback, then
+hit the same `wait=fuse` timeout as the initial compact trial. Its owner
+had opened the two block devices but was not yet ready. This reproduces
+the boundary without the compact check; it does not prove that the patch
+has no effect on the tail.
+
+| Guest RAM | Build | Remount wall time | File-cache refaults |
+| --- | --- | ---: | ---: |
+| 1 GiB | Parent | 24.772 s; 27.116 s; timeout at 27.753 s | 222,919; 234,910; 253,403 |
+| 1 GiB | Compact | 21.649 s; 21.249 s; 16.613 s | 222,125; 231,222; 203,380 |
+| 2 GiB | Parent | 11.008 s | 0 |
+| 2 GiB | Compact | 9.363 s | 0 |
+
+At 2 GiB, both matched remounts read 456.50 MiB across the members. The 1 GiB
+parent read 1,450.41 MiB by the timeout; the extra 993.91 MiB agrees within
+one 4 KiB page with the 253,403 refaults. Neither swap counter moved.
+These are guest-wide totals, not a way to identify which reads to omit.
+All other replays verified the rolled-back volume and exported cleanly.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Phase replay log | `49e6bed4010b16c036b3fe40bb3c74e5837bac8ad71fc80a40093cf23e56682e` |
+| Parent timeout console | `a688dc5842d5bd7890f8069dffddc9892d7d4c515f0887bac2d84d543a559e94` |
+| Nine-console manifest, including the 2 GiB smoke | `908fc54d32476d6085fd92463278891e24cdc36b4ff36ed69e9eb67075aa118c` |
+
 #### Generation density on the exported mirror
 
 The [same current slots](#receipt-locality-on-the-exported-mirror) held
