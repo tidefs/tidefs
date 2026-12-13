@@ -7,7 +7,7 @@ from migen import C, Case, Cat, ClockDomainsRenamer, If, Mux, Signal
 from block import BlockService, StagedVolume
 from files import FileService
 from file_link import FileLink
-from link import StorageLink
+from link import Attachment, StorageLink
 from mac import MacBridge
 from pcie import PcieBridge
 from virtqueue import BlockSpan, SplitQueue, table_ranges
@@ -89,7 +89,8 @@ class VirtioFunction(LiteXModule):
         required = 6 if block else 0
         address, data = self.address, self.data
         lo = data[:16]
-        write = self.valid & self.write & ~ctrl.draining
+        self.bound = Signal()
+        write = self.bound & self.valid & self.write & ~ctrl.draining
         word = write & (self.enable == 15)
         half = write & (self.enable == 3)
         self.comb += [
@@ -217,18 +218,32 @@ class VirtioCard(LiteXModule):
             self.comb += q.store.extent.eq((layout.hip, layout.fs)[number])
             stores.append((prefix + '_ddr_', q.store))
             services.append(q)
-        self.file_link = files = FileLink(self.cold_reset, *services)
+        self.net_owner = net = Attachment()
+        self.file_owner = file = Attachment()
+        self.file_link = files = FileLink(self.cold_reset | file.install, *services)
         self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
-        self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated)
+        self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated, net.install)
         self.staging = staging = StagedVolume(volume)
         self.vol_serial = volume.serial
         self.link = link = StorageLink(b'TIDEBLK1')
         link.connect_volume(volume, staging, self.flush_negotiated)
-        self.net_generation = link.generation
-        for prefix, port in (('net_', link), ('file_', files)):
+        for prefix, f, owner, port in (('net_', blk, net, link), ('file_', fs, file, files)):
+            ctrl = f.control
+            self.comb += [
+                owner.cold_reset.eq(self.cold_reset), owner.drained.eq(ctrl.drained),
+                owner.quiet.eq((ctrl.status == 0) & ~ctrl.draining & ~ctrl.flr & ~f.valid),
+                f.bound.eq(owner.bound), owner.generation.eq(port.generation),
+                port.session.eq(owner.current), port.key.eq(owner.active_key),
+                port.minimum_generation.eq(Mux(self.cold_reset, 0, owner.minimum_generation)),
+                port.stream_reset.eq(self.cold_reset), port.online.eq(owner.online & owner.bound),
+            ]
+            for field in ('mac_local', 'mac_peer', 'attachment', 'timeout'):
+                self.comb += getattr(port, field).eq(getattr(owner, field))
             for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                          'minimum_generation', 'online', 'fenced'):
-                setattr(self, prefix + field, getattr(port, field))
+                          'minimum_generation', 'online', 'load', 'retire', 'bound'):
+                setattr(self, prefix + field, getattr(owner, field))
+            setattr(self, prefix + 'generation', port.generation)
+            setattr(self, prefix + 'fenced', port.fenced)
             domains = {d: prefix + d for d in ('tx', 'rx')}
             mac = ClockDomainsRenamer(domains)(MacBridge())
             self.submodules += mac

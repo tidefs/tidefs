@@ -63,9 +63,12 @@ module card_test;
   reg [159:0] vol_serial;
   wire [47:0] net_mac_local=48'h010000000002, net_mac_peer=48'h020000000002;
   wire [63:0] net_attachment=64'h42;
-  wire [63:0] net_generation;
+  wire [63:0] net_generation, file_generation;
+  wire net_bound, file_bound;
+  reg net_load=0, net_retire=0, file_load=0, file_retire=0;
   reg [63:0] net_session=1, net_minimum_generation;
-  wire [255:0] net_key={32{8'h73}};
+  // The trusted owner need not keep its load bus live after installation.
+  wire [255:0] net_key=net_load ? {32{8'h73}} : 0;
   reg [31:0] net_timeout=1024;
   reg net_online=1, net_tx_ready=0, net_rx_valid=0, net_rx_last=0, net_rx_good=1;
   reg [7:0] net_rx_keep=255;
@@ -94,7 +97,7 @@ module card_test;
   wire [47:0] file_mac_local=48'h030000000002, file_mac_peer=48'h040000000002;
   wire [63:0] file_attachment=64'h43;
   reg [63:0] file_session=0, file_minimum_generation;
-  wire [255:0] file_key={32{8'h64}};
+  wire [255:0] file_key=file_load ? {32{8'h64}} : 0;
   reg [31:0] file_timeout=4096;
   reg file_online=0, file_tx_ready=0, file_rx_valid=0, file_rx_last=0, file_rx_good=1;
   wire [7:0] file_rx_keep=255;
@@ -461,19 +464,42 @@ module card_test;
       repeat(3) tick;
     end
   endtask
-  task rebind;
+  task install_block;
     begin
-      // The old exclusive owner is quiescent. Re-read its root, retire
-      // the session on the peer and supply a new, non-reused binding.
-      net_session=net_session+1;
+      net_load=1; tick; net_load=0; net_online=1;
+      if(!net_bound || net_fenced || net_generation!==net_minimum_generation)
+        $fatal(1,"block attachment failed");
+    end
+  endtask
+  task cold_start;
+    begin
+      net_online=0; cold_reset=1; tick; cold_reset=0;
+      if(net_bound || file_bound) $fatal(1,"attached on cold reset");
+      install_block;
+    end
+  endtask
+  task rebind;
+    reg [63:0] generation;
+    begin
+      wr(0,20,1,0); rd(0,20,0); admitted[0]=0;
+      net_retire=1; tick; // still online
+      if(!net_bound) $fatal(1,"retired online block attachment");
+      net_online=0; tick; net_retire=0;
+      if(net_bound) $fatal(1,"block retirement");
+      wr(0,20,1,1); rd(0,20,0); // no guest admission while detached
+      generation=net_generation;
+      net_minimum_generation=generation; net_load=1; tick; // same session
+      if(net_bound) $fatal(1,"reused block session");
+      net_session=net_session+1; net_minimum_generation=generation-1; tick;
+      if(net_bound || net_generation!==generation) $fatal(1,"block rollback");
+      net_minimum_generation=generation; net_retire=1; tick;
+      if(net_bound) $fatal(1,"simultaneous load and retirement");
+      net_load=0; net_retire=0;
       $display("bind %d",net_session); $fflush();
       if(!$fgets(line,32'h80000000) || $sscanf(line,"bound %h",net_minimum_generation)!=1)
         $fatal(1,"no new attachment");
-      cold_reset=1; tick; cold_reset=0;
-      setup(0); setup(1); setup(2); negotiate(0); ring(0,0,0);
-      negotiate(1); ring(1,0,1); ring(1,1,2);
-      wr(0,20,1,15); admitted[0]=1;
-      if(net_fenced || net_generation!==net_minimum_generation) $fatal(1,"failed rebind");
+      install_block;
+      setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); admitted[0]=1;
     end
   endtask
   task volume(input integer op, input integer cut);
@@ -574,10 +600,24 @@ module card_test;
   integer unique_id;
   task mount_files;
     begin
-      file_online=1; file_session=file_session+1;
+      file_online=0;
+      if(file_bound) begin
+        file_retire=1; tick; file_retire=0;
+        if(file_bound) $fatal(1,"file retirement");
+        file_load=1; tick; file_load=0;
+        if(file_bound) $fatal(1,"reused file session");
+      end
+      file_session=file_session+1;
+      if(file_generation>1) begin
+        file_minimum_generation=file_generation-1; file_load=1; tick; file_load=0;
+        if(file_bound) $fatal(1,"file generation rollback");
+      end
       $display("mount %d",file_session); $fflush();
       if(!$fgets(line,32'h80000000) || $sscanf(line,"mounted %h",file_minimum_generation)!=1)
         $fatal(1,"no file attachment");
+      file_load=1; tick; file_load=0; file_online=1;
+      if(!file_bound || file_fenced || file_generation!==file_minimum_generation)
+        $fatal(1,"file attachment failed");
     end
   endtask
   task prepare_file(input integer op, input integer n, input integer capacity);
@@ -683,7 +723,7 @@ module card_test;
   task pcie_clocks;
     integer b,f;
     begin
-      cold_reset=1; tick; cold_reset=0; admitted=1;
+      cold_start; admitted=1;
       // An accepted BAR must survive a stopped system clock. Change the
       // input bus at once. Then run sys with the PCIe clock stopped.
       bar_valid=1; bar_function=1; bar_address='h300; bar_enable=15; bar_reply_ready=0; #1;
@@ -736,7 +776,7 @@ module card_test;
     begin
       // Give block all three pages. Cross the first boundary with a
       // readable header and the second with the writable serial number.
-      cold_reset=1; tick; cold_reset=0; admitted=1; cross_page=1;
+      cold_start; admitted=1; cross_page=1;
       blk_limit=BASE+12288; setup(0);
       put(0,8,BASE+4093); put(4093,16,8);
       put(16,8,BASE+8185); put(24,4,21);
@@ -757,7 +797,7 @@ module card_test;
   task dma_faults;
     integer before_reset;
     begin
-      cold_reset=1; tick; cold_reset=0; admitted=1;
+      cold_start; admitted=1;
       setup(0); negotiate(0); ring(0,0,0);
       // A split header: fail the second read. The first byte cannot be
       // delivered alone or authorize any guest write.
@@ -805,16 +845,19 @@ module card_test;
       while(!blk_irq) tick;
       rd(0,'h200,2); before_reset=resets;
       blk_flr=1; tick; blk_flr=0; repeat(20) tick;
-      if(!blk_quarantine || fs_quarantine || resets!=before_reset || releases[0])
+      net_online=0; net_retire=1; tick; net_retire=0;
+      if(!net_bound || !blk_quarantine || fs_quarantine || resets!=before_reset || releases[0])
         $fatal(1,"failed drain released");
       // Only destructive isolation can recover. A wrong-function return
       // makes the shared endpoint suspect, not just the requesting queue.
-      cold_reset=1; tick; cold_reset=0;
+      cold_start;
       setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
       while(!pending[0]) tick;
       wrong_function=1; tick; wrong_function=0;
       if(!blk_quarantine || !fs_quarantine) $fatal(1,"misrouted completion");
       blk_flr=1; fs_flr=1; tick; blk_flr=0; fs_flr=0; repeat(6) tick;
+      net_online=0; net_retire=1; repeat(12) tick; net_retire=0;
+      if(!net_bound) $fatal(1,"retired quarantined owner");
       if(!blk_quarantine || !fs_quarantine || blk_reset_done || fs_reset_done || !stalls || !drains)
         $fatal(1,"quarantine cleared");
       $display("PASSED shared DMA stalls, split read failure, posted writes and quarantine");
@@ -824,14 +867,14 @@ module card_test;
   initial begin
     if(!$fgets(line,32'h80000000) || $sscanf(line,"attach %h %h %h",sectors,net_minimum_generation,vol_serial)!=3)
       $fatal(1,"no attachment");
-    setup(0); setup(1); setup(2); tick; cold_reset=0;
+    setup(0); setup(1); setup(2); cold_start;
     rd(0,20,0); rd(1,20,0); rd(0,'h300,16); rd(0,'h304,0);
     rd(0,'h308,4096); rd(0,'h30c,32);
     rd(1,'h300,32'h65646974); rd(1,'h304,32'h7366); rd(1,'h324,1);
     wr(0,20,1,1); wr(0,20,1,3); wr(0,12,15,32'h10000206);
     wr(0,8,15,1); wr(0,12,15,19); wr(0,20,1,11); rd(0,20,3);
     wr(0,20,1,0); wr(0,'h100,3,0); rd(0,20,0);
-    negotiate(0); ring(0,0,0); negotiate(1); ring(1,0,1); ring(1,1,2);
+    negotiate(0); ring(0,0,0);
     wr(0,20,1,15); admitted[0]=1; wr(0,'h100,3,0);
     if(!flush_negotiated) $fatal(1,"lost flush feature");
     volume(2,LIVE);
@@ -864,7 +907,8 @@ module card_test;
     if(resets!=saved+1 || passes!=6) $fatal(1,"lost DDR drain");
     setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
     volume(2,CANCEL);
-    mount_files; rebind; wr(0,'h100,3,0); volume(2,STALE);
+    mount_files; negotiate(1); ring(1,0,1); ring(1,1,2);
+    rebind; wr(0,'h100,3,0); volume(2,STALE);
     admitted[2:1]=3; wr(1,20,1,15);
     file_call(26,104,80); file_call(1,45,144); node=reply_word(16);
     file_call(14,48,32); fh=reply_word(16);
@@ -887,6 +931,11 @@ module card_test;
     rd(1,'h200,1); rd(1,'h200,0);
     hold_dma[0]=0; repeat(8) tick; rd(0,20,0); admitted[0]=0;
     if(resets!=saved || flush_negotiated) $fatal(1,"bad reset completion");
+    // The pending ordinary file sync still owns its operation and tag.
+    // Replace block without replaying or cancelling that sync.
+    rebind; rd(1,20,32'h1000f);
+    if(!file_bound || file_fenced || file_tx_valid || releases[2]!=5) $fatal(1,"lost FSYNC");
+    wr(0,20,1,0); rd(0,20,0); admitted[0]=0;
     ram[FS+256]=1; return_file(prior,20);
     file_packet(0,0,0,"valid"); return_file(answer,84); finish_file(16);
     ram[FS+256]=0; file_call(38,40,16);
@@ -931,11 +980,20 @@ module card_test;
     if(passes!=11) $fatal(1,"wrong number of DDR passes: %0d",passes);
     // Retire each old session, read its root and bind a fresh owner.
     blk_flr=1; tick; blk_flr=0; repeat(8) tick; rd(0,20,0);
-    net_online=0; net_session=0; blk_limit=BASE+4096; admitted=3'b110;
+    // Withhold one DMA return across file retirement. Only the file
+    // queues may lose ownership. The original block request must finish.
+    blk_limit=BASE+4096; setup(0); put(768,4,8); negotiate(0); ring(0,0,0);
+    admitted=7; hold_dma[0]=1; wr(0,20,1,15); wr(0,'h100,3,0);
+    while(!pending[0]) tick;
     for(saved=0;saved<10;saved=saved+1) begin
-      mount_files; cold_reset=1; tick; cold_reset=0;
+      mount_files;
       setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
-      if(file_fenced) $fatal(1,"file recovery");
+      if(saved==0) begin
+        if(!pending[0] || !net_bound || !net_fenced) $fatal(1,"file handoff lost block debt");
+        hold_dma[0]=0; while(!blk_irq) tick;
+        rd(0,'h200,1); rd(0,20,15);
+        if(releases[0]!=1 || ram[1024]!==1) $fatal(1,"lost block command during file recovery");
+      end
       prepare_file(26,104,80);
       if(saved==0) put(IN,4,32'h40068);
       if(saved==5) put(IN+4,4,36); // FUSE_INTERRUPT on the ordinary queue
@@ -946,7 +1004,9 @@ module card_test;
         while(fs_ddr.reads!=4) tick;
         fs_flr=1; tick; fs_flr=0;
         repeat(8) begin if(fs_reset_done) $fatal(1,"file reset before drain"); tick; end
-        check_blocked(1); file_hold=0; repeat(12) tick;
+        check_blocked(1); file_online=0; file_retire=1; tick; file_retire=0;
+        if(!file_bound) $fatal(1,"retired file attachment during DDR drain");
+        file_hold=0; repeat(12) tick;
       end else begin
         if(saved==9) begin
           file_timeout=1024;
@@ -980,7 +1040,7 @@ module card_test;
     end
     // A delayed terminal reply to the retired session has the same
     // operation number and length as the fresh INIT. It must not advance.
-    mount_files; cold_reset=1; tick; cold_reset=0;
+    mount_files;
     setup(1); setup(2); negotiate(1); ring(1,0,1); ring(1,1,2);
     wr(1,20,1,15); prepare_file(26,104,80); wr(1,'h104,3,1);
     file_packet(1,0,0,"valid"); return_file(prior,20);
@@ -996,6 +1056,7 @@ module card_test;
       if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"reopened byte %0d",saved);
     file_call(38,40,16);
     fs_flr=1; tick; fs_flr=0; repeat(6) tick; rd(1,20,0);
+    $display("PASSED independent attachment replacement during block DMA and file sync");
     pcie_clocks; page_boundary; dma_faults;
     $display("PASSED file fence, stale response and recovered read through both MAC and DDR");
     $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");

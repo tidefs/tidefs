@@ -283,6 +283,23 @@ including a damaged return, a wrong ID and a reset with unread DDR data.
 The controls don't establish remote filesystem semantics. The replay
 checks the storage effects through a file-backed attachment.
 
+### Storage attachment
+
+`card.sh` checks `attachment_step` in [Attachment.sv](Attachment.sv)
+against the generated [controller](../../gateware/frame/rtl/link.py).
+Reset leaves it unbound. The inductive step checks that only a quiet,
+drained, offline function can load or retire a grant. A load requires
+an unbound function, valid configuration, a higher session and no
+generation rollback. Retirement clears the active key register but
+preserves the session number. Refusal leaves those registers unchanged.
+
+The proof takes drain, quiet and the link's accepted generation as inputs.
+The [card replay](../../gateware/frame/rtl/card_tb.sv) checks the wiring
+with a pending DMA return, a delayed file sync, stalled DDR, stale replies
+and quarantine. The manager must enforce freshness across cold reset and
+retire the old peer. The checks don't prove peer exclusion or key erasure
+throughout the device.
+
 ### Storage link
 
 `card.sh` runs [Link.ys](Link.ys) on the generated LiteX controllers.
@@ -291,8 +308,8 @@ checks the storage effects through a file-backed attachment.
 - `link_step` tracks the sector credit, 16-byte transfers and retry.
   Success requires the last sector. An expired reply cannot advance the
   ordinal. A second expiry, loss during an operation or cancellation of
-  an active exchange fences the session until cold reset. A stalled
-  packet prevents a new admission. Admission allows up to 256 sectors for
+  an active exchange fences the session until a new grant or cold reset.
+  A stalled packet prevents a new admission. The limit is 256 sectors for
   block data and 264 for file packets.
 - `capture_step` tracks the 64-bit words of a frame. Completion requires
   the expected length. If the lane is busy when a frame starts or stops

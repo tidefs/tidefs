@@ -8,6 +8,28 @@ from block import READ, WRITE, FLUSH
 from frame import IV, one_round
 
 
+class Attachment(LiteXModule):
+    """Trusted local owner. A guest reset never grants a replacement session."""
+
+    def __init__(self):
+        self.cold_reset, self.online, self.drained, self.quiet = (Signal() for _ in range(4))
+        self.load, self.retire, self.bound, self.install = (Signal() for _ in range(4))
+        self.session, self.minimum_generation, self.generation = Signal(64), Signal(64), Signal(64)
+        self.current, self.key, self.active_key = Signal(64), Signal(256), Signal(256)
+        self.mac_local, self.mac_peer, self.attachment, self.timeout = Signal(48), Signal(48), Signal(64), Signal(32)
+        safe = ~self.cold_reset & self.quiet & self.drained & ~self.online
+        valid = ((self.session > self.current) & (self.minimum_generation >= self.generation) &
+                 (self.minimum_generation != 0) & (self.attachment != 0) & (self.key != 0) &
+                 (self.mac_local != self.mac_peer) & (self.timeout >= 512))
+        self.comb += self.install.eq(safe & ~self.bound & self.load & ~self.retire & valid)
+        self.sync += If(self.cold_reset,
+            self.bound.eq(0), self.current.eq(0), self.active_key.eq(0)
+        ).Elif(safe & self.bound & self.retire & ~self.load,
+            self.bound.eq(0), self.active_key.eq(0)
+        ).Elif(self.install,
+            self.bound.eq(1), self.current.eq(self.session), self.active_key.eq(self.key))
+
+
 class LinkControl(LiteXModule):
     """One credit, one immutable retry, no transparent restart after ambiguity."""
 
@@ -130,7 +152,7 @@ def word_at(value, index):
 
 
 class StorageLink(LiteXModule):
-    """Session configuration is trusted, dedicated and fixed until cold reset."""
+    """The active binding stays fixed until the entire function drains."""
 
     def __init__(self, domain):
         self.control = ctrl = LinkControl()
@@ -144,6 +166,7 @@ class StorageLink(LiteXModule):
         self.tx_data = Signal(64)
         self.rx_valid, self.rx_last = rx.valid, rx.last
         self.rx_data = Signal(64)
+        self.stream_reset = Signal()
 
         file_frame = domain != b'TIDEBLK1'
         self.operation, self.address, self.length = Signal(64), Signal(64), Signal(18)
@@ -247,7 +270,9 @@ class StorageLink(LiteXModule):
                           Mux(rx.position == 12, self.rx_data == self.generation, self.rx_data == expected))
             self.sync += If(rx.store & (rx.position == 15), self.response.eq(self.rx_data[32:]))
         self.comb += [
-            rx.cold_reset.eq(cold), rx.listen.eq(ctrl.listen & ~ctrl.expired & (phase == idle)),
+            # A local handoff must not turn a suffix of an old frame into
+            # a new frame. Only the MAC bridge reset restarts framing.
+            rx.cold_reset.eq(self.stream_reset), rx.listen.eq(ctrl.listen & ~ctrl.expired & (phase == idle)),
             rx.long_frame.eq(reading),
         ]
         self.sync += If(rx.store,

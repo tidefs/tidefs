@@ -17,4 +17,19 @@ $bb mount -t virtiofs -o rw tidefs /mnt
 $bb grep '^tidefs /mnt virtiofs rw,' /proc/mounts
 /bin/probe
 $bb umount /mnt
+# Unbind just the virtio driver in this guest, not the PCI transport.
+reprobe() {
+    set -- /sys/bus/pci/devices/0000:00:04."$1"/virtio[0-9]*
+    [ "$#" = 1 ] && [ -L "$1/driver" ] || exit 1
+    driver=$($bb readlink -f "$1/driver")
+    echo "${1##*/}" >"$driver/unbind"
+    [ ! -L "$1/driver" ]
+    echo "${1##*/}" >"$driver/bind"
+    [ -L "$1/driver" ]
+}
+reprobe 1
+$bb mount -t virtiofs -o rw tidefs /mnt
+reprobe 0
+/bin/probe readback
+$bb umount /mnt
 echo 'PASSED Linux virtio-blk and virtio-fs'

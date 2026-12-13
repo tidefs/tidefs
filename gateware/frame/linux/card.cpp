@@ -128,7 +128,9 @@ struct Board {
         memset(&c.net_key[0], 0x73, 32);
         memset(&c.file_key[0], 0x64, 32);
         c.net_timeout = c.file_timeout = 16384;
-        c.net_online = c.file_online = c.net_tx_ready = c.file_tx_ready = 1;
+        c.net_online = c.file_online = 0;
+        c.net_retire = c.file_retire = c.net_load = c.file_load = 0;
+        c.net_tx_ready = c.file_tx_ready = 1;
         c.net_rx_good = c.file_rx_good = 1;
         c.net_rx_keep = c.file_rx_keep = 255;
         c.blk_base = c.fs_base = Endpoint::first;
@@ -155,6 +157,12 @@ struct Board {
             c.eval();
         }
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 0;
+        require(!c.net_bound && !c.file_bound, "attachment survived cold reset");
+        c.net_load = c.file_load = 1;
+        tick();
+        c.net_load = c.file_load = 0;
+        require(c.net_bound && c.file_bound, "initial attachment");
+        c.net_online = c.file_online = 1;
     }
 
     bool blk_done = false, fs_done = false, bar_done = false;
@@ -244,6 +252,33 @@ struct Board {
         require(!(c.net_online && c.net_fenced) && !(c.file_online && c.file_fenced && !resetting_file),
                 "storage session fenced");
     }
+    // Diskless test policy: obtain a fresh grant on the first driver
+    // removal after I/O. There is no guest BAR for these controls.
+    void replace(bool files) {
+        auto &online = files ? c.file_online : c.net_online;
+        auto &retire = files ? c.file_retire : c.net_retire;
+        auto &load = files ? c.file_load : c.net_load;
+        auto &bound = files ? c.file_bound : c.net_bound;
+        auto &session = files ? c.file_session : c.net_session;
+        auto &generation = files ? c.file_minimum_generation : c.net_minimum_generation;
+        online = 0;
+        retire = 1;
+        for (int i = 0; i < 200000 && bound; ++i) tick();
+        retire = 0;
+        require(!bound && (files ? c.net_bound : c.file_bound), "isolated retirement");
+        cout << (files ? "mount " : "bind ") << ++session << endl;
+        string name;
+        cin >> name >> generation;
+        require(name == (files ? "mounted" : "bound") && generation, "no new grant");
+        load = 1;
+        tick();
+        load = 0;
+        require(bound && !(files ? c.file_fenced : c.net_fenced) &&
+                generation == (files ? c.file_generation : c.net_generation), "failed rebind");
+        online = 1;
+        if (files) resetting_file = false;
+        cerr << "Replaced " << (files ? "file" : "block") << " session " << session << endl;
+    }
     uint32_t bar(bool function, bool write, unsigned at, unsigned n, uint32_t value) {
         require((n == 1 || n == 2 || n == 4) && at < 4096 && !(at % n), "BAR alignment");
         unsigned shift = 8*(at % 4);
@@ -251,15 +286,13 @@ struct Board {
         c.bar_address = at & ~3u;
         c.bar_enable = ((1u << n)-1) << (at % 4);
         c.bar_data = value << shift;
-        if (function && write && at == 20 && n == 1) {
-            // The first reset after admission must retire the session.
-            // The peer checks for a successful DESTROY independently.
-            resetting_file = value == 0 && file.packets;
-        }
+        bool released = write && at == 20 && n == 1 && value == 0 && (function ? file : net).packets;
+        if (function && released) resetting_file = true;
         for (int i = 0; i < 128; ++i) {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
+            if (released && (function ? c.file_session : c.net_session) == 1) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
@@ -288,6 +321,7 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
+        require(c.file_session == 2 && c.net_session == 2, "missing driver replacement");
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");
         require(block.interrupts && fs.interrupts && net.packets && file.packets,
                 "missing interrupt or storage traffic");

@@ -108,13 +108,16 @@ pub(crate) fn run(
                 continue;
             }
             if let ["mount", session] = &fields[..] {
+                if linux && takeovers != 0 {
+                    assert!(file_peer.destroyed);
+                }
                 file_peer.detach();
                 let mut recovered = AttachedNamespace::read_only(&files, owner, fs, 0)?;
                 let current = recovered.barrier(None)?;
                 drop(recovered);
                 // A writable takeover publishes a root even when it reuses
                 // the allocator. Check every handoff, not just the final one.
-                let delta = takeovers + file_peer.writes as u64;
+                let delta = takeovers + file_peer.committed;
                 assert_eq!(
                     current.generation,
                     root.generation.checked_add(delta).unwrap()
@@ -216,7 +219,9 @@ pub(crate) fn run(
             *b = (i * 37 + 13) as u8;
         }
         assert_eq!(reopened.read(0, 8192)?, bytes);
+        assert_eq!(takeovers, 2);
         assert_eq!(file_peer.writes, 2);
+        assert_eq!(file_peer.committed, 1);
         assert!(file_peer.syncs > 0 && file_peer.syncfs > 0);
         assert!(file_peer.forgets > 0 && file_peer.destroyed);
         let mut view = AttachedNamespace::read_only(&files, owner, fs, 0)?;
@@ -225,7 +230,7 @@ pub(crate) fn run(
         assert_eq!(view.read(node, 0, 4096)?, expected);
         assert_eq!(
             view.barrier(None)?.generation,
-            root.generation.checked_add(2).unwrap()
+            root.generation.checked_add(3).unwrap()
         );
         eprintln!("PASSED Linux block and file member reopen");
         return Ok(());

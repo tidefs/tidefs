@@ -113,10 +113,11 @@ class FileLink(LiteXModule):
         self.choice = choice = FrameChoice()
         first, second = hip.link, normal.link
         for name in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                     'minimum_generation', 'online', 'rx_valid', 'rx_last', 'rx_data'):
+                     'minimum_generation', 'online', 'rx_valid', 'rx_last', 'rx_data', 'stream_reset'):
             signal = getattr(first, name)
             setattr(self, name, signal)
             self.comb += getattr(second, name).eq(signal)
+        self.generation = first.generation
         self.tx_ready, self.tx_valid = choice.ready, choice.valid
         self.tx_data, self.tx_last = Signal(64), choice.last
         self.fenced = Signal()

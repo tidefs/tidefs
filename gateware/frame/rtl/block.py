@@ -99,7 +99,7 @@ class BlockControl(LiteXModule):
 class BlockService(LiteXModule):
     """The queue strips the status byte and delivers a complete header first."""
 
-    def __init__(self, q, sectors, flush_negotiated):
+    def __init__(self, q, sectors, flush_negotiated, install):
         self.plan = plan = BlockPlan()
         self.control = ctrl = BlockControl()
         self.serial = Signal(160)
@@ -113,7 +113,7 @@ class BlockService(LiteXModule):
             plan.input_len.eq(q.input_bytes - 16), plan.output_len.eq(q.capacity),
             plan.sectors.eq(sectors), plan.flush_negotiated.eq(flush_negotiated),
             ctrl.action.eq(plan.action), ctrl.input_len.eq(plan.input_len),
-            ctrl.output_len.eq(plan.output_len), ctrl.cold_reset.eq(q.cold_reset),
+            ctrl.output_len.eq(plan.output_len), ctrl.cold_reset.eq(q.cold_reset | install),
             ctrl.cancel.eq(q.service_flush), q.service_idle.eq(ctrl.idle),
             ctrl.request_valid.eq(q.request_valid), ctrl.request_last.eq(q.request_last),
             q.request_ready.eq(ctrl.request_ready),

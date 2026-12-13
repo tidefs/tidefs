@@ -56,6 +56,36 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Recover one storage attachment
+
+At `tidefs/tidefs@941eea7fb`, a fenced link needs a cold reset to
+install a new session. That disrupts unrelated I/O. Use a trusted `sys`
+control port per storage attachment instead. Start unbound. Retire only
+when offline, at status zero, after all queues and services on that
+function drain. Exclude concurrent register accesses and resets. An
+unbound function ignores guest writes. A guest reset alone can't retire
+an owner, clear a fence, or discard a quarantined DMA mapping.
+
+Keep the last session number and accepted generation across retirement.
+The [block](../../../gateware/frame/replay/rtl_join/peer.rs) and
+[file](../../../gateware/frame/replay/rtl_join/file_peer.rs) peers
+require a strictly higher session and a nondecreasing generation. Check
+both on the card. Trust the manager to retire the peer's old rights,
+resolve ambiguous operations at the selected root, and preserve freshness
+across power loss. Keep the export, MAC addresses, serial, and capacity
+fixed. Install the new key, session, and generation together. Reset only
+this attachment's operation numbers and protocol state. Neither the MAC
+bridges nor the shared DDR and PCIe interfaces restart. Finish discarding
+an old partial RX frame through its last beat. Reject delayed responses
+even if the new operation uses the same number and length.
+
+The cost is per-attachment registers and comparison logic on the control
+path. Check the transition on the generated circuit. Exercise delayed
+traffic, refusal with debt outstanding, independent progress, and driver
+removal and reattachment. Reopen the members and check bytes and roots.
+This doesn't implement peer election, a durable session allocator, key
+distribution, or a board management processor.
+
 ### Cross the PCIe clock once per logical transfer
 
 At `tidefs/tidefs@8e89e52f2` the decoded endpoint runs on the 100 MHz
@@ -405,7 +435,7 @@ storage. Return the attachment's serial locally. Require a stable receipt
 for every successful write, even if the driver declines flush.
 
 Use a single outstanding command and a non-repeating operation number
-within a cold session. Keep that number across function reset. The
+within a storage session. Keep that number across function reset. The
 storage side owns request staging and the complete read result. Stream
 write spans into its reservation instead of duplicating a 128 KiB buffer
 in the block parser. A result commits the full byte count or fails before

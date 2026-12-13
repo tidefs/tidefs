@@ -44987,11 +44987,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: recover one storage attachment.**
-Replace card-wide cold reset for ordinary storage recovery with independent
-retirement and rebind after drain. Reject stale session traffic, preserve
-DMA quarantine, and exercise each recovery while the other function runs.
-Keep peer recovery and root selection outside the device.
+**Taken — FPGA gateware maintainer: provision the card from LiteX.**
+Replace the wide configuration inputs with a trusted local LiteX bus
+interface. Keep keys out of guest BARs and readback. Reject partial grants
+and changes to live resources. Exercise boot, refusal and independent
+recovery through the bus on the Linux and fault carriers.
+
+The [storage attachments](../gateware/frame/README.md#install-or-replace-a-storage-session)
+can now recover separately without resetting the card. The replay kept a
+file sync pending through block replacement and a block DMA return pending
+through file replacement. It rejected stale traffic, generation rollback
+and retirement during DDR drain or DMA quarantine. Linux reprobed both
+drivers separately and read both payloads back. The [formal check](../proofs/guest-queue/README.md#storage-attachment)
+covers the grant controller. Peer retirement, root selection and durable
+session allocation remain the manager's responsibility.
 
 The [PCIe bridge](../gateware/frame/README.md#constrain-the-pcie-clock-crossing)
 now runs the shared requester on a separate user clock. Linux drove both
@@ -45060,10 +45069,10 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With the PCIe clock crossing, Yosys 0.33 mapped the card core to 99 RAMB36E1
-blocks, 23,404 flip-flops and an estimated 42,771 logic cells for `xc7`.
-The crossing added 1,789 flip-flops. The estimate fell from 44,010 logic
-cells. All 28 synchronizer pairs retained two stages in the mapped core.
+With independent storage sessions, Yosys 0.33 mapped the card core to
+99 RAMB36E1 blocks, 24,046 flip-flops and an estimated 43,215 logic cells
+for `xc7`. The handoff added 642 flip-flops and 444 estimated logic cells.
+All 28 synchronizer pairs retained two stages in the mapped core.
 This excludes the external controller, MACs and PCIe endpoint. The replay
 ran on generated RTL, not the mapped card. Timing closure and board
 qualification remain open.

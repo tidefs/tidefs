@@ -303,8 +303,14 @@ The guest has no host disk or network device. It mounts `tidefs` read-write,
 checks a 4 KiB direct block write, flush and readback, and checks `ENOENT`
 on the mount. A 4 KiB write to the single-frame file must fail with `EFBIG`
 without changing the original bytes. A 4,032-byte write must survive
-`fsync`, `syncfs`, readback, unmount and a fresh member open. The peer
-checks for one committed file change, a priority forget and `DESTROY`.
+`fsync`, `syncfs`, readback, unmount and a fresh member open.
+
+The guest unbinds and rebinds the filesystem driver, remounts the export,
+then does the same driver cycle for block while the mount stays live.
+The [board model](linux/card.cpp) replaces each storage session after its
+driver resets the device. The guest reads both payloads again without
+rewriting them. The peer checks the two writable takeovers, one committed
+file change, a priority forget and `DESTROY` on both mounts.
 Expect both `PASSED Linux` lines and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
@@ -333,6 +339,40 @@ Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
 a write whose two replies never reached the card and a write that stopped
 after the first of two sectors. The former survived. The latter changed
 no bytes. This tests a file-backed member, not physical power loss.
+
+### Install or replace a storage session
+
+Use the trusted `sys` inputs for `net_*` (block) and `file_*` (both file
+queues). After cold reset, both functions ignore BAR writes until bound.
+To attach for the first time, start at step 3. To replace a session,
+follow all four steps for that function only:
+
+1. Stop guest I/O. [Reset the function](#connect-the-virtio-functions),
+   wait for the drain, and stop BAR traffic to it. Keep the MAC clocks
+   running and finish any accepted TX frame. Set `*_online` low. If the
+   DMA requester reports quarantine, follow the [isolation procedure](#connect-the-shared-dma-requester)
+   instead. A storage handoff can't clear quarantine.
+2. Assert `*_retire` until `*_bound` falls, then release it. This clears
+   the active key register, not the last session number or generation.
+   Revoke the peer's old rights, including open file handles. Resolve any
+   uncertain write at the recovered root. Don't replay it on a fresh owner.
+3. Keep `*_online` low. Supply a strictly increasing 64-bit `*_session`,
+   a nonzero 256-bit `*_key` and a nonzero `*_minimum_generation` at least
+   as high as `*_generation`. Set the address pair, nonzero `*_attachment`
+   and timeout as described below. Keep the volume, export, DMA apertures,
+   DDR allocation and MAC identities fixed across the handoff.
+4. Assert `*_load` for one `clk` edge. Check `*_bound` before taking the
+   link online and enabling the driver. On success, the card latches the
+   key, session and generation together, clears the fence and restarts the
+   operation counter. You can clear the key input after that edge.
+
+Neither command executes while online, while both commands are asserted,
+or while the function has nonzero status, a BAR access executing, a reset
+in progress or an outstanding queue or service obligation. A rejected
+load leaves the function unbound. The [attachment controller](rtl/link.py)
+doesn't select a root or prove that the old peer stopped. Keep session
+numbers and generation floors durable outside the FPGA. A cold reset
+forgets both. Never reuse a session after a peer restart.
 
 ### Connect the storage MAC
 
@@ -372,10 +412,8 @@ For the block port:
   wrong length, bad status or lack of buffer space. This pulse doesn't
   count later rejections by the [storage engine](rtl/link.py).
 - Provision distinct `net_mac_local` and `net_mac_peer` addresses in wire
-  order, first byte in bits 7:0. Set `net_session`, `net_attachment`,
-  `net_minimum_generation` and the 256-bit `net_key` before `cold_reset`.
-  These values must be nonzero. Bind them to one authenticated owner of
-  the exact volume and root. Keep them fixed until the session retires.
+  order, first byte in bits 7:0. [Install the session](#install-or-replace-a-storage-session)
+  for one authenticated owner of the exact volume and root.
   The replay uses test values, not a key exchange or production secrets.
 - Set `net_online` while the link can carry the operation. Set
   `net_timeout` to a reply budget in card clocks (at least 512) covering
@@ -418,17 +456,16 @@ If a reply times out, the card resends the same frame once. The peer
 returns its cached reply without repeating the storage call. If both
 attempts fail, the link goes down mid-operation, or a function reset
 interrupts an active exchange, `net_fenced` blocks further remote I/O.
-Function reset preserves that fence and the operation counter. Retire the
-old session, drain the MAC and memory, check the recovered root and supply
-a fresh session before `cold_reset`. Don't reuse a session after a peer
-restart. A peer exception stops the replay rather than simulating recovery.
+Function reset preserves that fence and the operation counter. To resume,
+[replace the block session](#install-or-replace-a-storage-session).
+A peer exception stops the replay rather than simulating recovery.
 
 ### Connect the filesystem MAC
 
 Connect `file_*` to a second MAC with the same stream handshakes as
 `net_*`. Provision a distinct key, session, attachment and address pair.
 Set `file_minimum_generation` to the root admitted by the exclusive owner
-before writable takeover. Keep this value fixed. It identifies the export,
+before writable takeover. The latched generation identifies the export,
 not the latest write. Set `file_timeout` to cover the longest dispatch,
 including sync and the peer's handling of both queues.
 
@@ -459,10 +496,9 @@ upload acknowledgment, with no fetch. Confirmation means the peer handled
 the request. It does not imply success or replace a FUSE sync operation.
 
 An invalid length, a failed transfer or a function reset after admission
-fences the file session. Wait for DMA, DDR and the MAC to drain. Retire
-both file queues and the peer's handles. Reopen at a checked root and bind
-a fresh session before `cold_reset`. This is a card-wide reset: retire
-block traffic too. A function reset alone cannot clear `file_fenced`.
+fences the file session. A function reset alone cannot clear `file_fenced`.
+[Replace the file session](#install-or-replace-a-storage-session) for both
+queues together. Block traffic may continue.
 
 The [test peer](replay/rtl_join/file_peer.rs) passes the unmodified FUSE
 bytes through a private ring pair to `FileExport::open_with_file_port`.

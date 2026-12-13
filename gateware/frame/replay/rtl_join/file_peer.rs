@@ -24,6 +24,7 @@ pub(super) struct Peer {
     lanes: [Lane; 2],
     export: Option<Attachment>,
     pub writes: usize,
+    pub committed: u64,
     pub syncs: usize,
     pub syncfs: usize,
     pub destroyed: bool,
@@ -41,6 +42,7 @@ impl Peer {
         self.session = session;
         self.generation = generation;
         self.lanes = Default::default();
+        self.destroyed = false;
         self.export = Some(export);
     }
 
@@ -130,6 +132,7 @@ impl Peer {
                 self.writes += usize::from(opcode == 16);
                 self.syncs += usize::from(opcode == 20);
                 if !priority && reply[4..8] == [0; 4] {
+                    self.committed += u64::from(opcode == 16);
                     self.syncfs += usize::from(opcode == 50);
                     self.destroyed |= opcode == 38;
                 }
