@@ -2642,12 +2642,28 @@ def initialize_slots(cli, scratch):
     refused = sp.run([*command, '1', '--initialize'], capture_output=True, timeout=10)
     assert refused.returncode == 1 and b'already exists' in refused.stderr and policy.is_symlink(), refused
     policy.unlink()
+    work = Path(tempfile.mkdtemp(prefix='mounted-before-initialize-', dir=scratch))
+    with ExitStack() as stack:
+        pool = Pool(cli, work / 'uncapped', b'u')
+        stack.callback(pool.close)
+        pool.seed()
+        pool.mount('before-initialize')
+        with ExitStack() as reads:
+            live = pool.read(reads, 'not_configured')
+            refused = sp.run([*command, '1', '--initialize'], capture_output=True, timeout=10)
+            assert refused.returncode == 1 and b'host RAM policy initialization is held' in refused.stderr, refused
+            assert not policy.exists() and os.pread(live.fileno(), len(pool.payload), 0) == pool.payload
+            pool.assert_status('not_configured', True)
+        pool.export()
+    print('PASS: unconfigured FUSE retention blocked initialization until export', flush=True)
+
     pair = [sp.Popen([*command, str(n), '--initialize'], stdout=sp.PIPE, stderr=sp.PIPE)
             for n in (1, 2)]
     results = [child.communicate(timeout=10) for child in pair]
     assert sorted(child.returncode for child in pair) == [0, 1], results
     count = 1 if pair[0].returncode == 0 else 2
-    assert b'already exists' in results[2 - count][1], results
+    assert any(reason in results[2 - count][1] for reason in (
+        b'already exists', b'host RAM policy initialization is held')), results
     slots = [policy / f'slot-{n}' for n in range(32)]
     assert set(policy.iterdir()) == {policy / 'limit', *slots}
     assert (policy / 'limit').read_bytes() == f'{count}\n'.encode()

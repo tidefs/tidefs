@@ -3103,7 +3103,8 @@ def run(opts, tmp, expiry_window):
                         lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
                         'missing kernel cell pressure or exact direct ublk reads')
             if opts.reader_host_ram != 'none':
-                outcome = 'bypassed' if bypass else 'reserved'
+                outcome = ('not_configured' if opts.reader_host_ram == 'initialize-guard'
+                           else 'bypassed' if bypass else 'reserved')
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
                     fuse = ('reserved' if bound_fuse or opts.reader_host_ram == 'fuse-first'
@@ -3174,12 +3175,23 @@ def run(opts, tmp, expiry_window):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
-            if peer_pressure:
+            if opts.reader_host_ram == 'initialize-guard':
+                rx, control = lab.roce.copy(), lab.traffic.copy()
+                commands.write(b'CHECK-RAM-INITIALIZATION\n')
+                commands.flush()
+                marker = 'CUT-RAM-INITIALIZATION-REFUSED'
+                lab.wait(marker, lambda: lab.has(6, marker), 90, holders=(6,))
+                require(lab.roce == rx and any(lab.traffic[s, 6] > control[s, 6] for s in votes),
+                        'unconfigured reader did not serve a warm read with fresh voter traffic after refusal')
+                print(f'{marker}: exact same-device read, zero RXE payload, fresh voter traffic', flush=True)
+            if peer_pressure or opts.reader_host_ram == 'initialize-guard':
                 with commands:
                     commands.write(b'FINISH-PEER-RAM\n')
                 lab.wait('peer reader clean return', lambda: 6 not in lab.vm, 120, holders=(6,))
-                require(lab.has(6, 'CUT-READER-CACHE-DRAINED') and
-                        lab.has(6, 'CUT-HOST-PEER-READER-RETURNED'), 'missing cache drain, cell check or reader return')
+                marker = ('CUT-RAM-INITIALIZED-AFTER-RETURN' if opts.reader_host_ram == 'initialize-guard'
+                          else 'CUT-HOST-PEER-READER-RETURNED')
+                require(lab.has(6, 'CUT-READER-CACHE-DRAINED') and lab.has(6, marker),
+                        'missing cache drain, policy or cell check, or reader return')
                 with lab.vm[source].stdin as stop:
                     stop.write(b'STOP-SOURCE\n')
                 lab.wait('source return after peer RAM test', lambda: source not in lab.vm, 90, holders=(source,))
@@ -3671,7 +3683,7 @@ def main():
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
-                        choices=['none', 'free', 'full', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
+                        choices=['none', 'free', 'full', 'initialize-guard', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
                                  'fuse-bound-runtime', 'fuse-reader-loss', 'bind-slot'],
                         default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
@@ -3969,7 +3981,8 @@ def main():
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
-            (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
+            (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1) or
+            opts.reader_host_ram == 'initialize-guard',
             '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
@@ -3979,6 +3992,10 @@ def main():
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 3 and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
                 'mixed reader loss requires --warm-minority-read --reader-cache-frames 2 --blocks 3 without other scenarios')
+    if opts.reader_host_ram == 'initialize-guard':
+        require(opts.warm_minority_read and opts.reader_cache_frames is None and opts.blocks == 2 and
+                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                'RAM initialization guard requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.reader_host_ram in ('peer-last', 'peer-full'):
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 2 and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),

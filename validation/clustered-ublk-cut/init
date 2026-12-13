@@ -1263,7 +1263,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 busybox dd if=/fuse-pattern of=/state/ramfuse/payload bs=4096 conv=fsync || fail 'write FUSE payload'
                 export_host_fuse;;
         esac
-        if [ "$host_ram" != none ]; then
+        if [ "$host_ram" != none ] && [ "$host_ram" != initialize-guard ]; then
             if [ "${initialize_ram_slots:-0}" = 1 ]; then
                 tidefsctl pool cache-ram-slots 1 --initialize || fail 'initialize host RAM policy'
                 [ "$(cat /run/tidefs/cache-ram/limit)" = 1 ] &&
@@ -1822,7 +1822,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            case "$host_ram" in full|peer-full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;; esac
+            case "$host_ram" in full|peer-full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;;
+                initialize-guard) outcome=not_configured;;
+            esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
@@ -1830,7 +1832,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo "CUT-HOST-RAM $outcome"
         fi
         case "$host_ram:${long_fragments:-}" in
-            fuse-*|bind-slot:*|peer-*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            fuse-*|bind-slot:*|peer-*|initialize-guard:*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
         if [ "$host_ram" = peer-last ]; then
@@ -1871,10 +1873,32 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo 'CUT-CACHE-REFILLED'
         else
             [ "$action" = READ-WARM ] || fail 'invalid warm read command'
-            consumer read-sweep "$socket" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
+            consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact warm sweep'; }
             echo 'CUT-CACHE-WARM'
         fi
         case "$host_ram" in
+            initialize-guard)
+                IFS= read -r action </dev/ttyS0 && [ "$action" = CHECK-RAM-INITIALIZATION ] || fail 'missing initialization check command'
+                policy=/run/tidefs/cache-ram
+                [ ! -e "$policy" ] || fail 'unexpected policy before initialization'
+                disk=$(cat /sys/class/block/ublkb0/diskseq) || fail 'missing reader disk sequence'
+                rc=0
+                tidefsctl pool cache-ram-slots 1 --initialize >/initialize.log 2>&1 || rc=$?
+                [ "$rc" = 1 ] && grep -Fq 'host RAM policy initialization is held' /initialize.log &&
+                    [ ! -e "$policy" ] || { cat /initialize.log; fail 'initialization escaped the unconfigured reader'; }
+                consumer direct-one /dev/ublkb0 "$count" && kill -0 "$pid" &&
+                    [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$disk" ] || fail 'initialization refusal changed the reader'
+                echo CUT-RAM-INITIALIZATION-REFUSED
+                IFS= read -r action </dev/ttyS0 && [ "$action" = FINISH-PEER-RAM ] || fail 'missing peer RAM stop command'
+                kill -TERM "$pid" || fail 'signal peer reader'
+                wait "$pid" || { cat /holder.log; fail 'peer reader did not drain'; }
+                cat /holder.log
+                check_reader_return
+                [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'peer reader device or socket remains'
+                tidefsctl pool cache-ram-slots 1 --initialize && [ "$(cat "$policy/limit")" = 1 ] &&
+                    [ -f "$policy/slot-31" ] || fail 'initialization after reader drain'
+                echo CUT-RAM-INITIALIZED-AFTER-RETURN
+                poweroff -f;;
             peer-last|peer-full)
                 IFS= read -r action </dev/ttyS0 && [ "$action" = FINISH-PEER-RAM ] || fail 'missing peer RAM stop command'
                 kill -TERM "$pid" || fail 'signal peer reader'
