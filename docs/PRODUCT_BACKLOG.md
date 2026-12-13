@@ -8852,6 +8852,13 @@ Coq 8.20.1 checked the namespace suite (185 closed theorems and matching
 production expressions). Guest b851 `m3-bounded-move-paths.peywBI` log
 SHA-256 `8643bc87758c67843715984b30f0c5d1253f8da5e30f069f15dadd30fb451064`.
 
+**Taken — session b851, check bounded native manifest split accounting.**
+Check that propagating one changed child or split up a selected path
+preserves the logical order of untouched children, with a staged page
+bound through root promotion. Use a layout-independent cost model; do not
+pick a shared wire format, page size, or publication protocol.
+
+
 
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
