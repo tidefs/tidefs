@@ -703,6 +703,69 @@ failed close, not a power cut. The first export still failed. Require space
 for close before accepting the last competing write, even if the remaining
 file balance will reach zero.
 
+#### Keep the first export payable
+
+At `c7c1caa73` the [mounted owner](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
+drains carriers, joins FUSE and calls `close_mounted` before exporting
+labels. The [filesystem](../../crates/tidefs-local-filesystem/src/lib.rs)
+can still need a sync or a reclaim queue update. A quiescent complete
+mirror can keep an exact selected queue if no deferred trims remain.
+The [failed export](#spend-equal-grants-after-filling-a-named-volume)
+shows why the last file sync is too early to release all credit. It does
+not identify which record ran out of space.
+
+**Admission rule.** Pool Runtime prices one final close for the mounted
+owner, not one per handle, dataset or carrier. Rebuild that allowance
+before admitting writers on import. Include each required filesystem and
+volume close, shared metadata and label work. Price the [ordered steps](#fund-reclaim-to-the-next-safe-stop)
+through durable export, including failure recovery. Exclude costs already
+covered by a row or the [protected recovery and drain floors](foreground-storage-redesign.md#reserve-the-full-transaction-before-accepting-dirty-bytes).
+Keep those floors intact. A cleanup that can wait for import need not run
+at close if the selected state already records all remaining work.
+
+Start with a separate reserve. Share space only if the owner can enforce
+two phases. Before final close starts, every publication must have a known
+outcome and the allocator must have recovered all temporary space counted
+as reusable. For each member and resource, let `C` bound that final plan
+across all permitted outcomes. Use the existing
+[publication rows](#budget-the-losing-outcome-too):
+
+```text
+live     = sum(base) + max(extra, default=0)
+survives = sum(max(previous, successor))
+required = max(live, survives + C)
+```
+
+In the file and volume example, `live` is 15. If the file retains its old
+grant plus stranded bytes and the volume publishes, 8 + 5 units remain
+charged. With `C = 4`, reserve 17. Taking the larger of 15 and 4 leaves
+only two units for close. Adding them reserves 19, appropriate if close
+can overlap a publication. Even an empty ledger needs `C`.
+
+Update `survives` with the other row totals. Sum it across tree children
+or fold a short list. Reprice the plan in the same admission decision
+when adding a mount, growing a queue or changing placement. On settlement,
+remove the row and deduct the chosen outcome's consumption and outstanding
+promises from available capacity in one step. Keep the whole row on an
+unknown outcome. A detached volume or a file with no dirty pages can
+still have outstanding promises.
+
+Use the [export fence](mixed-dataset-recovery.md#which-roots-were-current-together)
+before handing over shared space. A busy attachment leaves the allowance
+in place. A close that starts while siblings are live needs separate
+funding for the overlapping work. Independent groups must each cover
+their own plan on shared resources. Keep the failed owner's debt until
+recovery reconciles it. A timeout cannot return the space.
+
+[FinalClose.handoff and exact_budget](../../proofs/local-root/PublicationBudget.v)
+check every prefix and the exact bound for independent row outcomes and
+a fixed terminal price. They assume reusable space of the right kind and
+location. A forward search tried two rows with each of the four costs
+from 0 to 2, `C` from 0 to 4 and capacity from 0 to 10. All 360,855
+checks agreed. Taking `max(live, C)` admitted 45,963 unsafe cases. Always
+adding `C` refused 16,341 safe cases under these assumptions. These counts
+do not estimate how often a real allocator can share space.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote

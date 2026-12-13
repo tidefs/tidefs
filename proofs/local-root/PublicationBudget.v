@@ -128,6 +128,84 @@ Example spare_capacity_elsewhere_cannot_pay :
   try_swap [true;false] (fun k => if k then 14 else 16) [file] [file;volume] = [file].
 Proof. reflexivity. Qed.
 
+Module FinalClose.
+Section Pool.
+Context {K : Type}.
+
+(* Close starts only after all publication turns and their temporary work
+   have ended. Permanent consumption and surviving promises stay charged. *)
+Fixpoint survives (k : K) (xs : list (@row K)) : nat :=
+  match xs with
+  | [] => 0
+  | q :: more => Nat.max (retained (previous (q k))) (retained (successor (q k)))
+                 + survives k more
+  end.
+Lemma split_rows k l r : survives k (l ++ r) = survives k l + survives k r.
+Proof. induction l; simpl; lia. Qed.
+
+Lemma paid_bound xs limit rest final paid k :
+  settles xs limit rest final paid -> paid k + survives k rest <= survives k xs.
+Proof.
+  intro S. induction S as [|l q r selected limit rest final paid S IH].
+  - simpl. lia.
+  - rewrite split_rows in IH |- *. cbn [survives]. unfold outcome_of.
+    destruct selected; lia.
+Qed.
+
+(* For any ONE short coordinate there is a sequence attaining its bound.
+   Each turn still makes the same decision across all members. *)
+Lemma worst_order k xs (limit : K -> nat) :
+  exists final paid, settles xs limit [] final paid /\ paid k = survives k xs.
+Proof.
+  revert limit. induction xs as [|q xs IH]; intro limit.
+  - exists limit, (fun _ => 0). split; [constructor|reflexivity].
+  - set (pick := retained (previous (q k)) <=? retained (successor (q k))).
+    destruct (IH (remainder limit q pick)) as [final [paid [S P]]].
+    exists final, (fun j => retained (outcome_of (q j) pick) + paid j). split.
+    + exact (turn [] q xs pick limit [] final paid S).
+    + cbn [survives]. unfold outcome_of, pick. rewrite P.
+      destruct (Nat.leb_spec0 (retained (previous (q k))) (retained (successor (q k)))); lia.
+Qed.
+
+(* One stable upper bound per coordinate for the entire terminal plan,
+   additional to surviving charges. No overlap with temporary work. *)
+Variables (keys : list K) (close : K -> nat).
+Definition peak k xs := Nat.max (charge k xs) (survives k xs + close k).
+Definition covered (limit : K -> nat) xs := forall k, In k keys -> peak k xs <= limit k.
+
+Lemma live limit xs : covered limit xs -> funded keys limit xs.
+Proof. intros H k I. specialize (H k I). unfold peak in H. lia. Qed.
+
+Theorem handoff xs limit rest final paid :
+  settles xs limit rest final paid -> covered limit xs -> covered final rest.
+Proof.
+  intros S H k I.
+  destruct (every_order keys _ _ _ _ _ S (live _ _ H)) as [F B].
+  specialize (F k I). specialize (B k I). specialize (H k I).
+  pose proof (paid_bound _ _ _ _ _ k S). unfold peak in *. lia.
+Qed.
+
+Theorem exact_budget limit xs :
+  covered limit xs <-> funded keys limit xs /\
+    (forall final paid, settles xs limit [] final paid ->
+      forall k, In k keys -> close k <= final k).
+Proof.
+  split.
+  - intro H. split; [now apply live|]. intros final paid S k I.
+    pose proof (handoff _ _ _ _ _ S H k I) as F. unfold peak in F. cbn [survives] in F. lia.
+  - intros [F C] k I. destruct (worst_order k xs limit) as [final [paid [S P]]].
+    pose proof (proj2 (every_order keys _ _ _ _ _ S F) k I).
+    specialize (C final paid S k I). specialize (F k I). unfold peak. lia.
+Qed.
+End Pool.
+
+Example last_turn : peak (fun _ => 4) true [file; volume] = 17.
+Proof. reflexivity. Qed.
+
+Print Assumptions handoff.
+Print Assumptions exact_budget.
+End FinalClose.
+
 Module Restore.
 Section Coordinate.
 Context {K : Type} (k : K) (edit : @row K) (others : list (@row K)).

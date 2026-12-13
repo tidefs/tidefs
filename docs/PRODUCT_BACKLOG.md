@@ -926,10 +926,13 @@ evidence that it used combined file preparation.
      (50 or 56 pages). Fund FUSE teardown through the first export. In
      one repeat both members stayed `ACTIVE` after close ran out of space.
      Ordinary import recovered both datasets and the next export succeeded.
-     **Taken — session six:** specify the shared Pool reserve for final
-     close after file and volume publications. Check the handoff in
-     `PublicationBudget.v` and the Pool writeback design. No runtime or
-     singleton arena changes.
+     Implement the [Pool close reserve](design/pool-writeback-and-reuse.md#keep-the-first-export-payable)
+     before opening admission. Test one short member, a busy attachment,
+     a late completion and a lost selection reply. Charge overlap until
+     every temporary range returns. Compare separate and shared reserves
+     on identical media: usable capacity, sync p95, time through export
+     and first verified read on import. Reject sharing if either grant
+     spend or the first clean export fails for lack of space.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a
