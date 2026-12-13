@@ -148,6 +148,8 @@ pub enum FileSystemError {
         capacity: u64,
         allocated: u64,
     },
+    #[cfg(feature = "reclaim-ingress-trial")]
+    ReclaimAdmissionDeferred,
     RetentionDebt {
         required: usize,
         available: usize,
@@ -402,6 +404,8 @@ impl fmt::Display for FileSystemError {
                 "no space left for {}: requested {requested}, available {available}, capacity {capacity}, allocated {allocated}",
                 resource.human_name()
             ),
+            #[cfg(feature = "reclaim-ingress-trial")]
+            Self::ReclaimAdmissionDeferred => write!(f, "selected reclaim debt exceeds the write trial budget"),
             Self::RetentionDebt {
                 required,
                 available,

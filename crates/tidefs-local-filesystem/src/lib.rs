@@ -2710,6 +2710,133 @@ impl SharedPoolOwnerGuard<'_> {
         Ok(false)
     }
 
+    #[cfg(feature = "reclaim-ingress-trial")]
+    fn trial_reclaim_before_overwrite(&mut self, inode: InodeId, end: Option<u64>) -> Result<()> {
+        let owner = &self.owner;
+        let keyspace = owner.object_keyspace();
+        if !owner.idle_reclaim
+            || keyspace.dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID
+            || !checkpoint_retirement_enabled(owner.store.pool())
+            || !owner.store.can_protect_ordinary_root()
+            || !owner.get_inode_by_id(inode).is_some_and(|record| {
+                record.kind() == NodeKind::File && end.is_some_and(|end| end <= record.size)
+            })
+        {
+            return Ok(());
+        }
+        // Metadata-only quote: size for admission, never an integrity check
+        // or a reservation for the next successor. Fsync still verifies media.
+        fn index_len(owner: &PoolDatasetOwner) -> Option<u64> {
+            let id = owner.object_keyspace().dataset_id();
+            let Some((key, _)) = owner.store.filesystem_reclaim_index_reference(id) else {
+                return Some(0);
+            };
+            owner.store.pool().quote_raw_dependency_read(key, u64::MAX).map(|quote| quote.payload_len())
+        }
+        let allowance = |pages| tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(pages).unwrap() as u64;
+        let before = index_len(owner);
+        if before.is_some_and(|bytes| bytes <= allowance(32)) {
+            return Ok(());
+        }
+        owner.ensure_mutation_allowed("prepare overwrite under reclaim pressure")?;
+        let mut steps = 0;
+        let mut drained = 0;
+        if before.is_some_and(|bytes| bytes <= allowance(64))
+            && std::env::var_os("TIDEFS_QA_EARLY_METADATA").is_some()
+            && !owner.store.pool().has_raw_checkpoint_work_for_files()
+        {
+            (steps, drained) = self.trial_retire_metadata_batch()?;
+        } else if before.is_some_and(|bytes| bytes <= allowance(64)) {
+            let deadline = Instant::now() + Duration::from_millis(10);
+            let open_reads = self.open_reads;
+            // One existing protected retirement handoff, possibly preceded
+            // by bounded planning slices. Do not retry it within admission.
+            for _ in 0..8 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() { break; }
+                let turn = self.owner.idle_reclaim_slice_with_barrier(
+                    IdleReclaimTrigger::Ordinary, 16, 256, 4096, remaining,
+                    || { open_reads.lock().unwrap().fill(None); },
+                )?;
+                steps += 1;
+                drained += turn.entries_drained;
+                if !turn.preparing { break; }
+            }
+        }
+        let after = index_len(&self.owner);
+        let fits = after.is_some_and(|bytes| bytes <= allowance(32));
+        eprintln!("QA_RECLAIM_INGRESS {before:?} {after:?} {steps} {drained} {fits}");
+        if !fits {
+            return Err(FileSystemError::ReclaimAdmissionDeferred);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "reclaim-ingress-trial")]
+    fn trial_retire_metadata_batch(&mut self) -> Result<(usize, usize)> {
+        let owner = &mut self.owner;
+        if !owner.has_idle_reclaim_work() || owner.store.pool().raw_singleton_read_pins_active() {
+            return Ok((0, 0));
+        }
+        let generation = owner.store.generation();
+        let started = Instant::now();
+        let mut steps = 0;
+        while owner.filesystem.idle_reclaim_protection.as_ref()
+            .is_none_or(|protection| protection.pool_generation != generation)
+        {
+            let remaining = Duration::from_millis(10).saturating_sub(started.elapsed());
+            if steps == 8 || remaining.is_zero() { return Ok((steps, 0)); }
+            owner.advance_idle_reclaim_protection(generation, 256, 4096, remaining)?;
+            steps += 1;
+        }
+        let protection = owner.filesystem.idle_reclaim_protection.as_ref().unwrap();
+        let queue = Arc::clone(&owner.filesystem.reclaim_queue);
+        let mut queue = queue.lock().unwrap();
+        // Bound the walk, not just its output. Include a small mixed batch
+        // so an unprotected extent is not stranded by a metadata-only turn.
+        let candidates = queue.dequeue_batch(None, 64).into_iter()
+            .filter_map(|(id, entry)| {
+                let key = ObjectKey::from_bytes(id.0);
+                (matches!(entry.family, ReclaimQueueFamily::FilesystemMetadata | ReclaimQueueFamily::Extent)
+                    && !protection.keys.contains(&key)).then_some((id, key))
+            }).take(16).collect::<Vec<_>>();
+        if candidates.is_empty() { return Ok((steps, 0)); }
+        let keyspace = owner.object_keyspace();
+        let mut next = queue.clone();
+        let completed = candidates.iter().map(|(id, _)| *id).collect();
+        if next.delete_batch(&completed).ok() != Some(candidates.len()) {
+            return Err(FileSystemError::CorruptState { reason: "early retirement changed its queue set" });
+        }
+        let pool = owner.store.pool();
+        let free = pool.raw_data_append_credit()?;
+        let before = pool.stats();
+        let Some(reclaim_persistence::PendingQueue::Paged { index, pages }) =
+            reclaim_persistence::pending_checkpoint(&owner.store, keyspace, &next)? else {
+                return Ok((steps, 0));
+            };
+        // No new detached reads can be admitted under this owner turn.
+        self.open_reads.lock().unwrap().fill(None);
+        if owner.store.pool().raw_singleton_read_pins_active() { return Ok((steps, 0)); }
+        let keys = candidates.iter().map(|(_, key)| *key).collect::<Vec<_>>();
+        let selected = match owner.store.try_retire_filesystem_queue_batch(&keys,
+            tidefs_pool_runtime::FilesystemReclaimQueueUpdate {
+                dataset_id: keyspace.dataset_id(), index: &index, pages: &pages,
+            }, |bytes| !encoding::is_dedup_redirect(bytes)) {
+            Ok(selected) => selected,
+            Err(error) => {
+                if owner.store.publication_requires_reopen() { owner.arm_mutation_reopen_fence(); }
+                return Err(error.into());
+            }
+        };
+        let pool = owner.store.pool();
+        let after = pool.stats();
+        let free_after = pool.raw_data_append_credit()?;
+        eprintln!("QA_EARLY_METADATA {selected} {} {} {} {free:?} {free_after:?}", keys.len(),
+            after.total_read_ops - before.total_read_ops, after.total_write_ops - before.total_write_ops);
+        if selected { *queue = next; }
+        Ok((steps + 1, if selected { keys.len() } else { 0 }))
+    }
+
     fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
         let owner = &mut self.owner;
         if owner.filesystem.in_transaction
@@ -3140,6 +3267,10 @@ impl SharedPoolDatasetOwner {
             open_reads: &self.open_file_reads,
         };
         if !bytes.is_empty() {
+            #[cfg(feature = "reclaim-ingress-trial")]
+            if !append && std::env::var_os("TIDEFS_QA_RECLAIM_INGRESS").is_some() {
+                owner.trial_reclaim_before_overwrite(inode, offset.checked_add(bytes.len() as u64))?;
+            }
             owner.prepare_first_raw_file_write(inode)?;
         }
         let small = bytes.len() < 4096;
