@@ -781,10 +781,9 @@ evidence that it used combined file preparation.
      target per typed root. Reject unbound input before normalizing the
      property map. Repeat all 24 cases without the CLI, including the
      omission controls. Do not report the stored string as protection.
-     **Taken — session six:** make the owner refusal matrix runnable
-     through the public `tidefs-local-filesystem` API, including member
-     bytes and reopen checks. Extend the local dataset identity validation
-     instructions. No change to product behavior.
+     The [owner check](../validation/local-dataset-identity/README.md#check-placement-at-the-owner)
+     reproduced all 20 unexpected creates on `d3e781a39`. Keep the
+     unrelated volume write payable through every refusal and reopen.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange

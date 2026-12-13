@@ -46,3 +46,34 @@ catalog and members unchanged even without the CLI check.
 
 CLI SHA-256 `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad`.
 Run log SHA-256 `fa3f6bfd7e4666c138d0e4c50b7a13a410490b3bf1324caa17b883353e48947f`.
+
+## Check placement at the owner
+
+On Linux, set `CARGO_TARGET_DIR` outside the checkout and use a `TMPDIR`
+that allows two 64 MiB file-backed members. From the repository root run:
+
+```sh
+cargo run --locked -p tidefs-local-filesystem --example placement_refusal
+```
+
+The [check](../../crates/tidefs-local-filesystem/examples/placement_refusal.rs)
+calls the public filesystem and volume create methods directly. It runs the
+[six inputs](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
+on a singleton and a mirror while a separate volume has a pending 4 KiB write.
+It uses temporary files, not a mounted filesystem or a live block device.
+
+Before the policy cutover, require all four omitted-property creates to
+succeed. Each of the other 20 calls must return `Unsupported` naming
+`layout.placement`, without changing member hashes, Pool generation or
+reported capacity. Refused names and IDs must stay absent. The check flushes
+the pending write, closes the owner, reopens and verifies that write and
+each published name, ID, typed root and root receipt. Success requires
+exit status zero and `unexpected creates=0` for both widths.
+
+**Open failure:** with `d3e781a39` product code, the check exited 1 twice.
+Each width accepted ten unsupported requests. Reopen checks passed in both
+runs. A separate test of the checker accepted a simulated early refusal
+and rejected both an unrelated error and a placement error returned after
+a successful create. Those simulations do not establish owner behavior.
+When placement ships, replace the blanket refusal for supported inputs
+with the bound policy and payload checks above.
