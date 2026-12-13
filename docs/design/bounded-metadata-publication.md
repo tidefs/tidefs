@@ -73,6 +73,77 @@ minimum fanout after worst-case expansion. Bound sibling work per level or
 refuse that plan. Include temporary pages, pins and the old graph in the
 [publication quote](pool-writeback-and-reuse.md#keep-every-accepted-write-payable).
 
+### Derive transaction chunk rows from the file map
+
+**Store the chunk reference once.** For the current one-chunk-per-index
+layout, let the filesystem transaction commit to the exact file map and
+the number of chunk rows it supplies. A rename that leaves the file data
+alone should keep that reference. A write should change the affected paths,
+not append a second flat list. This is a design for the filesystem, not a
+rule for volume maps, Pool receipts or either carrier.
+
+**What can be derived?** In the [mounted writer](../../crates/tidefs-local-filesystem/src/persistence.rs),
+the content row (role 4) precedes the chunk rows (role 5). The owning inode
+row ends the run. For each validated non-hole mapping in strict file order,
+emit the following [logical row](../../crates/tidefs-local-filesystem/src/encoding.rs):
+
+```text
+role 5, reserved 0, dataset-scoped key(inode, chunk birth, absolute chunk index),
+checksum of the encoded chunk
+```
+
+Use the [filesystem keyspace](../../crates/tidefs-local-filesystem/src/object_keys.rs).
+Never substitute the file's current data version for a retained chunk's
+birth. Skip omitted sparse indices and explicit holes, not written zeros.
+Check lengths, order, EOF, reserved fields and hole encoding before skipping
+anything. Keep the existing refusal for duplicate keys across the transaction.
+
+**What cannot be derived?** Two maps can name the same chunk key and
+checksum but require different placement generations. Keep the authenticated
+map, including lengths and receipt generations. Check the exact Pool evidence
+and payload independently, including any [dedup redirect target](../../crates/tidefs-local-filesystem/src/send_receive.rs).
+Neither a row match nor a cached page transfers placement authority. A
+receiver must validate and bind its own placements. For [mixed frame slices](foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator),
+several ranges can name one frame. Do not emit a duplicate key per slice
+or apply this one-index rule without a separate dependency ordering proof.
+
+**Lookup.** Keep small maps inline. For a tree, authenticate each child's
+absolute index range and **number of emitted rows**. To find the row at
+zero-based position `i`, subtract counts of preceding children and descend
+one path. Scan one bounded leaf. For example, a left child containing a
+hole and one data chunk contributes one row, so position 1 starts in the
+right child. Counting logical slots would miss it. After filling the hole,
+the right child starts at position 2 without changing its keys or bytes.
+A missing or invalid required page fails the lookup. It never means end of
+run. A full walk must still visit every required page in order.
+
+[`ChunkProjection`](../../proofs/local-root/MountedManifestConstruction.v)
+checks lookup against the flat run, refusal on a failed path, unchanged
+suffix rows after an edit and the generation counterexample. It assumes
+correct counts and authenticated pages, not a particular encoder. A separate
+enumeration covered 86,016 lookups: five slots each absent, hole, retained
+or new, every split, every row and end position, with no failure or one
+unreadable root or child. Counting slots instead of emitted rows got 5,120
+of 21,504 fault-free lookups wrong.
+
+**Check against installed bytes.** On the [three saved runs](pool-writeback-and-reuse.md#fit-both-manifests-inside-one-grant)
+from `3e9f6fc58`, derive each key from the root dataset's file map. Match
+the key, index, birth and receipt generation to the stored chunk and its
+receipt. Re-encode the ordered role 5 run using the map checksums. All
+1,527,111 rows in 1,702 transactions matched byte for byte. Of those rows,
+1,519,346 used an earlier birth, including 4,096 of 5,120 with just one
+final sync. These were dense prefixes, not a mounted sparse or fault test.
+
+**Cutover.** Use the flat run as a comparison oracle. Regenerating it for
+the current signature still hashes every row. To remove that work, change
+the commitment and its readers together under the [unreleased authority policy](../UNRELEASED_AUTHORITY_POLICY.md).
+Select the map, inode, grant accounting and transaction root together. Keep
+the predecessor pinned through selection and any surviving snapshot. Never
+fall back to the flat copy on a failed read. Reject the design if preserving
+order, detecting duplicates or retiring references still requires a full
+file scan on an ordinary one-chunk edit. Count that work through export and
+cold recovery, not just at `fsync` return.
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

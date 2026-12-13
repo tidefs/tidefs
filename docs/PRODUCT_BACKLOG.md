@@ -1139,9 +1139,13 @@ evidence that it used combined file preparation.
      peak on each member. Record the first forced switch and the actual
      space returned before each sync. Keep the 80 MiB grant, both copies
      and the sibling volume. Test a cut on either side of the switch.
-     **Taken — session six:** specify when a file mapping can supply the
-     transaction's ordered chunk rows, including holes and retained births.
-     Check the projection only. No native page, writer or format changes.
+     **[Derive the transaction's chunk rows](design/bounded-metadata-publication.md#derive-transaction-chunk-rows-from-the-file-map).**
+     Compare the shared file-map walk with the current ordered bytes for
+     sparse files, named datasets, retained births and redirects. Fill a
+     hole before an unchanged subtree. Reject a wrong count, duplicate key,
+     missing page or stale receipt. Check mounted and native reopen, scrub,
+     snapshot rollback and incremental receive before removing the duplicate
+     list. Do not move the full scan into signing or reclaim.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
