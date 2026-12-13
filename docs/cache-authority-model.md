@@ -209,6 +209,17 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Identify larger resident windows in Pool status
+
+At `tidefs/tidefs@0d3e32a1e`, `window_bytes` and `windows` showed only
+the average size across the Pool. Report the subset larger than 4 KiB.
+Each entry holds equal-length windows, so compare its payload bytes
+with 4 KiB times its window count. Exclude the bitmap, whole files and
+unused positions. Add the two gauges to the existing status sample.
+Like the other residency fields, they exclude detached mounts. Check
+text and JSON on two live Pools, at the 4 KiB boundary and after a write.
+No extra work belongs on the read path.
+
 ### Reuse larger reads across opens on a writable import
 
 At `tidefs/tidefs@56962a0a8`, reading eight aligned ranges on each of

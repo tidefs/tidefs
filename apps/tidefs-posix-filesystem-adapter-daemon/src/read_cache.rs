@@ -211,6 +211,8 @@ pub(crate) struct ReadCacheResidency {
     whole_file_bytes: u64,
     windows: u64,
     window_bytes: u64,
+    large_windows: u64,
+    large_window_bytes: u64,
     one_window_entries: u64,
     two_window_entries: u64,
     three_window_entries: u64,
@@ -239,7 +241,8 @@ impl fmt::Display for ReadCacheResidency {
             " one_window_entries={} two_window_entries={} three_window_entries={}",
             self.one_window_entries, self.two_window_entries, self.three_window_entries
         )?;
-        write!(f, " cluster_entries={} cluster_windows={}", self.cluster_entries, self.cluster_windows)
+        write!(f, " cluster_entries={} cluster_windows={}", self.cluster_entries, self.cluster_windows)?;
+        write!(f, " large_windows={} large_window_bytes={}", self.large_windows, self.large_window_bytes)
     }
 }
 
@@ -276,6 +279,8 @@ impl ReadCacheSample {
         now.whole_file_bytes += mount.residency.whole_file_bytes;
         now.windows += mount.residency.windows;
         now.window_bytes += mount.residency.window_bytes;
+        now.large_windows += mount.residency.large_windows;
+        now.large_window_bytes += mount.residency.large_window_bytes;
         now.one_window_entries += mount.residency.one_window_entries;
         now.two_window_entries += mount.residency.two_window_entries;
         now.three_window_entries += mount.residency.three_window_entries;
@@ -858,27 +863,43 @@ impl ReadCache {
         };
         for entry in self.data.values() {
             let mut bytes = entry.bytes.len() as u64;
-            match entry.layout {
+            let windows = match entry.layout {
                 CopyLayout::Complete => {
                     residency.whole_files += 1;
                     residency.whole_file_bytes += bytes;
+                    0
                 }
-                CopyLayout::Window => residency.one_window_entries += 1,
+                CopyLayout::Window => {
+                    residency.one_window_entries += 1;
+                    1
+                }
                 CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => {
                     residency.two_window_entries += 1;
+                    2
                 }
                 CopyLayout::Cluster => {
                     let bitmap = entry.bitmap_bytes() as u64;
                     bytes -= bitmap;
                     residency.table_bytes += bitmap;
                     residency.cluster_entries += 1;
-                    residency.cluster_windows += u64::from(entry.cluster_mask().count_ones());
+                    let count = u64::from(entry.cluster_mask().count_ones());
+                    residency.cluster_windows += count;
+                    count
                 }
-                _ => residency.three_window_entries += 1,
-            }
-            // All ranges of an entry share its eviction decision and charge.
-            if entry.layout != CopyLayout::Complete {
+                _ => {
+                    residency.three_window_entries += 1;
+                    3
+                }
+            };
+            // Every window in an entry has the same length. Exclude the
+            // bitmap before comparing, even when it pushes a page over 4 KiB.
+            if windows != 0 {
+                residency.windows += windows;
                 residency.window_bytes += bytes;
+                if bytes > windows * WINDOW_UNIT {
+                    residency.large_windows += windows;
+                    residency.large_window_bytes += bytes;
+                }
             }
             match entry.chances {
                 0 => residency.zero_chance_bytes += bytes,
@@ -886,10 +907,6 @@ impl ReadCache {
                 _ => residency.two_chance_bytes += bytes,
             }
         }
-        residency.windows = residency.one_window_entries
-            + 2 * residency.two_window_entries
-            + 3 * residency.three_window_entries
-            + residency.cluster_windows;
         ReadCacheSample {
             dataset: self.budget.as_ref().map(|budget| budget.1),
             activity: self.stats,
@@ -2102,6 +2119,7 @@ mod tests {
             assert_eq!(cache.used_bytes(), limit);
             let now = cache.sample().residency;
             assert_eq!((now.cluster_windows, now.window_bytes), (8, pos(8)));
+            assert_eq!((now.large_windows, now.large_window_bytes), (8, pos(8)));
             assert_eq!(cache.get_through_eof(1, pos(3) - 1, 2, 9), None);
             assert_eq!(cache.get_through_eof(1, pos(4) - 1, 2, 9), None);
             assert_eq!(cache.get_through_eof(1, pos(9) - 1, 2, 9), None);
@@ -2176,6 +2194,7 @@ mod tests {
         assert_eq!(cache.used_bytes(), 8 * PAGE_BYTES + BITMAP_BYTES);
         let now = cache.sample().residency;
         assert_eq!((now.cluster_entries, now.cluster_windows, now.windows), (1, 8, 8));
+        assert_eq!((now.large_windows, now.large_window_bytes), (0, 0));
         assert_eq!(now.three_window_entries, 0);
         assert_eq!(now.table_bytes, cache.table_bytes() as u64 + 8);
         assert_eq!((now.window_bytes, now.two_chance_bytes), (32768, 32768));
@@ -2850,6 +2869,39 @@ mod tests {
         assert_eq!(remaining.residency.windows, 3);
         assert_eq!(remaining.residency.window_bytes, 12);
         assert_eq!(remaining.activity.window_fills, total.activity.window_fills);
+    }
+
+    #[test]
+    fn large_window_samples_exclude_whole_files_small_windows_and_bitmap_bytes() {
+        let mut first = ReadCache::new(4);
+        first.insert(1, [1; PAGE_BYTES + 1], 9);
+        first.fill(2, Some(1), &[2; PAGE_BYTES], 9);
+        first.fill(3, Some(1), &[3; PAGE_BYTES + 1], 9);
+        for page in [2, 4] {
+            first.fill(4, Some(page), &[4; 8192], 9);
+        }
+        let mut second = ReadCache::new(2);
+        for _ in 0..2 {
+            for page in [0_u32, 4, 8, 12] {
+                if let Some(window) = second.repeated_window(1, u64::from(page) * WINDOW_UNIT, 16384, 9) {
+                    second.fill(1, Some(window), &[5; 16384], 9);
+                }
+            }
+        }
+        let mut report = ReadCacheReport::default();
+        report.include(first.sample());
+        report.include(second.sample());
+        let now = report.pool.residency;
+        assert_eq!((now.windows, now.large_windows), (8, 7));
+        assert_eq!(now.large_window_bytes, 4097 + 2 * 8192 + 4 * 16384);
+        assert_eq!(now.window_bytes - now.large_window_bytes, WINDOW_UNIT);
+        assert!(now.to_string().contains("large_windows=7 large_window_bytes=86017"));
+        second.invalidate(1);
+        let mut remaining = ReadCacheReport::default();
+        remaining.include(first.sample());
+        remaining.include(second.sample());
+        assert_eq!(remaining.pool.residency.large_windows, 3);
+        assert_eq!(remaining.pool.residency.large_window_bytes, 4097 + 2 * 8192);
     }
 
     #[test]

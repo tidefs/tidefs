@@ -1170,3 +1170,31 @@ Print Assumptions aligned_batch_exact.
 Print Assumptions batch_width_exact.
 Print Assumptions batch_trim_offsets.
 Print Assumptions batch_growth_fits.
+
+(* Payload bytes exclude bitmap storage. Whole files contribute zero
+   windows, and each other entry has a common retained window width. *)
+Definition large_window_sample threshold count payload :=
+  if (0 <? count) && (threshold * count <? payload)
+  then (count, payload) else (0, 0).
+Theorem large_window_width_exact threshold count width :
+  0 < count ->
+  large_window_sample threshold count (width * count) =
+    if threshold <? width then (count, width * count) else (0, 0).
+Proof.
+  intro C. unfold large_window_sample. rewrite (proj2 (Nat.ltb_lt 0 count) C).
+  destruct (threshold <? width) eqn:E.
+  - apply Nat.ltb_lt in E. assert (L : threshold * count < width * count) by nia.
+    apply Nat.ltb_lt in L. now rewrite L.
+  - apply Nat.ltb_ge in E. assert (L : width * count <= threshold * count) by nia.
+    apply Nat.ltb_ge in L. now rewrite L.
+Qed.
+Theorem large_window_excludes_whole threshold bytes :
+  large_window_sample threshold 0 bytes = (0, 0).
+Proof. reflexivity. Qed.
+Theorem large_window_subset threshold count payload :
+  let '(n, b) := large_window_sample threshold count payload in
+  n <= count /\ b <= payload.
+Proof. unfold large_window_sample. destruct (_ && _); lia. Qed.
+Print Assumptions large_window_width_exact.
+Print Assumptions large_window_excludes_whole.
+Print Assumptions large_window_subset.

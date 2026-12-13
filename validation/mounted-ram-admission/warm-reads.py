@@ -158,6 +158,10 @@ def compare_batches(pool, other, mode):
                 held = 8 if keep and run >= -1 else 0
                 now = pool.payload_residency(windows=held, window_bytes=held * width)
                 assert now['cluster_windows'] == held, now
+                if mode == 'batch-stats':
+                    assert (now['large_windows'], now['large_window_bytes']) == (held, held * width), now
+                    if run == -1:
+                        print('After the second pass:', json.dumps(now), flush=True)
             elif run >= 0:
                 assert delta.get('demand_data_misses', 0) == 0, delta
             print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, width=width,
@@ -167,7 +171,9 @@ def compare_batches(pool, other, mode):
     with pool.file.open('r+b', buffering=0) as f:
         assert os.pwrite(f.fileno(), b'new', boundary) == 3
         os.fsync(f.fileno())
-    pool.payload_residency()
+    empty = pool.payload_residency()
+    if mode == 'batch-stats':
+        assert empty['large_windows'] == empty['large_window_bytes'] == 0, empty
     changed = PAYLOAD[:boundary] + b'new' + PAYLOAD[boundary + 3:]
     assert pool.file.read_bytes() == changed
     os.truncate(pool.file, boundary + 2)
@@ -502,7 +508,7 @@ if __name__ == '__main__':
     mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
                                           'span-before', 'span', 'prefix-before', 'prefix',
                                           'wide-before', 'wide', 'full', 'batch-before', 'batch',
-                                          'batch32', 'batch128'),
+                                          'batch32', 'batch128', 'batch-stats'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')

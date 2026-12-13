@@ -381,6 +381,12 @@ entries with four to 128 windows. `cluster_windows` counts the windows
 in those entries. For example, `cluster_entries=1` and `cluster_windows=8`
 means eight windows share one eviction decision.
 
+Under `mounted_read_cache.residency`, check `large_windows` and
+`large_window_bytes` for windows larger than 4 KiB. These are subsets
+of `windows` and `window_bytes`. Don't add them to the totals. Eight
+64 KiB windows contribute eight windows and 524,288 bytes. Whole files
+and bitmap storage contribute nothing to these two fields.
+
 At the local byte limit, the daemon can trim a referenced entry at the
 front of the eviction queue. It keeps two windows and spends one chance.
 A trim must cover the incoming payload and table growth without freeing

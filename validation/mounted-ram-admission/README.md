@@ -873,6 +873,30 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Counting larger read windows
+
+Run `run.py --separate-pools` to compare a 64 KiB window with a whole
+file of the same size. Text and JSON showed `large_windows=1` and
+`large_window_bytes=65536` for the first Pool. Both fields were zero
+on the second. With `--replacement trim`, 64 windows of 4 KiB each
+also contributed zero, even with a bitmap in the same allocation.
+
+Repeat the [reopen comparison](#larger-reads-across-opens) using
+`--cycle batch` at `tidefs/tidefs@0d3e32a1e` and `--cycle batch-stats`
+on the new build. After the second pass the owner reported eight large
+windows, 524,288 payload bytes and 196 bytes of tables. Overwriting the
+file cleared both large-window gauges. Both builds served all 2,048 warm
+reads from the owner cache. Median throughput fell from 812.5 to 791.5
+cycles/s. The comparison doesn't isolate a cause. The owner computes
+the new gauges at status time, outside the timed cycles.
+
+| Build | Filesystem | Total ms | Warmup cycles ms | Median cycles/s | Median p95 µs | Batch ms, runs 1–8 | Cycles/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 348.527 | 6.881, 6.283, 6.401, 6.479 | 812.5 | 1281.5365 | 38.884, 46.473, 40.866, 38.970, 40.238, 39.437, 39.330, 38.285 | 823, 689, 783, 821, 795, 811, 814, 836 | 1382.309, 2432.618, 1306.884, 1248.722, 1545.597, 1247.866, 1248.742, 1256.189 |
+| Before | OpenZFS | 63.643 | 5.436, 0.201, 5.438, 0.226 | 4944.0 | 231.3655 | 7.449, 6.129, 7.282, 6.498, 6.571, 5.966, 6.447, 6.001 | 4296, 5221, 4395, 4925, 4870, 5363, 4963, 5332 | 227.953, 230.536, 247.958, 241.067, 228.266, 232.195, 228.733, 238.061 |
+| After | TideFS FUSE | 357.501 | 6.142, 6.513, 6.542, 6.428 | 791.5 | 1314.5815 | 46.613, 46.260, 40.604, 39.583, 39.503, 37.967, 41.073, 40.272 | 687, 692, 788, 808, 810, 843, 779, 795 | 1483.077, 1477.187, 1320.892, 1283.624, 1467.097, 1209.468, 1279.166, 1308.271 |
+| After | OpenZFS | 62.724 | 5.444, 0.208, 5.526, 0.209 | 5015.5 | 248.6120 | 6.469, 6.014, 6.733, 6.294, 6.552, 6.110, 7.199, 5.965 | 4946, 5321, 4752, 5085, 4884, 5238, 4445, 5365 | 252.077, 234.610, 311.866, 269.606, 222.217, 245.147, 272.647, 240.808 |
+
 ### Larger reads across opens
 
 The owner served 2,048 of 2,048 warm 64 KiB reads from the cache, up

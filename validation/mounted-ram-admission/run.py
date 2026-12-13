@@ -1989,7 +1989,8 @@ def isolated_activity(cli, scratch):
             stats = a.activity(hits=3, hit_bytes=3 * size, misses=2, fills=1,
                                window_hits=3, window_hit_bytes=3 * size, window_fills=1,
                                window_fill_bytes=size, window_refused_fills=0)
-            a.payload_residency(windows=1, window_bytes=size)
+            header = a.payload_residency(windows=1, window_bytes=size)
+            assert (header['large_windows'], header['large_window_bytes']) == (1, size), header
             assert stats['hit_probe_ns'] > 0 and stats['miss_probe_ns'] > 0, stats
             fields = a.status(text=True).split()
             assert all(f'{key}={value}' in fields for key, value in stats.items()
@@ -2002,7 +2003,9 @@ def isolated_activity(cli, scratch):
                 b.activity(hits=2, hit_bytes=2 * size, misses=1, fills=1,
                            window_hits=0, window_hit_bytes=0, window_fills=0,
                            window_fill_bytes=0, window_refused_fills=0)
-                b.payload_residency(files=1, file_bytes=size)
+                whole = b.payload_residency(files=1, file_bytes=size)
+                assert whole['large_windows'] == whole['large_window_bytes'] == 0, whole
+                print('Equal-sized window and whole file:', json.dumps([header, whole]), flush=True)
                 assert snapshot(a) == live
             b.export()
             b.mount('reopen', '--options', 'noatime')
