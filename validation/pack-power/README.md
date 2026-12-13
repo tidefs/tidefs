@@ -530,9 +530,9 @@ root refusal also passed on Linux `7.0.0-44-generic` in KVM.
 
 The [checked projection](../../proofs/local-root/VolumeHandleRetirement.v)
 keeps every tagged pack range. The same owner still reads and verifies
-retained roots and map metadata and charges pack ranges. Raw-object
-reclaim still charges raw keys. This change does not raise a limit or
-change the on-disk format.
+retained roots and map metadata. That revision still charged pack
+ranges. Raw-object reclaim still charges raw keys. This change did not
+raise a limit or change the on-disk format.
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -540,6 +540,39 @@ change the on-disk format.
 | Tested release CLI | `7758bfb5c2e54b03d67f813e46a57d41bfd5c865638f1bd621aef9f6f85554a9` |
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
+
+## Retire a pack beside many retained pack ranges
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL pack-range-budget`.
+The fixture writes 1,088 distinct 4 KiB pages separated by holes and
+packs them into 17 retained keys. With backing space constrained, a
+64 KiB move on `tidefs/tidefs@370f7a6e8` failed with `ENOSPC`. Retirement
+of an unused pack then refused because the graph scan exceeded its
+budget on ranges belonging to other keys.
+
+On `tidefs/tidefs@05e389aa0`, retirement raised free 4 KiB backing blocks
+from 663 to 681. The previously refused move succeeded, leaving 663.
+The original descriptor (disk sequence 12) read every packed page and
+hole, accepted another write, and still refused retirement of a live
+pack. All 17 retained keys and the snapshot's pack stayed in custody.
+After a whole-VM kill, a fresh boot matched both complete 64 MiB volume
+images and refused the stale attachment instance. The raw-key budget,
+ordinary retirement, both directory-barrier cuts, and the over-budget
+selected root refusal also passed. These tests used Linux
+`7.0.0-44-generic` in KVM, with a Rust 1.88.0 release CLI build and
+`--features block-volume`.
+
+The [checked membership rule](../../proofs/local-root/VolumeHandleRetirement.v)
+recognizes a key only in tagged pack spans. Retirement still walks all
+admitted live volumes, snapshots, and open reader pins; metadata and
+selector limits still apply. The separate raw-object reclaim path still
+collects and verifies exact pack ranges. There is no format change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `d839dc67058f5ef766a4b398384bebdaadba1c45751d30b06f28cb799571861f` |
+| Published release CLI | `5760466353d18f26d4cee896cf173cd521d7107970674b146c199e259b7a8562` |
+| Six published carrier cases | `ace16fb8bf25b26fe17736a3dbaa280bc7e8188b61d9d420d41c5426404914bb` |
 
 ## Recover a coalescing result after a timeout
 
