@@ -53,6 +53,10 @@ Use `--absent-neighbor left` or `--absent-neighbor right` instead of
 `--cross-leaf-receipt` to check a hole beside a single allocation. The reply
 must put the zero block on the chosen side and preserve the data block.
 
+Use `--mapped-padding` instead to read one 32 KiB allocation between two
+4 KiB holes in the same leaf. The 40 KiB reply stays within the existing
+64 KiB admission limit.
+
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 

@@ -37044,10 +37044,12 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read one standalone allocation beside holes within a mapped leaf (snajpagent).**
-Keep the existing map and allocation limits. Verify sibling progress during
-the receipt, exact zero padding and data, damage refusal, and reopen.
-Do not change dirty, packed, mounted or clustered selection.
+**Standalone reads of one allocation beside holes within a mapped leaf can release the Pool lock.**
+On Linux, a sibling finished while the allocation receipt was held; the
+baseline waited. The 40 KiB read returned 32 KiB of data between two zero
+blocks. Guarded fallback, damage refusal and exact reopen passed. Existing
+map and allocation limits and dirty, packed, mounted and clustered
+selection are unchanged.
 
 **Standalone reads across a verified absent leaf can read the allocation receipt outside the Pool lock.**
 On Linux, a sibling finished during the receipt hold with the hole on
