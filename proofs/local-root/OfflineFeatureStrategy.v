@@ -64,13 +64,26 @@ Proof. reflexivity. Qed.
 
 Print Assumptions uncertain_feature_persistence_retains_live_view_and_fences.
 
-(* The read-only and writable opens both select the requested filesystem.
-   Revalidation precedes installation, which is scoped to the mounted ID. *)
+(* For strategy edits and upgrades, both opens select the requested
+   filesystem. Before feature installation, the admitted catalog ID must
+   match the recovered catalog ID and the ID that owns the mounted flags. *)
+Definition same_feature_target admitted recovered mounted :=
+  Nat.eqb admitted recovered && Nat.eqb recovered mounted.
+
+Theorem same_feature_target_names_the_admitted_owner admitted recovered mounted :
+  same_feature_target admitted recovered mounted = true -> mounted = admitted.
+Proof.
+  unfold same_feature_target. intros H.
+  apply andb_true_iff in H as [A R].
+  apply Nat.eqb_eq in A, R. congruence.
+Qed.
+
+Print Assumptions same_feature_target_names_the_admitted_owner.
 Definition named_strategy_install {Flags : Type} claim steps
     admitted recovered mounted (previous : nat -> Flags) (proposed : Flags) :=
   fun id =>
-    if edit_admits_writer claim steps && Nat.eqb admitted recovered
-      && Nat.eqb recovered mounted && Nat.eqb id mounted
+    if edit_admits_writer claim steps && same_feature_target admitted recovered mounted
+      && Nat.eqb id mounted
     then proposed else previous id.
 
 Theorem named_strategy_cannot_change_a_sibling {Flags : Type}
@@ -79,9 +92,10 @@ Theorem named_strategy_cannot_change_a_sibling {Flags : Type}
   named_strategy_install claim steps admitted recovered mounted previous proposed id = previous id.
 Proof.
   intros H. unfold named_strategy_install.
-  destruct (edit_admits_writer claim steps), (Nat.eqb admitted recovered) eqn:A,
-    (Nat.eqb recovered mounted) eqn:R, (Nat.eqb id mounted) eqn:I; cbn; try reflexivity.
-  apply Nat.eqb_eq in A, R, I. congruence.
+  destruct (edit_admits_writer claim steps), (same_feature_target admitted recovered mounted) eqn:A,
+    (Nat.eqb id mounted) eqn:I; cbn; try reflexivity.
+  apply same_feature_target_names_the_admitted_owner in A.
+  apply Nat.eqb_eq in I. congruence.
 Qed.
 
 Theorem named_strategy_refuses_replaced_identity {Flags : Type}
@@ -89,7 +103,7 @@ Theorem named_strategy_refuses_replaced_identity {Flags : Type}
   admitted <> recovered ->
   named_strategy_install claim steps admitted recovered mounted previous proposed id = previous id.
 Proof.
-  intros H. unfold named_strategy_install.
+  intros H. unfold named_strategy_install, same_feature_target.
   apply Nat.eqb_neq in H. rewrite H. now destruct (edit_admits_writer claim steps).
 Qed.
 

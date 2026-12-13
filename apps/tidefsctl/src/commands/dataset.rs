@@ -2235,12 +2235,12 @@ fn handle_upgrade(args: DatasetUpgradeArgs, object_type: DatasetTypeArg) {
     let require_target = |fs: &LocalFileSystem| {
         let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
         if *id.as_bytes() != fs.mounted_dataset_id() {
-            return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem".into());
+            return Err("opened filesystem does not match the upgrade target identity".into());
         }
         Ok(id)
     };
     let report = with_offline_filesystem_mutation(
-        (&target.pool, "root"),
+        (&target.pool, &target.dataset),
         args.devices.as_deref(),
         "upgrade",
         false,
