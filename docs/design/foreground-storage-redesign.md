@@ -4967,6 +4967,18 @@ only one of four matched pairs reduced caller wait without a p95
 regression in both windows, despite heavy pack use. That does not
 supply a conservative benefit bound for automatic retention or movement.
 
+After a canonical ublk owner dies, a complete auxiliary pack can occupy the
+entire project allowance. Keep ordinary member fallback as the default. Test
+reusing one explicitly named pack in a marked quota directory rather than
+scanning or deleting its contents. Require the current member's exact rows,
+the complete verified pack and its charged inode. Validate off the owner lock,
+then recheck the selected root before publishing. Retain a read pin, never
+unlink custody. This costs one bounded startup read, not another allocation;
+it offers no benefit for a pack that does not cover the current volume.
+Reject if stale or damaged data is served, a refusal touches the object, or
+the sibling loses progress. Test at a full quota after owner loss and compare
+time and I/O to an exact fallback before treating it as a product option.
+
 | Optional action | When to propose it | Authority that still decides |
 | --- | --- | --- |
 | Retain a clean immutable copy | Demand reuse pays for fill, verification, and eviction. | An exact authorized view and reference decide whether a hit can serve. Losing the copy is a miss. |

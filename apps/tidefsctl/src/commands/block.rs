@@ -74,6 +74,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity")]
     require_pack_quota_owner: bool,
+    /// Try one existing complete auxiliary pack by its 64-digit header hash.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires_all = ["pack_follow", "require_pack_quota_owner", "pack_quota_max_kib"], conflicts_with = "s3_mirror")]
+    recover_aux_pack: Option<blake3::Hash>,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -615,8 +619,12 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
+    #[cfg(target_os = "linux")]
+    let recover = canonical.recover_aux_pack.map(tidefs_local_member::PackId::from_hash);
+    #[cfg(not(target_os = "linux"))]
+    let recover = None;
     let worker = match pack
-        .map(|(dir, target)| backend.prepare_pack_service(dir, target, canonical.pack_follow, mirror))
+        .map(|(dir, target)| backend.prepare_pack_service(dir, target, canonical.pack_follow, mirror, recover))
         .transpose()
     {
         Ok(worker) => worker,
@@ -677,6 +685,12 @@ fn attach_canonical(
             }
             if report.readonly_bypasses != 0 {
                 eprintln!("auxiliary pack read-only create refusals: {}", report.readonly_bypasses);
+            }
+            if report.recovered_pack {
+                eprintln!("auxiliary pack recovered on the current member view (read pin only)");
+            }
+            if let Some(error) = &report.recovery_refusal {
+                eprintln!("auxiliary pack recovery refused: {error}");
             }
             let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {

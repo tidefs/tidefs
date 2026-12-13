@@ -315,6 +315,20 @@ impl VolumePackPlan {
         self.cut.root
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recover_one(
+        mut self, id: crate::PackId, limit: usize, running: impl Fn() -> Result<(), Error>,
+    ) -> Result<ChargeCheckedPlacement, Error> {
+        let count = self.rows.len();
+        if count == 0 || count > limit {
+            return Err(Error::InvalidPack);
+        }
+        self.done = self.destination.recover_read_pin(
+            id, self.cut.pool, count, self.rows.iter().map(|(_, row)| row.frame), &running,
+        )?;
+        self.complete_copy().check_charges(running)
+    }
+
     fn reuse_source<'a>(&self, v: &'a AttachedVolume) -> Option<&'a PackedVolume> {
         v.packed.as_ref().filter(|old| {
             Arc::ptr_eq(&old.store, &self.destination)
@@ -603,7 +617,11 @@ impl VolumePackPlan {
         if self.done.len() != self.rows.len() {
             return Err(Error::InvalidPack);
         }
-        Ok(PackedVolume {
+        Ok(self.complete_copy())
+    }
+
+    fn complete_copy(self) -> PackedVolume {
+        PackedVolume {
             remote: None,
             cut: self.cut,
             rows: self
@@ -615,6 +633,6 @@ impl VolumePackPlan {
             store: self.destination,
             complete: true,
             removed_on_refusal: None,
-        })
+        }
     }
 }

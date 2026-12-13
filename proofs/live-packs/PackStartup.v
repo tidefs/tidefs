@@ -86,6 +86,25 @@ Proof. apply refused_attach_cannot_stage_or_mirror. Qed.
 Print Assumptions required_quota_owner_matches.
 Print Assumptions omitting_requirement_does_not_bypass_a_different_owner.
 
+(* An operator names one previously linked object. The live view supplies
+   every expected frame; neither the name nor the old writer grants custody. *)
+Definition recovered_copy serving exact_cut exact_frames charged :=
+  serving && exact_cut && exact_frames && charged.
+
+Theorem recovered_copy_needs_live_frames serving cut frames charged :
+  recovered_copy serving cut frames charged = true ->
+  serving = true /\ cut = true /\ frames = true /\ charged = true.
+Proof. unfold recovered_copy. repeat rewrite andb_true_iff. tauto. Qed.
+
+Definition may_retire created_here matching_pin := created_here && matching_pin.
+
+Theorem recovered_copy_never_unlinks matching_pin :
+  may_retire false matching_pin = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions recovered_copy_needs_live_frames.
+Print Assumptions recovered_copy_never_unlinks.
+
 (* An unmarked admission pins absence just as a marked admission pins
    the exact bytes. Unreadable state never acts as absence. *)
 Definition same_quota_owner admitted observed :=

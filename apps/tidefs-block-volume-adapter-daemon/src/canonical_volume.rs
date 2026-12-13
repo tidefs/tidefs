@@ -107,11 +107,12 @@ impl CanonicalVolumeBackend {
         target: tidefs_local_member::PackTarget,
         follow: bool,
         mirror: Option<Arc<tidefs_local_member::S3Mirror>>,
+        recover: Option<tidefs_local_member::PackId>,
     ) -> Result<tidefs_local_member::PackWorker, BackendError> {
         let Volume::Writer(owner) = &self.volume else {
             return Err(BackendError::ReadOnly);
         };
-        tidefs_local_member::PackWorker::prepare_mirrored(owner, dir, target, follow, mirror)
+        tidefs_local_member::PackWorker::prepare(owner, dir, target, follow, mirror, recover)
             .map_err(map)
     }
     pub fn pack_read_counts(&self) -> Result<(u64, u64), BackendError> {

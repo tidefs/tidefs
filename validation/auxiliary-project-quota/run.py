@@ -92,8 +92,11 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
+RECOVER_PACK = len(sys.argv) == 5 and sys.argv[4] in (
+    'recover-pack', 'recover-pack-control', 'recover-pack-stale', 'recover-pack-damaged',
+)
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
-                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX, RECOVER_PACK))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -156,7 +159,7 @@ class Volume:
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
                  pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
-                 two_linked_packs=False):
+                 two_linked_packs=False, recover_aux=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -173,6 +176,8 @@ class Volume:
             args += ['--pack-quota-max-inodes', quota_max_inodes]
         if require_quota_owner:
             args += ['--require-pack-quota-owner']
+        if recover_aux is not None:
+            args += ['--recover-aux-pack', recover_aux]
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -3340,6 +3345,64 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
+def recover_pack(left, right, mode):
+    owner_key = 'user.tidefs.pack-quota-owner'
+    identity = '21:24601'
+    os.setxattr(left.directory, owner_key, f'v1:{left.target.replace("/", ":")}:{identity}'.encode())
+    options = dict(quota_identity=identity, quota_max_kib='20:20', require_quota_owner=True)
+    with right.attached('neighbor', follow=True) as (neighbor, neighbor_log):
+        previous = installed(right, neighbor, 0x32)
+        seq = right.diskseq
+        with left.attached('cut', follow=True, crash=True, **options) as (disk, _):
+            pack = installed(left, disk, 0x21)
+            before = left.diskseq
+        assert left.packs() == {pack} and quota(21) == 5 * BLOCK
+        original = pack.read_bytes()
+        inode = pack.stat().st_ino
+        value = 0x21
+        if mode == 'recover-pack-stale':
+            with left.attached('advance') as (disk, _):
+                value = 0x83
+                write(disk, value)
+        if mode == 'recover-pack-damaged':
+            with pack.open('r+b') as out:
+                out.seek(BLOCK + 129)
+                out.write(bytes([original[BLOCK + 129] ^ 1]))
+                out.flush()
+                os.fsync(out.fileno())
+        kept = pack.read_bytes()
+        option = None if mode == 'recover-pack-control' else pack.stem
+        with left.attached('restart', follow=True, recover_aux=option, **options) as (disk, log):
+            assert left.diskseq > before
+            exact(disk, value)
+            if mode == 'recover-pack':
+                assert_pack_reads(pack, disk, value)
+            write(neighbor, 0x79)
+            installed(right, neighbor, 0x79, old=previous)
+            until(lambda: not previous.exists(), neighbor_log.read_text)
+            assert right.diskseq == seq
+            started = time.monotonic_ns()
+            for _ in range(32):
+                exact(disk, value)
+            print(f'{mode}: exact repeat read batch ns={time.monotonic_ns()-started}', flush=True)
+            assert left.packs() == {pack} and quota(21) == 5 * BLOCK
+        report = log.read_text()
+        print(report, flush=True)
+        assert ' retired=0 ' in report and ' s3_frame_reads=0 ' in report, report
+        if mode == 'recover-pack':
+            assert 'recovered on the current member view (read pin only)' in report, report
+            assert 'auxiliary pack reads=0 ' not in report and 'quota_bypasses=0 ' in report, report
+        else:
+            assert 'auxiliary pack reads=0 ' in report and 'Disk quota exceeded' in report, report
+            assert ('auxiliary pack recovery refused:' in report) == (option is not None), report
+        assert left.packs() == {pack} and quota(21) == 5 * BLOCK
+        assert pack.stat().st_ino == inode and pack.read_bytes() == kept
+    for volume, expected in ((left, value), (right, 0x79)):
+        with volume.attached('reopen', readonly=True) as (disk, _):
+            exact(disk, expected)
+    print(f'PASS: {mode}; exact reads and sibling progress; preexisting inode remained charged', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -3352,6 +3415,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REMOVED_PACK and v is left:
             write(disk, 0x42, 4 * BLOCK)
             exact(disk, 0x42, 4 * BLOCK)
+
+if RECOVER_PACK:
+    recover_pack(left, right, sys.argv[4])
+    sys.exit(0)
 
 if INTERRUPT:
     interrupted_wait(left, right)

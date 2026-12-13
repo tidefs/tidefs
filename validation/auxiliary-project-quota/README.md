@@ -44,6 +44,25 @@ This verifies an external allocation boundary on one ext4 configuration.
 It does not configure or attest quotas inside TideFS, measure the effect
 of a saturated shared device, or qualify physical NVMe.
 
+## Reuse one named auxiliary pack after owner loss (experiment)
+
+On `experiment/explicit-aux-pack-recovery`, append `recover-pack` to the
+runner command above. The fixture kills the original ublk owner while its
+pack fills the marked 20 KiB project. The new attachment requests that
+pack by header hash with `--recover-aux-pack`, `--pack-follow`,
+`--require-pack-quota-owner`, and explicit hard block ceilings. It verifies
+all current volume rows before using the pack. It keeps a read-only pin,
+not permission to unlink the file. The occupied quota does not decrease.
+
+Use `recover-pack-control` to reproduce member fallback without the option.
+Use `recover-pack-stale` after a committed member overwrite, or
+`recover-pack-damaged` after changing a byte in the pack body. Both must
+refuse recovery and read exact member bytes. All four Linux ublk/ext4 runs
+kept the original inode and its charge, verified a sibling refresh, and
+reopened both members read-only. The short repeat-read samples did not
+establish a performance benefit. This is not power-loss recovery or a
+physical NVMe comparison.
+
 ## Commit during quota refusal
 
 Append `race` to the same `run.sh` command to select the focused test.

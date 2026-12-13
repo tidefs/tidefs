@@ -13,7 +13,7 @@ use tidefs_background_scheduler::{
 };
 const INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-use crate::{pool::InstalledPrefix, PackDirectory, PackTarget, RootStamp, VolumePackPlan};
+use crate::{pool::InstalledPrefix, PackDirectory, PackId, PackTarget, RootStamp, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
@@ -23,6 +23,8 @@ mod mirror_retry;
 use mirror_retry::Repairs;
 #[derive(Default, Debug, Clone)]
 pub struct PackProgress {
+    pub recovered_pack: bool,
+    pub recovery_refusal: Option<String>,
     pub verified_frames: u64,
     pub sealed_packs: u64,
     pub remote_verified_bytes: u64,
@@ -217,6 +219,8 @@ struct CopyService {
     mirror: Option<Arc<crate::S3Mirror>>,
     repairs: Repairs,
     follow: bool,
+    #[cfg(target_os = "linux")]
+    recover: Option<PackId>,
     plan: Option<VolumePackPlan>,
     stage_retry: Option<StageRetry>,
     retirement_retry: Option<RetirementRetry>,
@@ -239,6 +243,28 @@ impl CopyService {
         let shared = self.owner.upgrade().ok_or(Error::WriterFenced)?;
         let mut r = TickReport::default();
         if limit == 0 {
+            r.has_more = true;
+            return Ok(r);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(id) = self.recover.take() {
+            let plan = self.plan.take().ok_or(Error::StalePackCopy)?;
+            let running = || crate::pack_s3::mirror_running(&self.stop);
+            let result = plan.recover_one(id, limit, running).and_then(|checked| {
+                let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
+                running()?;
+                owner.install_charge_checked_pack(checked)
+            });
+            let mut progress = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+            match result {
+                Ok(()) => {
+                    progress.installed = true;
+                    progress.recovered_pack = true;
+                }
+                Err(error) => progress.recovery_refusal = Some(error.to_string()),
+            }
+            r.items_consumed = limit as u64;
+            r.bytes_consumed = (limit as u64 + 1) * BLOCK;
             r.has_more = true;
             return Ok(r);
         }
@@ -639,6 +665,20 @@ impl PackWorker {
         follow: bool,
         mirror: Option<Arc<crate::S3Mirror>>,
     ) -> Result<Self, Error> {
+        Self::prepare(owner, store, target, follow, mirror, None)
+    }
+
+    pub fn prepare(
+        owner: &Arc<Mutex<AttachedVolume>>,
+        store: Arc<PackDirectory>,
+        target: PackTarget,
+        follow: bool,
+        mirror: Option<Arc<crate::S3Mirror>>,
+        recover: Option<PackId>,
+    ) -> Result<Self, Error> {
+        if recover.is_some() && (!cfg!(target_os = "linux") || !follow || mirror.is_some()) {
+            return Err(Error::InvalidPack);
+        }
         let (per, overhead) = transfer_budget(mirror.is_some());
         let plan = owner
             .lock()
@@ -656,6 +696,8 @@ impl PackWorker {
             mirror,
             repairs: Repairs::default(),
             follow,
+            #[cfg(target_os = "linux")]
+            recover,
             target,
             stop: stop.clone(),
             progress: progress.clone(),

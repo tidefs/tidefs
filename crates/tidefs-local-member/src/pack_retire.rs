@@ -20,6 +20,7 @@ pub(super) struct Pending(Mutex<VecDeque<Candidate>>);
 #[derive(Debug)]
 pub(super) struct PackPin {
     candidate: Option<Candidate>,
+    retire: bool,
     identity: (u64, u64),
     queue: Weak<Pending>,
     pid: u32,
@@ -44,7 +45,7 @@ impl PackPin {
 }
 impl Drop for PackPin {
     fn drop(&mut self) {
-        if self.pid != std::process::id() {
+        if !self.retire || self.pid != std::process::id() {
             return;
         }
         if let (Some(q), Some(c)) = (self.queue.upgrade(), self.candidate.take()) {
@@ -65,6 +66,12 @@ impl PackDirectory {
     pub(super) fn pin(
         &self, id: PackId, file: File, bytes: u64, identity: (u64, u64),
     ) -> Arc<PackPin> {
+        self.pin_opened(id, file, bytes, identity, true)
+    }
+
+    pub(super) fn pin_opened(
+        &self, id: PackId, file: File, bytes: u64, identity: (u64, u64), retire: bool,
+    ) -> Arc<PackPin> {
         Arc::new(PackPin {
             candidate: Some(Candidate {
                 id,
@@ -72,6 +79,7 @@ impl PackDirectory {
                 bytes,
                 unlinked: false,
             }),
+            retire,
             identity,
             queue: Arc::downgrade(&self.pending),
             pid: self.pid,

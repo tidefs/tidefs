@@ -33,6 +33,11 @@ impl PackTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PackId([u8; 32]);
 impl PackId {
+    /// Accept a header hash, not a path.
+    pub fn from_hash(hash: blake3::Hash) -> Self {
+        Self(*hash.as_bytes())
+    }
+
     pub fn name(self) -> String {
         format!("{}.tpack", blake3::Hash::from_bytes(self.0).to_hex())
     }
@@ -65,8 +70,8 @@ impl PackedFrame {
     }
 }
 /// The operator retains exclusive custody of this directory and its ancestors.
-/// No discovery or adoption by filename. Whole or partial objects
-/// left by failure are not placements. Readers never infer trust from a name.
+/// No discovery or trust by filename. A previous object can supply bytes
+/// only after verification against every independently supplied live row.
 pub struct PackDirectory {
     dir: File,
     pending: Arc<Pending>,
@@ -713,6 +718,44 @@ impl PackDirectory {
         }
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn recover_read_pin(
+        &self, id: PackId, pool: [u8; 16], count: usize,
+        expected: impl Iterator<Item = FrameRef>, running: impl Fn() -> Result<(), Error>,
+    ) -> Result<Vec<PackedFrame>, Error> {
+        use rustix::fs::{openat2, ResolveFlags};
+        if self.quota_owner.is_none() || self.quota_ceilings.is_none() || self.pid != std::process::id() {
+            return Err(quota_owner_mismatch());
+        }
+        self.check_directory_quota()?;
+        let file = File::from(openat2(
+            &self.dir, id.name(), OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(), ResolveFlags::NO_XDEV,
+        ).map_err(io::Error::from)?);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() != (count as u64 + 1) * BLOCK {
+            return Err(Error::InvalidPack);
+        }
+        let mut header = [0; FRAME_BYTES];
+        file.read_exact_at(&mut header, 0)?;
+        if Self::check_header(&header, meta.len(), id)? as usize != count || header[16..32] != pool {
+            return Err(Error::InvalidPack);
+        }
+        let pin = self.pin_opened(id, file, meta.len(), (meta.dev(), meta.ino()), false);
+        let mut frames = Vec::with_capacity(count);
+        let mut body = blake3::Hasher::new();
+        for (slot, frame) in expected.enumerate() {
+            running()?;
+            let place = PackedFrame { pin: pin.clone(), id, slot: slot as u32, frame };
+            body.update(&Self::raw(pin.file(), count as u32, &place)?);
+            frames.push(place);
+        }
+        if frames.len() != count || body.finalize().as_bytes() != &header[48..80] {
+            return Err(Error::InvalidPack);
+        }
+        Ok(frames)
+    }
+
     pub(super) fn reader(&self) -> PackRead<'_> {
         PackRead {
             dir: self,
