@@ -13,10 +13,10 @@ if [ -f /mixed-rename-sync-first ]; then
     M2_RENAME_SYNC_FIRST=$($bb cat /mixed-rename-sync-first)
     export M2_RENAME_SYNC_FIRST
 fi
-case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-loss-to-ublk|owner-loss-cold|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|sustained-rebuild|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-loss-to-ublk|owner-loss-cold|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
-    sustained-write:concurrent|sustained-cold:concurrent) :;;
+    sustained-write:concurrent|sustained-cold:concurrent|sustained-rebuild:concurrent) :;;
     sustained-write:concurrent-refusal|sustained-cold:concurrent-refusal) :;;
     sustained-write:clean|sustained-cold:clean) :;;
     sustained-*) exit 2;;
@@ -103,7 +103,7 @@ if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = handoff-fuse 
 fi
 # After a cut the owner is gone. Check the actual layout from every label
 # without asking for live status or importing the pool for inspection.
-if [ "$mode" != sustained-write ]; then
+if [ "$mode" != sustained-write ] && [ "$mode" != sustained-rebuild ]; then
     tidefsctl pool scan --devices "$@" >/layout.log
     for field in "pool_name=$pool" "device_count=$#" "redundancy_policy=$redundancy" label_valid=true; do
         [ "$($bb grep -Fxc "  $field" /layout.log)" = "$#" ]
@@ -257,6 +257,34 @@ if [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ]; then
     tidefsctl pool export "$pool"
     wait "$owner"
     echo M2:owner-handoff-successor-exported
+    exit 0
+fi
+if [ "$mode" = sustained-rebuild ]; then
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda \
+        --read-only --rebuild-only >/owner.log 2>&1 & owner=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo &&
+        tidefsctl device status "$pool" --json >/status; do
+        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    done
+    jq -e '.access == "ReadOnly" and .health == "Degraded" and
+        .members_present == 1 and .members_missing == 1 and .replacement == null' /status
+    missing=$(jq -er '.members[] | select(.present == false) | .device_guid' /status)
+    m2-consumer sustained-mixed-file /mnt/data
+    tidefsctl snapshot extract "$pool@saved" data -o /saved-file
+    m2-consumer sustained-saved-file /saved-file
+    m2-consumer expect-erofs /mnt/forbidden
+    echo M2:mixed-sustained-survivor-exact
+    if ! $bb grep -qw tidefs_sustained_survivor=inspect /proc/cmdline; then
+        tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result || { $bb cat /result; exit 1; }
+        $bb cat /result
+        jq -e '.status == "completed" and .topology_committed and .namespace_read_only and
+            .objects_failed == 0 and .objects_total > 0 and .verified_receipt_count == .objects_total' /result
+        m2-consumer expect-erofs /mnt/forbidden
+        echo M2:mixed-sustained-survivor-rebuilt
+    fi
+    tidefsctl pool export "$pool"
+    wait "$owner"
     exit 0
 fi
 if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then

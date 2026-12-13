@@ -131,7 +131,9 @@ def stage(opts, dst):
         else:
             injector = None if opts.owner_loss else 'torn'
         if opts.mirror_rebuild or opts.mirror_grant_rebuild:
-            files.extend(((here / 'mirror-rebuild', 'mirror-rebuild'), (opts.jq, 'bin/jq')))
+            files.append((here / 'mirror-rebuild', 'mirror-rebuild'))
+        if opts.mirror_rebuild or opts.mirror_grant_rebuild or opts.mixed_sustained_survivor:
+            files.append((opts.jq, 'bin/jq'))
         if opts.mirror_rebuild:
             (out / 'rebuild-cut-mode').write_text(opts.mirror_rebuild)
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -165,7 +167,7 @@ def stage(opts, dst):
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
-        if opts.mirror_rebuild or opts.mirror_grant_rebuild:
+        if opts.mirror_rebuild or opts.mirror_grant_rebuild or opts.mixed_sustained_survivor:
             runtime.update(elf_runtime_paths(opts.jq))
         for source in sorted(runtime):
             lib = out / source.relative_to('/')
@@ -192,7 +194,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         seconds = 220
     if mode.startswith('mixed-release-'):
         seconds = 220 if opts.mixed_release_oversized else 90
-    if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
+    if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-sustained-rebuild:", "mixed-grant-")):
         seconds = 1200
     return run_guest(argv, dst, mode, seconds, cut_when, expect, forbid, console, exit_status)
 
@@ -941,6 +943,28 @@ def mixed_sustained(opts):
             raise RuntimeError(f'invalid acknowledged overwrite prefix: {refusal!r}')
         cold_args = f'tidefs_refused_prefix={volume}:{files}'
         expected = ('M2:mixed-refused-prefix-exact', *expected)
+    if opts.mixed_sustained_survivor:
+        for original in (disk, *peers):
+            survivor = original.with_suffix('.survivor.raw')
+            replacement = original.with_suffix('.replacement.raw')
+            shutil.copyfile(original, survivor)
+            with survivor.open('rb') as image:
+                before = hashlib.file_digest(image, 'sha256').digest()
+            with replacement.open('xb') as image:
+                os.posix_fallocate(image.fileno(), 0, original.stat().st_size)
+            boot(opts, 'mixed-sustained-rebuild:concurrent', survivor, members=(replacement,),
+                 expect=('M2:mixed-sustained-survivor-exact',),
+                 extra_cmdline='tidefs_sustained_survivor=inspect',
+                 console=f'{original.stem}-inspect')
+            with survivor.open('rb') as image:
+                if hashlib.file_digest(image, 'sha256').digest() != before:
+                    raise RuntimeError(f'{original.name}: read-only inspection changed the survivor')
+            boot(opts, 'mixed-sustained-rebuild:concurrent', survivor, members=(replacement,),
+                 expect=('M2:mixed-sustained-survivor-rebuilt',),
+                 console=f'{original.stem}-rebuild')
+            boot(opts, 'mixed-sustained-cold:concurrent', survivor, members=(replacement,),
+                 expect=expected, console=f'{original.stem}-rebuilt-cold')
+        return
     cold = boot(opts, f'mixed-sustained-cold:{profile}', disk, members=peers,
                 expect=expected, extra_cmdline=cold_args)
     if profile == 'clean':
@@ -1446,6 +1470,8 @@ def main():
                    help='run the mixed sustained gate on two direct raw members')
     p.add_argument('--mixed-sustained-mirror-64m', action='store_true',
                    help='preallocate both 64 MiB members for the concurrent mirror cut')
+    p.add_argument('--mixed-sustained-survivor', action='store_true',
+                   help='rebuild after tight mixed churn from each isolated original mirror member')
     p.add_argument('--mixed-sustained-inventory-cut', choices=('before', 'first'),
                    help='cut the 64 MiB mounted mirror before or after its first inventory selector sync')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
@@ -1626,6 +1652,9 @@ def main():
         p.error('--mixed-sustained concurrent-refusal requires --mixed-sustained-mirror-64m')
     if opts.mixed_sustained in ('concurrent', 'clean') and not opts.mixed_sustained_mirror:
         p.error(f'--mixed-sustained {opts.mixed_sustained} requires --mixed-sustained-mirror')
+    if opts.mixed_sustained_survivor and (opts.mixed_sustained != 'concurrent'
+            or not opts.mixed_sustained_mirror_64m or opts.mixed_sustained_inventory_cut):
+        p.error('--mixed-sustained-survivor requires --mixed-sustained concurrent --mixed-sustained-mirror-64m without an inventory cut')
     if opts.mixed_sustained_inventory_cut and (opts.mixed_sustained != 'concurrent' or not opts.mixed_sustained_mirror_64m):
         p.error('--mixed-sustained-inventory-cut requires --mixed-sustained concurrent --mixed-sustained-mirror-64m')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
@@ -1691,7 +1720,7 @@ def main():
                            bool(opts.ordinary_fuse_pressure))
     if opts.mirror_grant_rebuild and not opts.mirror_grant_cut:
         p.error('--mirror-grant-rebuild requires --mirror-grant-cut')
-    if (opts.mirror_rebuild or opts.mirror_grant_rebuild) and opts.jq is None:
+    if (opts.mirror_rebuild or opts.mirror_grant_rebuild or opts.mixed_sustained_survivor) and opts.jq is None:
         p.error('supply --jq for mirror rebuild')
     if not opts.ordinary_fuse and not opts.mirror_rebuild and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")

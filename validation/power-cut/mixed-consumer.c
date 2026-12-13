@@ -427,6 +427,14 @@ static int sustained(int argc, char **argv) {
         printf("%" PRIu64 "\n", now_ns());
         return fflush(stdout) != 0;
     }
+    if (argc == 3 && !strcmp(verb, "mixed-file")) {
+        int fd = sustained_open(argv[2], O_RDONLY);
+        struct stat st;
+        if (fstat(fd, &st)) fail("stat recovered file");
+        if (st.st_size != PAGE) return 1;
+        sustained_check(fd, 0, 0x20000 + 1535);
+        return 0;
+    }
     if (argc == 3 && !strcmp(verb, "saved-file")) {
         sustained_check(sustained_open(argv[2], O_RDONLY), 0, 7);
         return 0;
@@ -824,6 +832,12 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strncmp(argv[1], "sustained-", strlen("sustained-")))
         return sustained(argc, argv);
     if (argc != 3) return 2;
+    if (!strcmp(argv[1], "expect-erofs")) {
+        errno = 0;
+        int fd = open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EROFS) fail("create must fail with EROFS");
+        return 0;
+    }
     if (!strncmp(argv[1], "release-", sizeof "release-" - 1)) return release_cursor(argv[1]);
     if (!strcmp(argv[1], "pressure-fill")) return mixed_pressure(1, NULL, -1, 0);
     if (!strcmp(argv[1], "pressure-reopen")) return mixed_pressure(0, argv[2], -1, 0);
