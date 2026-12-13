@@ -7768,6 +7768,12 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
+**Taken — session b851, M2 recovery and correspondence on the open-writer package.**
+Use the exact signed `tidefs/tidefs@d9e08a7ee` installation and locked build
+inputs for the M2 cut, refusal and correspondence cases. Include interrupted
+replacement of a mirrored member: recover the selected root, not an
+unselected prepare. The physical NVMe campaign is separate.
+
 **Signed install passes native alias unlink with an open writer.**
 `tidefs/tidefs@d9e08a7ee` installed into an empty disconnected store. The
 installer checked the 28-path closure and rejected eight invalid bundles,
