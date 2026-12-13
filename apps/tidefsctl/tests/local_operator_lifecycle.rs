@@ -5368,14 +5368,20 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
         blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
     }).collect::<Vec<_>>();
     let before = digest();
-    for (target, detail) in [(&missing, "does not exist"), (&filesystem, "not a volume")] {
+    for (target, size, detail) in [
+        (&missing, "16MiB", "does not exist"),
+        (&filesystem, "16MiB", "not a volume"),
+        (&volume, "0B", "must be nonzero and aligned"),
+        (&volume, "4097B", "must be nonzero and aligned"),
+        (&volume, "8MiB", "requested capacity already matches committed capacity"),
+    ] {
         // The old command could activate and then restore the same label
         // bytes. Catch those writes even if the final digest is unchanged.
         let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
         for member in &members {
             inotify::add_watch(&watch, member, WatchFlags::MODIFY).unwrap();
         }
-        let output = offline(&["volume", "resize", target, "--size", "16MiB", "--json"])
+        let output = offline(&["volume", "resize", target, "--size", size, "--json"])
             .output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -5384,8 +5390,8 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
         let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
         let mut events = inotify::Reader::new(&watch, &mut buffer);
         assert!(matches!(events.next(), Err(rustix::io::Errno::WOULDBLOCK)),
-            "resize refusal wrote to the Pool: {target}");
-        assert_eq!(digest(), before, "resize refusal wrote to the Pool: {target}");
+            "resize refusal wrote to the Pool: {target} to {size}");
+        assert_eq!(digest(), before, "resize refusal wrote to the Pool: {target} to {size}");
     }
     assert_eq!(json(&mut offline(&["volume", "get", &volume, "space.capacity"]))["value"], 8 << 20);
     let resized = json(&mut offline(&["volume", "resize", &volume, "--size", "16MiB"]));
