@@ -13885,7 +13885,7 @@ impl PoolDatasetOwner {
             let charge = reservation.permit.charge();
             // Revalidate the actual plan after the predecessor's final tail.
             // A mismatch leaves the detached permit for the caller to release.
-            self.quote_buffered_write(
+            let checked = self.quote_buffered_write(
                 inode_id, offset, end, new_size, &committed_record,
                 write_space_delta.reserved_delta.unsigned_abs(), selected_layout,
             ).and_then(|(cost, grain)| {
@@ -13899,10 +13899,12 @@ impl PoolDatasetOwner {
                         reason: "settled write no longer matches its retained admission".into(),
                     });
                 }
+                Ok(())
+            });
+            checked.map(|()| {
                 let AdmittedBufferedWrite { permit, claim } = admitted.take().expect("checked admission");
                 self.filesystem.pending_permits.insert(inode_id, permit);
                 self.filesystem.buffered_space.insert(inode_id, claim);
-                Ok(())
             })
         } else {
             self.reserve_buffered_write(
