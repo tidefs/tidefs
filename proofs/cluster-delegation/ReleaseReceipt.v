@@ -93,6 +93,15 @@ Definition reissue_may_acquire (exact_enrolled_leaf : bool) := exact_enrolled_le
 Theorem reissue_does_not_authorize_acquisition : reissue_may_acquire false = false.
 Proof. reflexivity. Qed.
 
+(* The offline frame-source return profile preserves the requested subject
+   and key, but has no server authority. Distinct from authority to return:
+   proof of possession, current TLS and the saved drain are still needed. *)
+Definition frame_source_return_usage := (true, false).
+
+Theorem frame_source_return_profile_is_client_only :
+  fst frame_source_return_usage = true /\ snd frame_source_return_usage = false.
+Proof. now split. Qed.
+
 (* Reader recovery has its own exact row. Releasing it must not remove the
    source or a different reader, even if they shared the same bound view. *)
 Definition release_one serial (grants : list nat) :=

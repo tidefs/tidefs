@@ -104,12 +104,13 @@ key rotation, voter renewal, or CA replacement procedure here.
 
 ### Recover a saved holder return after certificate expiry
 
-If `volume-recover-return` refuses an expired writer or block-reader
-certificate, keep the sealed deployment, original key, and original state
+If `volume-recover-return` refuses an expired writer, block reader, or
+frame-source certificate, keep the sealed deployment, original key, and original state
 directory. A lost host, missing device, or expired leaf is not proof of
 drain. You need the authenticated checkpoint saved after the device and
-its accepted I/O drained. For a reader, its cache and in-flight receives
-must have drained too.
+its accepted I/O drained. A reader must also drain its cache and in-flight
+receives. A frame source must stop accepting demands and settle its
+outstanding sends before it can save a checkpoint.
 
 Issue a current client-only holder leaf from the original public request
 and offline CA. Copy only `leaf.der` to the holder. Do not edit the roster.
@@ -125,12 +126,21 @@ tidefsctl cluster volume-recover-return --deployment /secure/deployment.toml \
   --state-dir /secure/holder-state --grant "$GRANT_SERIAL"
 ```
 
+For a colocated frame source, issue the replacement with
+`--role frame-source-return --name "$SOURCE_NAME"` instead of `--role holder`.
+Use the original source request and the same DNS name or IP used to issue
+the enrolled source leaf. Do not use the dual-purpose `frame-source`
+profile. Pass the original source holder ID, key, and the `state_dir`
+from its frame-source configuration to `volume-recover-return`. This does
+not require starting the voter or its source worker.
+
 A successful reply names the committed return, not just an accepted request.
 If the previous recall round is stale, a fresh quorum may refresh the
 already-closing grant before the command retries. If confirmation fails, keep
 the checkpoint and restore quorum; do not bypass the reservation. Recovering a
 reader return leaves the frame source's grant alone. The source must confirm
-its own return before a writer can acquire the volume.
+its own return before a writer can acquire the volume. A recovered source
+return likewise leaves a still-attached reader's reservation alone.
 
 The reissue cannot attach a writer or reader, serve frames, start recall,
 replace a key, or recover an undrained grant. Use a distinct enrolled holder

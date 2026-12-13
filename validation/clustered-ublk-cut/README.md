@@ -699,6 +699,15 @@ two voter disks, the same-key reissue refreshes the old recall and replays
 the return. The same committed index is reported twice without reopening
 a device. A distinct writer verifies and extends the exact prior data. See the [operator procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
 
+`--source-return-reissue --blocks 2 --rxe-root <rxe-root>` checks the
+colocated frame source. A reader verifies exact cold blocks over RXE.
+The switch then withholds the source's release handshake after the source
+has stopped accepting demands and written its checkpoint. The runner
+cuts the source and leader kernels and replays the saved checkpoint with
+a client-only source reissue at a clock past the original expiry. The
+still-attached sink blocks a writer until the sink returns its own grant.
+This does not qualify live credential rotation or physical RDMA.
+
 `--reader-return-reissue --blocks 2 --rxe-root <rxe-root>` checks the same
 recovery path for a Linux ublk reader. After two exact cold direct reads
 with bidirectional RXE traffic, it stops the reader, withholds the return

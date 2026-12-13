@@ -889,6 +889,12 @@ current local voter credentials. New enrollment and static preflight refuse
 the expired route. No worker starts, and this decision does not change any
 reservation, roster identity, or majority threshold.
 
+The offline `frame-source-return` profile preserves the original named
+source subject and request key, but issues only client authentication and
+no server name. The source uses its original authenticated checkpoint on
+exactly the same block read-grant return path; neither the sink reservation
+nor live source admission accepts this replacement leaf.
+
 A canonical block writer or reader with a saved drain can use a directly signed
 client-only reissue for the same key, issuer and subject to replay its
 exact return. The checkpoint MAC still uses the original sealed leaf,

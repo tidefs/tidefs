@@ -652,12 +652,15 @@ enrollment, and restart with the wrong source key still refused. This
 neither returns an outstanding source grant nor changes source scheduling.
 See [operator recovery](CLUSTERED_BLOCK_OPERATIONS.md#reopen-a-voter-with-an-expired-optional-frame-route).
 
-**Taken — session nine, recover a saved block frame-source return after expiry:**
-Issue a client-only leaf matching the original frame-source subject and
-key. Complete only that source's existing authenticated saved drain under
-live quorum. Verify on installed Linux after RXE and a cut between source
-drain and return submission. No changes to the RDMA scheduler, live source
-authentication, voter transport, or fencing.
+**Delivered — session nine, recover a saved block frame-source return after expiry:**
+The offline signer can issue a client-only leaf for the original source
+name and key. After an exact cold RXE read, the installed Linux test cut
+the drained source and elected voter with the return withheld. Recovery
+confirmed the same committed return twice using the original checkpoint
+and new leaf. The sink's separate grant still blocked a writer until it
+returned; the successor verified the original data and a new synced block.
+This does not renew live frame serving or recover an undrained grant. See
+[operator recovery](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
 
 ### Shared storage implementation
 
