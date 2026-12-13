@@ -4585,6 +4585,10 @@ pass from one arbitrary owner. Both commands now refuse and list both UUIDs
 without changing either claim. Explicit-device status still identifies each
 Pool, and name-only status and scrub work when only one owner matches.
 
+**Taken — snajpagent 065d, truthful guidance for ambiguous live Pool names.**
+Distinguish multiple reachable candidates from a missing owner in text and
+JSON. Do not select an owner or recommend restarting a healthy service.
+
 **Name-only volume clone commands refuse two reachable Pools with the same name.**
 On Linux, clone create, delete, and promote previously changed one arbitrary
 owner. All three now refuse and list both UUIDs without changing either
