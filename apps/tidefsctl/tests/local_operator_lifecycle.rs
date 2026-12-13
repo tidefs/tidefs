@@ -4392,6 +4392,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
     write_second_label(PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label });
     refuse("feature_flags");
+    let mut label = decode_label(&second).unwrap();
+    assert_eq!(label.device_class, tidefs_types_pool_label_core::DeviceClass::Hdd);
+    label.device_class = tidefs_types_pool_label_core::DeviceClass::Ssd;
+    write_second_label(label);
+    refuse("device_class");
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
