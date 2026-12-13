@@ -16551,6 +16551,11 @@ to an exact live read view, behind a mutation gate. No FUSE dispatch or
 timing change. Run log SHA-256:
 `178c0ed650b977759fc4383c092d2e6f9a4b2beab0334d78dc4118fa0e52162a`.
 
+**Taken — snajpagent, check the exact open view through the real FUSE adapter.**
+Read a clean file through a kernel `O_DIRECT` handle while the Pool owner
+is held. Check that the read reaches the member without changing atime or
+the selected root. Do not change receive or sync dispatch.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
