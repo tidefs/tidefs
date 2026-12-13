@@ -14181,6 +14181,11 @@ recovery diagnostics are unchanged.
 | Installed `tidefs-storage-node` | `66cc2e3a9707d7c608731cfd9c23e6b705c14eb54de1d776f5f2dbd64f5e42e2` |
 | Installed daemon TCP check | `ae0b5b660a710c7adc8a58b9ca7e8cee01578f40e4db600090a634204f7a63fc` |
 
+**Taken — snajpagent deeb, mounted integrity verification of damaged roots.**
+Reproduce the live integrity-check and online verifier failures, distinguish
+selected typed-root damage from retired fixture writes, and verify that the
+read-only reports preserve the selected filesystem and report applicable damage.
+
 **Landed — live integrity-check verifies raw selectors.** The mounted
 filesystem verifier reads back all three canonical receipt selectors on
 attached direct raw Data members before it can return a clean report. It
