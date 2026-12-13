@@ -91,6 +91,12 @@ controls still allow overlap. Each map run warms both paths, damages the
 primary map, and requires both reads to fail without touching the read
 buffer. Both return exact bytes or zeros again after restoration.
 
+Use `--hold-volume-leaf --mapped-hole --primary-blocks 256 --write-sibling
+--require-overlap` for a traced 1 MiB hole read across a mapped leaf and an
+absent one. Both builds allow the sibling sync during the hold. The leaf
+read count distinguishes the baseline (two) from the fixed build (one).
+The probe also checks damage refusal and exact zeros after reopen.
+
 Three rotated timing orders checked 4,096 warm direct reads per size
 and arm on Linux `7.0.0-44-generic`, using the same workload and OpenZFS
 2.4.1 kernel reference as the range comparison below. A separate 32 KiB
