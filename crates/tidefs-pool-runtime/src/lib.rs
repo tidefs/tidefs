@@ -2395,9 +2395,26 @@ impl PoolRuntime {
     /// root publishes the snapshot catalog entry and the source volume's
     /// monotonic snapshot-generation successor.
     pub fn create_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotSummary> {
+        self.create_volume_snapshot_inner(path, None)
+    }
+
+    /// Capture the current root of the volume admitted before writable recovery.
+    pub fn create_admitted_volume_snapshot(
+        &mut self,
+        path: &str,
+        admitted_source: DatasetId,
+    ) -> Result<VolumeSnapshotSummary> {
+        self.create_volume_snapshot_inner(path, Some(admitted_source))
+    }
+
+    fn create_volume_snapshot_inner(
+        &mut self,
+        path: &str,
+        admitted_source: Option<DatasetId>,
+    ) -> Result<VolumeSnapshotSummary> {
         self.ensure_publishable()?;
         let VolumeSnapshotCreatePlan { next, snapshot, source, summary } =
-            self.plan_volume_snapshot_create(path)?;
+            self.plan_volume_snapshot_create(path, admitted_source)?;
         let (snapshot_key, snapshot_bytes) = snapshot;
         let (volume_key, volume_bytes) = source;
         if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
@@ -2424,12 +2441,17 @@ impl PoolRuntime {
         Ok(summary)
     }
 
-    /// Check snapshot creation against the selected catalog without writing it.
-    pub fn check_volume_snapshot_create(&self, path: &str) -> Result<()> {
-        self.plan_volume_snapshot_create(path).map(drop)
+    /// Check snapshot creation without writing and return the selected source ID.
+    pub fn check_volume_snapshot_create(&self, path: &str) -> Result<DatasetId> {
+        self.plan_volume_snapshot_create(path, None)
+            .map(|plan| plan.summary.source_dataset_id)
     }
 
-    fn plan_volume_snapshot_create(&self, path: &str) -> Result<VolumeSnapshotCreatePlan> {
+    fn plan_volume_snapshot_create(
+        &self,
+        path: &str,
+        admitted_source: Option<DatasetId>,
+    ) -> Result<VolumeSnapshotCreatePlan> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume snapshot creation",
@@ -2437,6 +2459,11 @@ impl PoolRuntime {
         }
         let source_path = volume_snapshot_source_path(path)?;
         let volume = self.open_volume(source_path)?;
+        if admitted_source.is_some_and(|id| id != volume.dataset_id) {
+            return Err(PoolRuntimeError::InvalidSnapshot(
+                "snapshot source changed identity during writable recovery",
+            ));
+        }
         self.ensure_volume_not_exported(volume.dataset_id, "creating a volume snapshot")?;
         if self.root.catalog.contains(path) {
             return Err(PoolRuntimeError::InvalidSnapshot(

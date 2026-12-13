@@ -1651,7 +1651,7 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
             &source,
             live_args,
             |runtime| runtime.check_volume_snapshot_create(&target),
-            |runtime, ()| runtime.create_volume_snapshot(&target),
+            |runtime, admitted| runtime.create_admitted_volume_snapshot(&target, admitted),
         )
     } else {
         super::live_owner::route_with_format_and_args("snapshot", "create", &pool, false, live_args)

@@ -136,3 +136,18 @@ Proof.
   destruct (rollback_admits admitted recovered) eqn:Selected; [|reflexivity].
   exfalso. apply Different. now apply rollback_admits_only_the_recovered_exact_reference.
 Qed.
+
+(* Creation admits a source identity, not its preflight generation. A
+   recovered root of that same volume is the content to capture. *)
+Definition capture_admitted_volume (admitted recovered generation : nat) :=
+  if admitted =? recovered then Some generation else None.
+
+Theorem capture_uses_the_recovered_generation_of_the_admitted_volume
+    admitted recovered generation selected :
+  capture_admitted_volume admitted recovered generation = Some selected ->
+  admitted = recovered /\ selected = generation.
+Proof.
+  unfold capture_admitted_volume.
+  destruct (admitted =? recovered) eqn:Same; [|discriminate].
+  intros H. split; [now apply Nat.eqb_eq|congruence].
+Qed.
