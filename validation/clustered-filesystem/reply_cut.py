@@ -5,6 +5,7 @@ from contextlib import contextmanager, closing
 from socket import IPPROTO_TCP, SHUT_RDWR, SHUT_WR, TCP_NODELAY, create_connection
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 from threading import Event, Lock, Thread
+from time import monotonic
 
 EDIT = b'tidefs-filesystem-edit/1'
 OBSERVE = b'tidefs-filesystem-observe/2'
@@ -16,11 +17,19 @@ class ObservationStreams:
         self.live = set()
         self.accepted = 0
         self.close_once = set()
+        self.closed_until = 0
 
-    def interrupt_sweep(self, slots):
+    @contextmanager
+    def interrupt(self, slots, seconds=0):
         with self.lock:
             self.close_once = set(slots)
-        self.disconnect()
+            self.closed_until = monotonic() + seconds
+        try:
+            self.disconnect()
+            yield
+        finally:
+            with self.lock:
+                self.closed_until = 0
 
     def interrupted_all(self):
         with self.lock:
@@ -29,8 +38,8 @@ class ObservationStreams:
     def accept(self, slot, conn):
         with self.lock:
             self.accepted += 1
-            if slot in self.close_once:
-                self.close_once.remove(slot)
+            if slot in self.close_once or monotonic() < self.closed_until:
+                self.close_once.discard(slot)
                 return False
             self.live.add(conn)
             return True

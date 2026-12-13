@@ -607,8 +607,8 @@ contained the same two edits.
 On one Linux VM the unmodified CLI failed three immediate leader-loss
 writes in 15–51 ms. With the recheck, two of three writes completed in
 an initial run. Spacing the three rechecks evenly instead recovered only
-one of three writes and one of three syncs. We kept the original pauses.
-In the final run, writes succeeded in 1.840 and 2.280 seconds. The other
+one of three writes and one of three syncs. In a final run with the
+original pauses, writes succeeded in 1.840 and 2.280 seconds. The other
 write failed in 1.791 seconds. The two survivors had voted for different
 leaders in term 3. All three journals still ended at the first edit in
 term 2. All three `--sync-election` controls passed. These are separate
@@ -678,3 +678,31 @@ exact transition times or a failover guarantee. In an earlier set of
 eight trials that included sampler startup in the timed call, two writes
 failed. One failure came after a committed vote was visible but before
 either journal showed a newer log commit.
+
+### Late observation recovery
+
+Use `--mounted --overwrite --observe-window` to isolate the holder's
+rechecks from election timing. The relay closes observation connections
+on all three routes until the call returns or the cutoff expires. It
+leaves edit connections and voter traffic alone.
+
+With the CLI built from `tidefs/tidefs@6a32b959f`, a 2.2-second cutoff
+exhausted all four sweeps. The write returned `EIO` at 1.844 seconds
+after opening 12 connections. With the [new schedule](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears),
+the same write succeeded at 2.881 seconds. A separate 2.2-second cutoff
+during `fsync` also recovered, at 2.567 seconds. Each call opened 10
+connections. The three-second deadline covers extra observation work,
+not the subsequent edit.
+
+With a 3.25-second cutoff, the write failed later: 2.543 seconds instead
+of 1.853. Both versions stopped after 12 new connections. The test checks
+that all journals still end at the first edit, even beyond the commit
+boundary, and reads the original bytes before any sync. The holder must
+report that it failed the inode check without submitting the edit.
+
+In separate tests on the same Linux VM, six of eight first writes and
+both first syncs succeeded after leader loss. Two writes succeeded after
+one split vote each. The two failures followed repeated splits. The
+sampler saw both new log commits at 2.981 and 3.719 seconds, after the
+last recheck. Both mounts recovered on the original descriptor. These
+independent elections do not establish a change in the failure rate.

@@ -86,6 +86,8 @@ def main():
                           help='overwrite an open file immediately after leader loss')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
+    p.add_argument('--observe-window', action='store_true',
+                   help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
@@ -112,6 +114,10 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.observe_window:
+        if not args.overwrite or args.reply_cut or args.interrupt_waiter or args.mount_refused:
+            p.error('--observe-window needs its own mounted overwrite')
+        args.observe_stream = True
     if args.reclaim_peak:
         if args.reclaim_follower or args.mount_refused or args.interrupt_waiter:
             p.error('--reclaim-peak needs its own --mounted scenario')
@@ -436,6 +442,23 @@ def main():
             require(exc.errno == err, f'{failure}: {exc}')
         else:
             raise RuntimeError(failure)
+
+    def interrupted_call(step, seconds, action):
+        # The relay never interrupts the edit route. Each sweep can
+        # open at most one new observation connection per voter.
+        before = streams.count()
+        start = time.monotonic()
+        try:
+            with streams.interrupt(SLOTS, seconds):
+                action()
+        finally:
+            elapsed = time.monotonic() - start
+            connections = streams.count() - before
+            print(f'{step} with {seconds}s cutoff: {elapsed:.3f}s, {connections} new connections',
+                  flush=True)
+        require(streams.interrupted_all(), f'{step} missed an interrupted route')
+        require(connections <= 4 * len(SLOTS), f'{step} exceeded four sweeps')
+        return elapsed
 
     def holder_options(number):
         state = args.work / f'holder-{number}'
@@ -1343,11 +1366,22 @@ def main():
                 require(committed_edits(journal(leader), previous) == edits[:previous]
                         and committed_edits(journal(pair[1]), 2) == edits,
                         'election lost or duplicated the acknowledged overwrite')
+            elif args.observe_window:
+                fd = opened.fileno()
+                elapsed = interrupted_call('refused write', 3.25, lambda: fail_with(
+                    errno.EIO, lambda: os.pwrite(fd, b'NO', 0), 'write survived a prolonged outage'))
+                require(elapsed < 3.25, 'failed write did not return during the outage')
+                require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'failed preflight left a pending edit or new bytes')
+                prefix = committed_edits(journal(SLOTS[0]), 1)
+                require(all(journal_edits(journal(s), 1, committed_only=False) == prefix for s in SLOTS),
+                        'failed preflight published an edit')
+                interrupted_call('overwrite', 2.2, mutate)
+                interrupted_call('sync', 2.2, lambda: os.fsync(fd))
             elif streams is not None and args.overwrite:
                 # Close one observation on each route while all three
                 # voters stay up. Do not disturb the edit connections.
-                streams.interrupt_sweep(SLOTS)
-                mutate()
+                with streams.interrupt(SLOTS):
+                    mutate()
                 require(streams.interrupted_all(), 'write did not cross all three interrupted routes')
                 os.fsync(opened.fileno())
                 print('overwrite recovered after one interrupted observation sweep', flush=True)
@@ -1425,9 +1459,10 @@ def main():
                     'handback changed preflight guard inodes')
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
-        if failed_write is not None:
+        if args.observe_window or failed_write is not None:
             require('first write EIO during inode check; edit not submitted' in log.read_text(),
                     'holder did not confirm preflight failure')
+        if failed_write is not None:
             print('distinct write, cold readback and committed handback recovered; first write still failed',
                   flush=True)
             raise failed_write
