@@ -8639,12 +8639,16 @@ production expressions). Guest b851 `m3-bounded-move-proof.IyagOU` log
 SHA-256 `819b6bd814fb96d6e8c87e6bd68e12a6d88d6380af74a24f64caea5f633c94d8`.
 No product code, media format or performance result changed.
 
-**Taken — session b851, check exact name and vacancy observations for the native move.**
-Check the format-independent native consumer of two name paths under the
-same selected authority. Compare each path with the cold directory, prove
-that missing or changed path evidence is not a negative lookup, and bound
-page observations by the two path heights. Do not select or implement the
-userspace manifest layout or change publication.
+**Checked the two name paths required by a bounded native file move.**
+`NativeMovePaths.v` shows that exact source and vacant-destination
+observations agree with the cold move plan. An unavailable required page,
+exhausted read allowance, or mismatched selected view cannot authorize an
+edit. The two walks read at most the sum of their authenticated tree
+heights, assuming exact page reads and cold-checked name intervals. This
+is not an implementation of page authentication or bounded publication.
+Coq 8.20.1 checked the namespace suite (185 closed theorems and matching
+production expressions). Guest b851 `m3-bounded-move-paths.peywBI` log
+SHA-256 `8643bc87758c67843715984b30f0c5d1253f8da5e30f069f15dadd30fb451064`.
 
 
 

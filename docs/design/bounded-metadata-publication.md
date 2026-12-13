@@ -319,7 +319,20 @@ the unrelated live set grows. The signed `generic/001` run at
 and 380.0 MiB written. Measure publication, rollover and final drain as
 well as lookup and hashing; a path-copy proof alone cannot clear the row.
 
+The [name path model] checks the native consumer against a cold directory.
+At each branch it follows the child whose authenticated interval contains
+the name. A leaf may return a checked miss; a failed fetch, bad binding,
+or exhausted read allowance is a fault, not a miss. The source and
+destination parent roots must come from the same exact selected view and
+writer frontier. The model proves that the two successful observations
+produce the cold move plan, with at most the sum of the two path heights
+in page reads. It counts only name-path reads, not root admission, leaf
+scanning, copying, or publication. It assumes the shared reader checks the
+exact page reference and that cold admission has proved the partition.
+The model does not prescribe a page encoding or a balance rule.
+
 [the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
+[name path model]: ../../proofs/local-namespace/NativeMovePaths.v
 [namespace model]: ../../proofs/local-namespace/NativeCrossRename.v
 [userspace page writer]: ../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs
 [admission]: ../../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs
@@ -518,6 +531,7 @@ cases. Compare live semantics with ext4 and retain last-link and link-creation
 regressions. A failure in any of these cases rejects the edit; this narrowly
 scoped correctness fix does not clear native performance parity.
 
+[name path model]: ../../proofs/local-namespace/NativeMovePaths.v
 [namespace model]: ../../proofs/local-namespace/NativeAliasUnlink.v
 
 ### Full native file sync with more than one name
