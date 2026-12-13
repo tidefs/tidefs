@@ -1553,6 +1553,54 @@ fn live_owner_process_label_names_the_pool() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let work = tempfile::tempdir().unwrap();
+    for (name, path) in [("direct", "data"), ("explicit-root", "root/data")] {
+        let mut pool = Pool::new(work.path(), name);
+        json(pool.create().arg("--no-mount"));
+        pool.mount_again(&[]);
+        let target = format!("{}/{path}", pool.name);
+        let mount = pool.mount.join(path);
+        let created = json(ctl().args(["filesystem", "create", &target]));
+        assert_eq!(created["mountpoint"], mount.to_str().unwrap());
+
+        // Do not sync the parent or cleanly export after the create reply.
+        let mut owner = pool.child.take().unwrap();
+        owner.kill().unwrap();
+        assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
+        for path in [&mount, &pool.mount] {
+            success(Command::new("umount").arg(path).output().unwrap());
+        }
+
+        let before = blake3::hash(&fs::read(&pool.member).unwrap());
+        pool.mount_again(&["--read-only"]);
+        assert_eq!(
+            json(ctl().args(["pool", "status", &pool.name]))["pid"],
+            pool.child.as_ref().unwrap().id()
+        );
+        let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+        assert!(
+            listed["items"].as_array().unwrap().iter().any(|row| {
+                row["name"] == target && row["mountpoint"] == mount.to_str().unwrap()
+            }),
+            "{listed}"
+        );
+        assert_eq!(
+            File::create(mount.join("must-not-write"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+        assert_eq!(blake3::hash(&fs::read(&pool.member).unwrap()), before);
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "names");
