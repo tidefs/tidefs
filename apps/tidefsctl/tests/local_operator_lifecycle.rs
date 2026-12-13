@@ -2179,6 +2179,16 @@ fn offline_dataset_create_admits_before_any_member_write() {
         refuse(kind, leaf, key, "already exists", before);
     }
 
+    for kind in ["filesystem", "volume"] {
+        refuse(kind, "disk/child", Some(&key), "parent object 'disk' is not a filesystem", before);
+    }
+    let (output, _) = run("volume", "files/child", None);
+    let nested: Value = serde_json::from_slice(&success(output)).unwrap();
+    assert_eq!(nested["name"], "files/child", "{nested}");
+    assert_eq!(nested["type"], "volume", "{nested}");
+    let nested = json(ctl().args(["volume", "get", &select("files/child"), "space.capacity", "--devices"]).arg(&member));
+    assert_eq!(nested["value"], 1 << 20, "{nested}");
+
     let status = json(ctl().args(["pool", "status", &name, "--devices"]).arg(&member));
     assert_eq!(status["state"], "EXPORTED");
     let prop = json(ctl().args(["volume", "get", &select("disk"), "space.capacity", "--devices"]).arg(&member));
