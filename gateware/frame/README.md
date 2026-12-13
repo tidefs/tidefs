@@ -115,6 +115,57 @@ readback, corrupts a return and attempts reuse during drain. The
 [control proof](../../proofs/frame-join/README.md#untagged-ddr-returns)
 checks the handshakes independently of the memory contents.
 
+### Own a guest split ring
+
+[SplitQueue](rtl/virtqueue.py) fetches a direct descriptor chain, checks its
+spans and transfers the request and response. The service sees only bytes,
+not DMA addresses. It must parse the operation, enforce access policy and
+establish any required storage guarantee before replying. This is the queue
+engine, not a PCIe endpoint or a storage backend.
+
+1. Bind a fixed, authorized `[base, limit)` mapping with `bind_valid` while
+   `stopped` is high. Select `block`, supply the three table addresses, a
+   power-of-two `slots` count up to 128 and the `start_cursor`. Protect
+   other queues' tables separately. The owner checks the used index before
+   asserting `ready`.
+2. Assert `poll` when `ready` is high. An empty poll pulses `empty`. Otherwise
+   the engine copies the direct chain and checks all extents before sending
+   the request. The block layout allows a 16-byte header, up to 32 data
+   segments totalling 128 KiB in one direction, and a one-byte status. The
+   file layout allows up to 36 spans, starting with a 40-byte header or a
+   single 48-byte `FORGET`. The file service must check the opcode and sizes.
+3. Accept the low `request_size` bytes on `request_valid && request_ready`
+   through `request_last`. `input_bytes` includes the header. `capacity`
+   excludes block status. Return `reply_length` and `reply_status` with
+   `reply_valid`, then supply the low `output_size` bytes on each output
+   handshake. Block success fills the grant exactly. A block error writes
+   only status. File replies may be shorter than the grant.
+4. Wait for `published` before notifying the host. A DMA fault or malformed
+   chain fences the queue. Assert `stop` to cancel, then wait for `stopped`
+   before unmapping. The service must drain on `service_flush` and signal
+   `service_idle`. Don't use `cold_reset` with live transfers.
+
+The endpoint accepts `dma_valid && dma_ready` and must report exactly one
+later `ack_valid` per accepted command. It transfers `dma_size` bytes at
+`dma_address`, including unaligned accesses, and preserves byte order. A
+write acknowledgment means ordered retirement, not acceptance into a FIFO.
+An `ack_failed` store may have changed RAM. A lost acknowledgment prevents
+reuse. An already offered index write can still reach RAM during reset.
+
+With the gateware environment active, run these checks from the repository
+root:
+
+```sh
+proofs/guest-queue/card.sh
+gateware/frame/rtl/check-queue.sh
+```
+
+The [testbench](rtl/queue_tb.sv) compares complete guest mappings with
+[the Rust owner](replay/queue_vectors.rs), then injects endpoint faults and
+reset at each transfer stage. The service data comes from the test, not a
+storage peer. The [formal checks](../../proofs/guest-queue/README.md#card-dma-and-publication)
+cover the DMA and completion controls separately.
+
 ### File-backed Join through clocked RTL
 
 `FrameVerify` implements one

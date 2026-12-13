@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Compare the LiteX queue's guest mapping with the Rust split-ring owner.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd -P)
+cd "$here/../../.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-split-ring.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
+python3 -B "$here/build.py" split_queue "$work/split.v"
+iverilog -g2012 -Wall -o "$work/sim" -s queue_test "$work/split.v" "$here/queue_tb.sv"
+cargo run --quiet --locked -p tidefs-frame-rtl-replay --example queue_vectors -- "$work"
+(cd "$work" && vvp sim) >"$work/log" || { cat "$work/log" >&2; exit 1; }
+cat "$work/log"
+grep -qx 'PASSED 31 split-ring transactions' "$work/log"

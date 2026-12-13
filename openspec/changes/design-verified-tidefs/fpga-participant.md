@@ -56,6 +56,33 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Own a split ring on the card
+
+At `6cfc2bfb7` only the software binding reads the guest ring. Use a single
+owner per queue and a fixed DMA aperture. Capture the three tables and the
+starting cursor at bind, check the used index, then accept one poll per head.
+Copy each direct descriptor once. Validate the whole chain before passing
+any bytes to a service. A guest changing its table later cannot redirect an
+output. Keep payload addresses in the queue, not in the service. Reserve
+disjoint mappings or protect every other live queue's tables at integration.
+
+Use a 128-bit logical DMA port with one outstanding transfer. The endpoint
+must split unaligned accesses as needed and report an ordered retirement
+for every accepted read and write, not just FIFO space. Don't retire a
+posted write until it can no longer reach a reassigned mapping. This is a
+strong interface requirement, not a property of a PCIe transmit handshake.
+Stop must wait for both endpoint and service to drain. If a release may
+have reached the host, don't replay the operation on reset.
+
+Serial validation bounds area but costs up to one comparison per prior
+span. Single-flight DMA also serializes endpoint latency. Measure the
+number of transfers and clocks for 4 KiB before widening this path. Reject
+an optimization that admits a chain before its last destination is checked,
+lets a lost response free a mapping, or publishes an index before data,
+status and used element. Compare final guest memory with the Rust binding,
+including wrap and refused layouts. This implements existing queue semantics;
+it does not change the exports or establish competitive throughput.
+
 ### A verified page from DDR
 
 At `cffc044a1` the file model returned tagged reads one at a time. A native

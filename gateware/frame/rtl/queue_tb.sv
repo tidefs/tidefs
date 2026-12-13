@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
+// Each fixture pairs the original guest bytes with the Rust owner's final
+// mapping. A failed posted write may already have changed guest memory.
+module queue_test;
+  localparam [63:0] GPA=64'h180000000;
+  reg clk=0, cold_reset=1, stop=0, bind_valid=0, block, poll=0;
+  reg [63:0] base=GPA, limit=GPA+8192, desc=GPA, avail=GPA+256, used=GPA+512;
+  reg [7:0] slots=8;
+  reg [15:0] start_cursor=16'hffff;
+  wire stopped, ready, empty, fault, published, service_flush;
+  wire [15:0] cursor, head;
+  wire dma_valid, dma_write;
+  wire [63:0] dma_address;
+  wire [4:0] dma_size;
+  wire [127:0] dma_data;
+  reg dma_ready=0, ack_valid=0, ack_failed=0, service_idle=1;
+  reg [127:0] ack_data;
+  wire request_valid, request_last, reply_ready, output_ready;
+  wire [127:0] request_data;
+  wire [4:0] request_size, output_size;
+  wire [17:0] input_bytes, capacity;
+  reg request_ready=0, reply_valid=0, output_valid=0;
+  reg [17:0] reply_length;
+  reg [7:0] reply_status;
+  reg [127:0] output_data;
+  tidefs_split_queue dut(.*);
+
+  reg [15:0] fixture[0:8191];
+  reg [7:0] ram[0:8191];
+  integer cases=0;
+  task tick;
+    begin #1; clk=1; #1; clk=0; #1; end
+  endtask
+
+  // Cut 1..6: reset during descriptor, input, payload, status, used element,
+  // or release. 11..16: fault the corresponding retirement instead.
+  localparam OK=0, REFUSED=20, SHORT=21, STALLED=22, BAD_LAYOUT=23, STALE=24;
+  task automatic exercise(input string name, input integer cut);
+    integer cycles, i, j, reads, writes, data_sent, received, left, n, at, part;
+    integer retired_bytes, acknowledgments, stall, wait_service, request_at, want;
+    reg [127:0] data;
+    reg [197:0] held;
+    reg offered, writing, injected, complete, serviced, got_reply, polled;
+    reg has_status, has_element, has_release;
+    begin
+      $readmemh({name,".mem"},fixture);
+      for(i=0;i<8192;i=i+1) ram[i]=fixture[i][15:8];
+      block=name!="forget";
+      if(cut==STALE) ram[514]=0;
+      slots=cut==BAD_LAYOUT ? 3 : 8;
+      reply_length=name=="in" ? (cut==SHORT ? 4095 : 4096) : 0;
+      reply_status=name=="ioerr" ? 1 : 0;
+      want=block ? (name=="out" ? 4112 : 16) : 48;
+      cycles=0; reads=0; writes=0; left=0; data_sent=0; received=0; stall=0;
+      retired_bytes=0; acknowledgments=0; wait_service=0; part=0; injected=0;
+      complete=0; serviced=0; got_reply=0; polled=0; offered=0;
+      has_status=0; has_element=0; has_release=0;
+      if (stopped!==1) $fatal(1,"owner did not drain before %s",name);
+      bind_valid=1; tick; bind_valid=0;
+      while(!complete && cycles<6000) begin
+        cycles=cycles+1;
+        poll=ready && !polled;
+        if(poll) polled=1;
+        stop=0;
+        if(!injected && left>0 && (cut==part || cut==10+part)) begin
+          injected=1;
+          if(cut<=6) begin stop=1; wait_service=10; end
+        end
+        if(cut==STALLED && dma_valid && !injected) begin
+          injected=1; stop=1; stall=10;
+        end
+        service_idle=wait_service==0;
+        if(wait_service>0) wait_service=wait_service-1;
+        dma_ready=stall==0 && cycles%4!=1;
+        if(stall>0) stall=stall-1;
+        ack_valid=left==1;
+        ack_failed=ack_valid && cut==10+part;
+        ack_data='x;
+        if(ack_valid && !writing)
+          for(j=0;j<n;j=j+1) ack_data[j*8+:8]=ram[at+j];
+        request_ready=cycles%5!=1 && !stop;
+        reply_valid=serviced && !got_reply;
+        output_valid=got_reply && data_sent<reply_length && cycles%7!=2;
+        output_data='0;
+        for(j=0;j<16 && data_sent+j<reply_length;j=j+1)
+          output_data[j*8+:8]=fixture[2048+data_sent+j][7:0];
+        #1;
+        if (service_flush && (request_valid || output_ready || reply_ready || published))
+          $fatal(1,"served a cancelled client");
+        if (offered && (dma_valid!==1 || held!=={dma_write,dma_address,dma_size,dma_data}))
+          $fatal(1,"changed or retracted a stalled offer");
+        offered=dma_valid && !dma_ready;
+        held={dma_write,dma_address,dma_size,dma_data};
+        if(dma_valid && (left!=0 || cut==BAD_LAYOUT)) $fatal(1,"unowned DMA");
+        if(dma_valid && dma_ready) begin
+          if(dma_address<GPA || dma_address>GPA+8191 || dma_size==0 || dma_size>16 ||
+             dma_address+dma_size>GPA+8192 || ^{dma_size,dma_write,dma_address}===1'bx)
+            $fatal(1,"bad DMA range");
+          at=dma_address-GPA; writing=dma_write; n=dma_size; data=dma_data;
+          left=3;
+          if(writing) begin
+            if(!got_reply || cut>=REFUSED) $fatal(1,"ungranted write");
+            writes=writes+1;
+            if(at>=2048) begin
+              part=3;
+              if(at!=2048+retired_bytes || has_status || has_element) $fatal(1,"misordered payload");
+            end else if(at==1024) begin
+              part=4;
+              if(!block || n!=1 || has_status || retired_bytes!=reply_length) $fatal(1,"early status");
+            end else if(at==572) begin
+              part=5;
+              if(has_element || n!=8 || (block && !has_status)) $fatal(1,"early element");
+            end else if(at==514) begin
+              part=6;
+              if(!has_element || n!=2 || has_release) $fatal(1,"early index");
+            end else $fatal(1,"unexpected store");
+          end else begin
+            reads=reads+1; part=at<128 ? 1 : at>=768 ? 2 : 9;
+            if(part==2 && cut==REFUSED) $fatal(1,"read before validating the entire chain");
+          end
+        end else if(left>0) begin
+          left=left-1;
+          if(left==0) begin
+            acknowledgments=acknowledgments+1;
+            if(writing) begin
+              for(j=0;j<n;j=j+1) ram[at+j]=data[j*8+:8];
+              case(part)
+                3: retired_bytes=retired_bytes+n;
+                4: has_status=1;
+                5: has_element=1;
+                6: has_release=1;
+              endcase
+            end
+          end
+        end
+        if(request_valid && request_ready) begin
+          if(cut==REFUSED || head!==3 || input_bytes!==want || request_size==0 || request_size>16)
+            $fatal(1,"wrong service request %s",name);
+          for(j=0;j<request_size;j=j+1) begin
+            request_at=received<(block?16:48) ? 768+received : 2048+received-16;
+            if(request_data[j*8+:8]!==fixture[request_at][15:8]) $fatal(1,"bad request data");
+            received=received+1;
+          end
+          if(request_last!==(received==want)) $fatal(1,"request boundary");
+          // A producer rewriting its output descriptor after validation
+          // cannot redirect any store. Restore the test byte at completion.
+          if(name=="in" && request_last) ram[17]=ram[17]^8'h10;
+          serviced=request_last;
+        end
+        if(reply_valid && reply_ready) got_reply=1;
+        if(output_ready && output_valid) begin
+          if(output_size==0 || output_size>16) $fatal(1,"output demand");
+          data_sent=data_sent+output_size;
+        end
+        if(published) begin
+          if(cut!=OK || !has_release || !ack_valid || !got_reply || data_sent!=reply_length)
+            $fatal(1,"unearned completion");
+          complete=1;
+        end
+        tick;
+        if(stopped) begin
+          if(!injected || !service_idle || offered || left!=0 || acknowledgments!=reads+writes)
+            $fatal(1,"premature stop");
+          complete=1;
+        end
+        if(fault) begin
+          if(cut==OK || (cut>=1 && cut<=6) || cut==STALLED || left!=0)
+            $fatal(1,"unexpected fault %s cut %0d after %0d",name,cut,cycles);
+          if(cut>=11 && cut<=16 && !injected) $fatal(1,"missed fault cut");
+          complete=1;
+        end
+      end
+      if(!complete) $fatal(1,"timeout %s cut %0d",name,cut);
+      ack_valid=0; ack_failed=0; #1;
+      if(cut==OK || cut==REFUSED) begin
+        if(cut==OK && (cursor!==0 || !ready)) $fatal(1,"cursor did not wrap");
+        if(cut==REFUSED && !fault) $fatal(1,"accepted invalid chain");
+        if(name=="in" && serviced) ram[17]=ram[17]^8'h10;
+        for(i=0;i<8192;i=i+1)
+          if(ram[i]!==fixture[i][7:0]) $fatal(1,"guest mismatch %s at %0d",name,i);
+      end
+      if(cut==OK) $display("%s: %0d clocks, %0d reads, %0d writes",name,cycles,reads,writes);
+      poll=0; reply_valid=0; output_valid=0; service_idle=1;
+      if(cut==OK) begin
+        // The wrapped cursor must see no second head, not replay the first.
+        poll=1; tick; poll=0; tick;
+        if(dma_valid!==1 || dma_address!==GPA+258 || dma_write || dma_size!==2)
+          $fatal(1,"missed repoll");
+        dma_ready=1; tick; ack_valid=1; ack_data=0; tick; ack_valid=0; #1;
+        if(!empty || !ready || published || cursor!==0) $fatal(1,"wrapped empty queue");
+      end
+      if(fault) begin tick; if(!fault || dma_valid || ready) $fatal(1,"fault not fenced"); end
+      stop=1; tick; stop=0; cases=cases+1;
+    end
+  endtask
+  integer k;
+  initial begin
+    tick; cold_reset=0;
+    exercise("in",OK); exercise("out",OK); exercise("flush",OK);
+    exercise("ioerr",OK); exercise("forget",OK);
+    exercise("overlap",REFUSED); exercise("metadata",REFUSED); exercise("cycle",REFUSED);
+    exercise("unmapped",REFUSED); exercise("mixed",REFUSED); exercise("indirect",REFUSED);
+    exercise("overrun",REFUSED); exercise("badhead",REFUSED); exercise("wrap",REFUSED);
+    exercise("in",SHORT); exercise("in",STALLED); exercise("in",BAD_LAYOUT); exercise("in",STALE);
+    for(k=1;k<=6;k=k+1) begin exercise("in",k); exercise("in",k+10); end
+    exercise("in",OK);
+    $display("PASSED %0d split-ring transactions",cases);
+    $finish;
+  end
+endmodule

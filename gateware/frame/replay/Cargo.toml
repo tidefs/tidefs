@@ -19,3 +19,7 @@ vm-memory = { version = "=0.18.0", default-features = false, features = ["backen
 [[example]]
 name = "rtl_join"
 path = "rtl_join.rs"
+
+[[example]]
+name = "queue_vectors"
+path = "queue_vectors.rs"

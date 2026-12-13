@@ -12,9 +12,11 @@ from dram import DramControl, DramFrame
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
 from ports import RingCursor, StageReader
+from virtqueue import QueueCommit, QueueDma, SplitQueue
 
 
-TOPS = dict(dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
+TOPS = dict(split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
+            dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
             frame_hash=FrameHash, frame_check=FrameCheck,
             ring_cursor=RingCursor, stage_reader=StageReader)
 

@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-dma.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+for top in queue_dma queue_commit; do
+    python3 -B gateware/frame/rtl/build.py "$top" "$work/$top.v"
+done
+check() {
+    yosys -p "read_verilog -sv $work/queue_dma.v $work/queue_commit.v proofs/guest-queue/CardDma.sv;
+        prep -flatten -top $1; check -assert;
+        sat -verify -seq 2 -set-at 1 $2 1 -prove-skip 1 -prove invariant 1 -prove transition 1;
+        sat -verify -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -prove transition 1"
+}
+check dma_step cold_reset
+check publish_step clear

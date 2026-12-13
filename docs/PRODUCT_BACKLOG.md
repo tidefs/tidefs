@@ -40980,11 +40980,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: own a split-ring transaction in LiteX.**
-Use the queue layout and failure cases in `crates/tidefs-guest-ring` as a
-reference. In `gateware` and `proofs`, fetch direct descriptors over a
-modelled DMA port, reject out-of-range access, and publish used entries
-only after the payload and status writes. Test reset with DMA outstanding.
+**Taken — FPGA gateware maintainer: drive both virtio functions through BARs.**
+Wire the LiteX queues to the modelled PCIe endpoint in `gateware` and
+check control transitions in `proofs`. Exercise feature negotiation,
+queue setup, notifications, interrupts and independent function reset
+with traffic in flight. Leave PCIe link and endpoint IP outside TideFS.
+
+The [LiteX split-ring owner](../gateware/frame/README.md#own-a-guest-split-ring)
+passed 31 transactions on source and mapped 7-series logic. Block I/O and
+filesystem `FORGET` matched the Rust mappings. Fault and reset cases cover
+DMA through release of the used index. One 4 KiB input took 1,513 clocks
+and one output took 1,787 in the stalled endpoint model. Both used 268
+single-flight transfers. These are queue costs, not storage performance.
+The replay supplies service replies. It doesn't connect the queues to DDR
+or a storage peer.
 
 The [DDR lane](../gateware/frame/README.md#verify-a-frame-through-litedram)
 stages one 4 KiB frame through a 256-bit LiteDRAM native port and releases

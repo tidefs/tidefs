@@ -143,3 +143,23 @@ The consumer uses the observed generation, reads all 128 KiB including holes, ch
 ### Stable guest writes
 
 `sh proofs/guest-queue/check-stable-write.sh` checks the guest OUT range classifier, the link from observed success to the root publication model, and the distinction between an unknown outcome and a rollback. It compares the emitted Rust address check and success/error mapping with the expressions compiled into `StableExport`. The storage primitive and the device honoring its durability contract are assumptions at this layer. See the [backend-loss test](../../validation/guest-block/README.md) for what was exercised on Linux.
+
+## Card DMA and publication
+
+Run `proofs/guest-queue/card.sh` with Yosys and the gateware Python
+environment. [CardDma.sv](CardDma.sv) checks the elaborated LiteX controls
+with a reset case and an inductive step for each module.
+
+- `dma_step` checks the exclusive upper address bound without wrapping,
+  compares the accepted command with the held offer, and accounts for one
+  outstanding transfer until its acknowledgment. A stop cannot erase an
+  outstanding offer or response. The endpoint must retire each transfer
+  once and in order. A cold reset requires an already isolated endpoint.
+- `publish_step` checks the order in [Completion.v](Completion.v) with a
+  counter for payload bytes and no status store on a file queue. Each
+  `advance` denotes one successful retirement. `clear` cancels publication.
+  A descriptor fault cannot be repaired by publishing a shorter reply.
+
+These are control proofs, not a proof of the descriptor walker, service
+semantics or host memory ordering. The [split-ring replay](../../gateware/frame/README.md#own-a-guest-split-ring)
+checks the wiring, including faults on the release store itself.
