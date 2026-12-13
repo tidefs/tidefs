@@ -38626,6 +38626,13 @@ both the sixth and seventh overwrites and lost the seventh reply. All
 three journals retained exactly seven edits in each run. These are QEMU
 stops on one host, not physical power cuts or a performance result.
 
+**Taken — session 6952, cost of a missing clustered FUSE voter.**
+Extend the mounted admission check in `validation/clustered-filesystem`
+to compare one fixed append budget with 0, 24 or 96 missed writes. Check
+usable capacity, foreground write and sync latency, time to catch up and
+service after losing the leader. This is a fixed-roster recovery check,
+not a CephFS comparison or credit renewal.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
