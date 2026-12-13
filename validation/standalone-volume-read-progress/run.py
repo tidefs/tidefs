@@ -51,8 +51,8 @@ def pending_bytes(label, length, partial):
     return overwrite[:staged - BLOCK] + bytes(BLOCK) + payload(label + '-tail')[:length - staged]
 
 
-def empty_overlay_bytes():
-    return payload('primary-overwrite')[:BLOCK] + bytes(2 * BLOCK) + payload('primary-right')[:BLOCK]
+def empty_overlay_bytes(length=4 * BLOCK):
+    return payload('primary-overwrite')[:BLOCK] + bytes(length - 2 * BLOCK) + payload('primary-right')[:BLOCK]
 
 
 def actor(label, path, length, offset, mode):
@@ -67,10 +67,9 @@ def actor(label, path, length, offset, mode):
                     assert os.pwritev(fd, [write], offset) == BLOCK
                 buf[:] = b'\xa7' * length
             elif mode == 'pending-empty-overlay':
-                assert length == 4 * BLOCK
-                expected = empty_overlay_bytes()
+                expected = empty_overlay_bytes(length)
                 buf[:] = expected
-                for block in (0, 3):
+                for block in (0, length // BLOCK - 1):
                     at = block * BLOCK
                     with memoryview(buf)[at:at + BLOCK] as write:
                         assert os.pwritev(fd, [write], offset + at) == BLOCK
@@ -430,7 +429,23 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     members = []
     owner = first = second = blocker = serial = queued = None
     peers = []
-    write_trace = None
+    issue_trace = None
+
+    def trace_requests(path):
+        nonlocal issue_trace
+        trace = Path('/sys/kernel/tracing/instances') / row.name
+        trace.mkdir()
+        issue_trace = trace
+        (trace / 'events/block/block_rq_issue/enable').write_text('1')
+        (trace / 'tracing_on').write_text('1')
+        return (Path('/sys/class/block') / path.name / 'dev').read_text().strip().replace(':', ',')
+
+    def issued_requests(dev):
+        (issue_trace / 'tracing_on').write_text('0')
+        for line in (issue_trace / 'trace').read_text().splitlines():
+            fields = line.partition('block_rq_issue: ')[2].split()
+            if len(fields) >= 7 and fields[0] == dev and fields[5] == '+' and int(fields[6]):
+                yield fields[1], int(fields[4]) * 512, int(fields[6]) * 512
 
     def ctl(*args):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -581,8 +596,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if absent_neighbor != 'right':
                 direct_write(devices['primary'], right_seed, pair_boundary + hole)
             primary_seed += bytes(hole) + right_seed
+        full_mapless_probe = pending_read in ('full-empty', 'full-empty-overlay', 'full-mapped-hole')
+        empty_map = pending_read in ('empty', 'empty-overlay', 'full-empty', 'full-empty-overlay')
         for volume in volumes:
-            if (volume == 'primary' and (unseeded_primary or pending_read in ('empty', 'empty-overlay'))) or (first_pair and volume != 'guard'):
+            if (volume == 'primary' and (unseeded_primary or empty_map)) or (first_pair and volume != 'guard'):
                 direct_check(devices[volume], bytes(ALLOCATION))
                 continue
             if volume == 'primary' and mapped_padding:
@@ -618,11 +635,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if wide_pending:
                 max_kb = Path('/sys/class/block') / devices['primary'].name / 'queue/max_sectors_kb'
                 assert int(max_kb.read_text()) >= 128, 'carrier cannot submit a 128 KiB read'
-            empty_probe = pending_read in ('empty', 'mapped-hole')
-            if empty_probe:
-                first = start_actor('primary', devices['primary'], 8, ALLOCATION)
-            elif pending_read == 'empty-overlay':
-                first = start_actor('primary', devices['primary'], 4, ABSENT_LEAF - BLOCK, 'pending-empty-overlay')
+            empty_probe = pending_read in ('empty', 'mapped-hole', 'full-empty', 'full-mapped-hole')
+            empty_overlay = pending_read in ('empty-overlay', 'full-empty-overlay')
+            if empty_probe or empty_overlay:
+                blocks = 256 if full_mapless_probe else 4 if empty_overlay else 8
+                at = ABSENT_LEAF - BLOCK if empty_overlay else ALLOCATION
+                mode = 'pending-empty-overlay' if empty_overlay else 'read'
+                first = start_actor('primary', devices['primary'], blocks, at, mode)
             elif pending_read == 'known-holes':
                 first = start_actor('primary', devices['primary'], 8, ALLOCATION - BLOCK, 'pending-known-holes')
             else:
@@ -635,6 +654,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             while time.monotonic() < deadline and not held.exists() and blocker.poll() is None:
                 time.sleep(.01)
             assert held.exists(), 'sibling did not reach a member sync'
+            if full_mapless_probe:
+                queue = Path('/sys/class/block') / devices['primary'].name / 'queue'
+                assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= blocks * BLOCK
+                dev = trace_requests(devices['primary'])
             start(first)
             overlap = bool(select([first.stdout], [], [], 1.5)[0])
             if overlap:
@@ -646,6 +669,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 15)[0]
                 assert first.stdout.readline() == b'verified\n'
             assert first.wait(timeout=15) == 0
+            if full_mapless_probe:
+                reads = [(offset, size) for op, offset, size in issued_requests(dev) if op.startswith('R')]
+                assert reads == [(at, blocks * BLOCK)], reads
+                print(f'ublk read offset and size: {reads}', flush=True)
             if not empty_probe:
                 first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
                 start(first)
@@ -653,13 +680,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             stop(devices)
             devices = attach(env, 'reopen')
             expected = bytearray(payload('primary'))
-            if empty_probe:
-                if pending_read == 'empty':
+            if empty_probe or empty_overlay:
+                if empty_map:
                     expected = bytes(ALLOCATION)
-                direct_check(devices['primary'], bytes(8 * BLOCK), ALLOCATION)
-            elif pending_read == 'empty-overlay':
-                expected = bytes(ALLOCATION)
-                direct_check(devices['primary'], empty_overlay_bytes(), ABSENT_LEAF - BLOCK)
+                data = empty_overlay_bytes(blocks * BLOCK) if empty_overlay else bytes(blocks * BLOCK)
+                direct_check(devices['primary'], data, at)
             elif pending_read == 'known-holes':
                 expected[-BLOCK:] = payload('primary-overwrite')[:BLOCK]
                 direct_check(devices['primary'], bytes(7 * BLOCK), ALLOCATION)
@@ -672,7 +697,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['primary'], expected)
             direct_check(devices['sibling'], payload('sibling'))
             stop(devices)
-            source = pending_read if empty_probe or pending_read in ('empty-overlay', 'known-holes') else 'staged'
+            source = pending_read if empty_probe or empty_overlay or pending_read == 'known-holes' else 'staged'
             print(f'{source} read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
             print('exact direct bytes after clean reopen', flush=True)
             assert overlap == require_overlap
@@ -1123,12 +1148,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert int((queue / limit).read_text()) >= primary_blocks * BLOCK
             else:
                 assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
-            trace_path = Path('/sys/kernel/tracing/instances') / row.name
-            trace_path.mkdir()
-            write_trace = trace_path
-            dev = (block / 'dev').read_text().strip().replace(':', ',')
-            (write_trace / 'events/block/block_rq_issue/enable').write_text('1')
-            (write_trace / 'tracing_on').write_text('1')
+            dev = trace_requests(devices['primary'])
         if expired_turn:
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
@@ -1403,17 +1423,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             print('damaged map returned EIO without selection; retry used the staged edit', flush=True)
         assert first.stdout.readline() == (b"synced\n" if flush_primary or edit_primary else b"verified\n")
         if wide_edit:
-            (write_trace / 'tracing_on').write_text('0')
             writes = []
-            for line in (write_trace / 'trace').read_text().splitlines():
-                fields = line.partition('block_rq_issue: ')[2].split()
-                if len(fields) < 7 or fields[0] != dev:
-                    continue
-                op = fields[1]
+            for op, _, size in issued_requests(dev):
                 matches = (op.startswith('D') if edit_primary.startswith('discard') else
                            'Z' in op if zero_edit else op.startswith('W'))
-                if matches and fields[5] == '+' and int(fields[6]):
-                    writes.append((op, int(fields[6]) * 512))
+                if matches:
+                    writes.append((op, size))
             assert [size for _, size in writes] == [primary_blocks * BLOCK] * (2 if edit_fault else 1), writes
             print(f'ublk edit requests: {writes}', flush=True)
         if not overlap:
@@ -1486,8 +1501,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         )
         print("exact direct bytes after clean reopen", flush=True)
     finally:
-        if write_trace is not None:
-            write_trace.rmdir()
+        if issue_trace is not None:
+            issue_trace.rmdir()
         if followup_gate is not None:
             os.write(followup_gate, b'g')
             os.close(followup_gate)
@@ -1610,7 +1625,7 @@ if __name__ == "__main__":
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
-        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes'),
+        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes', 'full-empty', 'full-empty-overlay', 'full-mapped-hole'),
                             help='read staged primary blocks while holding a sibling member sync')
         parser.add_argument('--unseeded-primary', action='store_true',
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
