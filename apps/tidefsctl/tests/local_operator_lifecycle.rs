@@ -4688,6 +4688,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     label.pool_state = tidefs_types_pool_label_core::PoolState::Active;
     write_second_label(label);
     refuse("pool_state");
+    refuse_snapshot("pool_state");
 
     // Both records are well formed and name the same roster. Rewrite both
     // redundant copies so no complete lifecycle family can win selection.
@@ -4712,6 +4713,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         member.sync_all().unwrap();
     }
     refuse("pool_lifecycle_v1");
+    refuse_snapshot("pool_lifecycle_v1");
     // The exported snapshot check below changes only the second member.
     first_member.write_all_at(&first, 0).unwrap();
     first_member.write_all_at(&original_tail, first_tail).unwrap();
