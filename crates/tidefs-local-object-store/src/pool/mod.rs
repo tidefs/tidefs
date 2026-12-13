@@ -37388,7 +37388,7 @@ mod tests {
                 &entries, successor.len(), credit, false, &mut started, &mut || {}, |_| successor.to_vec(),
             ).unwrap());
             drop(pool);
-            let mut reopened = Pool::open(config, properties, &options).unwrap();
+            let reopened = Pool::open(config, properties, &options).unwrap();
             assert_eq!(reopened.get(IoClass::Data, root).unwrap().as_deref(), Some(successor.as_slice()));
             assert_eq!(reopened.get(IoClass::Data, object).unwrap().as_deref(), Some(data.as_slice()));
         }
