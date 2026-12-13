@@ -38548,11 +38548,29 @@ actual disk changes. This run does not cover physical power loss, the
 SHA-256: `ba360e23efc7509aef962ccc92a8963e80c3a3d6b4adec3b43b75e48d15c2c89`.
 Rocq log SHA-256: `4971b469aac1abe92fe1e3cc5168efa6574a5215848073a95830c19aa617a291`.
 
-**Taken — session four, disconnected clustered FUSE capacity edges.**
-Use the installed `a2b1f21e` CLI to verify the 107-frame refusal with the
-small voter offline, then the 18- and 19-frame reclaimable cases. Check
-retained synced bytes through voter return, leader loss and cold mount.
-No runtime changes or lost committed edit reply at exact fit.
+**Independent clustered FUSE capacity edges.** The
+[disconnected `a2b1f21e` CLI](../validation/offline-transfer/README.md#offline-verified-a2b1f21e)
+passed three mounted cases on Linux `6.8.0-147-generic`. At 107 append
+frames, the large pair synced six overwrites with the small voter offline.
+`fsync` resolved a lost refusal reply; the seventh overwrite returned
+`ENOSPC` without changing member images. The returning voter replayed
+all six edits and the refusals. The cold mount kept the exact file.
+
+At 18 reclaimable frames, a second overwrite returned `ENOSPC` without
+changing member images, leaving room for a rename. At 19 frames, all 96
+synced overwrites completed, including 70 with voter 2 offline. Both
+cases preserved the synced data through leader loss and a cold mount.
+Rocq checked the replay offer and reclaimable-space bounds before the
+runs. These are voter process cuts with the installed CLI, not runs of
+the packaged kernel, loss of a committed success reply, or physical
+power loss.
+
+| Evidence | Log SHA-256 |
+| --- | --- |
+| 107 append frames | `d7df558875db254fed9767743936f3118c951a99c0e69b0e303affc84c5fef54` |
+| 18 reclaimable frames | `ee966455813e0629ba2cd1349d162137a338c87f4520ed2ba4134d95f7197f54` |
+| 19 reclaimable frames | `ba1b4a84ae08de6b7a50ae74f316d039756fb3679f66702e701d4d36b4d530ae` |
+| Rocq 9.0.1 | `0565252a8ce01272f593c099002cad48ea1f2910a3590fba89656debf5f331e7` |
 
 **Taken — session 6952, recover a lost committed reply at exact fit.**
 Combine interrupted raw voter replay with a lost edit reply on the
