@@ -30,6 +30,17 @@ if len(sys.argv) == 3 and sys.argv[1] in ('--read-actor', '--ready-read-actor'):
         os.close(fd)
     sys.exit(0)
 
+if len(sys.argv) == 3 and sys.argv[1] == '--buffered-read-actor':
+    fd = os.open(sys.argv[2], os.O_RDONLY)
+    try:
+        data = os.pread(fd, 128 << 10, 0)
+        print(f'data {len(data)} {hashlib.sha256(data).hexdigest()}', flush=True)
+    except OSError as error:
+        print(f'error {errno.errorcode[error.errno]}', flush=True)
+    finally:
+        os.close(fd)
+    sys.exit(0)
+
 if len(sys.argv) == 3 and sys.argv[1] == '--write-timeout-actor':
     fd = os.open(sys.argv[2], os.O_RDWR)
     try:
@@ -103,10 +114,11 @@ parser.add_argument('scratch', type=Path)
 cases = parser.add_mutually_exclusive_group()
 cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
 cases.add_argument('--scrub', action='store_true')
-cases.add_argument('--held-read', choices=['stale', 'timeout'])
+cases.add_argument('--held-read', choices=['stale', 'timeout', 'progress'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub'])
+parser.add_argument('--buffered-read', action='store_true')
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
@@ -114,6 +126,11 @@ if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.i
     parser.error('--cut requires an absolute --shim path to the selector interposer')
 if (args.held_read or args.read_width or args.held_write or args.write_ingress) and not args.provider:
     parser.error('hosted cases require --provider')
+if args.buffered_read and not (args.held_read or args.read_width):
+    parser.error('--buffered-read requires a held-read or read-width case')
+if args.held_read in ('stale', 'timeout') and args.buffered_read:
+    parser.error('stale and timeout cases assert the direct-read syscall result')
+read_actor = '--buffered-read-actor' if args.buffered_read else '--read-actor'
 cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
 root.mkdir()
@@ -239,7 +256,7 @@ def cross_pool_read(first, A, B):
             time.sleep(.005)
 
     def read_at(path):
-        return sp.Popen([sys.executable, __file__, '--read-actor', path], stdout=sp.PIPE, stderr=sp.PIPE)
+        return sp.Popen([sys.executable, __file__, read_actor, path], stdout=sp.PIPE, stderr=sp.PIPE)
 
     def exact(process, payload):
         out, err = process.communicate(timeout=3)
@@ -283,7 +300,7 @@ def cross_pool_read(first, A, B):
         if args.read_width == 1:
             exact(right, B)
         assert ready_peer.is_file()
-        print(f'shared READ width {args.read_width}: peer {"waited for release" if args.read_width == 1 else "completed before release"}; both payloads exact', flush=True)
+        print(f'{"buffered" if args.buffered_read else "direct"} shared READ width {args.read_width}: peer {"waited for release" if args.read_width == 1 else "completed before release"}; both payloads exact', flush=True)
         ctl('pool', 'export', name_b)
         assert peer_owner.wait(timeout=10) == 0 and not os.path.ismount(point_b)
         export()
@@ -562,7 +579,7 @@ def hosted_case(first, original, A, B, C):
         until((runtime / 'manifest-read').is_socket, 3)
         env['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
         mount('hosted')
-        actor = sp.Popen([sys.executable, __file__, '--read-actor', point / 'file'],
+        actor = sp.Popen([sys.executable, __file__, read_actor, point / 'file'],
                          stdout=sp.PIPE, stderr=sp.PIPE)
         until(lambda: held.is_file() and held.stat().st_size != 0, 1.5)
         assert int(held.read_text()) == first[0]
@@ -571,6 +588,23 @@ def hosted_case(first, original, A, B, C):
             assert not released.exists()
         # B supersedes the read's committed birth. C would reuse slot zero
         # if the allocator confused root release with terminal custody.
+        if args.held_read == 'progress':
+            # This write targets a different inode, so it does not depend on
+            # the kernel's page locks for the held buffered read.
+            write('other', C)
+            assert not released.exists() and locations(A) == original
+            assert locations(C)[0][0] == first[0] + 132 * 1024
+            assert not select([actor.stdout], [], [], 0)[0], 'READ returned before release'
+            print('same-mount sibling fsync completed before READ worker release', locations(C), flush=True)
+            os.write(gate, b'g')
+            reply(f'data {len(A)} {hashlib.sha256(A).hexdigest()}'.encode())
+            until(released.is_file, 2)
+            export()
+            del env['TIDEFS_EXPERIMENT_HOST_FILE_READ']
+            mount('hosted-reopen', '--read-only')
+            assert (point / 'file').read_bytes() == A and (point / 'other').read_bytes() == C
+            export()
+            return
         write('file', B)
         write('other', C)
         assert not released.exists() and locations(A) == original
@@ -591,7 +625,7 @@ def hosted_case(first, original, A, B, C):
         while not held.exists():
             assert time.monotonic() < retry_deadline, 'host READ slot did not rearm'
             os.write(gate, b'g')
-            actor = sp.Popen([sys.executable, __file__, '--read-actor', point / 'file'],
+            actor = sp.Popen([sys.executable, __file__, read_actor, point / 'file'],
                              stdout=sp.PIPE, stderr=sp.PIPE)
             reply(f'data {len(B)} {hashlib.sha256(B).hexdigest()}'.encode())
         write('last', D)

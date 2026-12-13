@@ -332,3 +332,32 @@ three files. This is a detection test; no repair ran.
 | --- | --- |
 | Linux ingress scrub runner | `ab3748a6962dfe868a0e98ce1422a7952d689f5f614aececa5d5d5a917dd63de` |
 | Linux ingress scrub log | `65736bcb6f977849550dbf0c87661469de66e871e8812094f718ff800558a5eb` |
+
+### Buffered cache misses use the same READ service
+
+With the detached READ probe, run `--buffered-read --read-width 1`,
+`--buffered-read --read-width 2`, and `--buffered-read --held-read progress`.
+The client opens files with `O_RDONLY`, without `O_DIRECT`. The probe holds
+one selected leaf on a cache miss. An ordinary write and `fsync` on a
+sibling inode finished while that read was pending. Releasing the worker
+returned the exact original bytes; read-only reopen verified both files.
+On separate Pool owners, B waited at READ width one and completed before
+A's release at width two.
+
+This path covers a clean whole 128 KiB file on a `noatime` mount without
+writeback caching. A dirty overlay takes the ordinary read path. Linux
+buffered overwrite probes did not reach the same-inode stale-completion
+check before the read deadline. A separate buffered timeout probe returned
+exact bytes while the worker was held; the test does not attribute that
+result to a particular kernel retry. Direct stale and timeout controls
+still passed, including reuse only after terminal custody.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Linux implementation | `b0dd0ac0fdd57649c9ea6b642a2fd458b202ab9d` |
+| Linux CLI | `7a2e06a3e36e31d0ae95e9be0196130b368d436378b47e6d7a7e979b015385e6` |
+| Linux READ probe | `a3224a755b17da0db4a82f1b940dfa02fd0d70996c64c70640ed09d5b95a3ca6` |
+| Mounted runner | `78ddfc3940dbbc91e58d1a595a1965731f317d920d53395cb7bcfc47fe40e4c2` |
+| detached-buffered-sibling-v2 log | `3796a05d3199b6a98fc74310b48764b3a215eace5f665ef4904dd97d3053e18a` |
+| detached-buffered-width-v2 log | `6813fa0ee0e8f12e5b06d4d52f42c194736e2292773bd18f058e63c12cb6c800` |
+| detached-buffered-direct-regression log | `58df04452e688ed76d63df013d0be36c2f7078aa5bdec5add9c73eb0c394b147` |
