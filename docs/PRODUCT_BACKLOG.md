@@ -29475,6 +29475,18 @@ boundary with headroom, not the near-full admission gap, physical power
 loss or the native owner. Four cuts and near-full control:
 `fbb52fde5113b157899d1c47883c44e3462ddf1d163be6b4e8fd41954b4c8f6b`.
 
+A trace-only rebuild separated the named admission outcomes on the 61-file
+Strict fixture. With the same complete-file counts and byte totals, one arm
+reached the first cut and passed cold recovery. The other refused the 4 KiB
+write before any dirty state: the append claim was 9,190 bytes (5,788 data,
+3,402 metadata), with 4,096 bytes of raw credit after withholding the
+reserve. No other claims, file grant or physical read pin explained the
+refusal. The 10,133,556 bytes reported free by object statistics were not
+allocatable credit. This is the reason for the asynchronous admission
+refusal; it does not prove whether an exact receipt-backed overwrite can
+select without consuming the recovery reserve.
+Evidence: `15cbc20e2861a0b059315734ac60f390f84619d8e39aa200c01130a04c0de9b9`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
