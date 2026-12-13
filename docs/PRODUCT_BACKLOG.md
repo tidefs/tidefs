@@ -16301,9 +16301,12 @@ export and another import. After retry and unmount, owner export removed
 the claim. Fresh read-only and writable imports matched the selected root,
 queue, and file bytes, with and without durable intent replay.
 
-**Taken — snajpagent, keep close and lookup release pending during the private FUSE sync.**
-Exercise alias truncation and the lifetime of deferred kernel cleanup
-requests without enabling parked dispatch in production.
+**The private FUSE mount defers close and lookup cleanup during sync.**
+While a selected-page read was held, the mount refused `O_TRUNC` through
+a hard-link alias. It retained the kernel's `FLUSH`, `RELEASE`, and
+`FORGET` requests and applied them in order after the cancelled attempt
+settled. Retrying sync and importing cold preserved the overwrite through
+both names. The test does not enable deferred production dispatch.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

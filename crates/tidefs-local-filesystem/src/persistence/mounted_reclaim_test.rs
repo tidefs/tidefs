@@ -6,8 +6,8 @@ use crate::{
     MountedCommitAttempt, PreparedMountedCommit, RecoveryPolicy, SharedPoolDatasetOwner,
 };
 use fuser::{
-    AbortHandle, FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry,
-    ReplyOpen, ReplyWrite, Request,
+    AbortHandle, FileAttr, FileType, Filesystem, KernelConfig, ReplyAttr, ReplyData, ReplyEmpty,
+    ReplyEntry, ReplyOpen, ReplyWrite, Request,
 };
 use nix::fcntl::{flock, FlockArg};
 use nix::poll::{poll, PollFd, PollFlags};
@@ -15,7 +15,7 @@ use nix::sys::{pthread::pthread_kill, signal::Signal};
 use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::thread::JoinHandleExt;
@@ -34,6 +34,8 @@ use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 const SPAN: usize = 256 << 10;
 const DIRECT: u64 = 3;
 const SYNC: u64 = 2;
+const MAPPED: u64 = 4;
+const LOOKUP_ONLY: u64 = 5;
 const WAIT: Duration = Duration::from_secs(8);
 const OLD: [u8; 4096] = [0x93; 4096];
 const NEW: [u8; 4096] = [0x4c; 4096];
@@ -53,6 +55,40 @@ struct Pending {
     boundary: LocalFileSyncStart,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CleanupKind {
+    Flush,
+    Release,
+    Forget,
+}
+
+enum Cleanup {
+    Flush {
+        ino: u64,
+        fh: u64,
+        reply: ReplyEmpty,
+    },
+    Release {
+        ino: u64,
+        fh: u64,
+        reply: ReplyEmpty,
+    },
+    Forget {
+        ino: u64,
+        nlookup: u64,
+    },
+}
+
+impl Cleanup {
+    fn kind(&self) -> CleanupKind {
+        match self {
+            Self::Flush { .. } => CleanupKind::Flush,
+            Self::Release { .. } => CleanupKind::Release,
+            Self::Forget { .. } => CleanupKind::Forget,
+        }
+    }
+}
+
 struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
@@ -65,6 +101,12 @@ struct ReclaimMount {
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     settled: SyncSender<Result<crate::CommittedRootSummary>>,
     interrupted: Option<SyncSender<()>>,
+    next_fh: u64,
+    handles: BTreeMap<u64, u64>,
+    lookups: BTreeMap<u64, u64>,
+    cleanup: Vec<Cleanup>,
+    cleanup_events: mpsc::Sender<(bool, CleanupKind)>,
+    refused_truncate: SyncSender<u64>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -72,7 +114,7 @@ fn attr(ino: u64) -> FileAttr {
         ino,
         size: match ino {
             DIRECT => (SPAN * 2) as u64,
-            SYNC => OLD.len() as u64,
+            SYNC | MAPPED => OLD.len() as u64,
             _ => 0,
         },
         blocks: 1,
@@ -86,7 +128,7 @@ fn attr(ino: u64) -> FileAttr {
             FileType::RegularFile
         },
         perm: if ino == 1 { 0o755 } else { 0o644 },
-        nlink: if ino == 1 { 2 } else { 1 },
+        nlink: if ino == 1 || ino == SYNC { 2 } else { 1 },
         uid: 0,
         gid: 0,
         rdev: 0,
@@ -229,6 +271,40 @@ impl ReclaimMount {
         Ok(())
     }
 
+    fn settle_cleanup(&mut self, cleanup: Cleanup) {
+        match cleanup {
+            Cleanup::Flush { ino, fh, reply } => {
+                assert_eq!(self.handles.get(&fh), Some(&ino));
+                // The fixture only accepts writes to SYNC. Close keeps the
+                // ordinary weaker flush boundary; it is not another fsync.
+                if ino == SYNC && self.fs.flush_open_handle(self.sync_inode).is_err() {
+                    reply.error(libc::EIO);
+                } else {
+                    reply.ok();
+                }
+            }
+            Cleanup::Release { ino, fh, reply } => {
+                assert_eq!(self.handles.remove(&fh), Some(ino));
+                reply.ok();
+            }
+            Cleanup::Forget { ino, nlookup } => {
+                let refs = self.lookups.get_mut(&ino).expect("looked-up inode");
+                *refs = refs
+                    .checked_sub(nlookup)
+                    .expect("forget does not exceed lookups");
+            }
+        }
+    }
+
+    fn queue_cleanup(&mut self, cleanup: Cleanup) {
+        if self.parked.is_some() {
+            self.cleanup_events.send((false, cleanup.kind())).unwrap();
+            self.cleanup.push(cleanup);
+        } else {
+            self.settle_cleanup(cleanup);
+        }
+    }
+
     fn wait(&mut self, fuse: BorrowedFd<'_>) -> io::Result<()> {
         loop {
             if self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
@@ -260,6 +336,13 @@ impl ReclaimMount {
                     }
                 }
                 self.collect()?;
+                for cleanup in std::mem::take(&mut self.cleanup) {
+                    let kind = cleanup.kind();
+                    self.settle_cleanup(cleanup);
+                    self.cleanup_events
+                        .send((true, kind))
+                        .map_err(io::Error::other)?;
+                }
             }
             if request_ready {
                 return Ok(());
@@ -269,12 +352,23 @@ impl ReclaimMount {
 }
 
 impl Filesystem for ReclaimMount {
+    fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> std::result::Result<(), i32> {
+        // Exercise O_TRUNC on OPEN itself, not a separate SETATTR request.
+        config
+            .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
+            .map_err(|_| libc::ENOTSUP)
+    }
+
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        match (parent, name.to_str()) {
-            (1, Some("sync")) => reply.entry(&Duration::ZERO, &attr(SYNC), 0),
-            (1, Some("read")) => reply.entry(&Duration::ZERO, &attr(DIRECT), 0),
-            _ => reply.error(libc::ENOENT),
-        }
+        let ino = match (parent, name.to_str()) {
+            (1, Some("sync" | "sync-alias")) => SYNC,
+            (1, Some("read")) => DIRECT,
+            (1, Some("mapped")) => MAPPED,
+            (1, Some("lookup-only")) => LOOKUP_ONLY,
+            _ => return reply.error(libc::ENOENT),
+        };
+        *self.lookups.entry(ino).or_default() += 1;
+        reply.entry(&Duration::ZERO, &attr(ino), 0);
     }
 
     fn getattr(&mut self, _: &Request<'_>, ino: u64, reply: ReplyAttr) {
@@ -283,12 +377,52 @@ impl Filesystem for ReclaimMount {
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
         if self.parked.is_some() {
-            reply.error(libc::EBUSY);
-        } else if ino == DIRECT && flags & libc::O_ACCMODE != libc::O_RDONLY {
-            reply.error(libc::EACCES);
-        } else {
-            reply.opened(ino, fuser::consts::FOPEN_DIRECT_IO);
+            if flags & libc::O_TRUNC != 0 {
+                self.refused_truncate.try_send(ino).unwrap();
+            }
+            return reply.error(libc::EBUSY);
         }
+        if flags & libc::O_TRUNC != 0 {
+            return reply.error(libc::EOPNOTSUPP);
+        }
+        if ino != SYNC && flags & libc::O_ACCMODE != libc::O_RDONLY {
+            return reply.error(libc::EACCES);
+        }
+        let fh = if ino == DIRECT {
+            DIRECT // The fixture publishes exactly this one disjoint view.
+        } else {
+            self.next_fh += 1;
+            self.next_fh
+        };
+        assert!(self.handles.insert(fh, ino).is_none());
+        // The extra mapping is never faulted. It delays RELEASE past close.
+        let open_flags = if ino == MAPPED {
+            0
+        } else {
+            fuser::consts::FOPEN_DIRECT_IO
+        };
+        reply.opened(fh, open_flags);
+    }
+
+    fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
+        self.queue_cleanup(Cleanup::Flush { ino, fh, reply });
+    }
+
+    fn release(
+        &mut self,
+        _: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        _: i32,
+        _: Option<u64>,
+        _: bool,
+        reply: ReplyEmpty,
+    ) {
+        self.queue_cleanup(Cleanup::Release { ino, fh, reply });
+    }
+
+    fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {
+        self.queue_cleanup(Cleanup::Forget { ino, nlookup });
     }
 
     fn read(
@@ -317,7 +451,7 @@ impl Filesystem for ReclaimMount {
     }
 
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
-        if ino != SYNC || fh != SYNC || datasync || self.parked.is_some() {
+        if ino != SYNC || self.handles.get(&fh) != Some(&ino) || datasync || self.parked.is_some() {
             return reply.error(libc::EBUSY);
         }
         // This fixture owns the only mutation entry point and has one dirty
@@ -378,7 +512,11 @@ impl Filesystem for ReclaimMount {
         if self.parked.is_some() {
             return reply.error(libc::EBUSY);
         }
-        if ino != SYNC || fh != SYNC || offset != 0 || bytes.len() != NEW.len() {
+        if ino != SYNC
+            || self.handles.get(&fh) != Some(&ino)
+            || offset != 0
+            || bytes.len() != NEW.len()
+        {
             return reply.error(libc::EINVAL);
         }
         self.fs
@@ -484,6 +622,13 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     fs.write_file("/read", 0, &data).unwrap();
     let sync_inode = fs.create_file("/sync", 0o640).unwrap().inode_id;
     fs.write_file("/sync", 0, &OLD).unwrap();
+    assert_eq!(
+        fs.link_file("/sync", "/sync-alias").unwrap().inode_id,
+        sync_inode
+    );
+    fs.create_file("/mapped", 0o640).unwrap();
+    fs.write_file("/mapped", 0, &OLD).unwrap();
+    fs.create_file("/lookup-only", 0o640).unwrap();
     let intent = with_intent.then(|| {
         let inode = fs.create_file("/intent", 0o640).unwrap().inode_id;
         fs.write_file("/intent", 0, INTENT_OLD).unwrap();
@@ -568,6 +713,8 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     let (collect, proceed) = mpsc::sync_channel(1);
     let (settled, selected) = mpsc::sync_channel(1);
     let (interrupted, intrusion) = mpsc::sync_channel(1);
+    let (cleanup_events, events) = mpsc::channel();
+    let (refused_truncate, refused) = mpsc::sync_channel(1);
     let fixture = ReclaimMount {
         fs: fs.clone(),
         read_inode,
@@ -580,8 +727,15 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         hold_collection: Some((delivered, proceed)),
         settled,
         interrupted: Some(interrupted),
+        next_fh: LOOKUP_ONLY,
+        handles: BTreeMap::new(),
+        lookups: BTreeMap::new(),
+        cleanup: Vec::new(),
+        cleanup_events,
+        refused_truncate,
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
+    let notifier = session.notifier();
     let owner = thread::spawn(move || session.run_with_test_receive_gate(ReclaimMount::wait));
     let mut sync = std::fs::OpenOptions::new()
         .write(true)
@@ -684,6 +838,44 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     }
     eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
 
+    let alias = std::fs::OpenOptions::new()
+        .write(true)
+        .open(mount.join("sync-alias"))
+        .unwrap();
+    // Python's mmap object duplicates the fd, adding a second FLUSH
+    // before RELEASE. The native mapping retains only the kernel view.
+    let mut mapped = std::process::Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import ctypes as c
+import sys
+libc = c.CDLL(None, use_errno=True)
+libc.mmap.argtypes = [c.c_void_p, c.c_size_t, c.c_int, c.c_int, c.c_int, c.c_long]
+libc.mmap.restype = c.c_void_p
+libc.munmap.argtypes = [c.c_void_p, c.c_size_t]
+with open(sys.argv[1], 'rb') as f:
+    page = libc.mmap(None, 4096, 1, 2, f.fileno(), 0)
+    assert page != c.c_void_p(-1).value, c.get_errno()
+print('mapped', flush=True)
+assert sys.stdin.buffer.read(1) == b'x'
+assert libc.munmap(page, 4096) == 0, c.get_errno()
+"#,
+        ])
+        .arg(mount.join("mapped"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut mapped_ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(mapped.stdout.take().unwrap()),
+        &mut mapped_ready,
+    )
+    .unwrap();
+    assert_eq!(mapped_ready, "mapped\n");
+    std::fs::metadata(mount.join("lookup-only")).unwrap();
+
     std::fs::remove_file(area.join("held")).unwrap();
     std::fs::remove_file(area.join("release")).unwrap();
     std::fs::write(area.join("armed"), format!("{}\n", page.record_offset)).unwrap();
@@ -714,8 +906,36 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     // Admission remains closed even after the interrupt, until collection.
     let rejected = std::fs::OpenOptions::new()
         .write(true)
-        .open(mount.join("sync"));
+        .truncate(true)
+        .open(mount.join("sync-alias"));
     assert_eq!(rejected.unwrap_err().raw_os_error(), Some(libc::EBUSY));
+    assert_eq!(refused.recv_timeout(WAIT).unwrap(), SYNC);
+    let (close_done, closed) = mpsc::sync_channel(1);
+    let close_task = thread::spawn(move || {
+        close_done
+            .send(nix::unistd::close(alias.into_raw_fd()))
+            .unwrap();
+    });
+    mapped.stdin.take().unwrap().write_all(b"x").unwrap();
+    // The final mapped reference can make the child wait for RELEASE.
+    // Observe the request, not the child's exit, while collection is held.
+    notifier.inval_entry(1, OsStr::new("lookup-only")).unwrap();
+    let mut pending = Vec::new();
+    while ![
+        CleanupKind::Flush,
+        CleanupKind::Release,
+        CleanupKind::Forget,
+    ]
+    .iter()
+    .all(|kind| pending.contains(kind))
+    {
+        let Ok((applied, kind)) = events.recv_timeout(WAIT) else {
+            break;
+        };
+        assert!(!applied);
+        pending.push(kind);
+    }
+    assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
     std::fs::write(area.join("release"), b"release").unwrap();
@@ -733,6 +953,25 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
             .unwrap_err()
             .raw_os_error(),
         Some(libc::EINTR)
+    );
+    for &kind in &pending {
+        assert_eq!(events.recv_timeout(WAIT).unwrap(), (true, kind));
+    }
+    closed.recv_timeout(WAIT).unwrap().unwrap();
+    close_task.join().unwrap();
+    assert!(mapped.wait().unwrap().success());
+    for kind in [
+        CleanupKind::Flush,
+        CleanupKind::Release,
+        CleanupKind::Forget,
+    ] {
+        assert!(
+            pending.contains(&kind),
+            "missing parked {kind:?}; received {pending:?}"
+        );
+    }
+    eprintln!(
+        "same-inode O_TRUNC refused; kernel FLUSH, RELEASE, FORGET ran only after collection"
     );
     sync_task.join().unwrap();
     assert!(
@@ -793,6 +1032,7 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         assert_eq!(cold.selected_committed_root_summary().unwrap(), root);
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
+        assert_eq!(cold.read_file("/sync-alias").unwrap(), NEW);
         if with_intent {
             assert_eq!(cold.read_file("/intent").unwrap(), INTENT_NEW);
             assert!(cold.filesystem.intent_log.is_empty());

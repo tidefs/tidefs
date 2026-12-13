@@ -178,7 +178,21 @@ exports and removes the import record. Fresh writable and read-only
 imports verify the selected root, file bytes, and exact reclaim queue.
 The two mounted tests cover this sequence with and without intent replay.
 
-Run only in a disposable private Linux mount namespace with `/dev/fuse`:
+### Refuse alias truncation and defer kernel cleanup
+
+The private mount negotiates atomic truncating open. While the cancelled
+sync still owns the held page read, `open(O_TRUNC)` through its hard-link
+alias reaches the owner and returns `EBUSY`. The kernel sends `FLUSH`
+when a separate alias handle closes, `RELEASE` when an independent
+mapping drops its last file reference, and `FORGET` when a lookup-only
+entry is invalidated. The fixture retains those requests and applies
+them in arrival order only after collection. The close remains pending
+until then. Both cold imports verify the overwrite through both names.
+This covers the private fixture, not the production adapter's admission
+or handling of shutdown and queue limits.
+
+Run only in a disposable private Linux mount namespace with `/dev/fuse`
+and Python 3 for the mapping helper:
 
 ```sh
 scratch=$(mktemp -d)
@@ -197,6 +211,9 @@ Mounted damage, interruption, and retry run log SHA-256:
 
 Integrated mounted custody and replay-cache run log SHA-256:
 `636ec941b9be059d0e26bed2301f44754c181ea563a08976a745f2110adb6252`.
+
+Integrated alias truncation and deferred cleanup run log SHA-256:
+`1dfec43528de32af38db755bfa9ce6e7166b98a183f5b7a15e804c2e63193dfe`.
 
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
