@@ -326,7 +326,7 @@ fn parked_write_case(kernel: bool) {
         let (write_done, write_returned) = mpsc::sync_channel(1);
         let (sync_done, sync_returned) = mpsc::sync_channel(1);
         let (sync_later, sync_later_client) = mpsc::sync_channel(1);
-        let (result, accepted, later_client) = thread::scope(|scope| {
+        let (result, accepted, later_client, waiting) = thread::scope(|scope| {
             let store = &mut fs.store;
             let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
             let deadline = Instant::now() + WAIT;
@@ -343,14 +343,26 @@ fn parked_write_case(kernel: bool) {
                 }
             });
             let accepted = received_write.recv_timeout(WAIT);
-            let waiting = !publisher.is_finished() && earlier_returned.try_recv().is_err()
-                && write_returned.try_recv().is_err();
+            let waiting = (!publisher.is_finished(), earlier_returned.try_recv(), write_returned.try_recv());
             std::fs::write(area.join("release"), b"release").unwrap();
             let result = publisher.join().unwrap();
-            assert!(waiting, "neither kernel syscall may return while the seal is held");
-            (result, accepted.expect("the kernel WRITE crossed the held member boundary"), later_client)
+            (result, accepted, later_client, waiting)
         });
-        let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply } = accepted;
+        let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply } = match (accepted, waiting) {
+            (Ok(write), (true, Err(mpsc::TryRecvError::Empty), Err(mpsc::TryRecvError::Empty))) => write,
+            (accepted, waiting) => {
+                // The Pool may already have selected. Never let Drop retry
+                // against an abandoned filesystem-side predecessor.
+                fs.arm_mutation_reopen_fence();
+                first_reply.error(libc::EIO);
+                if let Ok(write) = accepted { write.reply.error(libc::EIO); }
+                let _ = sync_later.send(false);
+                let _ = earlier_client.join();
+                let _ = later_client.join();
+                let _ = session.join();
+                panic!("expected a held kernel WRITE before settlement, wait state: {waiting:?}");
+            }
+        };
         assert_eq!(bytes, later_payload);
         let issuer = intake.lock().unwrap().take().unwrap().issuer;
         let usage = issuer.usage();

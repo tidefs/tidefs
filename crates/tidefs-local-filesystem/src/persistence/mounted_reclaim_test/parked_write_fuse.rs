@@ -73,8 +73,10 @@ impl Filesystem for Carrier {
         bytes: &[u8], write_flags: u32, flags: i32, _: Option<u64>, reply: ReplyWrite,
     ) {
         if ino != MAPPED || !self.owns(ino, fh) || offset != 0 || bytes.len() != NEW.len()
-            || write_flags != 0 || flags & (libc::O_APPEND | libc::O_SYNC) != 0
+            || write_flags & !fuser::write::FUSE_WRITE_LOCKOWNER != 0
+            || flags & (libc::O_APPEND | libc::O_SYNC) != 0
         {
+            eprintln!("declined kernel WRITE unique={} ino={ino} fh={fh} offset={offset} len={} write_flags={write_flags:#x} flags={flags:#x}", req.unique(), bytes.len());
             return reply.error(libc::EINVAL);
         }
         let mut intake = self.intake.lock().unwrap();
