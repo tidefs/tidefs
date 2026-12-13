@@ -601,11 +601,15 @@ the QEMU kill.
 | Keep scrub held through the cut | 15 | 19, 268,837 | 747 |
 
 Each fresh guest verified the live file and volume, the saved file and
-clone, volume rollback, and clean export. An earlier integration build
-(`c53fde27a`) also passed the 16 MiB singleton `short`/`resume` control
-and cold recovery. This checks live reuse on fixed-size members, not the
-physical address of the new allocation, a cut at an intermediate pinned
-handoff, physical power loss, or the OpenZFS timing gate.
+clone, volume rollback, and clean export. The exact landed release source
+`tidefs/tidefs@8e3160c8f` repeated the held-through-cut arm after concurrent
+Pool import changes. It completed the same sync counts with 739 overlapping
+file syncs. Both members selected a 268,837-byte inventory at generation 19,
+and the cold check passed. An earlier integration build (`c53fde27a`) also
+passed the 16 MiB singleton `short`/`resume` control and cold recovery.
+These tests show live reuse on fixed-size members, not the new allocation's
+physical address, an intermediate pinned handoff cut, physical power loss,
+or the OpenZFS timing gate.
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -616,6 +620,9 @@ handoff, physical power loss, or the OpenZFS timing gate.
 | Resume cold console | `e3410551dcb01b28c24baeb022f30b6161fe9a77afbe559c814da0b324a8a362` |
 | Held-through-cut write console | `78db20bdd84233acd094a9fcc92119c2f766c03381663f65101968c188b3d818` |
 | Held-through-cut cold console | `e524e1095e609945c44397b5484d3fbaea7dd258ed4e1689cae872f1a5543a47` |
+| Landed release CLI | `5e225cda53e08adf22077e6cddc70dc6c068cbd476f5b1bfc8ff99b19d247819` |
+| Landed held-through-cut write console | `ede95deb28e6ae519bcad2820e314981d1cc7bf87b0fcf0fbf8dc3050102a95a` |
+| Landed held-through-cut cold console | `3eb8fb783911c0f6aba9cf765ff1df4046377d2abe4d5ed8a9007b938a7d2734` |
 | Singleton cold console | `a39701825f5128f619e86ae1944329efc6aa8357b3f990d2ba1da49f1a06955a` |
 
 #### Rebuild the tight mirror from either member
