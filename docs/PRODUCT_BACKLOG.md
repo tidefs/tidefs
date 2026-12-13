@@ -871,6 +871,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     then a required frame. Compare the first error, bytes, memory and
     time to verified access with the exact reader. Keep grouping off if
     it only cuts call count or moves the delay to the next phase.
+    **Taken — session six:** measure receipt locality by wave on the
+    re-exported two-writer mirror. Layout diagnostic only, not a change
+    to the Store reader or a throughput comparison.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
