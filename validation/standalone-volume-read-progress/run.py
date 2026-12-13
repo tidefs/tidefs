@@ -1388,6 +1388,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             leaf_reads = row / 'leaf-reads'
             probed_env['TIDEFS_TEST_VOLUME_NODE_READS'] = str(leaf_reads)
         devices = attach(probed_env, "probe")
+        crossing_terminal_hole = terminal_hole and offset == ABSENT_LEAF - BLOCK
+        if crossing_terminal_hole:
+            dev = trace_requests(devices['primary'])
         wide_edit = edit_primary and primary_blocks > 64
         edit_fault = edit_primary and edit_primary.endswith('fault')
         zero_edit = edit_primary and edit_primary.split('-')[0] in ('zero', 'discard')
@@ -1653,6 +1656,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 10)[0]
                 assert first.stdout.readline() == (b'synced\n' if hold_edit_decode else b'verified\n')
                 assert first.wait(timeout=5) == 0
+            if crossing_terminal_hole:
+                reads = [(at, size) for op, at, size in issued_requests(dev) if op.startswith('R')]
+                assert reads == [(offset, primary_blocks * BLOCK)], reads
             if not expect_refusal:
                 now = raw_selector(image)
                 assert now is not None and now[1] and now[0] > during[0], (during, now)
@@ -1989,6 +1995,8 @@ if __name__ == "__main__":
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
         parser.add_argument('--terminal-hole', choices=('wait', 'overlap', 'data-wait'),
                             help='hold a woken checkpoint while a hole or a data read resumes')
+        parser.add_argument('--terminal-cross-hole', action='store_true',
+                            help='read two blocks across the mapped and absent leaves during the terminal-hole probe')
         parser.add_argument("--resume-at", type=int, default=-1,
                             help="release the hold during this zero-based write, which must sync without a caller retry")
         parser.add_argument('--zeroout', choices=('resume', 'timeout', 'early-refusal'),
@@ -2282,7 +2290,12 @@ if __name__ == "__main__":
             parser.error('--mapped-padding requires a clean receipt hold')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
+        if args.terminal_cross_hole and (args.terminal_hole not in ('wait', 'overlap')
+                                         or args.primary_blocks != 1 or pair_boundary):
+            parser.error('--terminal-cross-hole selects two blocks; use it with a terminal hole verdict and no other shape')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
+        if args.terminal_cross_hole:
+            offset = ABSENT_LEAF - BLOCK
         if pair_boundary:
             offset = pair_boundary - BLOCK
         if args.mapped_padding == 'cross-short':
@@ -2300,7 +2313,7 @@ if __name__ == "__main__":
                           ABSENT_LEAF // (2 * BLOCK) if args.mapped_padding in ('many-shared', 'many-two') else
                           ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
                           MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
-                          3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks)
+                          3 if args.same_leaf_receipt else 2 if pair_boundary or args.terminal_cross_hole else args.primary_blocks)
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,

@@ -13104,6 +13104,9 @@ mod tests {
         let assert_hole = |volume: &PoolVolume, pool: &PoolRuntime, start| {
             let map = volume.prepare_volume_map_read(pool, start, count, true)
                 .unwrap().unwrap().read().unwrap();
+            let reads = pool.pool().stats().total_read_ops;
+            assert_eq!(map.current_hole_len(pool), Some(VOLUME_CHUNK_SIZE));
+            assert_eq!(pool.pool().stats().total_read_ops, reads);
             let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(pool, true).unwrap() else {
                 panic!("expected a verified hole");
             };
@@ -13121,10 +13124,24 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, start, count, true)
             .unwrap().unwrap().read().unwrap();
+        assert_eq!(map.current_hole_len(&pool), None);
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
             panic!("populated block must not be returned as a hole");
         };
         assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+
+        let map = volume.prepare_volume_map_read(&pool, count - 1, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        assert_eq!(map.current_hole_len(&pool), Some(2 * BLOCK));
+        let root = volume.root.map_root.unwrap();
+        let right = lookup_volume_map(pool.pool(), Some(root), volume.root.geometry.map_level(), 1)
+            .unwrap().unwrap().object_key;
+        let (bytes, _) = pool.pool().get_with_current_receipt(DeviceIoClass::Data, right).unwrap().unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, right, &bytes).unwrap();
+        let path = map.singleton_path();
+        assert!(path.leaves[0].as_ref().unwrap().0.is_current(pool.pool()));
+        assert!(!path.leaves[1].as_ref().unwrap().0.is_current(pool.pool()));
+        assert_eq!(map.current_hole_len(&pool), None);
     }
 
     #[test]
