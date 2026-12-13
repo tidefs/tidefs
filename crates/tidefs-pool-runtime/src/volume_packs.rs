@@ -152,7 +152,7 @@ impl PoolVolume {
             // Match only the same slice of the same authenticated source.
             // Logical spans remain separate even when their bytes share a page.
             let identity = include!("named_pack_slice_identity.inc");
-            let &(page, digest) = placed.entry(identity).or_insert_with(|| {
+            let (page, digest) = *placed.entry(identity).or_insert_with(|| {
                 let page = (bytes.len() / block) as u16;
                 bytes.extend_from_slice(retained);
                 (page, *blake3::hash(retained).as_bytes())

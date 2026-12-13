@@ -574,6 +574,25 @@ Proof.
   rewrite firstn_app, <- length_exact at 1.
   rewrite firstn_all, length_exact, Nat.sub_diag. now rewrite app_nil_r.
 Qed.
+(* The key identifies a single immutable backing inode in this turn.
+   Compare the absolute byte start and the retained byte count, not the
+   address of a logical span or its offset relative to its allocation. *)
+Definition pack_slice_identity {Key : Type} (key : Key) (first begin count : nat) :=
+  (key, first + begin, count).
+
+Theorem same_pack_slice_can_reuse_one_copy {Key : Type} (contents : Key -> list Byte)
+    key first begin count other_key other_first other_begin other_count prefix suffix :
+  pack_slice_identity key first begin count =
+    pack_slice_identity other_key other_first other_begin other_count ->
+  first + begin + count <= List.length (contents key) ->
+  let retained := retained_allocation (contents key) (first + begin) count in
+  firstn other_count (skipn (List.length prefix) (prefix ++ retained ++ suffix)) =
+    retained_allocation (contents other_key) (other_first + other_begin) other_count.
+Proof.
+  unfold pack_slice_identity. intros identical fit.
+  injection identical as -> start ->. rewrite <- start.
+  apply coalesced_span_read_exact, fit.
+Qed.
 End PackedSpan.
 
 (* The adapter converts validated page coordinates to byte offsets; the
@@ -583,3 +602,7 @@ End PackedSpan.
 Redirect "named-pack-retained-slice" Eval vm_compute in
   "allocation.get(begin..end)"%string.
 Print Assumptions coalesced_span_read_exact.
+
+Redirect "named-pack-slice-identity" Eval vm_compute in
+  "(span.reference.object_key, first + begin, retained.len())"%string.
+Print Assumptions same_pack_slice_can_reuse_one_copy.
