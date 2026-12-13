@@ -621,7 +621,8 @@ fn mirror_append_admission_rejects_an_old_manifest_and_uses_live_eof() {
     fs.stop_background_scheduler();
     let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
     let grain = content_chunk_size() as usize;
-    let mut expected = vec![0x31; 2 * grain];
+    // Two writes share a committed partial tail; the second fills it.
+    let mut expected = vec![0x31; 2 * grain + grain / 2];
     fs.write_file_by_inode(inode, 0, &expected).unwrap();
     fs.sync_inode(inode).unwrap();
     let owner = SharedPoolDatasetOwner::new(fs);
@@ -632,7 +633,9 @@ fn mirror_append_admission_rejects_an_old_manifest_and_uses_live_eof() {
     }.read().unwrap().unwrap();
     let policy = tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime;
 
-    for payload in [&[0x52; 4096][..], &[0x63; 4096]] {
+    let first = vec![0x52; grain / 4];
+    let second = vec![0x63; grain / 4];
+    for payload in [&first, &second] {
         let mut offset = 0;
         owner.write_open_handle(inode, &mut offset, true, payload, policy).unwrap();
         assert_eq!(offset, expected.len() as u64);
