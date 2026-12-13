@@ -19885,6 +19885,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show how read windows share cache entries.**
+Expose per-Pool counts of entries holding one, two or three windows in
+live text and JSON status. Check mixed workloads and invalidation without
+adding work to reads.
+
 **The mounted owner recognizes three-region cycles.** Three interior
 4 KiB reads shared one slot and 12 KiB of Pool credit. After six warmup
 reads, the owner served [3,072 hits instead of 3,072 misses](../validation/mounted-ram-admission/README.md#three-interior-windows).
