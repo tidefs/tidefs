@@ -254,6 +254,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         exit 0
     fi
     if [ "$mode" = ordinary-native-rollover-fault-cut ]; then
+        $bb dmesg -n 3
         exec 9</dev/vda
         $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1
         exec 9<&-

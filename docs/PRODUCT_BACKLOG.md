@@ -9693,12 +9693,28 @@ prepared-root run `m3-signed-native-predecessor-controls.oNAKyl` have
 manifest SHA-256 `50420d97dae87ba2e96889a60e0efc3babc89d7ac3d3dc76868617627e235181`
 and `f1eea31acd501473be3228330846adbbb38cef6f81ecb3fbd1eeae93a6f4f811`.
 
-**Taken — session b851, native lower write errors on range append and rollover.**
-Run the ordinary native VFS range-prefix and head write-error checks and
-the native block span-selector rollover faults on the installed package.
-Record the exact published prefix and the cold carrier result. Keep this
-separate from userspace inline folding and from the serial span handoff.
-Neither buffered path inherits the handoff's durability result.
+**The installed package preserved acknowledged ranges after lower write errors.**
+On the QA-signed `tidefs/tidefs@6cb846466` package, 12 native VFS range
+boots exercised errors on the data prefix, the selecting head, and the
+head after an earlier acknowledged range. A prefix failure left the
+image byte-identical. An unpublished append remained invisible, and a
+fresh native writer resumed at the checked stop without rewriting the
+old prefix. Native and FUSE cold reads checked the recovered bytes.
+Guest `m3-signed-native-append-rollover.MzjT7B` manifest SHA-256
+`650dc5870f55e1cc9ccdb4d19fb46f95537618b97cdf1ebaa22298d7577d6075`.
+
+The native block rollover profiles then ran 10 boots on that same signed
+package. Each profile rejected both tested selector writes in separate
+arms, stopped the writer, and did a cold ublk read of all 2,048 blocks.
+The ordinary image preserved 936 acknowledged requests per arm; the image
+with a snapshot and clone preserved 896 per arm and both retained views.
+The first attempt at the retained case lost the console marker to a
+concurrent kernel error message. The runner now suppresses that live
+message and still checks the exact lower error in the explicit `dmesg`
+dump. Guest `m3-signed-native-rollover-quiet.ZzoFja` manifest SHA-256
+`7fa13e832a292b09ca77dc3ec3ba27d5709229a4af9916ccc9f039043c57a7da`.
+These checks cover reported write errors and VM cuts, not failed barriers,
+physical power cuts, or sustained native performance.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
