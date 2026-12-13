@@ -3478,11 +3478,14 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
-**Taken — snajpagent 326b, offline catalog edit recovery handoff.** Release
-the exact ordinary claim after an uncertain offline rename or volume destroy,
-once member I/O has stopped, without clean export. Exercise a failed mirror
-rename publication and check the claim, labels, and recovered catalog. Clean
-export, live edits, and filesystem destruction are separate.
+**Offline catalog edits release the claim when recovery is required.** A
+mirrored volume rename returned an error after a selector write failed. The
+old CLI left a stale import record. The Linux check now finds no claim and
+both labels still `ACTIVE`; read-only reopen finds the renamed volume and
+its snapshot with the same identities and data. Reopen to establish whether
+the edit committed before retrying. Offline volume destroy uses the same
+handoff. Final label export, live edits, and filesystem destruction are
+unchanged.
 
 **Taken — snajpagent 841f, nonwriting offline resize geometry refusal.**
 Reject zero, unaligned, and unchanged capacity on the retained read-only
