@@ -90,6 +90,26 @@ descriptor must return the expected bytes before any file or directory
 Linux can return zero while the edit is still pending. This test then fails
 at the read. Use explicit file or directory `fsync` on such mounts.
 
+<a id="reuse-a-name-with-both-files-open"></a>
+**Reuse a name with both files open.** Run `--mounted --rename-preflight`.
+The fixture checks that renaming `source` to its hard link `alias` does
+nothing and that replacing a different open file, `occupied`, fails.
+It then moves `source` to `destination` and `occupied` to `source`.
+
+A write through the original descriptor must change `destination` and
+`alias`, not the new `source`. After all three voters restart, the same
+open file description must still read those bytes and truncate the right
+inode. The fixture checks the inode numbers, link counts, sizes, and
+contents again on a second mount. All three journals must agree on two
+renames, one overwrite, and one resize, in that order.
+
+The test passed with `--reply-cut retry` on Linux `6.8.0-147-generic` and
+with `--reply-cut syncfs` on `7.4.0-070400rc6-generic`. On the latter,
+the kernel trace showed `FUSE_SYNCFS` succeeding with a majority and
+returning `EIO` with one voter. On the former, `syncfs` returned success
+but the retained read failed before name reuse, even in the plain rename
+control. Use directory `fsync` there.
+
 `--reply-cut abandon` unmounts without resolving the reply, restarts all
 three voters, and checks that the replacement is still refused. The error
 names the old holder,

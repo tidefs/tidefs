@@ -133,7 +133,7 @@ def main():
     edit = p.add_mutually_exclusive_group()
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
-    p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
+    p.add_argument('--rename-preflight', action='store_true', help='check alias, occupied target and writes after name reuse')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
@@ -1415,7 +1415,8 @@ def main():
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
-        if not (args.overwrite or args.resize):
+        rename = not (args.overwrite or args.resize)
+        if rename:
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
@@ -1429,6 +1430,9 @@ def main():
                 fail_with(errno.EMFILE, check_full, 'directory handle limit was not enforced')
                 os.close(extra_directories.pop())
         if args.rename_preflight:
+            guard = os.open(mount / 'occupied', os.O_RDONLY)
+            directory.callback(os.close, guard)
+            independent = os.fstat(guard).st_ino
             before = {i: (boundary(i), fingerprint(seeded[i][1][0])) for i in SLOTS}
             os.rename(mount / 'source', mount / 'alias')
             fail_with(errno.EOPNOTSUPP, lambda: os.rename(mount / 'source', mount / 'occupied'),
@@ -1443,13 +1447,24 @@ def main():
                 require(current[0]['committed']['index'] == before[i][0]['committed']['index']
                         and current[1] == before[i][1], 'no-op/refused rename changed selected member')
             print('cluster FUSE rename preflight preserved aliases and refused replacement and absent source', flush=True)
+
+            def check_reuse(root, data):
+                rows = [('source', independent, 1, b'independent inode'),
+                        ('destination', ino, 2, data), ('alias', ino, 2, data)]
+                for name, inode, links, contents in rows:
+                    path = root / name
+                    st = path.stat()
+                    require((st.st_ino, st.st_nlink, st.st_size) == (inode, links, len(contents))
+                            and path.read_bytes() == contents, f'{name} lost identity or bytes after name reuse')
+
         first_error = None
         expected = DATA[:7] + b'QUORUM' + DATA[13:] if args.overwrite else DATA
-        writable = args.overwrite or args.resize
-        dest = 'source' if writable else 'destination'
+        dest = 'destination' if rename else 'source'
         if args.resize:
             expected = DATA + bytes(33)
-        with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
+        writable = not rename or args.rename_preflight
+        mode = 'r+b' if writable else 'rb'
+        with (mount / 'source').open(mode, buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.measure_read:
@@ -1683,12 +1698,26 @@ def main():
                 os.fsync(captured)
                 require(os.listdir(mount) == renamed, 'fresh directory missed rename')
                 require(os.listdir(captured) == initial, 'open directory changed its capture')
-            if not writable:
+            if rename:
                 require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
             require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
             require(os.pread(opened.fileno(), len(expected), 0) == expected, 'pre-existing FD lost bytes')
             os.fsync(opened.fileno())
+            if args.rename_preflight:
+                # Put a different file under the old path. Both descriptors
+                # must still address their own inodes after every voter dies.
+                require(independent != ino, 'guard did not have its own inode')
+                retained = os.dup(opened.fileno())
+                directory.callback(os.close, retained)
+                os.rename(mount / 'occupied', mount / 'source')
+                os.fsync(captured)
+                renamed = ['alias', 'destination', 'source']
+                check_reuse(mount, DATA)
+                require(os.pwrite(retained, b'KEPT', 0) == 4, 'short write through renamed descriptor')
+                os.fsync(retained)
+                expected = b'KEPT' + DATA[4:]
+                check_reuse(mount, expected)
             spare = next(i for i in running if reported(i, 'confirmed a fresh majority'))
             for i in tuple(running):
                 if i != spare:
@@ -1723,6 +1752,20 @@ def main():
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
+        if args.rename_preflight:
+            check_reuse(mount, expected)
+            require(os.pread(retained, len(DATA), 0) == expected, 'cold retained FD lost its write')
+            os.ftruncate(retained, 11)
+            os.fsync(retained)
+            expected = expected[:11]
+            check_reuse(mount, expected)
+            require(os.pread(guard, len(DATA), 0) == b'independent inode', 'wrong retained guard bytes')
+            wait_for(lambda: all(len(filesystem_decisions(journal(s), committed_only=True)) >= 4 for s in SLOTS),
+                     'not all voters committed both renames, the write and the resize')
+            edits = committed_edits(journal(SLOTS[0]), 4)
+            require([payload[:8] for _, payload in edits] == [b'TFSRENA1', b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1']
+                    and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
+                    'expected the same two renames, overwrite and resize on all voters')
         if cut_leader or (args.overwrite and streams is not None and not args.reply_cut):
             if not cut_leader:
                 edits = committed_edits(journal(SLOTS[0]), 2)
@@ -1750,9 +1793,8 @@ def main():
         for name, contents in siblings.items():
             require((mount2 / name).read_bytes() == contents, f'handback changed {name}')
         if args.rename_preflight:
-            require((mount2 / 'alias').stat().st_ino == (mount2 / dest).stat().st_ino
-                    and (mount2 / 'occupied').read_bytes() == b'independent inode',
-                    'handback changed preflight guard inodes')
+            check_reuse(mount2, expected)
+            print('cluster FUSE retained write and cold resize followed the inode after name reuse', flush=True)
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
         if args.observe_window or (args.write_election and first_error is not None):

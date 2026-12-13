@@ -40749,10 +40749,11 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. The controlled leader loss below reproduces an early barrier
 failure, but does not establish the cause of the failure at write 61.
 
-**Taken — session 6952, clustered FUSE writes after name reuse.** In
-`validation/clustered-filesystem`, move a second open inode to the old
-name after rename. Check writes through the original descriptor, its
-hard link, and the unrelated inode across restart and handoff.
+**Clustered FUSE writes after name reuse.** In the [mounted rename test](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open),
+a second file took the first file’s old name. A write through the first
+file’s descriptor and a truncate after all three voters restarted changed
+only that inode and its hard link. A second holder verified both files.
+This covers two moves to vacant names, not replacement of an open inode.
 
 **Clustered FUSE holder loss during return.** In [four cold restart trials](../validation/clustered-filesystem/README.md#stop-the-holder-before-the-return-reply),
 the two original followers recovered the grant state without the old
