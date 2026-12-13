@@ -2956,9 +2956,16 @@ dependencies = [
  "blake3",
  "tempfile",
  "tidefs-canonical-frame",
+ "tidefs-dataset-lifecycle",
+ "tidefs-dataset-properties",
  "tidefs-guest-ring",
  "tidefs-guest-volume",
+ "tidefs-local-filesystem",
  "tidefs-local-member",
+ "tidefs-local-object-store",
+ "tidefs-pool-import",
+ "tidefs-pool-runtime",
+ "tidefs-posix-filesystem-adapter-daemon",
  "vm-memory",
 ]
 

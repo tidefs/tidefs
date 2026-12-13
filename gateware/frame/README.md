@@ -271,11 +271,12 @@ fall between consecutive system clocks.
 
 Use a disposable Linux x86-64 host with KVM and a single trusted guest.
 Run unprivileged with access to `/dev/kvm`. In addition to the Python
-environment above and the repository Rust toolchain, install Icarus,
-Verilator, Make, GCC and G++, static libc, static BusyBox, cpio, zstd and
-QEMU with the PCI proxy. The test ran with QEMU 8.2.2, Verilator 5.020
-and Ubuntu's `6.8.0-155-generic` kernel. The proxy uses QEMU's internal
-message layout. The test refuses other QEMU minor versions.
+environment above and the repository Rust toolchain, install pkg-config,
+libfuse3 development headers, Verilator, Make, GCC and G++, static libc,
+static BusyBox, cpio, zstd and QEMU with the PCI proxy. The test ran
+with QEMU 8.2.2, Verilator 5.020 and Ubuntu's `6.8.0-155-generic` kernel.
+The proxy uses QEMU's internal message layout. The test refuses other
+QEMU minor versions.
 
 Pass a readable kernel image with FUSE, virtio PCI and block support built
 in and its matching compressed `virtiofs` module. For example:
@@ -286,7 +287,8 @@ gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
     "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
-Before starting Linux, the script runs a [contention test](linux/contention.h)
+The script first disconnects a live mount. The peer must report an error
+instead of exporting the Pools cleanly. It then runs a [contention test](linux/contention.h)
 on the same executable. All three queues stage different 8 KiB inputs
 in the last MiB of DDR. The test resets each function during a pending
 write while the other continues. It also resets both during readback.
@@ -302,19 +304,30 @@ own MAC to accept all 672 bytes. The block reset must finish even while
 file TX remains stalled. Both sessions must stay fenced. Look for
 `PASSED independent MAC drain`.
 
-The guest has no host disk or network device. It mounts `tidefs` read-write,
-checks a 4 KiB direct block write, flush and readback, and checks `ENOENT`
-on the mount. A 4 KiB write to the single-frame file must fail with `EFBIG`
-without changing the original bytes. A 4,032-byte write must survive
-`fsync`, `syncfs`, readback, unmount and a fresh member open.
+The guest has no host disk or network device. The [Linux storage
+peer](replay/rtl_join/named.rs) creates two temporary file-backed Pools.
+Each has its own import lock, named dataset and lifetime:
+
+- Block exports `cardblk/disk`. Linux writes 4 KiB, flushes and reads it
+  back, then overwrites sectors 7 and 8 across a block boundary and writes
+  the last sector. The owner reads the covering blocks for partial writes,
+  changes only the requested bytes and publishes the volume before replying.
+  The [sector model](../../proofs/guest-queue/SectorWindow.v) assumes one
+  exclusive writer. The test compares the entire 128 KiB volume on reopen.
+- Filesystem exports `cardfs/home` as `tidefs`. Linux creates a directory
+  and file, writes 8,193 bytes, renames the open file, adds and removes a
+  hard link and deletes a second inode to exercise the priority queue.
+  The test requires successful file, directory and filesystem sync replies.
 
 The guest unbinds and rebinds the filesystem driver, remounts the export,
 then does the same driver cycle for block while the mount stays live.
 The [board model](linux/card.cpp) replaces each storage session after its
-driver resets the device. The guest reads both payloads again without
-rewriting them. The peer checks the two writable takeovers, one committed
-file change, a priority forget and `DESTROY` on both mounts.
-Expect both `PASSED Linux` lines and a zero exit status.
+driver resets the device. The peer drops each old owner and reimports the
+Pool. The guest checks the surviving name, mode, link count, size, missing
+temporary name and both payloads without rewriting them. Both mounts must
+finish `DESTROY`. The board must report that both MACs drained. A dropped
+connection without that confirmation is an error. Expect two lines that
+start with `PASSED Linux` and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
@@ -606,14 +619,15 @@ fences the file session. A function reset alone cannot clear `file_fenced`.
 [Replace the file session](#install-or-replace-a-storage-session) for both
 queues together. Block traffic may continue.
 
-The [test peer](replay/rtl_join/file_peer.rs) passes the unmodified FUSE
-bytes through a private ring pair to `FileExport::open_with_file_port`.
-It uses a second simulator for the Join port on the storage side. The
-card itself fetches the guest descriptors and publishes the used rings.
-The peer reserves a page each for write data and reply data. It supports
-single `FORGET` requests and a subset of ordinary operations. It is a
-fixture for the [Linux boot](#boot-linux-against-the-litex-card) and the
-fault replay, not a production server.
+The [test peer](replay/rtl_join/file_peer.rs) checks the authenticated
+packets and caches the last answer on each lane. The [Linux boot](#boot-linux-against-the-litex-card)
+passes each complete FUSE message directly to the named Pool dispatcher
+used by `tidefsctl filesystem guest`. The storage peer never sees guest
+memory or virtqueues. The separate [Join fault replay](replay/rtl_join/guest.rs)
+feeds a private ring pair to `FileExport::open_with_file_port` and clocks
+a second simulator for the storage-side Join port. Its single-frame member,
+one-page buffers and single `FORGET` limit do not apply to the Linux boot.
+Neither test provides a production network service.
 
 ### Connect the three DDR ports
 

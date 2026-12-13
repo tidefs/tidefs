@@ -13,9 +13,22 @@ const ETH: &[u8] = &[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0xb5, 1, 1];
 
 // Keep the generation returned by the real operation, not a simulator tick
 // or a second disk operation that could make a missing flush look stable.
-struct Member<'a> {
-    volume: &'a mut AttachedVolume,
-    generation: u64,
+pub(super) trait Volume: StableIo {
+    fn capacity(&self) -> u64;
+    fn generation(&self) -> u64;
+}
+
+pub(super) struct Member<'a> {
+    pub volume: &'a mut AttachedVolume,
+    pub generation: u64,
+}
+impl Volume for Member<'_> {
+    fn capacity(&self) -> u64 {
+        self.volume.capacity()
+    }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 impl StableIo for Member<'_> {
     fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -49,6 +62,15 @@ pub(super) struct Peer {
 }
 
 impl Peer {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[cfg(feature = "named-pool")]
+    pub fn drained(&self) -> bool {
+        self.next == 0
+    }
+
     pub fn bind(&mut self, session: u64, generation: u64) {
         assert!(session > self.session && generation >= self.generation);
         self.session = session;
@@ -61,7 +83,7 @@ impl Peer {
 
     pub fn exchange(
         &mut self,
-        disk: &mut AttachedVolume,
+        disk: &mut impl Volume,
         serial: [u8; 20],
         packet: &[u8],
     ) -> Result<&[u8], &'static str> {
@@ -140,16 +162,11 @@ impl Peer {
                 output_len: if op == 0 { length } else { 0 },
             };
             let capacity = disk.capacity();
-            let mut backend = Member {
-                volume: disk,
-                generation: self.generation,
-            };
-            let Reply::Ok(data) = stable_request(request, capacity, serial, flush, &mut backend)
-            else {
+            let Reply::Ok(data) = stable_request(request, capacity, serial, flush, disk) else {
                 return Err("member operation failed");
             };
             self.executed.push((op, sector, length));
-            self.generation = backend.generation;
+            self.generation = disk.generation();
             self.data = data;
         }
         self.next = if terminal { 0 } else { part + 1 };

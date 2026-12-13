@@ -12,7 +12,6 @@ from contextlib import ExitStack
 
 
 def stop(child):
-    # The storage owner may have a Join simulator below it.
     if child.poll() is not None:
         return
     try:
@@ -22,7 +21,7 @@ def stop(child):
     child.wait()
 
 
-def boot(kernel, initrd, card, peer, join):
+def boot(kernel, initrd, card, peer):
     with ExitStack() as stack:
         def launch(args, **kw):
             child = sp.Popen(args, start_new_session=True, **kw)
@@ -35,7 +34,7 @@ def boot(kernel, initrd, card, peer, join):
         sockets = (blk, blk_vm, fs, fs_vm, owner, wire)
         for sock in sockets:
             stack.enter_context(sock)
-        storage = launch([peer, join, '--linux'], stdin=owner, stdout=owner)
+        storage = launch([peer, '--linux'], stdin=owner, stdout=owner)
         board = launch([card, str(blk.fileno()), str(fs.fileno())], stdin=wire, stdout=wire,
                        pass_fds=(blk.fileno(), fs.fileno()))
         serial = stack.enter_context(tempfile.TemporaryFile())
@@ -50,7 +49,9 @@ def boot(kernel, initrd, card, peer, join):
                     pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=sp.DEVNULL, stdout=serial)
         for sock in sockets:
             sock.close()
-        deadline = time.monotonic() + 180
+        # The full directory workload crosses the cycle model for each
+        # lookup, including revalidation on both sides of a rename.
+        deadline = time.monotonic() + 1800
         try:
             while any(p.poll() is None for p in (vm, board, storage)):
                 for p in (board, storage, vm):

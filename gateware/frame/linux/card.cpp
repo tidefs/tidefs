@@ -36,6 +36,7 @@ struct Mac {
     size_t cursor = 0;
     unsigned packets = 0;
 
+    bool drained() const { return request.empty() && replies.empty() && !cursor; }
     void transmit(const char *port, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
         require(valid || request.empty(), "gap in TX frame");
         if (!valid || !ready) return;
@@ -306,6 +307,7 @@ struct Board {
         for (int i = 0; i < 100000; ++i)
             if (manage(true, files ? 61 : 45, 1, unused)) break;
         require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
+        require((files ? file : net).drained(), "MAC still active at replacement");
         cout << (files ? "mount " : "bind ") << ++session[files] << endl;
         string name;
         cin >> name >> generation[files];
@@ -371,7 +373,10 @@ struct Board {
             cerr << "DMA function " << port->function << " reads/writes/drains "
                  << port->reads << '/' << port->writes << '/' << port->drains << endl;
         }
+        require(file.drained() && net.drained(), "MAC still active at shutdown");
         c.final();
+        // A dropped simulator socket alone is not a clean handback.
+        cout << "drained" << endl;
     }
 };
 

@@ -179,8 +179,8 @@ impl Guest {
     }
 }
 
-/// The peer hands the unmodified FUSE packet to a second, file-backed
-/// ring pair. Mutations pass through the same clocked Join as recovery.
+/// Only the Join fault replay uses the private, file-backed ring pair.
+/// Linux sends the reassembled packet straight to the named owner.
 pub(super) struct Attachment {
     guest: Guest,
     export: FileExport,
@@ -193,7 +193,6 @@ impl Attachment {
         member: MemberIdentity,
         dataset: DatasetId,
         root: RootStamp,
-        linux: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let (guest, mem) = Guest::new()?;
         let (port, _) = PoolPort::new(sim, Failure::LostProducerRead, false)?;
@@ -203,12 +202,8 @@ impl Attachment {
             dataset,
             root,
             grants: FileGrants::WRITE,
-            guest_owner: if linux { (0, 0) } else { OWNER },
-            guest_open_abi: if linux {
-                GuestOpenAbi::LinuxX86_64
-            } else {
-                GuestOpenAbi::Strict
-            },
+            guest_owner: OWNER,
+            guest_open_abi: GuestOpenAbi::Strict,
             max_nodes: 2,
         };
         let export = FileExport::open_with_file_port(config, mem, port)?;

@@ -48237,15 +48237,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: serve guest operations over the card links.**
-Bring the Linux card path up to the existing guest storage contracts.
-Start with the file peer in `gateware/frame/replay/rtl_join` and the
-`tidefs-guest-ring` file dispatcher. Remove the second synthetic virtqueue
-and its packet limits. Exercise the granted namespace operations, priority
-forgets, file and directory sync and recovery from `gateware/frame/linux`.
-Compare block requests with the existing volume owner, including boundary
-I/O and recovery. Both MAC peers still need a service outside the replay.
-Leave DMA and hash depth tuning until guest functionality warrants it.
+**Taken — FPGA gateware maintainer: connect the card to independent storage peers.**
+Move the block and file packet handlers out of `gateware/frame/replay`
+into a shared TideFS carrier. Bind each to an explicitly admitted named
+Pool dataset, independent of the simulator. Exercise both MACs across
+separate Ethernet links, including loss and recovery. The test grants,
+fixed keys and temporary Pools in the Linux boot must stay test-only.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
 reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The
@@ -48298,12 +48295,16 @@ checked the address partition, not DDR arbitration or PHY behavior.
 
 [Linux 6.8 on x86-64](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 drove both functions on the Verilated LiteX card through QEMU's PCI proxy.
-Direct block write, flush and readback passed. The mounted filesystem
-refused an oversized write without changing the file. A 4,032-byte write,
-`fsync`, `syncfs`, readback and unmount passed. Both file-backed members
-reopened with the expected bytes. The boot passed with shared LiteDRAM,
-a simulated DDR3 PHY, two modeled MACs and a modeled PCI endpoint. It is
-not a board or production server test.
+The card sent FUSE packets directly to the ordinary named Pool dispatcher.
+The guest created a directory, wrote 8,193 bytes, renamed the open file,
+added and removed a hard link, and deleted another inode. Priority forget,
+file sync, directory sync and filesystem sync reached the owner. Block I/O
+covered a 4 KiB write, flush and read, a write crossing a block boundary
+and the last sector. Both drivers and Pool owners reopened independently.
+The guest checked names, attributes and data. The peer checked every byte
+of the volume. The [sector proof](../proofs/guest-queue/SectorWindow.v)
+assumes exclusive ownership. These are temporary file-backed Pools with
+modeled MACs, endpoint and DDR3 PHY, not a network deployment or board test.
 
 The [guest ring](../proofs/virtiofs-lookup-reply/README.md) now offers an
 explicit x86-64 regular-file flag policy and handles root `SYNCFS`. The

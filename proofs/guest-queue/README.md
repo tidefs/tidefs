@@ -144,6 +144,15 @@ The consumer uses the observed generation, reads all 128 KiB including holes, ch
 
 `sh proofs/guest-queue/check-stable-write.sh` checks the guest OUT range classifier, the link from observed success to the root publication model, and the distinction between an unknown outcome and a rollback. It compares the emitted Rust address check and success/error mapping with the expressions compiled into `StableExport`. The storage primitive and the device honoring its durability contract are assumptions at this layer. See the [backend-loss test](../../validation/guest-block/README.md) for what was exercised on Linux.
 
+The same script checks [SectorWindow.v](SectorWindow.v) for the
+[Linux card peer](../../gateware/frame/replay/rtl_join/named.rs).
+`covered_window` uses `write_exact` and a whole-block capacity to bound
+a sector write by at most 33 covering 4 KiB blocks. `patch_exact` shows
+that publishing those blocks changes only the requested interval, even
+when both edge blocks are partial. This assumes the owner reads the current
+blocks and excludes intervening writers. It doesn't prove the Rust code or
+the media's durability.
+
 ## Card DMA and publication
 
 Run `proofs/guest-queue/card.sh` with Yosys and the gateware Python

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Replay peer. Session material and the fault cuts are local to the test.
-use super::guest::Attachment;
 
 const ETH: &[u8] = &[2, 0, 0, 0, 0, 4, 2, 0, 0, 0, 0, 3, 0x88, 0xb5, 1, 1];
 const KEY: [u8; 32] = [0x64; 32];
@@ -22,10 +21,10 @@ pub(super) struct Peer {
     session: u64,
     generation: u64,
     lanes: [Lane; 2],
-    export: Option<Attachment>,
     pub writes: usize,
     pub committed: u64,
     pub syncs: usize,
+    pub dir_syncs: usize,
     pub syncfs: usize,
     pub destroyed: bool,
     pub forgets: usize,
@@ -33,23 +32,24 @@ pub(super) struct Peer {
 }
 
 impl Peer {
-    pub fn detach(&mut self) {
-        self.export = None;
+    #[cfg(feature = "named-pool")]
+    pub fn finished(&self) -> bool {
+        self.destroyed && self.lanes.iter().all(|l| !l.fetching && l.next == 0)
     }
 
-    pub fn bind(&mut self, session: u64, generation: u64, export: Attachment) {
-        assert!(self.export.is_none() && session > self.session && generation >= self.generation);
+    pub fn bind(&mut self, session: u64, generation: u64) {
+        assert!(session > self.session && generation >= self.generation);
         self.session = session;
         self.generation = generation;
         self.lanes = Default::default();
         self.destroyed = false;
-        self.export = Some(export);
     }
 
     pub fn exchange(
         &mut self,
         frame: &[u8],
         cut: &str,
+        dispatch: impl FnOnce(&[u8], bool, usize) -> Result<Vec<u8>, Box<dyn std::error::Error>>,
     ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         if !matches!(frame.len(), 160 | 672) {
             return Err("file frame length".into());
@@ -124,15 +124,15 @@ impl Peer {
                     return Err("nonzero upload padding".into());
                 }
                 let opcode = u32::from_le_bytes(lane.packet[4..8].try_into()?);
-                let export = self.export.as_mut().ok_or("no mounted filesystem")?;
-                let reply = export.dispatch(&lane.packet[..input], capacity, priority)?;
-                if reply.len() > capacity {
-                    return Err("reply exceeded grant".into());
+                let reply = dispatch(&lane.packet[..input], priority, capacity)?;
+                if reply.len() > capacity || (!priority && reply.len() < 16) {
+                    return Err("file reply outside grant".into());
                 }
                 self.writes += usize::from(opcode == 16);
-                self.syncs += usize::from(opcode == 20);
                 if !priority && reply[4..8] == [0; 4] {
                     self.committed += u64::from(opcode == 16);
+                    self.syncs += usize::from(opcode == 20);
+                    self.dir_syncs += usize::from(opcode == 30);
                     self.syncfs += usize::from(opcode == 50);
                     self.destroyed |= opcode == 38;
                 }

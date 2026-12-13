@@ -321,14 +321,42 @@ in the proxy. The card still owns all three rings. This exercises the
 in `proofs/guest-queue`. It does not test address translation or isolation
 between untrusted guests. Reject migration or live memory reassignment.
 
-Run the generated card with shared LiteDRAM and return Ethernet frames
-from the same two storage owners as the fault replay. Bound the guest run
-and fail on lost peer contact, a failed mount, missing interrupts, missing
-traffic or mismatched bytes. Exercise direct block I/O, mount and change
-a file, sync and check both sets of bytes after reopening the members.
-Serial simulation pauses for the owner and can limit large requests. Use
-the boot for interoperability, not throughput, PCIe timing or persistence
-under power loss. Keep the fault replay for precise failure injection.
+Run the generated card with shared LiteDRAM. The Linux owner must use
+ordinary named Pool datasets. The single-frame member and simulated Join
+remain a separate fault test: at `tidefs/tidefs@95236a66b` the Linux
+boot inherited a 4,032-byte file limit, a second synthetic virtqueue and
+no authority to create files. Those limits belong to the fixture, not
+the card or the named Pool. Keep the same authenticated packet parser,
+retry cache and queue separation in both tests.
+
+Pass one completely reassembled FUSE request, its lane and its saved
+reply capacity directly to `run_named_guest`. Never give the peer guest
+memory or reconstruct descriptors. Keep the mount owner until a successful
+DESTROY, a completed fetch and a positive handback from the board model.
+A driver replacement retires just that function. At final shutdown both
+MACs must be empty and both file lanes and the block operation complete.
+EOF alone must never release the owners cleanly. A failed barrier, a severed session
+or a transport error requires recovery, not a clean export. Reimport the
+same filesystem under a new session before testing the recovered names,
+data and attributes. The file generation is the admitted Pool root at
+mount, not a per-write receipt.
+
+Bind block to an exclusive named volume in another Pool. Translate the
+512-byte sector interval to its covering 4 KiB blocks. Preserve both
+untouched ends of an unaligned write under the same exclusive owner.
+Only a complete write followed by successful Pool publication earns a
+stable reply. Read and flush the named volume, not a shadow image. Use
+the Pool root generation for the reply. A failed publication must end
+the session without clean export or a second write attempt. Reopen the
+volume across driver replacement and check the whole test image. Two
+Pools allow independent reimport without contending for one writer.
+
+Bound the boot and fail on lost peer contact, a failed mount, missing
+interrupts, missing traffic or mismatched bytes. Exercise direct block I/O,
+namespace changes and multi-page files. Serial simulation pauses for the
+owner. Use it for interoperability, not throughput, PCIe timing or persistence
+under power loss. This test connects the ordinary owners to modeled MACs;
+it doesn't supply a production network service or a supervisor.
 
 ### Parse block bytes across descriptor boundaries
 

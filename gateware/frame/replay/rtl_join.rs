@@ -981,10 +981,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let usage = || {
         io::Error::other(
-            "usage: rtl_join {COMPILED_VVP | --native PROGRAM} [--handoff-only | --card CARD_VVP | --linux]",
+            "usage: rtl_join {COMPILED_VVP | --native PROGRAM} [--handoff-only | --card CARD_VVP]",
         )
     };
     let first = args.next().ok_or_else(usage)?;
+    #[cfg(feature = "named-pool")]
+    if first == "--linux" {
+        if args.next().is_some() {
+            return Err(usage().into());
+        }
+        return pool::card::named::run();
+    }
     let program;
     let sim = if first == "--native" {
         program = args.next().ok_or_else(usage)?;
@@ -999,10 +1006,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if args.next().is_some() {
                 return Err(usage().into());
             }
-            return pool::card::run(sim, Some(&image));
-        }
-        Some(arg) if arg == "--linux" && args.next().is_none() => {
-            return pool::card::run(sim, None);
+            return pool::card::run(sim, &image);
         }
         Some(arg) if arg == "--handoff-only" && args.next().is_none() => true,
         _ => return Err(usage().into()),
