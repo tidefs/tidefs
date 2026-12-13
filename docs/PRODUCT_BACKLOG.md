@@ -39862,7 +39862,12 @@ the three-second deadline and the same number of attempts. In the
 both overwrite and sync recovered after 2.2 seconds without repeating
 an edit. A longer outage delayed the failure but left no journal entry.
 
-**Open — repeated split votes after leader loss.** Six of eight first
+**Taken — session 6952, repeated split votes after leader loss.**
+Check the fixed filesystem voters' campaign timing in `tidefs-pool-log`
+against the first mounted write in `validation/clustered-filesystem`.
+Keep the observation budget, quorum checks and block voter settings.
+
+Six of eight first
 writes succeeded. In both failures the surviving pair split its vote at
 least twice. The pair committed after the final check. The same descriptor
 recovered, but the first write still returned `EIO`. Investigate repeated
