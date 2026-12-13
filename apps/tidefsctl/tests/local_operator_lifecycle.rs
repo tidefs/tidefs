@@ -875,11 +875,33 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
         .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
     let status = || json(ctl().args(["pool", "status", &pool.name]));
+    let headless = |explicit: bool| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--json"]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    let refuses_headless = || {
+        for explicit in [false, true] {
+            let output = headless(explicit);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("already_owned").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains("filesystems are mounted"), "{report}");
+        }
+        assert_eq!(status()["pid"], imported["pid"]);
+    };
     let root_inventory = || {
         let list = json(ctl().args(["fs", "list", "--pool", &pool.name]));
         list["items"].as_array().unwrap().iter()
             .find(|row| row["name"] == pool.name).unwrap()["mountpoint"].clone()
     };
+    assert_eq!(root_inventory(), pool.mount.to_string_lossy().as_ref());
+    refuses_headless();
     assert_eq!(root_inventory(), pool.mount.to_string_lossy().as_ref());
     let child = format!("{}/child", pool.name);
     json(ctl().args(["fs", "create", &child]));
@@ -897,6 +919,18 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     assert!(status()["mountpoint"].is_null());
     assert!(root_inventory().is_null());
     assert!(!payload.exists());
+    json(ctl().args(["fs", "mount", &child]).arg(&other));
+    let child_payload = other.join("child-data");
+    fs::write(&child_payload, b"child-only mount remains available").unwrap();
+    refuses_headless();
+    assert_eq!(fs::read(&child_payload).unwrap(), b"child-only mount remains available");
+    json(ctl().args(["fs", "umount", &child]));
+    for explicit in [false, true] {
+        let reply: Value = serde_json::from_slice(&success(headless(explicit))).unwrap();
+        assert_eq!(reply["already_owned"], true, "{reply}");
+        assert_eq!(reply["pid"], imported["pid"]);
+        assert!(reply["mountpoint"].is_null());
+    }
     json(ctl().args(["fs", "mount", &pool.name]).arg(&other));
     assert_eq!(status()["pid"], imported["pid"]);
     assert_eq!(root_inventory(), other.to_string_lossy().as_ref());
