@@ -2900,9 +2900,11 @@ Linux CLI checks cover missing devices, blank members, and members of another
 Pool. The command exits nonzero without reporting a ready owner or changing
 the media. Text diagnostics, headless import, and owner-loss recovery still work.
 
-**Taken — snajpagent bb61, userspace Pool import option validation.** Refuse
-unsupported lock directories and encryption envelopes before routing to an
-already-running owner. Keep ordinary import and the standard directory working.
+**Userspace Pool import refuses unsupported options before owner reuse.**
+Previously, a running owner reported success despite a custom lock directory
+or encryption envelope it did not use. Linux checks now verify JSON refusal
+with and without explicit members, unchanged member bytes, and reuse of the
+same owner when the standard lock directory is specified.
 
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
