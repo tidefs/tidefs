@@ -174,6 +174,36 @@ not RXE, certificate renewal, or physical host loss.
 | Leader consensus expiry | `eaca7456ff689bfc1804e227a1fe021d0098557cb851286aca3a52f40fd14654` |
 | Rocq recheck | `ef5a4bf76a39a0c0ade2dfe7644f8cf22c76114d22048e8ad56620aa898712a5` |
 
+### Signed block route checks on 76cb3a726
+
+The [signed default install of `76cb3a726`](../offline-transfer/README.md#local-recovery-on-signed-76cb3a726)
+passed two independent clustered block checks with built-in ublk on
+packaged Linux `7.3.8`:
+
+- **Expired service route.** Only the fresh client's clock advanced.
+  The expired service remained reachable from the new holder, but the
+  two current voters formed the majority. The new holder skipped the
+  expired TLS route, read both acknowledged blocks, synced and verified
+  a third and returned its grant. No voter restarted in this check.
+- **Wrong promoted consensus route.** The harness cut all participants
+  while final membership was pending, restarted the joint configuration
+  and then restarted the committed configuration. The stale majority
+  refused. The promoted voter rejected the same leaf and journal on the
+  wrong consensus port before opening either listener. After restoring
+  the recorded port, the successor quorum resumed the exact hold. A
+  fresh holder verified both prior blocks, synced and verified a third
+  and returned its grant.
+
+Rocq closed the block TLS route decision and promoted learner reopen
+properties. This runtime evidence covers the ordinary TCP path, not
+RXE rejoin or sustained performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Client-only service expiry | `1161761c96e7046bc5d94156166e32f14df98a494975055d1e5e1efa77fbe77d` |
+| Promoted consensus route | `a58459751237d8053ef8a57437b7c3cf00f6c660138628f6f109cde7973f1229` |
+| Rocq recheck | `4d7a60d9d9bb29e92745ca0c22144afa522791dd3b566d9a15740a14010e694b` |
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The
