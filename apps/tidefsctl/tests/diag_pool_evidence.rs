@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(feature = "diagnostics")]
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use tidefs_pool_scan::committed_root::write_committed_root_entry;
+use tidefs_pool_scan::segment::{build_system_area, SYSTEM_AREA_HEADER_SIZE};
+use tidefs_types_pool_label_core::{
+    encode_label, seal_label, PoolLabelV1, PoolState, POOL_LABEL_SIZE, POOL_LABEL_V1_EXT_WIRE_SIZE,
+};
+
+const SYSTEM_AREA: u64 = 512 * 1024;
+const MEMBER_BYTES: u64 = 2 * SYSTEM_AREA;
+
+fn write_member(path: &Path, index: u8, state: PoolState, txg: Option<u64>) {
+    let mut system = build_system_area(&[], u32::from(txg.is_some()));
+    if let Some(txg) = txg {
+        write_committed_root_entry(&mut system, SYSTEM_AREA_HEADER_SIZE, txg, 1, 0, 0);
+    }
+    let mut label = PoolLabelV1::new([1; 16], [index + 2; 16], "diagnostic");
+    label.pool_state = state;
+    label.device_index = u32::from(index);
+    label.device_count = 2;
+    label.device_capacity_bytes = MEMBER_BYTES;
+    label.system_area_pointer = SYSTEM_AREA;
+    label.system_area_size = system.len() as u64;
+    let label = seal_label(label).unwrap();
+    let mut wire = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+    encode_label(&label, &mut wire).unwrap();
+
+    let file = File::create(path).unwrap();
+    file.set_len(MEMBER_BYTES).unwrap();
+    file.write_all_at(&wire, 0).unwrap();
+    file.write_all_at(&system, SYSTEM_AREA).unwrap();
+    file.write_all_at(&wire, MEMBER_BYTES - POOL_LABEL_SIZE as u64)
+        .unwrap();
+    file.sync_all().unwrap();
+}
+
+fn diag(first: &Path, second: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["diag", "--json", "--devices"])
+        .args([first, second])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let bundle: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(bundle["pools"]["entries"].as_array().unwrap().len(), 1);
+    bundle["pools"].clone()
+}
+
+#[test]
+fn offline_pool_evidence_requires_agreeing_exported_labels_and_located_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("member-a");
+    let b = temp.path().join("member-b");
+    write_member(&a, 0, PoolState::Exported, Some(41));
+    write_member(&b, 1, PoolState::Exported, Some(42));
+    let control = diag(&a, &b);
+    assert_eq!(control["availability"], "available");
+    assert_eq!(
+        control["entries"][0]["fact_set"],
+        "exported-offline-device-scan"
+    );
+    assert_eq!(control["entries"][0]["latest_txg"], 42);
+    assert_eq!(control["entries"][0]["committed_root_count"], 1);
+
+    write_member(&b, 1, PoolState::Active, Some(42));
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let report = diag(first, second);
+        let entry = &report["entries"][0];
+        assert_eq!(report["availability"], "limited");
+        assert_eq!(entry["fact_set"], "conflicting-label-state");
+        assert_eq!(entry["state"], "UNKNOWN");
+        assert_eq!(entry["live_owner_required"], true);
+        assert_eq!(entry["committed_root_count"], 0);
+        assert!(entry["latest_txg"].is_null());
+    }
+
+    write_member(&a, 0, PoolState::Exported, None);
+    write_member(&b, 1, PoolState::Exported, None);
+    let report = diag(&a, &b);
+    let entry = &report["entries"][0];
+    assert_eq!(report["availability"], "limited");
+    assert_eq!(entry["fact_set"], "exported-label-only-no-committed-root");
+    assert_eq!(entry["state"], "EXPORTED");
+    assert_eq!(entry["committed_root_count"], 0);
+    assert!(entry["latest_txg"].is_null());
+}
