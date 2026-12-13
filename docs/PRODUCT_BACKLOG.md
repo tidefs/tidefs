@@ -42722,6 +42722,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, pending clustered FUSE sync during election.**
+Lose the overwrite reply and then stop the leader just before `fsync`.
+Check whether `FilesystemQueue` can recover the same request on the
+surviving majority, with no second edit or minority acknowledgment.
+
 **Clustered FUSE write timeout after truncation.** The first write
 after `O_TRUNC` returned `EIO`, but all three members applied it.
 With the [reply held past the deadline](../validation/clustered-filesystem/README.md#write-timeout-after-truncation),
