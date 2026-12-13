@@ -7340,6 +7340,13 @@ Guest b851 evidence: signed refusal (`m3-signed-native-cross-replace.wsV7SC`)
 candidate (`m3-native-cross-replace-candidate.ar1i4W`)
 `ff70e1e779796c806ac61bc1c07b45c5ababc9a90b3e025857035ad66b091a0f`.
 
+**Taken — session b851, signed package for native cross-directory replacement.**
+Build the landed replacement revision with the pinned kernel, export and
+sign the closure, then verify the exact CLI, native module and Linux kernel
+from an empty disconnected install. Repeat the four cross-directory rows
+on those installed bits. This is separate from changing the manifest format
+or timing the reference workload.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
