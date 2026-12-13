@@ -15677,6 +15677,10 @@ now requires a shared dirty incarnation across the adapter mirrors.
 No dispatch change or mounted-carrier claim. Run log SHA-256:
 `201e6a75d48db59535243de653912fecf670ec70f6d88732a1c0006790cd46d7`.
 
+**Taken — snajpagent, bound dirty cleanup to one parked sync.**
+Try a single in-flight adapter ticket without a persistent per-inode map.
+Check overwrite, old completion, and routes outside the inode guard.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
