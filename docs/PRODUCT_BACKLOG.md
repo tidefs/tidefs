@@ -1053,6 +1053,9 @@ evidence that it used combined file preparation.
      Require a replan, not loss of the last pair. Repeat after owner loss
      with unused delegated choices. Compare scan and index cost, retries,
      remote calls and sync p95 against fixed assignments at equal durability.
+     **Taken — session six:** check how many equal units fit under the
+     same nested disk, node and site limits. Specify a compact assignment
+     in the placement contract and `TargetBatch.v`. No runtime changes.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
