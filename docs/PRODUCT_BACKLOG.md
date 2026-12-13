@@ -8207,10 +8207,13 @@ the live carrier, the mounted named filesystem. Text states that the report
 does not cover the whole Pool; JSON adds `scope` and `dataset_path`. Early
 refusals still report no filesystem evidence, and verifier verdicts are unchanged.
 
-**Taken — snajpagent 065d, explicit offline integrity checks for named filesystems.**
-Let `pool integrity-check --devices` select one exact filesystem dataset in
-an exported Pool, including Pools without a default root. Do not mount,
-write, check a sibling instead, or alter the canonical member verifier.
+**Offline Pool integrity checks can select a named filesystem.**
+`pool integrity-check POOL --dataset PATH --devices ...` checks the named
+filesystem on an exported Pool, even when there is no default root. Linux
+verified two distinct filesystems without changing the member bytes. A
+missing dataset, a volume, a wrong key, or a live import claim refused without
+reporting a substitute filesystem. Omitting `--dataset` retains the existing
+live and default-root behavior.
 
 **Shipped — explicit-device Pool status honors local import exclusion
 (`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
