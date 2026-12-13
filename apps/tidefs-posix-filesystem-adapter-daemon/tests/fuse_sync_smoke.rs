@@ -373,6 +373,78 @@ fn close_retains_dirty_page_until_fsync_on_reopened_file() {
     assert_eq!(read_all(&mnt.path("/flush-pc.bin")), payload);
 }
 
+/// A refused Pool publication must not retire the mounted adapter's dirty
+/// page. This is the synchronous reference behavior for a parked fsync.
+#[test]
+fn fsync_root_sync_refusal_retains_mounted_dirty_page() {
+    use std::os::unix::fs::MetadataExt;
+    use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
+    use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let fs = LocalFileSystem::open_with_block_devices(
+        dir.path(),
+        &[member],
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .unwrap();
+    let engine = VfsLocalFileSystem::new(fs);
+    let owner = engine.shared_pool_owner();
+    let cache = Arc::new(PageCache::new(8, 4096));
+    let adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
+        .with_writeback_page_cache(Arc::clone(&cache));
+    let mount = dir.path().join("mount");
+    fs::create_dir(&mount).unwrap();
+    let session = fuser::spawn_mount2(adapter, &mount, &fuse_mount_harness::mount_options(FS_NAME))
+        .expect("mount actual FUSE adapter");
+
+    let original = mount.join("original");
+    let alias = mount.join("alias");
+    let mut file = File::create(&original).unwrap();
+    file.write_all(&[0x41; 4096]).unwrap();
+    fs::hard_link(&original, &alias).unwrap();
+    file.sync_all().unwrap();
+    let ino = file.metadata().unwrap().ino();
+    assert_eq!(fs::metadata(&alias).unwrap().ino(), ino);
+    assert!(!cache.has_dirty_pages_for_inode(ino));
+    owner.borrow_mut().set_auto_commit(false).unwrap();
+    let mut alias = open_read_write(&alias);
+    alias.write_all(&[0x42; 4096]).unwrap();
+    assert!(cache.has_dirty_pages_for_inode(ino));
+
+    let predecessor = {
+        let mut fs = owner.borrow_mut();
+        let predecessor = fs.committed_root_pointer();
+        fs.pool_runtime_mut("arm test root-sync refusal")
+            .unwrap()
+            .fail_next_root_sync_for_test(io::Error::from_raw_os_error(libc::EIO));
+        predecessor
+    };
+    // Sync through the other live handle, not the descriptor that wrote.
+    assert_raw_errno(&file.sync_all().unwrap_err(), libc::EIO);
+    {
+        let fs = owner.borrow();
+        assert!(fs.mutation_requires_reopen());
+        assert_eq!(fs.committed_root_pointer(), predecessor);
+    }
+    assert!(cache.has_dirty_pages_for_inode(ino));
+    assert_raw_errno(&alias.sync_all().unwrap_err(), libc::EIO);
+    assert!(cache.has_dirty_pages_for_inode(ino));
+
+    drop((alias, file));
+    let teardown = session.join().unwrap_err();
+    assert_eq!(teardown.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        teardown.to_string(),
+        format!("FUSE filesystem teardown: {}", io::Error::from_raw_os_error(libc::EIO))
+    );
+    assert!(cache.has_dirty_pages_for_inode(ino));
+}
+
 /// Write data, fsync, then check that the writeback PageCache has
 /// evictable clean pages (not dirty, not pinned) for the written ranges.
 #[test]
