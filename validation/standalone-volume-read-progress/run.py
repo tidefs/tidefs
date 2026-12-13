@@ -63,7 +63,7 @@ def full_captured_bytes(partial):
 
 
 def shared_padding_prefix(shape):
-    if shape == 'short-shared':
+    if shape in ('short-shared', 'many-shared'):
         return payload('primary')[:2 * BLOCK]
     if shape == 'cross-shared':
         return payload('primary')[:MAPPED_PADDING_DATA]
@@ -71,6 +71,11 @@ def shared_padding_prefix(shape):
 
 
 def mapped_padding_allocations(length, shape):
+    if shape == 'many-shared':
+        yield 0, shared_padding_prefix(shape)[BLOCK:]
+        yield 4 * BLOCK, payload('padding-middle')[:BLOCK]
+        yield length - 2 * BLOCK, payload('padding-right')[:BLOCK]
+        return
     if shape == 'short-shared':
         yield 0, shared_padding_prefix(shape)[BLOCK:]
         yield 4 * BLOCK, payload('padding-right')[:BLOCK]
@@ -1178,8 +1183,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if bottom_flush_width:
                 seeded = payload(f'wide-{wide_offsets[-1]}')
             if mapped_padding:
-                _, seeded = list(mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding))[-1]
-                seeded = shared_prefix + seeded
+                rows = list(mapped_padding_allocations(primary_blocks * BLOCK, mapped_padding))
+                seeded = (shared_prefix + b''.join(data for _, data in rows[1:])
+                          if shared_prefix else rows[-1][1])
             allocation, receipt = allocation_positions(image, seeded)
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -1719,6 +1725,8 @@ if __name__ == "__main__":
                                   help='hold one allocation with two spans and one unreturned block')
         receipt_pair.add_argument('--short-shared-allocation', action='store_const', const='short-shared', dest='mapped_padding',
                                   help='hold one allocation with two spans in a 24 KiB read')
+        receipt_pair.add_argument('--full-shared-spans', action='store_const', const='many-shared', dest='mapped_padding',
+                                  help='hold one allocation with three sparse spans in a 512 KiB read')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1989,11 +1997,14 @@ if __name__ == "__main__":
             offset = pair_boundary - BLOCK
         if args.mapped_padding and args.mapped_padding.startswith('cross'):
             offset = ABSENT_LEAF // 2
+        elif args.mapped_padding == 'many-shared':
+            offset = ABSENT_LEAF + BLOCK
         elif args.mapped_padding == 'short-shared':
             offset = BLOCK
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
         primary_blocks = (6 if args.mapped_padding == 'short-shared' else
+                          ABSENT_LEAF // (2 * BLOCK) if args.mapped_padding == 'many-shared' else
                           ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
                           MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
                           3 if args.same_leaf_receipt else 2 if pair_boundary else args.primary_blocks)
