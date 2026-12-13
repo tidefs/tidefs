@@ -17129,7 +17129,7 @@ fn feature_flag_mount_gate_refuses_data_policy_without_build_feature() {
         let roots = fs
             .filesystem
             .feature_flags
-            .persist(fs.store.pool_mut())
+            .stage_next_for_dataset(fs.store.pool_mut(), [0; 16], &Default::default())
             .expect("persist test fixture feature tree");
         fs.store
             .pool_mut()

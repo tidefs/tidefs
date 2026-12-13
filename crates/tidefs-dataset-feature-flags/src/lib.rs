@@ -47,6 +47,17 @@ fn feature_flags_object_key_for_dataset(class: FeatureClass, dataset_id: [u8; 16
     ObjectKey::from_name(&name)
 }
 
+fn feature_tree_slot_key(dataset_id: [u8; 16], class: FeatureClass, slot: u8) -> ObjectKey {
+    const PREFIX: &[u8] = b"tidefs:feature-tree-slot:v1:";
+    let mut name = [0; PREFIX.len() + 18];
+    let (prefix, suffix) = name.split_at_mut(PREFIX.len());
+    prefix.copy_from_slice(PREFIX);
+    suffix[..16].copy_from_slice(&dataset_id);
+    suffix[16] = class as u8;
+    suffix[17] = slot;
+    ObjectKey::from_name(&name)
+}
+
 fn root_key_from_object_key(key: ObjectKey) -> FeatureTreeRootKeyV1 {
     FeatureTreeRootKeyV1::new_required(key.as_bytes32())
         .expect("named feature-tree object keys are nonzero")
@@ -316,7 +327,6 @@ impl FeatureFlags {
             .any(|&canon| FeatureName::from_str(canon).is_some_and(|cn| cn == *name))
     }
 
-    #[allow(dead_code)]
     fn tree_for(&self, class: FeatureClass) -> &BPlusTree<FeatureName, FeatureFlagValueV1> {
         match class {
             FeatureClass::Compat => &self.compat_tree,
@@ -336,10 +346,55 @@ impl FeatureFlags {
         }
     }
 
+    /// Store the proposed trees without modifying any key referenced by
+    /// `selected`. The caller must sync the trees before selecting these roots.
+    pub fn stage_next_for_dataset(
+        &self,
+        store: &mut Pool,
+        dataset_id: [u8; 16],
+        selected: &DatasetFeatureFlagsV1,
+    ) -> StoreResult<DatasetFeatureFlagsV1> {
+        let protected = [selected.compat_root, selected.ro_compat_root, selected.incompat_root];
+        let slots = [FeatureClass::Compat, FeatureClass::RoCompat, FeatureClass::Incompat]
+            .map(|class| -> StoreResult<_> {
+                let tree = self.tree_for(class);
+                if tree.is_empty() {
+                    return Ok(None);
+                }
+                let key = [0, 1]
+                    .into_iter()
+                    .map(|slot| feature_tree_slot_key(dataset_id, class, slot))
+                    .find(|key| !protected.contains(&root_key_from_object_key(*key)))
+                    .ok_or(StoreError::InvalidOptions {
+                        reason: "selected feature pointer references both slots of one class",
+                    })?;
+                Ok(Some((tree, key)))
+            });
+        let [compat, ro_compat, incompat]: [_; 3] = slots;
+        let mut stage = |slot: Option<(&BPlusTree<FeatureName, FeatureFlagValueV1>, ObjectKey)>|
+            -> StoreResult<_> {
+            match slot {
+                Some((tree, key)) => {
+                    store.put(DeviceIoClass::Metadata, key, &serialize_feature_tree(tree))?;
+                    Ok(root_key_from_object_key(key))
+                }
+                None => Ok(FeatureTreeRootKeyV1::EMPTY),
+            }
+        };
+        let (compat, ro_compat, incompat) = (compat?, ro_compat?, incompat?);
+        Ok(DatasetFeatureFlagsV1 {
+            compat_root: stage(compat)?,
+            ro_compat_root: stage(ro_compat)?,
+            incompat_root: stage(incompat)?,
+        })
+    }
+
+    #[cfg(test)]
     pub fn persist(&self, store: &mut Pool) -> StoreResult<DatasetFeatureFlagsV1> {
         self.persist_for_dataset(store, [0; 16])
     }
 
+    #[cfg(test)]
     pub fn persist_for_dataset(
         &self,
         store: &mut Pool,

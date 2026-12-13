@@ -5469,12 +5469,16 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed("persist dataset feature flags")?;
         Self::validate_feature_flags_for_persistence(&self.filesystem.feature_flags)?;
         let roots_key = self.object_keyspace().feature_flags_roots();
-        Self::write_feature_flags(
+        let result = Self::write_feature_flags(
             self.store.pool_mut(),
             self.filesystem.mounted_dataset_id,
             roots_key,
             &self.filesystem.feature_flags,
-        )
+        );
+        if result.is_err() {
+            self.arm_mutation_reopen_fence();
+        }
+        result
     }
 
     /// Publish an admitted edit before replacing the live view. A failure
@@ -5491,7 +5495,7 @@ impl PoolDatasetOwner {
         if let Err(error) = Self::write_feature_flags(
             self.store.pool_mut(), self.filesystem.mounted_dataset_id, roots_key, &candidate,
         ) {
-            self.filesystem.mutation_requires_reopen = true;
+            self.arm_mutation_reopen_fence();
             return Err(error);
         }
         self.filesystem.feature_flags = candidate;
@@ -5512,10 +5516,22 @@ impl PoolDatasetOwner {
     fn write_feature_flags(
         pool: &mut Pool, dataset_id: [u8; 16], roots_key: ObjectKey, flags: &FeatureFlags,
     ) -> Result<()> {
-        let roots = flags.persist_for_dataset(pool, dataset_id)?;
-        pool.put(DeviceIoClass::Data, roots_key, &roots.encode())?;
+        let next = Self::stage_feature_flags(pool, dataset_id, roots_key, flags)?;
+        pool.put(DeviceIoClass::Data, roots_key, &next.encode())?;
         pool.sync_all()?;
         Ok(())
+    }
+
+    fn stage_feature_flags(
+        pool: &mut Pool, dataset_id: [u8; 16], roots_key: ObjectKey, flags: &FeatureFlags,
+    ) -> Result<tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1> {
+        let selected = pool.primary_store().get(roots_key)?
+            .as_deref().map(decode_feature_flags_root_record).transpose()?.unwrap_or_default();
+        let next = flags.stage_next_for_dataset(pool, dataset_id, &selected)?;
+        if !next.is_empty() {
+            pool.sync_all()?;
+        }
+        Ok(next)
     }
 
     /// Refresh runtime policies (`content_compression_policy`,
@@ -18826,28 +18842,6 @@ impl PoolDatasetOwner {
             let raw = self.store.pool_mut().raw_primary_store_mut();
             if raw.contains_key(keyspace.orphan_index()) {
                 let _ = raw.delete(keyspace.orphan_index());
-            }
-            // Persist feature flags alongside committed state (Phase 3).
-            // Every commit snapshots the current feature flag set so that
-            // feature enable/disable mutations survive crashes.
-            match self
-                .filesystem
-                .feature_flags
-                .persist_for_dataset(self.store.pool_mut(), self.filesystem.mounted_dataset_id)
-            {
-                Ok(roots) => {
-                    let buf = roots.encode();
-                    if let Err(e) = persist_latest_filesystem_table(
-                        self.store.pool_mut(),
-                        keyspace.feature_flags_roots(),
-                        &buf,
-                    ) {
-                        eprintln!("warning: failed to persist feature flags roots: {e}");
-                    }
-                }
-                Err(e) => {
-                    eprintln!("warning: feature flags persist failed: {e}");
-                }
             }
         }
         // Only clear the intent log after a successful state persist.
