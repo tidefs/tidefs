@@ -67,41 +67,76 @@ Proof.
 Qed.
 Print Assumptions only_same_refused_window_reclaims.
 
-(* Whole files and windows have distinct identities, including page zero.
-   Success and cache clear reset the history; invalidation removes one key. *)
+(* The four slots hold groups, not individual whole-file requests.
+   Group identity includes the generation, length and copy type.
+   A window is a singleton with an exact inode and page. *)
 Record refusal := Refusal { failed : window; partial : bool }.
-Definition forget (key : nat) (prior : list refusal) :=
-  filter (fun r => negb (ino (failed r) =? key)) prior.
-Definition remember r prior :=
-  r :: firstn 3 (forget (ino (failed r)) prior).
-
-Theorem four_refusals_bound r prior : length (remember r prior) <= 4.
-Proof. unfold remember. rewrite length_cons, length_firstn. lia. Qed.
-
-Theorem another_refusal_preserves_first a b prior :
-  ino (failed a) <> ino (failed b) -> In a (remember b (remember a prior)).
+Definition group_key r :=
+  let w := failed r in
+  (version w, span w, if partial r then (ino w, Some (page w)) else (ino w / 32, None)).
+Definition slot_bit i := i mod 32.
+Definition member base mask i := (base =? i / 32) && Nat.testbit mask (slot_bit i).
+Theorem refusal_bit_fits i : slot_bit i < 32.
+Proof. apply Nat.mod_upper_bound. lia. Qed.
+Theorem refusal_identity_exact a b :
+  group_key a = group_key b -> slot_bit (ino (failed a)) = slot_bit (ino (failed b)) ->
+  ino (failed a) = ino (failed b) /\ version (failed a) = version (failed b) /\
+  span (failed a) = span (failed b) /\ partial a = partial b /\
+  (partial a = true -> page (failed a) = page (failed b)).
 Proof.
-  intro Other. apply Nat.eqb_neq in Other. right.
-  unfold remember, forget. simpl. rewrite Other. now left.
+  destruct a as [x []], b as [y []]; unfold group_key, slot_bit; cbn [partial failed];
+    intros Key Bit; inversion Key; subst; try discriminate.
+  - intuition congruence.
+  - assert (ino x / 32 = ino y / 32) by assumption.
+    pose proof (Nat.div_mod (ino x) 32 ltac:(lia)).
+    pose proof (Nat.div_mod (ino y) 32 ltac:(lia)). repeat split; try discriminate; lia.
+Qed.
+Theorem refusal_exact_update base mask i j : base = i / 32 ->
+  member base (Nat.setbit mask (slot_bit i)) j = ((i =? j) || member base mask j) /\
+  member base (Nat.clearbit mask (slot_bit i)) j = (negb (i =? j) && member base mask j).
+Proof.
+  intros ->. unfold member, slot_bit. destruct (Nat.eqb_spec i j) as [-> | Different].
+  - now rewrite Nat.eqb_refl, Nat.setbit_eq, Nat.clearbit_eq.
+  - destruct (i / 32 =? j / 32) eqn:E; [|now split].
+    apply Nat.eqb_eq in E.
+    assert (i mod 32 <> j mod 32).
+    { pose proof (Nat.div_mod i 32 ltac:(lia)).
+      pose proof (Nat.div_mod j 32 ltac:(lia)). lia. }
+    rewrite Nat.setbit_neq, Nat.clearbit_neq by congruence. now split.
 Qed.
 
+(* The adapter removes an inode from its old group before recording a
+   new range. Interpret each group by the requests its live bits name. *)
+Definition forget (key : nat) (prior : list refusal) :=
+  filter (fun r => negb (ino (failed r) =? key)) prior.
 Theorem invalidation_forgets_refusal key r prior :
   ino (failed r) = key -> ~ In r (forget key prior).
 Proof.
   intros Same Hit. apply filter_In in Hit. rewrite Same, Nat.eqb_refl in Hit.
   intuition discriminate.
 Qed.
-
 Theorem repeat_requires_latest_refusal a b prior :
-  ino (failed a) = ino (failed b) -> In a (remember b prior) -> a = b.
+  ino (failed a) = ino (failed b) -> In a (b :: forget (ino (failed b)) prior) -> a = b.
 Proof.
   intros Same [Now | Past]; [now symmetry|].
-  exfalso. apply (invalidation_forgets_refusal _ a prior Same).
-  rewrite <- (firstn_skipn 3 (forget (ino (failed b)) prior)).
-  apply in_or_app. now left.
+  exfalso. now apply (invalidation_forgets_refusal _ a prior Same).
 Qed.
-Print Assumptions four_refusals_bound.
-Print Assumptions another_refusal_preserves_first.
+Definition promote (group : list refusal) (remaining : list (list refusal)) :=
+  group :: firstn 3 remaining.
+Theorem four_groups_bound group remaining : length (promote group remaining) <= 4.
+Proof. unfold promote. rewrite length_cons, length_firstn. lia. Qed.
+Theorem another_member_preserves_first a b group remaining :
+  ino (failed a) <> ino (failed b) -> In a group ->
+  In a (concat (promote (b :: forget (ino (failed b)) group) remaining)).
+Proof.
+  intros Different Present. simpl. right. apply in_or_app. left. apply filter_In.
+  split; [assumption|]. now rewrite (proj2 (Nat.eqb_neq _ _) Different).
+Qed.
+Print Assumptions refusal_bit_fits.
+Print Assumptions refusal_identity_exact.
+Print Assumptions refusal_exact_update.
+Print Assumptions four_groups_bound.
+Print Assumptions another_member_preserves_first.
 Print Assumptions invalidation_forgets_refusal.
 Print Assumptions repeat_requires_latest_refusal.
 

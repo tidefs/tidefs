@@ -545,29 +545,85 @@ struct RefusedFill {
     bytes: usize,
 }
 
-// A short sequence of failed admissions, not a reservation. One hint
-// per inode prevents two different ranges from qualifying each other.
+// A window names one exact inode. Whole files in the same aligned
+// block share a slot only when their generation and length agree.
+#[derive(Clone, Copy, Debug)]
+enum RefusedRange {
+    Files(u32),
+    Window(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RefusalGroup {
+    first: u64,
+    generation: u64,
+    bytes: usize,
+    range: RefusedRange,
+}
+
+impl RefusalGroup {
+    fn contains(&self, ino: u64) -> bool {
+        match self.range {
+            RefusedRange::Window(_) => self.first == ino,
+            RefusedRange::Files(bits) => self.first == ino / 32 * 32 && bits & (1 << (ino % 32)) != 0,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
-struct RefusalHistory([Option<RefusedFill>; 4]);
+struct RefusalHistory([Option<RefusalGroup>; 4]);
 
 impl RefusalHistory {
     fn index(&self, ino: u64) -> Option<usize> {
-        self.0.iter().position(|row| row.is_some_and(|fill| fill.ino == ino))
+        self.0.iter().position(|row| row.as_ref().is_some_and(|group| group.contains(ino)))
     }
 
     fn repeat(&mut self, key: RefusedFill) -> bool {
-        let index = self.index(key.ino).unwrap_or(self.0.len() - 1);
-        let same = self.0[index] == Some(key);
+        let RefusedFill { ino, generation, window, bytes } = key;
+        let bit = 1 << (ino % 32);
+        let (first, range) = match window {
+            Some(page) => (ino, RefusedRange::Window(page)),
+            None => (ino / 32 * 32, RefusedRange::Files(bit)),
+        };
+        // Forget even an incompatible refusal: changing range and then
+        // returning to the original range must not qualify as a repeat.
+        let same = self.forget(ino) == Some(key);
+        let mut group = RefusalGroup { first, generation, bytes, range };
+        let mut index = self.0.len() - 1;
+        if window.is_none() {
+            for (i, row) in self.0.iter().enumerate() {
+                let Some(old) = row else { break };
+                if old.first == first && old.generation == generation && old.bytes == bytes {
+                    if let RefusedRange::Files(bits) = old.range {
+                        group.range = RefusedRange::Files(bits | bit);
+                        index = i;
+                        break;
+                    }
+                }
+            }
+        }
         self.0.copy_within(..index, 1);
-        self.0[0] = Some(key);
+        self.0[0] = Some(group);
         same
     }
 
-    fn forget(&mut self, ino: u64) {
-        if let Some(index) = self.index(ino) {
-            self.0[index..].rotate_left(1);
-            self.0[self.0.len() - 1] = None;
+    fn forget(&mut self, ino: u64) -> Option<RefusedFill> {
+        let index = self.index(ino)?;
+        let group = self.0[index].as_mut()?;
+        let window = match group.range {
+            RefusedRange::Window(page) => Some(page),
+            RefusedRange::Files(_) => None,
+        };
+        let old = RefusedFill { ino, generation: group.generation, window, bytes: group.bytes };
+        if let RefusedRange::Files(bits) = &mut group.range {
+            *bits &= !(1 << (ino % 32));
+            if *bits != 0 {
+                return Some(old);
+            }
         }
+        self.0[index..].rotate_left(1);
+        self.0[self.0.len() - 1] = None;
+        Some(old)
     }
 
     fn clear(&mut self) {
@@ -2154,12 +2210,12 @@ mod tests {
     fn refusals_follow_the_latest_range_of_each_inode() {
         let mut history = RefusalHistory::default();
         let key = RefusedFill { ino: 1, generation: 1, window: None, bytes: 4096 };
-        for ino in 1..=4 {
+        for ino in [1, 33, 65, 97] {
             assert!(!history.repeat(RefusedFill { ino, ..key }));
         }
         assert!(history.repeat(key));
-        assert!(!history.repeat(RefusedFill { ino: 5, ..key }));
-        assert!(!history.repeat(RefusedFill { ino: 2, ..key }));
+        assert!(!history.repeat(RefusedFill { ino: 129, ..key }));
+        assert!(!history.repeat(RefusedFill { ino: 33, ..key }));
         assert!(history.repeat(key));
         for other in [
             RefusedFill { generation: 2, ..key },
@@ -2169,6 +2225,47 @@ mod tests {
         ] {
             assert!(!history.repeat(other));
             assert!(!history.repeat(key));
+        }
+    }
+
+    #[test]
+    fn whole_file_refusals_share_exact_membership_without_growing_the_history() {
+        let mut history = RefusalHistory::default();
+        assert!(size_of::<RefusalHistory>() <= 128);
+        let file = |ino| RefusedFill { ino, generation: u64::MAX, window: None, bytes: 65536 };
+        for ino in (0..96).chain(u64::MAX - 31..=u64::MAX) {
+            assert!(!history.repeat(file(ino)));
+        }
+        for ino in (0..96).chain(u64::MAX - 31..=u64::MAX) {
+            assert!(history.repeat(file(ino)));
+        }
+        history.forget(31);
+        assert!(history.repeat(file(30)));
+        assert!(!history.repeat(file(31)));
+        assert!(history.repeat(file(32)));
+        assert!(!history.repeat(file(96)));
+        assert!(!history.repeat(file(64)));
+        assert!(history.repeat(file(32)));
+    }
+
+    #[test]
+    fn changing_a_member_replaces_only_its_own_refusal() {
+        let mut history = RefusalHistory::default();
+        let a = RefusedFill { ino: 0, generation: 1, window: None, bytes: 4096 };
+        let b = RefusedFill { ino: 31, ..a };
+        assert!(!history.repeat(a));
+        assert!(!history.repeat(b));
+        for changed in [
+            RefusedFill { window: Some(0), ..a },
+            RefusedFill { window: Some(u32::MAX), ..a },
+            RefusedFill { generation: 2, ..a },
+            RefusedFill { bytes: 8192, ..a },
+        ] {
+            assert!(!history.repeat(changed));
+            assert!(history.repeat(b));
+            assert!(history.repeat(changed));
+            assert!(!history.repeat(a));
+            assert!(history.repeat(b));
         }
     }
 

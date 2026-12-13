@@ -24304,10 +24304,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, repeated whole files at the Pool payload ceiling.**
-Keep a rotation of more than four refused reads from erasing all evidence
-of repeat demand in the local FUSE read cache. Bound the mount history,
-keep exact range checks and compare sibling transfers on the mounted owner.
+**The mounted owner remembers refused whole files in groups.**
+At the Pool payload ceiling, [eight rotating files](../validation/mounted-ram-admission/README.md#rotate-whole-files-at-the-pool-limit)
+went from zero to 128 hits in 128 warm reads. The history still uses
+128 bytes on the 64-bit owner. Files with different lengths, generations
+or inode blocks can still displace all four groups before a repeat.
 
 **Pool status shows which dataset receives payload credit under pressure.**
 The requester counts deferrals, failed retries, grants and bytes received.

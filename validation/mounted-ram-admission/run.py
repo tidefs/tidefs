@@ -1467,7 +1467,7 @@ def table_charge(cli, scratch, control):
         pool.export()
 
 
-def pool_payload_budget(cli, scratch, refill=False, window=None):
+def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-payload-cap-', dir=scratch)) / 'pool', b'c')
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
@@ -1477,11 +1477,16 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
     bulk, reader = (waiting, pool.mnt) if window else (pool.mnt, waiting)
     alternating = window in ('alternate', 'alternate-control')
     size, request = 96 << 10, (80 if alternating else 64) << 10
+    if rotation:
+        # Leave space for the requester's table growth, but not another
+        # file from the combined surplus of the eight 96 KiB donors.
+        request = 92 << 10
     small = 4 << 10
     resident = 256 * small if refill else 0
     limit = PAYLOAD_LIMIT // 2
     headroom = 24 << 10  # Leave room for each full dataset's retained tables.
     waiting_data = b'w' * request
+    neighbors = [(reader / f'neighbor-{i}', bytes([i]) * request) for i in range(1, 8)] if rotation else []
     if window:
         waiting_data += b'x' * request + b'y' * request
 
@@ -1543,6 +1548,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
         for path, data in working_set():
             assert path.write_bytes(data) == len(data)
         assert (reader / 'keep').write_bytes(waiting_data) == len(waiting_data)
+        for path, data in neighbors:
+            assert path.write_bytes(data) == request
         if alternating:
             assert (reader / 'other').write_bytes(other_data) == len(other_data)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
@@ -1578,7 +1585,46 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                 assert os.pread(pending.fileno(), length, start) == waiting_data[start:start+length]
 
             pool.activity(hits=0, refused_fills=0, sibling_evictions=0)
-            if alternating:
+            initial_hits = 0
+            copies = 2 if alternating else 1
+            if rotation:
+                files = [(pending, waiting_data)]
+                for path, data in neighbors:
+                    files.append((other_reads.enter_context(path.open('rb', buffering=0)), data))
+                copies = len(files)
+                inos = [os.fstat(f.fileno()).st_ino for f, _ in files]
+                assert inos == list(range(inos[0], inos[0] + copies)), inos
+
+                def rotate():
+                    for f, data in files:
+                        os.posix_fadvise(f.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
+                        assert os.pread(f.fileno(), request, 0) == data
+
+                rotate()
+                pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
+                assert retained(charges) == before
+                # Each successful fill clears the other hints. A group can
+                # admit one more file per pass, never the entire group at once.
+                for turn in range(1, copies + 1):
+                    rotate()
+                    grants = 0 if rotation == 'control' else turn
+                    initial_hits = grants * (grants - 1) // 2
+                    refused = (turn + 1) * copies - grants - initial_hits
+                    pool.activity(hits=initial_hits, refused_fills=refused, pressure_deferrals=refused,
+                                  pressure_retry_failures=0, sibling_grants=grants, sibling_evictions=grants)
+                begin = time.perf_counter_ns()
+                for _ in range(16):
+                    rotate()
+                elapsed = time.perf_counter_ns() - begin
+                activity = pool.activity()
+                print('Rotation: warm hits, reads, ns:', activity['hits'] - initial_hits, 16 * copies, elapsed, flush=True)
+                if rotation == 'control':
+                    refused += 16 * copies
+                    pool.activity(hits=0, refused_fills=refused, sibling_evictions=0, **pressure_counts(deferred=refused))
+                    assert retained(charges) == before
+                    return
+                initial_hits += 16 * copies
+            elif alternating:
                 second = other_reads.enter_context((reader / 'other').open('rb', buffering=0))
                 for f in (pending, second):
                     os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
@@ -1604,6 +1650,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                 pool.activity(pressure_deferrals=3, pressure_retry_failures=0, sibling_grants=1)
                 both()  # First file hits, second now qualifies again.
                 refused = 3
+                initial_hits = 1
             elif window:
                 os.posix_fadvise(pending.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
                 # A 96 KiB victim is too large for 32 KiB of growth.
@@ -1631,7 +1678,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             def reread():
                 probe(request if window else 0)
 
-            if not alternating:
+            if not alternating and not rotation:
                 reread()
             if window == 'control':
                 for _ in range(16):
@@ -1643,13 +1690,12 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             # The donor retains its tables; the receiver may also replace
             # one 4 KiB entry at the entry-count limit.
             after = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
-            copies = 2 if alternating else 1
             losses = [before[key] - after[key] for key in (bulk_id, full_id)]
             assert all(loss >= 0 and loss % size == 0 for loss in losses), (before, after)
             assert sum(losses) == copies * size, (before, after)
             retained_waiting = copies * request + (resident - small if refill else 0)
             assert retained_waiting <= after[waiting_id] <= retained_waiting + (32 << 10)
-            filled = pool.activity(hits=int(alternating), refused_fills=refused, sibling_evictions=copies,
+            filled = pool.activity(hits=initial_hits, refused_fills=refused, sibling_evictions=copies,
                                    evictions=copies + int(refill),
                                    evicted_bytes=copies * size + (small if refill else 0))
             credit = after[waiting_id] - before.get(waiting_id, 0)
@@ -1657,11 +1703,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             want = pressure_counts(refused - failed, failed, copies, credit)
             check_credit(waiting_id, want)
             print('Requester pressure:', want, flush=True)
-            repeat = both if alternating else reread
-            rounds = 16 if window else 1
+            repeat = rotate if rotation else both if alternating else reread
+            rounds = 0 if rotation else 16 if window else 1
             for _ in range(rounds):
                 repeat()
-            hits = rounds * copies + int(alternating)
+            hits = rounds * copies + initial_hits
             pool.activity(hits=hits, hit_bytes=hits * request, fills=filled['fills'],
                           misses=filled['misses'], sibling_evictions=copies)
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
@@ -1686,6 +1732,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
         assert mounted(waiting)
         pool.activity(**pressure_counts())
         assert (reader / 'keep').read_bytes() == waiting_data
+        for path, data in neighbors:
+            assert path.read_bytes() == data
         if alternating:
             assert (reader / 'other').read_bytes() == other_data
         if not mounted(full):
@@ -2566,7 +2614,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
          root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None, pressure=None,
-         separate_pools=False, joined_root_credit=None):
+         separate_pools=False, joined_root_credit=None, file_pressure=None):
     require_private_runtime()
     if joined_root_credit:
         joined_root_inode_credit(cli, scratch, joined_root_credit)
@@ -2598,8 +2646,8 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if rollback_observations:
         rollback_observation_limit(cli, scratch, rollback_observations)
         return
-    if pool_payload or refused_refill or pressure:
-        pool_payload_budget(cli, scratch, refused_refill, pressure)
+    if pool_payload or refused_refill or pressure or file_pressure:
+        pool_payload_budget(cli, scratch, refused_refill, pressure, file_pressure)
         return
     if sibling_inodes or balance:
         sibling_inode_budget(cli, scratch, sibling_inodes == 'control', balance)
@@ -2831,6 +2879,8 @@ if __name__ == '__main__':
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
+    mode.add_argument('--file-pressure', choices=('control', 'rotate'),
+                      help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control'),
@@ -2863,4 +2913,4 @@ if __name__ == '__main__':
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
          args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window,
-         args.window_pressure, args.separate_pools, args.joined_root_credit)
+         args.window_pressure, args.separate_pools, args.joined_root_credit, args.file_pressure)

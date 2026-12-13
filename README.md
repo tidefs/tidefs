@@ -624,9 +624,11 @@ can take one unreferenced entry from a larger sibling. The entry must
 cover all extra bytes and leave the donor at least as large as the
 recipient. For a window, the entry must also fit within twice the
 additional charge. Busy mounts and unsuitable entries are skipped.
-Each mount remembers refusals for up to four files. A new refusal
-for the same file replaces its previous range. A successful fill
-clears the history, and invalidating a file removes its hint.
+Each mount keeps four groups of refusals. Whole files in the same
+aligned block of 32 inode numbers can share a group if their lengths and
+generations match. A window needs its own group. Each file must repeat
+its own refused read. A new range replaces that file's old hint, and
+invalidation removes it. A successful fill clears all four groups.
 The read still returns the verified data even when no copy fits.
 
 `mounted_inode_cache.activity` reports inode lookups across the Pool's

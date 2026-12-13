@@ -735,7 +735,7 @@ retry. Count the decision on the requesting mount when the governor
 denies net growth for an ordinary replacement. Classify that decision
 once, after pricing local victims and table growth:
 
-- `pressure_deferrals`: no matching refusal in the four recent hints.
+- `pressure_deferrals`: no matching refusal in the four recent groups.
 - `pressure_retry_failures`: the hint matched but the owner could not
   arrange a transfer. This includes a busy or missing mount inventory.
 - `sibling_grants`: one sibling transferred the full growth charge.
@@ -1163,14 +1163,27 @@ preferred page or needs fresh Pool credit.
 
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
-refusals for two files erased each other's demand. Keep four inline
-refusal hints per mount, one per inode, newest first. Require the same
-generation, length and copy type, including the exact page for a window.
-Replace an inode's old hint when the range changes. An invalidation
-drops that inode's hint. The fifth distinct refusal drops the oldest.
-Any successful fill or cache clear ends the whole refusal sequence.
-These inline hints need no heap allocation or reserved credit. Hits
-skip the history.
+refusals for two files erased each other's demand. At
+`tidefs/tidefs@08bc3137b`, a rotation of five whole files displaced each
+refusal before it could repeat. Keep four inline groups per mount, most recently used first.
+A whole-file group covers one aligned block of 32 inode numbers with
+the same generation and length. Set one bit per refused inode. A window
+uses a slot of its own with the exact inode, page, generation and length.
+A header on page zero cannot match a whole file.
+
+Only an exact repeat can ask a sibling for credit. Before adding a new
+range or generation for the same inode, remove its old membership. An
+invalidation clears that file alone. Drop empty groups and evict the
+least recently used group only when a new one needs its slot. A hit on
+a group can keep other members longer, but never qualifies them without
+their own refusal. A successful fill or cache clear still removes all
+hints. Keep the 128-byte history on the 64-bit owner. Don't allocate,
+reserve credit or consult the history on a payload hit.
+
+Check a rotation of equal-sized neighboring files at the Pool limit.
+The first pass must not move any charge. Compare later hits, refusals
+and transferred credit with the four-file policy. Keep distinct ranges,
+group boundaries, invalidation and a partial-read rotation as controls.
 
 For a window, skip cold victims larger than twice the
 net growth, including table charges and local replacement credit. The

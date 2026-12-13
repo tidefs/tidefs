@@ -1676,6 +1676,29 @@ Paced-run log SHA-256:
 - 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
 - 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
 
+### Rotate whole files at the Pool limit
+
+With eight consecutive files, the owner served 128 of 128 warm reads
+from cache, up from zero. Use `run.py --file-pressure control` with
+`tidefs/tidefs@08bc3137b` and `--file-pressure rotate` with grouped
+refusals. Both runs use the three-dataset setup from `--pool-payload`.
+Keep the eight 92 KiB files open on the third dataset. Before each read,
+drop clean Linux pages and check the returned bytes against that file's
+pattern.
+
+Neither first pass moved any credit. On the next eight passes the
+four-file owner kept forgetting each refusal before it could repeat.
+The grouped owner admitted one file per pass. Each success cleared the
+remaining hints. Pool status showed 36 deferrals and eight grants for
+754,400 bytes, including tables. Donors gave up eight cold 96 KiB files.
+
+The next 16 passes took 383 ms before and 101 ms after in one pair of
+debug builds. Other build work overlapped the runs. Use the hit counts,
+not these timings, to assess admission. The grouped owner served eight
+more hits after a sibling unmounted. All eight files matched after a
+read-only reimport. The separate `--window-pressure alternate` check
+still reported three deferrals, two grants and 35 hits.
+
 ### Track refill pressure by dataset
 
 Run `run.py` with each option below on the Linux FUSE owner. Compare
