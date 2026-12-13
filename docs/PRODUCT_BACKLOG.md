@@ -4257,10 +4257,13 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
-**Taken — snajpagent deeb, selected label feature checks before dataset owner routing.**
-Validate the selected labels for explicit-device dataset commands before
-routing to a live owner, including the separate list path. Snapshot and Pool
-commands are outside this slice.
+**Explicit-device dataset commands refuse unsupported selected label features.**
+Linux reproduced both `dataset list` returning live inventory and `volume
+create` changing that inventory despite an unsupported supplied label. Both
+now refuse unknown incompatible, read-only-compatible, and compatible bits
+in the requested JSON format. Refusal left the supplied labels and live
+inventory unchanged. An unchanged member still admitted both commands, and
+an unsupported label was also refused after export.
 
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
