@@ -600,6 +600,109 @@ Print Assumptions capacity.
 Print Assumptions grant.
 End CapacityProfile.
 
+Module MixedWidths.
+Import CapacityProfile.
+Section View.
+Variable free : nat -> nat.
+
+(* C[k] is the least total balance one must remove to leave at most k
+   usable targets for one object. Keep the decomposing cut as a witness. *)
+Lemma witness t k : exists cut,
+  slots 1 (outside cut t) <= k /\ total cut free <= cost free t k.
+Proof.
+  revert k. induction t as [d lim|c l L r R]; intro k; cbn [cost].
+  - destruct lim, k; [exists []|exists []|exists [d]|exists []];
+      cbn; try rewrite Nat.eqb_refl; cbn; lia.
+  - destruct (c <=? k) eqn:E.
+    + apply Nat.leb_le in E. exists []. cbn [slots outside total fold_right]. lia.
+    + destruct (attains k (fun i => cost free l i + cost free r (k-i))) as [i [I A]].
+      destruct (L i) as [a [P F]]. destruct (R (k-i)) as [b [Q G]].
+      exists (a ++ b). split.
+      * pose proof (Uniform.shrink l a (a ++ b) (incl_appl _ (incl_refl _))).
+        pose proof (Uniform.shrink r b (a ++ b) (incl_appr _ (incl_refl _))).
+        cbn [slots outside]. lia.
+      * rewrite Uniform.cut_cost, A. lia.
+Qed.
+
+(* Charge a removed disk only in the subtree that actually contains it. *)
+Definition debit cut t := total cut (fun d => uses (members t) d * free d).
+
+Lemma branch_cost cut c l r : debit cut (Branch c l r) = debit cut l + debit cut r.
+Proof.
+  unfold debit, uses. cbn [members]. induction cut; [reflexivity|].
+  unfold total in *. cbn [fold_right] in *. rewrite count_occ_app, Nat.mul_add_distr_r. lia.
+Qed.
+
+Lemma cut_lower cut t k : slots 1 (outside cut t) <= k -> cost free t k <= debit cut t.
+Proof.
+  revert k. induction t as [d lim|c l L r R]; intro k; cbn [slots outside cost].
+  - destruct k, lim; cbn [Nat.eqb Nat.leb andb]; try lia.
+    destruct (existsb (Nat.eqb d) cut) eqn:E; [|cbn; lia].
+    intros _. unfold debit. cbn [members].
+    pose proof (counted cut d E) as B.
+    assert (M : total cut (fun x => uses [d] x * free x) = total cut (uses [d]) * free d).
+    { clear E B. induction cut as [|x xs IH]; [reflexivity|].
+      unfold total in *. cbn [fold_right] in *. rewrite Nat.mul_add_distr_r.
+      destruct (Nat.eq_dec x d) as [->|N]; [lia|].
+      assert (uses [d] x = 0) by (unfold uses; simpl; destruct (Nat.eq_dec d x); congruence).
+      rewrite H. lia. }
+    rewrite M. nia.
+  - rewrite branch_cost. destruct (c <=? k) eqn:E; [lia|]. apply Nat.leb_gt in E.
+    intro H. set (i:= slots 1 (outside cut l)) in *.
+    pose proof (lower k (fun x => cost free l x + cost free r (k-x)) i ltac:(lia)) as B.
+    cbv beta in B. specialize (L i ltac:(lia)). specialize (R (k-i) ltac:(lia)). lia.
+Qed.
+
+Variable batch : list request.
+Variable t : tree.
+Hypothesis unique : NoDup (members t).
+Hypothesis shared : forall r, In r batch -> policy r = t.
+Definition demand k := total batch (fun r => width r - k).
+Definition within extra := forall k, demand k <= cost free t k + extra.
+
+(* A budget of missing slots bounds every disk cut exactly when it
+   bounds the excess demand of each width threshold. *)
+Theorem cuts extra : within extra <->
+  forall cut, total batch (unavoidable cut) <= total cut free + extra.
+Proof.
+  split.
+  - intros H cut. set (k:= slots 1 (outside cut t)).
+    specialize (H k). pose proof (cut_lower cut t k (Nat.le_refl k)) as B.
+    assert (D : debit cut t <= total cut free).
+    { apply monotone. intros d _. unfold uses.
+      pose proof (proj1 (NoDup_count_occ Nat.eq_dec _) unique d). nia. }
+    transitivity (demand k); [|lia]. apply monotone. intros r I.
+    unfold unavoidable, k. rewrite (shared r I). lia.
+  - intros H k. destruct (witness t k) as [cut [P F]]. specialize (H cut).
+    transitivity (total batch (unavoidable cut)); [|lia]. apply monotone.
+    intros r I. unfold unavoidable. rewrite (shared r I). lia.
+Qed.
+
+Theorem necessary plan : fits_batch batch free plan -> within 0.
+Proof.
+  intro F. apply cuts. intro cut. rewrite Nat.add_0_r. exact (batch_bound cut _ _ _ F).
+Qed.
+
+(* Only the k < w thresholds change on adding n more width-w units. *)
+Definition additional w := least (w-1) (fun k => (cost free t k - demand k) / (w-k)).
+Theorem headroom n w : 0 < w -> within 0 ->
+  (n <= additional w <-> forall k, demand k + (w-k)*n <= cost free t k).
+Proof.
+  intros W H. unfold additional. split.
+  - intros N k. specialize (H k). destruct (lt_dec k w) as [K|K].
+    + pose proof (lower (w-1) (fun i => (cost free t i - demand i) / (w-i)) k ltac:(lia)) as B.
+      pose proof (Nat.Div0.mul_div_le (cost free t k - demand k) (w-k)). nia.
+    + replace (w-k) with 0 by lia. lia.
+  - intro B. destruct (attains (w-1) (fun i => (cost free t i - demand i) / (w-i))) as [k [K E]].
+    rewrite E. apply Nat.div_le_lower_bound; [lia|]. specialize (B k). lia.
+Qed.
+End View.
+
+Print Assumptions cuts.
+Print Assumptions necessary.
+Print Assumptions headroom.
+End MixedWidths.
+
 Module ByteQuote.
 (* Common charges are independent of target choice, not necessarily equal
    on different disks. Extend the balances and charges by zero off-roster.

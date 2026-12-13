@@ -1475,6 +1475,63 @@ each pair of disks into one node balance. Even there the walk won for
 infrequent fit queries. These are not promotion thresholds. The replay
 excluded grant contention, remote traffic, actual target issue and I/O.
 
+#### Check mixed copy counts against one site profile
+
+A file block needs one copy. Two blocks on a mirrored volume need two
+copies each. A block on another volume needs three copies. Three disks
+on separate nodes have `5, 2, 1` slots.
+The first two share site A, which can take two copies per block. The
+third is at B. All eight slots appear usable. Each width fits on its own.
+But the two mirrors and the triple need **four** slots outside the first
+disk. Only three exist. With `4, 3, 1` slots, put one copy of every block
+on the first disk, one of each volume block on the second and the last
+copy of the triple on the third.
+
+Use the [site counts](#answer-repeated-capacity-queries-without-polling-every-disk)
+when only the widths differ. Require the same eligible disks, nested caps
+and interchangeable funded slots. Count all unassigned obligations that
+must coexist, not just the current carrier's requests. Exclude slots
+already committed to fixed placements. For `W` at least the largest
+requested width and `0 <= k < W`, compute:
+
+```text
+demand[k] = sum over units i of max(0, width[i] - k)
+shortage  = max over k of max(0, demand[k] - Croot[k])
+```
+
+`Croot[k]` is the fewest slots on a set of disks whose removal leaves at
+most `k` legal targets per unit. Those disks must take at least `demand[k]`
+copies. Conversely, for any removed set, take `k` to be the number of
+legal targets left. The set costs at least `Croot[k]`. So these `W` tests
+give the largest [disk cut deficit](#place-several-datasets-against-the-same-free-slots).
+At widths one and two they reduce to the total and outside bounds for
+[singles and mirrors](#how-much-space-can-each-dataset-use).
+
+Keep a histogram of widths. Walking down from `W` to one, add each bin
+to the running unit count and that count to the running demand. Bin `j`
+gives `demand[j-1]`. This takes `O(W)` work and space after counting the
+units. If no cut is short and prices stay fixed, the number of additional
+units of width `1 <= w <= W` that pass every cut is
+`min over k < w of floor((Croot[k] - demand[k]) / (w-k))`. Do not add
+the answers for different widths. Recompute after a debit or price change.
+
+On a short cut, follow the minimizing child splits to recover the disks.
+Recheck the deficit against the full pinned view before refusing. On
+success, still construct and verify a joint assignment before admission.
+Use the full planner for different eligibility or caps. A single-copy
+dataset restricted to A cannot borrow B's slots. Never apply the common
+tree check to a partially placed unit that must avoid a particular disk.
+
+[`MixedWidths.cuts`, `necessary` and `headroom`](../proofs/local-root/TargetBatch.v)
+prove equivalence to all disk cut bounds, necessity for every legal plan
+and the additional-unit formula. They do not prove the search constructs
+a plan. On the [five-disk tree](#plan-equal-units-across-nodes-and-sites),
+enumerate all mixed multisets of two to four widths from one to four.
+Allow each unit to take any legal subset up to its width and minimize
+missing copies. The formula matched all 217,088 cases. Checking total
+slots and each width separately missed 1,911 impossible batches. The
+43,312 feasible batches also matched all 173,248 additional-width checks.
+
 ### Which targets keep the remaining grants payable?
 
 Four disks A–D have `3, 1, 1, 1` slots. A file needs one copy and a
