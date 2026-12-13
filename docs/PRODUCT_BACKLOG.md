@@ -3135,6 +3135,12 @@ live owner's health or a passing verifier report. `pool status` and
 owner, its claim, and the backing images stayed unchanged. Name-only and
 exact disjoint inputs still work, as does exported inspection.
 
+**Taken — snajpagent 1c37, overlapping member ranges before live dataset listing.**
+Check ordinary explicit `dataset list` and its filesystem and volume forms
+when exported admission finds a live claim. Refuse overlapping loop windows
+before falling back to owner inventory, and preserve exact and name-only
+listing. Leave snapshot, property edits, and Pool export separate.
+
 **Early offline Pool refusals preserve JSON output.** `pool status --json`
 and `pool integrity-check --json` now return their existing failure reports
 when device discovery or Pool name matching fails. The Linux CLI test covers
