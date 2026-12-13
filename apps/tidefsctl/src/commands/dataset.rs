@@ -1859,7 +1859,7 @@ fn edit_offline_dataset<T>(
     devices: &[PathBuf],
     json: bool,
     live_args: LivePoolAdminArgs,
-    validate: impl FnOnce(&DatasetCatalog) -> Result<(), String>,
+    validate: impl FnOnce(&PoolRuntime) -> Result<(), String>,
     edit: impl FnOnce(&mut PoolRuntime) -> Result<T, String>,
 ) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
@@ -1893,7 +1893,7 @@ fn edit_offline_dataset<T>(
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
         let catalog = runtime.dataset_catalog();
         let source_id = require_catalog_object_type(catalog, &source.dataset, object_type)?;
-        validate(catalog)?;
+        validate(&runtime)?;
         Ok(source_id)
     })();
     let source_id = match preflight {
@@ -1942,7 +1942,8 @@ fn rename_offline_dataset(
 ) -> Result<(), String> {
     edit_offline_dataset(
         source, object_type, "rename", devices, false, live_args,
-        |catalog| catalog.validate_rename(&source.dataset, destination).map_err(|error| error.to_string()),
+        |runtime| runtime.dataset_catalog().validate_rename(&source.dataset, destination)
+            .map_err(|error| error.to_string()),
         |runtime| runtime.rename_dataset(&source.dataset, destination).map(|_| ()).map_err(|error| error.to_string()),
     )
 }
@@ -2809,7 +2810,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             devices,
             args.json,
             live_args,
-            |_| Ok(()),
+            |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
             |runtime| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         if args.json {

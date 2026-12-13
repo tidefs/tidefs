@@ -2923,10 +2923,12 @@ impl PoolRuntime {
         })
     }
 
-    /// Atomically remove one volume's catalog entry and typed root, then hand
-    /// its unreachable immutable graph to Pool deletion.
-    pub fn destroy_volume(&mut self, path: &str) -> Result<VolumeDestroyResult> {
-        self.ensure_publishable()?;
+    /// Check the selected volume for destroy without beginning a mutation.
+    pub fn check_volume_destroy(&self, path: &str) -> Result<()> {
+        self.volume_destroy_target(path).map(|_| ())
+    }
+
+    fn volume_destroy_target(&self, path: &str) -> Result<(DatasetId, DatasetRootRef)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume destroy",
@@ -2948,6 +2950,14 @@ impl PoolRuntime {
             .dataset_roots
             .get(&dataset_id)
             .ok_or(PoolRuntimeError::MissingRoot(dataset_id))?;
+        Ok((dataset_id, released_reference))
+    }
+
+    /// Atomically remove one volume's catalog entry and typed root, then hand
+    /// its unreachable immutable graph to Pool deletion.
+    pub fn destroy_volume(&mut self, path: &str) -> Result<VolumeDestroyResult> {
+        self.ensure_publishable()?;
+        let (dataset_id, released_reference) = self.volume_destroy_target(path)?;
         let mut next = self.root.clone();
         Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&dataset_id);

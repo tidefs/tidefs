@@ -12,9 +12,11 @@ Definition may_rename
   activate_writer has_claim typed_source valid_destination
     && recovered_same_source && recovered_valid_destination.
 
-(* Volume destroy has no destination; the same admission checks the source. *)
-Definition may_destroy_volume (has_claim typed_volume recovered_same_volume : bool) :=
-  activate_writer has_claim typed_volume true && recovered_same_volume.
+(* Read-only admission and the recovered writer both check snapshot protection. *)
+Definition may_destroy_volume
+    (has_claim typed_volume no_snapshots recovered_same_volume recovered_no_snapshots : bool) :=
+  activate_writer has_claim typed_volume no_snapshots
+    && recovered_same_volume && recovered_no_snapshots.
 
 Theorem no_writer_for_missing_or_wrong_kind has_claim valid_destination :
   activate_writer has_claim false valid_destination = false.
@@ -34,12 +36,22 @@ Proof.
     recovered_valid_destination; cbn; intuition discriminate.
 Qed.
 
-Theorem destroy_requires_the_same_claimed_volume has_claim typed_volume recovered_same_volume :
-  may_destroy_volume has_claim typed_volume recovered_same_volume = true ->
-  has_claim = true /\ typed_volume = true /\ recovered_same_volume = true.
-Proof. destruct has_claim, typed_volume, recovered_same_volume; cbn; intuition discriminate. Qed.
+Theorem no_writer_for_snapshot_protected_volume has_claim typed_volume :
+  activate_writer has_claim typed_volume false = false.
+Proof. apply no_writer_for_invalid_destination. Qed.
+
+Theorem destroy_requires_the_same_claimed_volume
+    has_claim typed_volume no_snapshots recovered_same_volume recovered_no_snapshots :
+  may_destroy_volume has_claim typed_volume no_snapshots recovered_same_volume recovered_no_snapshots = true ->
+  has_claim = true /\ typed_volume = true /\ no_snapshots = true /\
+    recovered_same_volume = true /\ recovered_no_snapshots = true.
+Proof.
+  destruct has_claim, typed_volume, no_snapshots, recovered_same_volume,
+    recovered_no_snapshots; cbn; intuition discriminate.
+Qed.
 
 Print Assumptions no_writer_for_missing_or_wrong_kind.
 Print Assumptions no_writer_for_invalid_destination.
 Print Assumptions rename_requires_the_same_claimed_source_and_valid_destination.
+Print Assumptions no_writer_for_snapshot_protected_volume.
 Print Assumptions destroy_requires_the_same_claimed_volume.
