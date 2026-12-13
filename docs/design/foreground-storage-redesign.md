@@ -519,7 +519,16 @@ unreadable placement target. Preserve the mounted failure class and
 diagnostic context at collection rather than treating a failed wave as
 stale, unfunded, or permission to retry. Check the actual `fsync` reply,
 selector, and cold reopen on the mounted path before replacing the
-shipped check. The fixture did not test that reply or cancellation.
+shipped check. The fault fixture did not test that reply.
+
+Keep the import-record descriptor and worker slot with the pending job,
+not the `fsync` waiter. A cancelled waiter gets no evidence, even if the
+reads succeed. Refuse export while the job is running or its result is
+ready but uncollected. The Linux singleton fixture uses the ordinary
+import lock to test both refusals and export after collection.
+[ImportProviderCustody.v](../../proofs/local-root/ImportProviderCustody.v)
+models custody and exact-attempt acceptance. The fixture does not yet
+wire FUSE cancellation, so it does not qualify mounted shutdown.
 
 **Is this good enough?** It provides a way to bound work under pressure,
 not an OpenZFS or Ceph advantage. A serial client still pays for every

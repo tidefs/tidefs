@@ -519,6 +519,7 @@ struct PendingPreparation<T> {
     cancelled: Arc<AtomicBool>,
     result: Option<Result<T>>,
     _permit: WorkerPermit,
+    _member_io: Option<std::fs::File>,
 }
 
 impl<T: Send + 'static> PreparationLane<T> {
@@ -541,6 +542,15 @@ impl<T: Send + 'static> PreparationLane<T> {
         reserve: impl FnOnce() -> Option<WorkerPermit>,
         prepare: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
     ) -> bool {
+        self.start_with_member_io(reserve, None, prepare)
+    }
+
+    pub(crate) fn start_with_member_io(
+        &mut self,
+        reserve: impl FnOnce() -> Option<WorkerPermit>,
+        member_io: Option<std::fs::File>,
+        prepare: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
+    ) -> bool {
         if self.pending.is_some() {
             return false;
         }
@@ -550,7 +560,9 @@ impl<T: Send + 'static> PreparationLane<T> {
         if submit.try_send((Box::new(prepare), Arc::clone(&cancelled))).is_err() {
             return false;
         }
-        self.pending = Some(PendingPreparation { cancelled, result: None, _permit: permit });
+        self.pending = Some(PendingPreparation {
+            cancelled, result: None, _permit: permit, _member_io: member_io,
+        });
         true
     }
 

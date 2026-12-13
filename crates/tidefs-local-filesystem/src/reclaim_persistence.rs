@@ -403,6 +403,105 @@ mod tests {
         assert!(!checked.is_current(&fs.store));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_reclaim_read_holds_the_import_until_collected() {
+        use crate::recovery::bounded_rebake::{PreparationLane, PreparationResult};
+        use std::{sync::mpsc, time::{Duration, Instant}};
+        use tidefs_local_object_store::{pool::AdmittedPoolOpen, worker_budget::WorkerBudget};
+        use tidefs_pool_import::{ImportError, pool_export, pool_import_owned_for_filesystem_mount};
+
+        let timeout = Duration::from_secs(10);
+        for export_at in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("member.img");
+            std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+            let devices = std::slice::from_ref(&path);
+            let locks = dir.path().join("locks");
+            let options = StoreOptions::default();
+            let auth = RootAuthenticationKey::demo_key();
+            let mut initial = LocalFileSystem::open_with_block_devices(dir.path(), devices, options.clone(), auth).unwrap();
+            initial.close_mounted().unwrap();
+            drop(initial);
+            pool_export(devices, &locks, false).unwrap();
+            let mut owner = Some(pool_import_owned_for_filesystem_mount(devices, &locks, false).unwrap());
+            let import = owner.as_mut().unwrap();
+            let pool_uuid = import.imported().config.pool_uuid;
+            let record = locks.join(pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            let claim = std::fs::read(&record).unwrap();
+            let pool = import.open_mounted_pool(dir.path(), &options, AdmittedPoolOpen::Writable).unwrap();
+            let mut fs = LocalFileSystem::open_mounted_on_pool(
+                pool, "root", options.clone(), Default::default(), auth, RecoveryPolicy::default(),
+            ).unwrap();
+            fs.stop_background_scheduler();
+            let keyspace = fs.object_keyspace();
+            let mut queue = BPlusTreeReclaimQueue::new();
+            queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey([1; 32]), -1, ReclaimQueueFamily::Extent));
+            encode_paged(&fs.store, keyspace, &queue, None).unwrap().unwrap().persist(&mut fs.store, keyspace).unwrap();
+
+            let mut credit = ReplacementReadCredit { reads: 6, bytes: 8 << 10 };
+            let wave = prepare_bounded_pages(&fs.store, keyspace, &mut credit, 1, ENTRY_BYTES as u64).unwrap().unwrap();
+            let source = fs.store.pool().replacement_read_source().unwrap().unwrap();
+            let selection = fs.store.pool().raw_canonical_selection().unwrap();
+            let reads = fs.store.pool().stats().total_read_ops;
+            let worker_budget = WorkerBudget::new(Some(1));
+            let mut lane = PreparationLane::new().unwrap();
+            let (entered, wait) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            let (observed, checked) = mpsc::channel();
+            assert!(lane.start_with_member_io(
+                || worker_budget.try_reserve(1), Some(import.retain_member_io().unwrap()), move |_| {
+                    entered.send(()).unwrap();
+                    proceed.recv_timeout(timeout).unwrap();
+                    let result = wave.read(&source);
+                    observed.send(result.as_ref().is_ok_and(Option::is_some)).unwrap();
+                    result
+                },
+            ));
+            wait.recv_timeout(timeout).unwrap();
+            lane.cancel();
+            assert!(lane.try_collect().is_none());
+            assert!(worker_budget.try_reserve(1).is_none());
+
+            let refuse_export = |owner: &mut Option<tidefs_pool_import::PoolImportOwner>| {
+                assert!(matches!(owner.take().unwrap().export(), Err(ImportError::MemberIoInFlight { pool_uuid: id }) if id == pool_uuid));
+                assert_eq!(std::fs::read(&record).unwrap(), claim);
+            };
+            if export_at == 0 {
+                refuse_export(&mut owner);
+            }
+            release.send(()).unwrap();
+            assert!(checked.recv_timeout(timeout).unwrap());
+            let deadline = Instant::now() + timeout;
+            while !lane.is_finished() {
+                assert!(Instant::now() < deadline, "worker did not return a terminal result");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(fs.store.pool().stats().total_read_ops - reads, 3);
+            assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
+            assert!(worker_budget.try_reserve(1).is_none());
+            if export_at == 1 {
+                refuse_export(&mut owner);
+            }
+            assert!(matches!(lane.try_collect(), Some(PreparationResult::Cancelled)));
+            assert!(worker_budget.try_reserve(1).is_some());
+            fs.close_mounted().unwrap();
+            drop(fs);
+            if let Some(owner) = owner {
+                owner.export().unwrap();
+                assert!(!record.exists());
+                let mut owner = pool_import_owned_for_filesystem_mount(devices, &locks, true).unwrap();
+                let pool = owner.open_mounted_pool(dir.path(), &options, AdmittedPoolOpen::ReadOnly).unwrap();
+                let cold = LocalFileSystem::open_mounted_on_pool(
+                    pool, "root", options, Default::default(), auth, RecoveryPolicy::ReadOnly,
+                ).unwrap();
+                assert_eq!(load(&cold.store, keyspace).unwrap().entries(), queue.entries());
+                drop(cold);
+                owner.export().unwrap();
+            }
+        }
+    }
+
     #[test]
     fn detached_reclaim_page_wave_stops_at_the_first_damaged_record() {
         use std::{fs::OpenOptions, os::unix::fs::FileExt};

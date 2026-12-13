@@ -67,3 +67,41 @@ Proof. reflexivity. Qed.
 
 Print Assumptions offline_move_requires_exported_settled_authority.
 Print Assumptions failed_release_preserves_reported_selection.
+
+(* A cancelled request can still own a worker and a terminal result that
+   has not been collected. Collection, not cancellation, drops custody. *)
+Inductive provider_phase := Running | Ready | Collected.
+
+Definition reclaim_holders phase :=
+  match phase with Running | Ready => 1 | Collected => 0 end.
+
+Definition collect_reclaim phase (cancelled : bool) (quoted live : nat) :=
+  match phase with
+  | Ready => (Collected, negb cancelled && (quoted =? live))
+  | _ => (phase, false)
+  end.
+
+Theorem cancelled_uncollected_reclaim_excludes_export exact phase :
+  phase <> Collected -> may_export exact (reclaim_holders phase) = false.
+Proof. destruct phase; simpl; intros; try contradiction; now destruct exact. Qed.
+
+Theorem collect_running_keeps_custody quoted live cancelled :
+  collect_reclaim Running cancelled quoted live = (Running, false).
+Proof. reflexivity. Qed.
+
+Theorem collect_cancelled_reclaim_never_returns_evidence quoted live :
+  collect_reclaim Ready true quoted live = (Collected, false).
+Proof. reflexivity. Qed.
+
+Theorem collect_reclaim_evidence_is_for_the_exact_attempt phase cancelled quoted live :
+  snd (collect_reclaim phase cancelled quoted live) = true ->
+  phase = Ready /\ cancelled = false /\ quoted = live.
+Proof.
+  destruct phase, cancelled; simpl; try discriminate.
+  intros E. apply Nat.eqb_eq in E. auto.
+Qed.
+
+Print Assumptions cancelled_uncollected_reclaim_excludes_export.
+Print Assumptions collect_running_keeps_custody.
+Print Assumptions collect_cancelled_reclaim_never_returns_evidence.
+Print Assumptions collect_reclaim_evidence_is_for_the_exact_attempt.

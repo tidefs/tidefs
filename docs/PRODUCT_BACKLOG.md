@@ -15631,9 +15631,15 @@ handling unchanged. This test did not mount FUSE or measure latency.
 Run log SHA-256:
 `18c2b10d936a35fcacbd2f1736a7e4276a15889ddeec91f7dd54d1a6c99418ae`.
 
-**Taken — snajpagent, check import custody across cancelled reclaim readback.**
-Exercise the real local import lock before and after worker collection.
-Keep the mounted sync route unchanged.
+**Hold the Pool import claim until cancelled reclaim readback is collected.**
+On a Linux file-backed raw singleton, export refused while the cancelled
+worker was still running and again after its result was ready but not
+collected. Collection discarded the verified result and released the
+worker slot and import claim. A separate arm then exported and reopened
+the exact queue read-only. This exercises the real import lock in the
+fixture; the mounted sync route and its cancellation are unchanged.
+Run log SHA-256:
+`567b84890ef07075e75c2ff84c118dc3624a7d5c192c79a22bf36040cd1dca83`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
