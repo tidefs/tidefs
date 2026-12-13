@@ -19,10 +19,13 @@ def probe_ranges(ctl):
     carrier = symbol('VfsLocalFileSystem$u20$as$u20$tidefs_vfs_engine..VfsEngine$GT$6syncfs17h')
     pool = symbol('4pool4Pool8sync_all17h')
     ack = symbol('PoolDatasetOwner20sync_mounted_barrier17h')
-    listing = binutils('objdump', '-d', '--no-show-raw-insn', f'--disassemble={ack[3]}')
-    assert 'file format elf64-x86-64' in listing, 'syncfs fault probe requires x86-64 ELF'
-    insns = [(int(pc, 16), op, arg) for pc, op, arg in re.findall(
-        r'^\s*([0-9a-f]+):[ \t]+(\S+)[ \t]+([^\n]*)$', listing, re.M)]
+    def instructions(row):
+        listing = binutils('objdump', '-d', '--no-show-raw-insn', f'--disassemble={row[3]}')
+        assert 'file format elf64-x86-64' in listing, 'syncfs fault probe requires x86-64 ELF'
+        return [(int(pc, 16), op, arg) for pc, op, arg in re.findall(
+            r'^[ \t]*([0-9a-f]+):[ \t]+(\S+)(?:[ \t]+([^\n]*))?$', listing, re.M)]
+
+    insns = instructions(ack)
 
     # A default PIE may call through the GOT. Accept only the loader's exact
     # relative relocation to a known function entry.
@@ -47,6 +50,14 @@ def probe_ranges(ctl):
     pool_entry = int(pool[0], 16)
     mounted = [row for row in symbols if 'PoolDatasetOwner19finish_mounted_sync17h' in row[3]]
     final_entries = {pool_entry, *(int(row[0], 16) for row in mounted)}
+    runtime = [row for row in symbols if 'PoolRuntime25finish_local_carrier_sync17h' in row[3]]
+    if runtime:
+        (final_runtime,) = runtime
+        # When finish_mounted_sync is inlined, the checked post-commit call
+        # goes through PoolRuntime. Require its direct call to Pool::sync_all.
+        targets = [called_entry(arg) for _, op, arg in instructions(final_runtime) if op == 'call']
+        assert targets.count(pool_entry) == 1, 'runtime final sync does not call the exact Pool barrier'
+        final_entries.add(int(final_runtime[0], 16))
     finalists = [(pc, ret) for pc, ret, entry in calls if pc > commit and entry in final_entries]
     if not finalists and len(mounted) == 1:
         targets = [called_entry(arg) for pc, op, arg in insns if pc > commit and op.startswith('jmp')]

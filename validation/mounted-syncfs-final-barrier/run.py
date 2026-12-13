@@ -15,7 +15,13 @@ here = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description="Check recovery after an ordinary FUSE syncfs final-barrier failure")
 for argument in ('cli', 'kernel', 'busybox', 'artifacts'):
     parser.add_argument(argument, type=Path)
+parser.add_argument('--device-observer', action='store_true',
+                    help='observe the installed daemon FUSE headers instead of kernel tracepoints')
+parser.add_argument('--nonforwarding-kernel', type=Path,
+                    help='also require a zero syscall result without opcode 50 on this control kernel')
 opts = parser.parse_args()
+if opts.nonforwarding_kernel and not opts.device_observer:
+    parser.error('--nonforwarding-kernel requires --device-observer')
 cli, kernel, busybox = (p.resolve(strict=True) for p in (opts.cli, opts.kernel, opts.busybox))
 assert Path('/dev/kvm').is_char_device(), 'requires KVM'
 spec = importlib.util.spec_from_file_location('power', here.parent / 'power-cut/run.py')
@@ -42,11 +48,14 @@ with (D / 'boot.cpio').open('xb') as archive:
     cmd('cpio','--null','--quiet','-o','-H','newc',cwd=root,stdout=archive,
         input=b''.join(os.fsencode(str(p.relative_to(root)))+b'\0' for p in sorted(root.rglob('*'))))
 cmd('gzip','-1',D / 'boot.cpio')
-def boot(arm, phase, disks):
+observer = 'device' if opts.device_observer else 'tracefs'
+
+
+def boot(arm, phase, disks, boot_kernel):
     argv=['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host','-smp','2',
           '-m','1536','-nodefaults','-no-reboot','-display','none','-nic','none','-monitor','none',
-          '-serial','stdio','-kernel',kernel,'-initrd',D / 'boot.cpio.gz','-append',
-          f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 syncfs_probe={phase}']
+          '-serial','stdio','-kernel',boot_kernel,'-initrd',D / 'boot.cpio.gz','-append',
+          f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 syncfs_probe={phase} syncfs_observe={observer}']
     for i, disk in enumerate(disks):
         argv += ['-drive', f'if=none,id=d{i},file={disk},format=raw,cache=none',
                  '-device',f'virtio-blk-pci,drive=d{i},addr=0x{6+i:x}']
@@ -68,20 +77,36 @@ def boot(arm, phase, disks):
     text = log.read_text(errors='replace')
     assert 'SYNCFS-INIT-FAILED' not in text, text
     return text
-for arm in ('clean','fault'):
+arms = [('clean', kernel), ('fault', kernel)]
+if opts.nonforwarding_kernel:
+    arms.insert(0, ('no-forward', opts.nonforwarding_kernel.resolve(strict=True)))
+for arm, boot_kernel in arms:
     disks=[D / f'{arm}.{kind}' for kind in ('first','second','custody')]
     for path, length in zip(disks,(512,512,32)):
         with path.open('xb') as f: f.truncate(length<<20)
     cmd('mkfs.ext4','-q',disks[-1])
-    text=boot(arm,arm,disks)
-    counters = re.findall(r'^(?:overrun|commit overrun|dropped events):\s*(\d+)', text, re.M)
-    assert counters and all(int(v) == 0 for v in counters) and 'LOST' not in text, text
-    requests = re.findall(r'fuse_request_send: connection (\d+) req (\d+) opcode (\d+)', text)
+    text = boot(arm, arm, disks, boot_kernel)
+    if opts.device_observer:
+        requests = [('device', u, op) for u, op in re.findall(
+            r'^FUSE-DEVICE-REQUEST (\d+) (\d+)$', text, re.M)]
+        replies = [('device', u, err) for u, err in re.findall(
+            r'^FUSE-DEVICE-REPLY (\d+) (-?\d+)$', text, re.M)]
+        assert len({u for _, u, _ in requests}) == len(requests), text
+    else:
+        counters = re.findall(r'^(?:overrun|commit overrun|dropped events):\s*(\d+)', text, re.M)
+        assert counters and all(int(v) == 0 for v in counters) and 'LOST' not in text, text
+        requests = re.findall(r'fuse_request_send: connection (\d+) req (\d+) opcode (\d+)', text)
+        replies = re.findall(r'fuse_request_end: connection (\d+) req (\d+) len \d+ error (-?\d+)', text)
     synced = [(c, u) for c, u, op in requests if op == '50']
+    if arm == 'no-forward':
+        assert not synced and 'SYNCFS-RESULT 0' in text.splitlines(), text
+        assert any(op == '35' and [e for cc, uu, e in replies if (cc, uu) == (c, u)] == ['0']
+                   for c, u, op in requests), text
+        print('control: syncfs returned zero without forwarding opcode 50', flush=True)
+        continue
     assert len(synced) == (2 if arm == 'fault' else 1), text
     conn = synced[0][0]
     assert all(c == conn for c, _ in synced), text
-    replies = re.findall(r'fuse_request_end: connection (\d+) req (\d+) len \d+ error (-?\d+)', text)
     err = 5 if arm == 'fault' else 0
     before_sync = [int(op) for c, u, op in requests[:requests.index((*synced[0], '50'))] if c == conn]
     assert 35 in before_sync and not {18, 20, 25, 30}.intersection(before_sync), text
@@ -90,12 +115,12 @@ for arm in ('clean','fault'):
     assert [int(op) for _, _, op in tested_ops] == ([50, 30, 20, 35, 50] if arm == 'fault' else [50]), text
     for conn, unique, _ in tested_ops:
         assert [int(e) for c, u, e in replies if (c, u) == (conn, unique)] == [-err], text
-    assert f'SYNCFS-RESULT {err}' in text, text
+    assert f'SYNCFS-RESULT {err}' in text.splitlines(), text
     if arm == 'fault':
-        assert 'SYNCFS-AFTER dir=5 file=5 create=5 repeat=5' in text, text
+        assert 'SYNCFS-AFTER dir=5 file=5 create=5 repeat=5' in text.splitlines(), text
     marker='INJECTED-SYNCFS-FINAL-MEMBER-EIO'
     assert text.count(marker)==(1 if arm=='fault' else 0), text
     print(arm, 'forwarded reply:', -err, *(x for x in text.splitlines() if x.startswith('SYNCFS-AFTER')), flush=True)
-    cold=boot(arm,'cold',disks)
+    cold = boot(arm, 'cold', disks, boot_kernel)
     assert all(mark in cold for mark in ('SYNCFS-EXACT-COLD','SYNCFS-COLD-OK','SYNCFS-POST-ERROR-NAME-COLD=absent')), cold
     print(arm, 'exact cold inode and payload', *(x for x in cold.splitlines() if x.startswith('SYNCFS-POST-ERROR-NAME-COLD=')), flush=True)

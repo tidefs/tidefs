@@ -6515,15 +6515,13 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
-**Taken — session four: packaged FUSE mount-wide durability.** The pinned
-Linux `7.3.8` source sets the forwarding flag for block-backed FUSE but
-cannot negotiate it for the ordinary `fuse` mounts TideFS uses. A successful
-syscall alone cannot qualify durability. Compare the same installed CLI on
-the pinned kernel and a kernel with the upstream privileged opt-in. Keep
-the initial-user-namespace privilege check. Require the forwarded request,
-final-barrier refusal, and exact reopen on the packaged kernel. This owns
-kernel/package forwarding and its installed acceptance, not scoped
-filesystem sync, clustered quorum policy, or native receipt publication.
+**Packaged local FUSE forwarding.** `tidefs/tidefs@887aa49cd` backports the
+upstream privileged opt-in. The [signed-package test](../validation/mounted-syncfs-final-barrier/README.md#packaged-kernel-forwarding-and-final-barrier)
+observed the mount-wide request, `EIO` at the final member barrier, and
+exact inode and payload recovery after cutting the VM. The same CLI on the
+stock image returned zero without forwarding. Linux's three-case selftest
+checked the privilege and opt-in boundary separately. This does not
+qualify clustered quorum policy, native receipts, or physical power loss.
 
 [The stock packaged kernel control](../validation/mounted-syncfs-final-barrier/README.md#stock-packaged-kernel-control)
 returned zero without opcode 50 in two ordinary FUSE boots. The upstream

@@ -3,13 +3,24 @@
 Run in an authorized x86-64 Linux test environment with KVM, a static BusyBox,
 a C compiler with static libc and `cpio`, `gzip`, `mkfs.ext4`, GNU `nm`,
 `objdump`, and `readelf`. Use an installed TideFS binary with ELF symbols and a
-guest kernel with built-in FUSE, virtio-blk, ext4 and FUSE tracepoints.
-The kernel must forward `FUSE_SYNCFS` (for example `7.4.0-070400rc6-generic`);
-a successful syscall without an observed opcode 50 is a failure, not a pass.
+guest kernel with built-in FUSE, virtio-blk, and ext4. The positive kernel
+must forward `FUSE_SYNCFS`; a successful syscall without an observed
+opcode 50 is a failure. The default observer uses kernel FUSE tracepoints.
+For the packaged kernel, use the test-only `/dev/fuse` header observer
+instead. It matches request and successful reply writes by ID and records
+no payload.
 
 ```sh
 python3 validation/mounted-syncfs-final-barrier/run.py \
   "$CLI" "$KERNEL" "$BUSYBOX" "$NEW_ARTIFACTS"
+```
+
+To compare patched and stock images with the same installed CLI:
+
+```sh
+python3 validation/mounted-syncfs-final-barrier/run.py \
+  "$CLI" "$PACKAGED_KERNEL" "$BUSYBOX" "$NEW_ARTIFACTS" \
+  --device-observer --nonforwarding-kernel "$STOCK_KERNEL"
 ```
 
 The runner creates its own raw mirror members and never opens host disks as
@@ -46,3 +57,37 @@ stock test does not qualify the [Linux backport](https://github.com/torvalds/lin
 | Stock FUSE control guest | `650a0b1fcd76729a2d16248d7b361fd0d95de1d92ec402c52460a46972e51401` |
 | Stock kernel substituted for positive arm | `331372cb0f2474aea0c45433d3f21352453519688029ddc42e9fc44e1bb79648` |
 | Upstream selftest on stock kernel | `b1e16a0e4ec7d9ff42130bf328b0ae034425007641ee01517791bb68db6e66c6` |
+
+## Packaged kernel forwarding and final barrier
+
+On December 13, 2026, the signed offline install from
+`tidefs/tidefs@efd77fc38eb0b9c3ff41d00e21a0f487eb833221` supplied the CLI and
+patched Linux `7.3.8`. The kernel backport landed unchanged in
+`tidefs/tidefs@887aa49cd91dbe4df435fd93f4ed46a80e7bf57e`. The upstream
+selftest passed all three cases on the patched image with no skips:
+forwarding for a privileged opener that opts in, no forwarding without
+opt-in, and no forwarding when the opener lacks `CAP_SYS_ADMIN` in the
+initial user namespace even if the server sets the bit.
+
+The local FUSE clean arm received and acknowledged opcode 50 before any
+file or directory sync. The fault arm injected one `EIO` at the final
+Pool member sync after root commit. Linux reported `EIO` for both that
+request and subsequent directory sync, file sync, creation, and another
+mount-wide sync. After each VM cut, a new read-only mount recovered the
+original inode and all 393,235 bytes; the extra name was absent. That
+recovery does not turn the failed syscall into an acknowledgment. The
+stock image, using the same installed CLI, returned zero without sending
+opcode 50. This test does not qualify physical power loss.
+
+The installer verified all 28 closure paths and rejected six bad inputs
+before import and two signed mismatches before publishing a profile. Its
+separate M2 TCG test timed out before the write-phase cut markers; this
+was not a complete offline transfer suite pass. The local FUSE test ran
+from that verified receiver with its store bound read-only.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Patched packaged kernel image | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Upstream kernel selftest, both images | `cd2523855b93f8369e91632d3382f9c6cc14fd7562c657165b4672f556e686fe` |
+| Installed local carrier summary | `a1cfda8e8293abb9e566e99c5f8fba53776b766b7fede59f4c86420a9c1a63e2` |
+| Failed barrier FUSE request and replies | `3baa3bfb140cfaa70f45645d40ff56c92d1271ae0be7adb8009a79bfb223b86a` |
