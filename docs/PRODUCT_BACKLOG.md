@@ -16688,6 +16688,10 @@ it does not let it receive during a synchronous `fsync`. Integrated
 Linux run log SHA-256:
 `4238fcd0a899821b10b2d36be301492dd88a5f601a424be28cbbe8f636701c70`.
 
+**Taken — snajpagent, refuse owner fallback in the private adapter read path.**
+Exercise exact read hits and misses through the real Linux FUSE adapter
+with the Pool owner held. Keep normal reads and sync dispatch unchanged.
+
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
 read in the selected reclaim-page check. The same-mount direct read did
