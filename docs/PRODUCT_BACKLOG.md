@@ -31369,6 +31369,19 @@ Use the reserved extent and selected coverage for the mounted comparison.
 Evidence SHA-256: `0a06e7bd82988cc17d657badd5c2b07923e652ee68842325790628a4412b9446`,
 `5f320998162c3b1159c846f8304ee65a6056015a28a131407cbe609d5cb3c34b`.
 
+The private reserved-extent carrier now runs the same two-image publisher
+through the held Pool member. On a disposable Linux block device, the
+trace showed two 8 KiB writes, one `fdatasync`, and two exact readbacks
+on the same descriptor. An injected error at that sync prevented a second
+pair, an ordinary reserved write, and Pool export on the same owner.
+A fresh read-only Pool recovered both exact images in the healthy control;
+invalid offsets and member IDs left the reservation unchanged. This test
+covers Store transport and fencing, not mounted acknowledgements or replay.
+Next bind the exact volume incarnation, expected old bytes, and covered
+prefix to the selected root before admitting a mounted write on this path.
+Carrier evidence archive SHA-256:
+`9119daca9b11b537b0529111cd64e4df69aecb5be841de24a464191aa5e744de`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
