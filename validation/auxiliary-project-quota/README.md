@@ -439,6 +439,11 @@ crediting the pack. The test checks the inode, bytes, and quota charge,
 then reopens both volumes and checks their data. If a prior unlink already
 succeeded, retrying its directory sync does not unlink again.
 
+Append `retire-quota-charge` to move the pack’s group charge without
+changing the directory marker or inode. Detach must preserve the pack
+and its charge, report zero retirements, and leave the sibling serving
+from its own pack. Both volumes must reopen with exact member data.
+
 Append `live-quota-owner` to replace the marker after an anonymous pack
 has synced, then test removing the marker before a new staging attempt.
 The original volume must keep serving exact data in both cases. After you
