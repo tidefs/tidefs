@@ -42001,6 +42001,13 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
+**Taken — Pool cache delivery: bound live auxiliary pack custody bytes.**
+Try an optional limit on one following attachment. Reserve the full pack
+before staging, transfer the charge with its exact inode into the map or
+retirement, and return it only when TideFS closes that custody. Exercise
+refusal and refill under real ublk with a sibling attachment and separate
+cold recovery. Do not treat the counter as a disk quota or cluster limit.
+
 **Experimental — eight indexed failures for auxiliary S3 mirroring.**
 The prototype at `tidefs/tidefs@8d2f44252` retains at most eight failed
 pack starts. Overflow schedules a complete pass over the exact installed
