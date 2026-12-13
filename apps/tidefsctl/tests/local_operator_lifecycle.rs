@@ -497,6 +497,70 @@ fn background_import_waits_for_provider_custody_after_owner_loss() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn foreground_import_refuses_a_fifo_at_the_label_agreement_reopen() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "fifo-import");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let original = work.path().join("original.img");
+    fs::hard_link(&pool.member, &original).unwrap();
+    let replacement = work.path().join("replacement");
+    success(Command::new("mkfifo").arg(&replacement).output().unwrap());
+    let digest = || blake3::Hasher::new().update_reader(File::open(&original).unwrap()).unwrap().finalize();
+    let before = digest();
+
+    // Both label scans seek to the end of the member they already opened.
+    // Delay the second close so the next open sees the replacement.
+    let trace = work.path().join("probe.trace");
+    let mut child = Command::new("strace")
+        .args(["--kill-on-exit", "-f", "-P"]).arg(&pool.member)
+        .args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=2", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "import", &pool.name, "--foreground", "--no-mount", "--devices"])
+        .arg(&pool.member).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !fs::read_to_string(&trace).is_ok_and(|log| {
+        log.lines().filter(|row| row.contains("lseek(") && row.contains("SEEK_END)")).count() >= 2
+    }) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("import did not open the member for both label scans: {:?}", child.wait_with_output().unwrap());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Err(error) = fs::rename(&replacement, &pool.member) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("substitute the import member: {error}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut blocked = false;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            blocked = true;
+            child.kill().unwrap();
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!claim.exists(), "{output:?}; trace: {}", fs::read_to_string(&trace).unwrap());
+    assert_eq!(digest(), before);
+    assert!(!blocked, "label-agreement open blocked on the FIFO: {output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(diagnostic.contains("pool import failed") && diagnostic.contains("not a block device or regular file"), "{output:?}");
+
+    fs::rename(&original, &pool.member).unwrap();
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    pool.export();
+    assert_eq!(imported["state"], "Active", "{imported}");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
