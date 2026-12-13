@@ -2796,6 +2796,12 @@ Exercise refusal under a competing claim and verify bookmark creation and
 deletion on an exported mirror. Snapshot pruning and all live operations
 remain separate.
 
+**Taken — session e384, offline snapshot rollback admission.** Resolve the
+exact volume or filesystem snapshot on the retained read-only roster before
+writable recovery. Keep the import claim and member handles through rollback
+and export. Check refusal without member writes for invalid targets; live
+rollback, bookmark changes and other offline snapshot commands are separate.
+
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
 import claim. Linux FUSE now verifies refusal under that claim and with a
