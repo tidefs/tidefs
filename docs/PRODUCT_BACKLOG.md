@@ -3517,6 +3517,11 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
+**Taken — snajpagent ba0690, shortened members in offline Pool status.**
+Before reporting label-only status, compare the selected member capacity with
+the retained backing length. Refuse a shorter backing without opening the
+Store; preserve degraded status when a member is not supplied.
+
 **Canonical Pool status preserves JSON on refusal.** On Linux, a missing
 member or a failed root verification now returns the offline status failure
 object under `--json`, without inventory or a verified generation. The
