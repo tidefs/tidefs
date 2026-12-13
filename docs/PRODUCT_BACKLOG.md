@@ -3277,6 +3277,11 @@ UTF-8 name. With no valid copy, text and JSON report the member and invalid
 copy offset without supplying a Pool name or UUID. Scan leaves the image
 unchanged. This does not change the on-disk label format.
 
+**Taken — snajpagent ba0690, truncated TideFS label headers during Pool scan.**
+Distinguish a surviving TideFS signature on a short image from unlabeled
+media. Report the copy offset without granting it Pool identity. Keep
+unsupported-version refusal and ordinary redundant label reads intact.
+
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy
 location. Text and JSON now name the member, label offset, and reason for
