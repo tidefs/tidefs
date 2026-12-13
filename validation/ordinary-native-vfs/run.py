@@ -954,14 +954,30 @@ def prepared_pool_root(disk):
                 image[index] = prior
                 image.flush()
                 os.fsync(fh.fileno())
-    # Merely copying the predecessor into all selectors is not a recorded
-    # interrupted prepare. The same append without its witness must refuse.
+    # A failed witness write can leave all choices on the authenticated
+    # predecessor. Read its exact pair, but do not grant writable custody.
     with arm.open('r+b', buffering=0) as f:
         f.seek(offsets[2])
         assert f.write(old) == len(old)
         os.fdatasync(f.fileno())
-    out = boot(arm, 'inline', 'preparebad', 'prepare-no-successor-witness')
-    assert f'unwitnessed newer Pool root at {q + 96}' in out
+    boot(arm, 'inline', 'prepareold', 'prepare-no-successor-witness')
+    with arm.open('r+b', buffering=0) as f:
+        # A missing rail copy cannot authorize this unprepared read.
+        f.seek(offsets[2])
+        assert f.write(bytes(len(old))) == len(old)
+        os.fdatasync(f.fileno())
+        out = boot(arm, 'inline', 'preparebad', 'prepare-missing-old-witness')
+        assert f'unwitnessed newer Pool root at {q + 96}' in out
+        # Put the exact old choice back and damage its paired root instead.
+        f.seek(offsets[2])
+        assert f.write(old) == len(old)
+        f.seek(p + 96 + 9)
+        byte = f.read(1)
+        f.seek(p + 96 + 9)
+        assert f.write(bytes((byte[0] ^ 0x80,))) == 1
+        os.fdatasync(f.fileno())
+        out = boot(arm, 'inline', 'preparebad', 'prepare-unwitnessed-damaged-old')
+        assert f'payload checksum mismatch at {p + 96}' in out
     arm.unlink()
 
 

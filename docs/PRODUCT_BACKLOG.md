@@ -9603,6 +9603,26 @@ Coq 8.20.1 checked the read-only admission rule in
 log SHA-256 `a8fe384f8d0b827476f7fda38af730020caeb5027da3e82b8f686d15044e0ce7`.
 The model does not verify Linux I/O or the dependency reader.
 
+**Native read-only admission now verifies the retained predecessor.**
+Both modules built against Linux 7.3.8. In 20 guest boots with the
+QA-installed `tidefs/tidefs@40a4ab77f` kernel and CLI and rebuilt native
+modules, the rejected witness write still returned `EIO` for both a
+native direct block write and a native rename. After QEMU was killed,
+native block and ublk read the exact previous bytes; native VFS and
+FUSE read the unchanged names and contents for the 128-file fixture.
+The post-fault image did not change on the cold checks. Native writable
+VFS and block refused the unwitnessed append. The normal-selector loss
+controls still recovered the already selected new bytes without an
+acknowledgment. Guest `m3-native-predecessor-recovery.v1AuHl` evidence
+SHA-256 `aabcb780554c160b251e9bba92833125a308af0b90547f1ccee8118cbbb9e09d`.
+The eight prepared-root regression boots also checked the genesis window:
+only the exact settled rail admitted the hidden predecessor. A missing
+witness or a damaged selected pair still refused without writing. Guest
+`m3-native-predecessor-controls.ACoNmW` evidence SHA-256
+`71f7a8f20b0cf5eba5bb251ba1e062e6c882fc8558ac8cf8115a2f820f3d7b45`.
+These are module-substitution checks. Re-run the fault cases from a
+single signed offline package before claiming package correspondence.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file

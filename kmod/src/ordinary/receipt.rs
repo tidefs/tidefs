@@ -519,43 +519,54 @@ fn admit<'a>(
         if write && !allow_prepared {
             return Err(unsupported());
         }
-        let (candidate, (prepared_header, prepared_range)) = prepared_birth
-            .zip(prepared_append)
-            .filter(|(_, (header, prepared_range))| {
-                record.sequence.checked_add(1) == Some(header.sequence)
-                    && range.end_offset == prepared_range.payload_offset - RECORD_HEADER_LEN_U64
-                    && header.raw_receipt_parent == Some(birth.sequence)
-                    && header.raw_receipt_prepared
-            })
-            .ok_or_else(|| corrupt(range.payload_offset, "unwitnessed newer Pool root"))?;
-        let (successor, prepared_receipt_at) =
-            read_selected_receipt(member, candidate, key, prepared_header, prepared_range)?;
-        if write {
-            if sequence != candidate.sequence.checked_add(1).ok_or_else(dirty)?
-                || prepared_range.end_offset != at
-            {
-                return Err(unsupported());
+        let witnessed =
+            prepared_birth
+                .zip(prepared_append)
+                .filter(|(_, (header, prepared_range))| {
+                    record.sequence.checked_add(1) == Some(header.sequence)
+                        && range.end_offset == prepared_range.payload_offset - RECORD_HEADER_LEN_U64
+                        && header.raw_receipt_parent == Some(birth.sequence)
+                        && header.raw_receipt_prepared
+                });
+        if let Some((candidate, (prepared_header, prepared_range))) = witnessed {
+            let (successor, prepared_receipt_at) =
+                read_selected_receipt(member, candidate, key, prepared_header, prepared_range)?;
+            if write {
+                if sequence != candidate.sequence.checked_add(1).ok_or_else(dirty)?
+                    || prepared_range.end_offset != at
+                {
+                    return Err(unsupported());
+                }
+                let proof =
+                    placement::decode(&successor, root_key, id.device_guid, epoch, reserved)
+                        .filter(|proof| {
+                            proof.len == record.payload_len
+                                && proof.generation > authority.generation
+                        })
+                        .ok_or_else(|| {
+                            corrupt(prepared_receipt_at, "invalid prepared Pool receipt")
+                        })?;
+                let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
+                if *blake3::hash(&bytes).as_bytes() != proof.digest {
+                    return Err(corrupt(
+                        range.payload_offset,
+                        "prepared Pool root digest disagrees",
+                    ));
+                }
+                pending = Some(PreparedRoot {
+                    bytes,
+                    sequence: record.sequence,
+                    placement: proof.generation,
+                    copies: repair.ok_or_else(dirty)?,
+                    stop: at,
+                });
             }
-            let proof = placement::decode(&successor, root_key, id.device_guid, epoch, reserved)
-                .filter(|proof| {
-                    proof.len == record.payload_len && proof.generation > authority.generation
-                })
-                .ok_or_else(|| corrupt(prepared_receipt_at, "invalid prepared Pool receipt"))?;
-            let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
-            if *blake3::hash(&bytes).as_bytes() != proof.digest {
-                return Err(corrupt(
-                    range.payload_offset,
-                    "prepared Pool root digest disagrees",
-                ));
-            }
-            pending = Some(PreparedRoot {
-                bytes,
-                sequence: record.sequence,
-                placement: proof.generation,
-                copies: repair.ok_or_else(dirty)?,
-                stop: at,
-            });
+        } else if write || !scan.settled || serial || copies != [Some(choice); 3] {
+            return Err(corrupt(range.payload_offset, "unwitnessed newer Pool root"));
         }
+        // Both normal choices and the witness may still agree on the old
+        // birth after an unsuccessful prepare. Only read its verified pair;
+        // the newer append can neither replace it nor authorize a writer.
         let paired = match (paired_append, scan.paired_root) {
             (Some(pair), None) => Some(pair),
             (None, Some(row)) => Some(read_inventory_put(member, key, row)?),

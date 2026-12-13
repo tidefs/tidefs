@@ -334,6 +334,10 @@ prepareold)
     $bb dd if=/dev/zero of=/expected bs=4096 count=1 status=none
     $bb cmp /observed /expected
     $bb rmmod tidefs_block_kmod
+    exec 9<"$f"
+    if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume" ordinary_write=1; then exit 14; fi
+    exec 9<&-
+    [ ! -e /sys/class/block/tidefs ]
     $bb sha256sum -c /before
     echo M3:ordinary-named-prepareold-verified;;
 preparebad)
