@@ -16,6 +16,7 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("cli", type=Path, help="installed tidefsctl")
 parser.add_argument("scratch", type=Path, help="existing private scratch directory")
+parser.add_argument("--offline", action="store_true", help="repeat verification after export, without an owner")
 args = parser.parse_args()
 cli = args.cli.resolve(strict=True)
 work = Path(tempfile.mkdtemp(prefix="snapshot-scrub-", dir=args.scratch.resolve(strict=True)))
@@ -91,12 +92,31 @@ def durable(path, payload):
         os.close(with_fd)
 
 
-def scrub(selector, expected=0):
-    result = json.loads(ctl("snapshot", "scrub", selector, "--json", expected=expected))
+def scrub(selector, expected=0, offline=False):
+    devices = ["--devices", member] if offline else []
+    result = json.loads(ctl("snapshot", "scrub", selector, "--json", *devices, expected=expected))
     assert result["snapshot"] == selector
     assert result["pass"] is (expected == 0)
     assert result["repair_attempted"] is False
+    assert result["state_source"] == ("offline-explicit-devices" if offline else "live-owner")
     return result
+
+
+def check_exported(expected_child, expected_root=None):
+    assert owner is None and not mounted(mountpoint) and not mounted(child_mountpoint)
+    before = media_hash()
+    attempts = [(f"{child}@saved", expected_child), (f"{pool}@saved", expected_root)]
+    for selector, expected in attempts:
+        result = scrub(selector, expected=int(expected is None), offline=True)
+        if expected is None:
+            assert result["scan_error"] and "source_transaction_id" not in result, result
+        else:
+            assert dict(result, state_source="live-owner") == expected, result
+    missing = scrub(f"{child}@missing", expected=1, offline=True)
+    assert "not found" in missing["scan_error"].lower(), missing
+    assert media_hash() == before
+    devices = json.loads(ctl("pool", "scan", "--devices", member, "--json"))["devices"]
+    assert [device["pool_state"] for device in devices] == ["EXPORTED"], devices
 
 
 def check_status():
@@ -199,6 +219,8 @@ try:
     assert scrub(f"{pool}@saved") == verified_root
     export()
     assert not mounted(child_mountpoint)
+    if args.offline:
+        check_exported(verified_child, verified_root)
 
     # Alter exactly one occurrence of an incompressible old-only payload
     # sequence, never a descriptor or any current-root object.
@@ -209,6 +231,9 @@ try:
         image[pos] ^= 0x80
         image.flush()
         os.fsync(backing.fileno())
+
+    if args.offline:
+        check_exported(verified_child)
 
     mount("damaged", pool, "--read-only")
     assert file.read_bytes() == new
