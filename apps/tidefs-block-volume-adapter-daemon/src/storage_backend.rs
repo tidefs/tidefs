@@ -1760,7 +1760,8 @@ fn apply_mounted_volume_edit(
 }
 
 // New media work must not replace draining reads, including a retry or the
-// next stage of a detached read. Terminal replies and flush use no such wait.
+// next stage of a detached read. Terminal replies need no new media;
+// clean FLUSH checks its own barrier admission.
 fn lock_standalone_media(runtime: &SharedPoolRuntime) -> Result<MutexGuard<'_, PoolRuntime>, BackendError> {
     loop {
         let guard = lock_pool_runtime(runtime)?;

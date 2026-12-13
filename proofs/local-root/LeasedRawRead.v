@@ -970,23 +970,23 @@ Proof. intro H. inversion H; subst; simpl; auto with arith. Qed.
 
 Print Assumptions no_pin_turnover_during_reserved_turn.
 
-(* A clean FLUSH needs the owner for a real member barrier. While
-   a reserved turn has no pins left, wait without the owner until it
-   selects or withdraws. Do not deny a FLUSH already admitted. *)
-Definition defer_clean_flush clean turn pins :=
-  match clean, turn, pins with
-  | true, DrainTurn, Free => true
-  | _, _, _ => false
+(* A clean FLUSH needs a real member barrier. It must not enter
+   during an older reservation, even while the last reader is pinned.
+   This does not cancel a barrier that had already acquired the owner. *)
+Definition defer_clean_flush clean turn :=
+  match clean, turn with
+  | true, DrainTurn => true
+  | _, _ => false
   end.
 
-Theorem ready_turn_defers_new_clean_barriers g next :
-  defer_clean_flush true DrainTurn Free = true /\
-  (turn_step (DrainTurn, (g, Free)) next ->
-   defer_clean_flush true (fst next) (snd (snd next)) = false).
-Proof. split; [reflexivity|intros H; inversion H; reflexivity]. Qed.
+Theorem drain_defers_new_clean_barriers g pins next :
+  turn_step (DrainTurn, (g, pins)) next ->
+  defer_clean_flush true DrainTurn = true /\
+  (defer_clean_flush true (fst next) = true <-> fst next = DrainTurn).
+Proof. intro H. inversion H; subst; simpl; intuition discriminate. Qed.
 
-Theorem withdrawn_turn_admits_clean_barrier pins :
-  defer_clean_flush true OpenTurn pins = false.
+Theorem withdrawn_turn_admits_clean_barrier :
+  defer_clean_flush true OpenTurn = false.
 Proof. reflexivity. Qed.
 
 (* A verified hole reply is terminal: it carries neither another member

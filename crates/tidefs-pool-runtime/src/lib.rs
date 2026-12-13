@@ -6956,12 +6956,10 @@ impl PoolVolume {
         .inspect_err(|_| withdraw())
     }
 
-    /// A clean barrier can wait for an older, pin-free standalone turn.
+    /// A new clean barrier waits for an older standalone reservation.
     #[must_use]
     pub fn clean_flush_waits_for_checkpoint(&self, runtime: &PoolRuntime) -> bool {
-        self.dirty_ranges.is_empty()
-            && runtime.standalone_checkpoint_closed()
-            && !runtime.standalone_checkpoint_pins_active()
+        self.dirty_ranges.is_empty() && runtime.standalone_checkpoint_closed()
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -13530,7 +13528,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_clean_flush_defers_only_for_a_pin_free_reserved_turn() {
+    fn standalone_clean_flush_waits_through_drain_and_reopens_after_withdrawal() {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -13545,7 +13543,7 @@ mod tests {
         let admission = pool.standalone_checkpoint_admission();
         let turn = admission.reserve().unwrap();
         assert!(pool.standalone_checkpoint_pins_active());
-        assert!(!guard.clean_flush_waits_for_checkpoint(&pool));
+        assert!(guard.clean_flush_waits_for_checkpoint(&pool));
         drop(pin);
         assert!(guard.clean_flush_waits_for_checkpoint(&pool));
         drop(turn);
