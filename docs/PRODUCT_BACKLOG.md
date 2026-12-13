@@ -3542,8 +3542,11 @@ unknown. Keep this separate from clustered handback.
 
 The [signed mixed mirror repeat on `9ea3b7418`](../validation/sustained-mirror-zvol/README.md#exact-mixed-recovery-after-the-compact-mirror-change)
 recovered the exact file, volume, clone and saved state in all three pairs.
-TideFS reached 47.802 writes/s through export versus 367.614 on OpenZFS;
-run-to-run spread exceeded the 5% bound. The performance gate stays closed.
+TideFS reached 47.802 writes/s through export versus 367.614 on OpenZFS.
+The [signed repeat on `ce405c21b`](../validation/sustained-mirror-zvol/README.md#matched-mixed-repeat-on-ce405c21b)
+also recovered exactly in all three pairs, but reached only 43.232
+writes/s through export versus 338.891. Run-to-run spread exceeded the
+5% bound in both comparisons. The performance gate stays closed.
 
 The default package passed the [bounded FUSE manifest receipt overlap
 check](#default-package-second-manifest-receipt) on `e05c7965`; repeat it

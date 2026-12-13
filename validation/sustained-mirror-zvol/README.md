@@ -1454,3 +1454,43 @@ checks sibling overlap and fallback, not serial throughput.
 | Six runs and input digests | `302b0abba57eb9ccdca57b44d87bf9f807307f0d2d097897c204403f6c32bec2` |
 | All 18 guest consoles and host CPU sample | `d64cc902813cba6ed9ac7782a4454a615cb503dc0407f89d047707348a89c107` |
 | Unchanged `DirtyVolumeMap.v` Rocq recheck | `b3bf9f64be4f8d254383781fbee7f46c40c49c68b6217b28ba1d92d4bb7a9b41` |
+
+## Matched mixed repeat on ce405c21b
+
+**Cold recovery passed in all six runs. Sustained performance failed.**
+The signed default `tidefs/tidefs@ce405c21b34a22226baa6fd716a280d2e733fe56`
+ran the same `6c4eb1c3` fixture, stock `7.0.0-44-generic` KVM guest and
+OpenZFS runtime as the previous mixed comparison. The run order was
+OpenZFS/TideFS, TideFS/OpenZFS, then OpenZFS/TideFS. Both writers synced
+every 4 KiB write at queue depth one (12,289 volume and 1,536 file
+operations). Fresh guests verified the live volume, clone and saved
+file after export and checked rollback. These were clean reopens, not
+power cuts or runs on the tight 64 MiB members.
+
+| Arm and trial | File writes/s | File p95 (ms) | Block writes/s | Block p95 (ms) | Writes/s through export | Import through exact file read (s) | Block tail after last file sync (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS 1 | 7.272 | 182.068 | 39.610 | 153.179 | 44.434 | 25.012 | 99.029 |
+| TideFS 2 | 6.762 | 210.575 | 38.517 | 168.399 | 43.232 | 27.539 | 91.898 |
+| TideFS 3 | 5.869 | 310.534 | 32.616 | 164.001 | 36.608 | 17.386 | 115.070 |
+| **TideFS median** | **6.762** | **210.575** | **38.517** | **164.001** | **43.232** | **25.012** | **99.029** |
+| OpenZFS 1 | 283.598 | 4.398 | 255.221 | 5.460 | 286.386 | 6.433 | 42.734 |
+| OpenZFS 2 | 298.323 | 3.933 | 302.292 | 3.831 | 338.891 | 6.418 | 35.504 |
+| OpenZFS 3 | 322.531 | 3.526 | 305.523 | 3.846 | 342.740 | 6.446 | 35.461 |
+| **OpenZFS median** | **298.323** | **3.933** | **302.292** | **3.846** | **338.891** | **6.433** | **35.504** |
+
+Through export TideFS reached 12.8% of the OpenZFS median. The maximum
+throughput deviation from the median was 15.3% for TideFS and 15.5% for
+OpenZFS; both exceed the 5% bound. Even the slowest OpenZFS run was
+more than six times faster than the fastest TideFS run. The repeat
+confirms a large gap but does not isolate a regression from the
+previous TideFS build. The separate [tight mirror refusal and cut
+recovery](../power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite)
+uses the same signed revision and does not qualify performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `8708f0ca761f3f1835f5a14db46f716a5ae97d3f4c1558d259f513664df7242c` |
+| Receiver runtime manifest | `3d54e7bc28cc2c45de2062b7ce755099a6972e7b71538c75f72dafa6024eb7e3` |
+| Comparator runtime dependency manifest | `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f` |
+| Six matched runs | `49c07416c33e0305c188d929f17cdf9d584e412be0fb23abbdb54cf4edd61e28` |
+| Write and cold recovery console manifest | `e1bdd991bc49efa62e18fc0dd2726e463e4d013407c73c206a65e667c40c9413` |
