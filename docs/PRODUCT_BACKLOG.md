@@ -9809,16 +9809,19 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — use the existing bounded multi-path verifier for mounted singleton ublk FLUSH (snajpagent).**
-Hold a physical bottom-node read on three committed paths. Require FUSE
-sync during an eight-descendant hold; keep a nine-descendant control
-and preserve the existing two-path, credit, and publication rules.
+**Mounted singleton ublk FLUSH shares the bounded multi-path verifier.**
+On Linux, unrelated FUSE sync completed while the last of three bottom
+nodes was held on an eight-descendant walk. The baseline waited; a
+nine-descendant walk still waits. No held FLUSH replied early, and both
+carriers reopened byte-for-byte. The standalone sibling-sync check also
+passed. The two-path bound, preparation credits, and publication checks
+are unchanged.
 
 **Mounted singleton ublk FLUSH verifies both paths at every supported split.**
 On Linux, unrelated FUSE sync completed while the second bottom node was
 held at both the 4 PiB and 1 EiB splits. The eight-descendant baseline
-waited, and the three-path control still waits. A short read at the deepest
-split forced a guarded reread. No held FLUSH replied early, and both
+waited, as did the three-path control on that build. A short read at the
+deepest split forced a guarded reread. No held FLUSH replied early, and both
 carriers reopened byte-for-byte. Preparation credits, the guarded capture
 limit, and live publication checks are unchanged.
 

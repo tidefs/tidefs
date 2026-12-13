@@ -76,9 +76,16 @@ and `flush-map-six-level-last-branches-serial` (1 EiB) need nine and ten
 descendants and wait on the eight-descendant build. Use their `-overlap`
 modes with the full two-path verifier. `flush-map-six-level-last-branches-short`
 injects a short read at the same second bottom node and checks that the
-guarded path rereads it. `flush-map-three-branches-serial` still waits
-because it exceeds the two-path limit. Verify that FLUSH does not reply
-early in the hold modes and check exact FUSE and ublk bytes after reopen.
+guarded path rereads it.
+
+Run `flush-map-six-level-three-branches-eight-serial` on the two-path
+build and `flush-map-six-level-three-branches-eight-overlap` with the
+shared verifier. This holds the third bottom node. The same comparison
+works for the shallow `flush-map-three-branches-{serial,overlap}` modes.
+`flush-map-six-level-three-branches-nine-serial` still waits because
+three or more paths share the eight-descendant limit. Verify that FLUSH
+does not reply early in the hold modes and check exact FUSE and ublk
+bytes after reopen.
 
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
