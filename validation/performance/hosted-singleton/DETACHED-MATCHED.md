@@ -92,3 +92,35 @@ Each value is MiB/s followed by p95 milliseconds, in round order.
 | 2 | detached | 12.17 / 28.038; 14.08 / 21.405; 13.07 / 22.420; 14.08 / 21.283 | 149.85 / 2.083; 145.82 / 2.220; 122.74 / 2.676; 92.33 / 3.591 | 156.95 / 1.658; 151.65 / 2.267; 98.03 / 4.017; 96.76 / 2.595 |
 | 2 | hosted | 15.92 / 16.619; 13.45 / 19.913; 14.48 / 18.564; 12.34 / 22.475 | 140.24 / 2.162; 88.98 / 3.588; 82.96 / 3.802; 87.83 / 3.486 | 149.85 / 1.747; 95.19 / 2.793; 91.67 / 3.053; 95.38 / 2.693 |
 | 2 | zfs | 58.89 / 10.427; 58.37 / 11.120; 52.01 / 12.525; 48.21 / 12.438 | 487.53 / 0.824; 431.67 / 0.928; 424.78 / 1.094; 389.64 / 0.969 | 1189.64 / 0.244; 813.86 / 0.357; 883.79 / 0.418; 860.85 / 0.474 |
+
+## Member operations in a separate diagnostic run
+
+Add `--trace` to the three TideFS arms to count successful member syscalls
+and worker transfer bytes. Do not compare traced timings against OpenZFS.
+Repeat both client counts for the arm orders `native detached hosted`,
+`detached hosted native`, and `hosted native detached`. The counts were
+identical in all three repetitions at each client count.
+
+| Clients | Arm | Owner `fdatasync` | Selector writes | Hosted write bodies | Hosted first reads | Hosted repeat reads |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Ordinary TideFS | 64 | 32 | 0 | 0 | 0 |
+| 1 | Inline detached | 96 | 32 | 0 | 0 | 0 |
+| 1 | Hosted detached | 96 | 32 | 16 | 16 | 16 |
+| 2 | Ordinary TideFS | 40 | 16 | 0 | 0 | 0 |
+| 2 | Inline detached | 64 | 16 | 0 | 0 | 0 |
+| 2 | Hosted detached | 64 | 16 | 16 | 8 | 8 |
+
+The hosted write worker transferred all 16 bodies, yet the owner issued as
+many member barriers as the inline detached path. The detached trial issued
+24 more member barriers than ordinary TideFS at two clients. Moving transfer
+alone cannot eliminate them. The buffered READ service moved only eight
+bodies per pass at two clients, even with two workers. The traced result does
+not assign a cause to each request that did not use the worker. The mount
+currently admits at most one hosted read at a time; a request arriving while
+that slot is pending takes its existing fallback. More host workers alone
+cannot remove that admission limit.
+
+| Item | SHA-256 |
+| --- | --- |
+| Runner with member tracing | `3a7efcd0c04dcaf575db91030090fdc639ac42d39639626ff60b9284d9662bfc` |
+| 18 diagnostic rows | `ffa784862e0e317da7732e084bf9d5eac58fdf65f8e24355148d392fd160bd16` |

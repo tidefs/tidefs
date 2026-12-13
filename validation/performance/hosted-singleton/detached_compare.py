@@ -70,10 +70,37 @@ def read(path, data):
     return ()
 
 
+def trace_window(directory, member, lower, upper):
+    """Count exact member operations started inside the application phase."""
+    from collections import Counter
+    import re
+
+    counts = Counter()
+    pattern = re.compile(r'^(\d+\.\d+) (\w+)\((.*)\)\s+= (\d+)')
+    for path in directory.glob('*.trace.*'):
+        role = path.name.split('.')[0]
+        for line in path.read_text().splitlines():
+            match = pattern.match(line)
+            if not match:
+                continue
+            stamp, call, arguments, result = match.groups()
+            if not lower <= float(stamp) < upper or f'<{member}>' not in arguments:
+                continue
+            if call in ('fsync', 'fdatasync') and result == '0':
+                counts[f'{role}.{call}'] += 1
+            elif call == 'pwrite64' and arguments.rsplit(', ', 1)[-1] in ('282624', '286720'):
+                counts[f'{role}.selector_write'] += 1
+            elif call == 'splice' and int(result) > 0:
+                counts[f'{role}.member_splice'] += 1
+                counts[f'{role}.member_splice_bytes'] += int(result)
+    return dict(counts)
+
+
 def scenario(args):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert command('findmnt', '-rn', '-M', '/run/tidefs', '-o', 'FSTYPE') == 'tmpfs'
     assert not list(Path('/sys/fs/fuse/connections').iterdir()) and not command('zpool', 'list', '-Ho', 'name')
+    assert not (args.trace and args.arm == 'zfs'), 'trace covers TideFS processes, not the ZFS kernel'
     assert Path('/sys/module/zfs/parameters/zfs_nocacheflush').read_text().strip() == '0'
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_CONTENT_CHUNK_SIZE=str(CHUNK), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='14' * 32)
@@ -89,6 +116,19 @@ def scenario(args):
         owner = None
         services = []
         result = dict(arm=args.arm, clients=args.clients, files=args.files)
+
+        windows = {}
+        def launch(role, argv, log):
+            if args.trace:
+                argv = ['strace', '-ff', '-ttt', '-yy', '-s', '0', '-e',
+                        'trace=fdatasync,fsync,pwrite64,splice',
+                        '-o', root / f'{role}.trace', *argv]
+            return sp.Popen(argv, env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
+
+        def phase(name, operation, drain=lambda: None):
+            start = time.time()
+            result[name] = timed(rows, args.clients, operation, drain)
+            windows[name] = (start, time.time())
 
         def ctl(*argv):
             return command(args.cli, *argv, env=env)
@@ -116,9 +156,9 @@ def scenario(args):
                     command('zpool', 'import', '-d', root, '-o', 'cachefile=none', *options, name)
             else:
                 opts = ['--read-only'] if readonly else []
-                owner = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
-                                  point, '-o', 'noatime', *opts, '--devices', member], env=env,
-                                 stdout=log, stderr=sp.STDOUT, start_new_session=True)
+                role = 'write_owner' if create else 'read_owner' if not readonly else 'verify_owner'
+                owner = launch(role, [args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
+                                      point, '-o', 'noatime', *opts, '--devices', member], log)
                 ready(lambda: os.path.ismount(point), owner)
                 ready(lambda: sp.run([args.cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
                                      stderr=sp.DEVNULL, timeout=2).returncode == 0, owner)
@@ -133,9 +173,9 @@ def scenario(args):
                     if args.arm != 'zfs':
                         env['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
                     if args.arm == 'hosted':
-                        for executable, socket in [(args.writer, 'append-write'), (args.reader, 'manifest-read')]:
-                            service = sp.Popen([executable, runtime, str(args.clients)], env=env, stdout=log,
-                                               stderr=sp.STDOUT, start_new_session=True)
+                        for role, executable, socket in [('writer', args.writer, 'append-write'),
+                                                          ('reader', args.reader, 'manifest-read')]:
+                            service = launch(role, [executable, runtime, str(args.clients)], log)
                             services.append(service)
                             ready((runtime / socket).is_socket, service)
                         env.update(TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime),
@@ -144,7 +184,7 @@ def scenario(args):
                 for path, _ in rows:
                     path.touch(exist_ok=False)
                 sync_directory(point)
-                result['write'] = timed(rows, args.clients, write, lambda: sync_directory(point))
+                phase('write', write, lambda: sync_directory(point))
                 export()
                 if args.arm != 'zfs' and args.arm != 'native':
                     # Confirm every workload body actually used detached geometry.
@@ -155,8 +195,8 @@ def scenario(args):
                             assert at > 140 and media[at-140:at-132] == b'VLOSREC1'
                             assert media[at-44:at-36] == b'VFSCHNK1' and media[at-52:at-44] == bytes(8)
                 mount(log)
-                result['first_read'] = timed(rows, args.clients, read)
-                result['repeat_read'] = timed(rows, args.clients, read)
+                phase('first_read', read)
+                phase('repeat_read', read)
                 export()
                 mount(log, readonly=True)
                 for path, data in rows:
@@ -174,6 +214,15 @@ def scenario(args):
                 stop(service)
             if os.path.ismount(point):
                 command('umount', '--lazy', '--no-canonicalize', point)
+        if args.trace:
+            result['trace'] = {name: trace_window(root, member, *window) for name, window in windows.items()}
+            if args.arm == 'hosted':
+                # One physical record: 96-byte header, 44-byte content
+                # header, 128 KiB body, 16-byte footer, 112-byte trailer.
+                frame = CHUNK + 268
+                assert result['trace']['write'].get('writer.member_splice_bytes') == len(rows) * frame, result['trace']
+                read_bytes = result['trace']['first_read'].get('reader.member_splice_bytes', 0)
+                assert 0 < read_bytes <= len(rows) * frame and read_bytes % frame == 0, result['trace']
         assert not list(Path('/sys/fs/fuse/connections').iterdir()) and not command('zpool', 'list', '-Ho', 'name')
     print(json.dumps(result), flush=True)
 
@@ -184,5 +233,6 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('arm', choices=('native', 'detached', 'hosted', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
+    parser.add_argument('--trace', action='store_true', help='diagnostic member syscall counts; do not time against OpenZFS')
     parser.add_argument('--files', type=int, choices=(4, 16), default=16)
     scenario(parser.parse_args())
