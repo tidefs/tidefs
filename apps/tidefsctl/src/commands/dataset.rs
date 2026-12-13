@@ -1598,90 +1598,87 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         ("sync", LivePoolAdminArg::String(args.sync.clone())),
     ]);
     let property_set = property_set_from_assignments(&properties);
-    let (dataset_id, geometry) = if let Some(devs) = devices_ref.filter(|devs| !devs.is_empty()) {
-        let config = scan_device_pool_config(&target.pool, devs, command);
-        let lock_dir = PathBuf::from("/run/tidefs/import");
-        let import_owner = match tidefs_pool_import::pool_import_owned(devs, &lock_dir, false, None)
-        {
+    let (devs, config) = route_dataset_devices(
+        &target.pool, devices_ref, "create", command, args.json, live_args.clone(),
+    );
+    let (dataset_id, geometry) = (|| {
+        use tidefs_local_object_store::pool::AdmittedPoolOpen;
+
+        let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+            devs, Path::new("/run/tidefs/import"), config.pool_uuid,
+        ) {
             Ok(owner) => owner,
             Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
                 super::live_owner::route_imported_with_format_and_args(
-                    "dataset",
-                    "create",
-                    &target.pool,
-                    pool_uuid,
-                    args.json,
-                    live_args,
+                    "dataset", "create", &target.pool, pool_uuid, args.json, live_args,
                 )
             }
-            Err(err) => {
-                exit_dataset_error(command, format!("pool import failed: {err}"), args.json)
-            }
+            Err(error) => return Err(format!("pool import failed: {error}")),
         };
-        let metadata_dir =
-            super::offline_pool::metadata_dir("dataset", "create", &config.pool_uuid);
-        let result = (|| -> Result<_, String> {
-            let mut runtime = PoolRuntime::open_block_devices(
-                &metadata_dir,
-                devs,
-                &target.pool,
-                PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-                &StoreOptions::default(),
-            )
-            .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))?;
+        let metadata_dir = super::offline_pool::metadata_dir("dataset", "create", &config.pool_uuid);
+        let options = StoreOptions::default();
+        let preflight = (|| {
+            let admitted = &owner.imported().config;
+            if admitted.pool_name != target.pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
+                return Err("opened member name or export state no longer matches the requested Pool".into());
+            }
+            let read_only = owner
+                .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+                .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+            let runtime = PoolRuntime::open(read_only)
+                .map_err(|error| format!("read-only catalog open failed: {error}"))?;
+            require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
+            match object_type {
+                DatasetTypeArg::Filesystem => super::required_root_authentication_key(command).map(Some),
+                DatasetTypeArg::Volume => Ok(None),
+            }
+        })();
+        let key = match preflight {
+            Ok(key) => key,
+            Err(error) => return match owner.export() {
+                Ok(()) => Err(error),
+                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+            },
+        };
+        let recover = |error| {
+            format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+        };
+        let writable = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+            .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
+        owner.activate_admitted_labels()
+            .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
+        let mut runtime = PoolRuntime::open(writable)
+            .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
+        let created = (|| {
             require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
             let dataset_id = runtime.next_named_dataset_id().map_err(|error| error.to_string())?;
             let geometry = match object_type {
-                DatasetTypeArg::Filesystem => {
-                    let root_authentication_key = super::root_authentication_key_or_exit(command);
-                    tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
-                        &mut runtime,
-                        &full_path,
-                        dataset_id,
-                        property_set.to_key_value_blob(),
-                        DatasetFlags::default_create(),
-                        sync_guarantee,
-                        root_authentication_key,
-                    )
-                    .map(|_| None)
-                    .map_err(|err| format!("failed to create canonical Pool filesystem: {err}"))
-                }
-                DatasetTypeArg::Volume => runtime
-                    .create_volume(
-                        &full_path,
-                        dataset_id,
-                        capacity.expect("volume capacity was validated"),
-                        property_set.to_key_value_blob(),
-                        DatasetFlags::default_create(),
-                        sync_guarantee,
-                    )
-                    .map(Some)
-                    .map_err(|err| format!("failed to create canonical Pool volume: {err}")),
+                DatasetTypeArg::Filesystem => tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
+                    &mut runtime, &full_path, dataset_id, property_set.to_key_value_blob(),
+                    DatasetFlags::default_create(), sync_guarantee, key.expect("filesystem key was validated"),
+                )
+                .map(|_| None)
+                .map_err(|error| format!("failed to create canonical Pool filesystem: {error}")),
+                DatasetTypeArg::Volume => runtime.create_volume(
+                    &full_path, dataset_id, capacity.expect("volume capacity was validated"),
+                    property_set.to_key_value_blob(), DatasetFlags::default_create(), sync_guarantee,
+                )
+                .map(Some)
+                .map_err(|error| format!("failed to create canonical Pool volume: {error}")),
             }?;
             Ok((dataset_id, geometry))
         })();
-        let export_result = import_owner
-            .export()
-            .map_err(|err| format!("failed to export Pool after {command}: {err}"));
-        match (result, export_result) {
-            (Ok(geometry), Ok(())) => geometry,
-            (Err(error), Ok(())) => exit_dataset_error(command, error, args.json),
-            (Ok(_), Err(export_error)) => exit_dataset_error(command, export_error, args.json),
-            (Err(error), Err(export_error)) => exit_dataset_error(
-                command,
-                format!("{error}; additionally {export_error}"),
-                args.json,
-            ),
+        if runtime.publication_requires_reopen() {
+            return Err(recover(created.err().unwrap_or_else(|| "create requires reopen".into())));
         }
-    } else {
-        super::live_owner::route_with_format_and_args(
-            "dataset",
-            "create",
-            &target.pool,
-            args.json,
-            live_args,
-        )
-    };
+        drop(runtime);
+        match (created, owner.export()) {
+            (result, Ok(())) => result,
+            (Ok(_), Err(error)) => Err(format!("dataset creation committed but Pool export failed: {error}")),
+            (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
+        }
+    })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
     if args.json {
         print_json_or_exit(serde_json::json!({
