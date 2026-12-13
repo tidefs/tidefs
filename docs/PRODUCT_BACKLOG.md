@@ -12746,9 +12746,11 @@ verified the exact births that the live file, snapshot and clone retain.
 The [mounted allocation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#mounted-file-commits-select-detached-space) now selects that evidence with ordinary file sync.
 Both selector cuts recovered the expected allocation, and live and snapshot
 scrub detected body damage. The [shared READ trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-reads-keep-released-slots-pinned)
-kept a slot pinned across a timed-out reply. It also measured the same READ
-capacity across two Pool owners. Next, route detached-body writes through the
-separate shared WRITE service while the Pool retains allocation and selection.
+kept a slot pinned across a timed-out reply and verified shared capacity across
+two Pool owners. The [shared WRITE trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-writes-do-not-select-the-root)
+verified the same width control for writes. The Pool still selected the file
+and allocation together. Next, remove the whole-Pool mutation exclusion for
+this path and qualify timeout and integrity under the combined carrier.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 

@@ -259,9 +259,9 @@ Pool B completed before A was released. Both payloads matched in full.
 
 The implementation and reproducer are on `experiment/detached-shared-read`.
 The tests cover aligned 128 KiB direct reads on disposable file-backed
-singletons. The writes used ordinary FUSE and the Pool publisher. This does
-not qualify shared detached WRITE, the buffered read path, or a matched
-OpenZFS performance claim.
+singletons. The writes in that run used ordinary FUSE and the Pool publisher.
+The following trial covers a scoped shared WRITE path. Buffered reads and
+matched OpenZFS performance remain unverified.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -269,3 +269,32 @@ OpenZFS performance claim.
 | Cross-Pool reproducer | `41d252aa2bc44a8a50ebb82a0c02fb40119c5e49` |
 | Linux held-read log | `990e4927475e97255acb382a9a56e9f7d0bbaa41243b03f0b7ee749ca79fb961` |
 | Linux shared width log | `a7d7441dde703892676f55dd989d7793a8270565c94cde54e13516112cc529fc` |
+
+
+## Shared host writes do not select the root
+
+For one plain 128 KiB buffered write followed by `fsync`, the Pool reserved
+a detached slot and sent the frame to the shared WRITE service. The owner
+verified the written frame before the canonical selector made the file and
+its allocation visible. While the worker was held, neither selector changed
+and `fsync` did not reply. A read on an already-open handle to an unrelated
+file returned exact bytes on the same mount.
+
+In the success case, `fsync` acknowledged the selected file and read-only
+import verified it. In the process-cut case, the worker wrote the frame
+after the owner died. Neither selector changed, and read-only import saw
+the old empty file. Both cases preserved the unrelated file.
+
+Two separate Pool owners then used one shared WRITE service. At width one,
+Pool B's `fsync` waited for Pool A. At width two, B synced before A was
+released. Both Pools reopened with exact payload and guard bytes. The
+experiment still parks other mutations in the same Pool while the worker
+holds the slot. It does not qualify same-Pool write/write progress or power
+loss.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Implementation | `e817863706ebf0d841934d6cae69720922876953` |
+| Cross-Pool reproducer | `a5c7d045a4265112a94932d434e1669c518a7e68` |
+| Linux held-write log | `f674960234ae1fb89d49639f944be078e171a65a4bb7a468aa81801abe90ed7c` |
+| Linux WRITE width log | `d02f8b70140973bf22fc7dccaa01ace1ee7841beffda75ad5878577ea56b0690` |
