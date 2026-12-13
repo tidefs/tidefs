@@ -1486,8 +1486,12 @@ const fn placement_role_from_replay(role: PlacementReplayShardRole) -> Placement
     }
 }
 
+fn placement_device_id(guid: &[u8; 16]) -> u64 {
+    u64::from_le_bytes(guid[..8].try_into().unwrap())
+}
+
 fn placement_target_device_id(target: &PlacementReceiptTarget) -> u64 {
-    u64::from_le_bytes(target.device_guid[..8].try_into().unwrap())
+    placement_device_id(&target.device_guid)
 }
 
 fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
@@ -2887,16 +2891,56 @@ fn checked_successor_topology_generation(current: u64) -> Option<u64> {
     current.checked_add(1)
 }
 
-fn generate_unique_device_guid(existing: &[[u8; 16]]) -> Result<[u8; 16]> {
+fn replacement_roster_replay_ids(roster: &[[u8; 16]]) -> Result<BTreeSet<u64>> {
+    let mut ids = BTreeSet::new();
+    for guid in roster {
+        if !ids.insert(placement_device_id(guid)) {
+            return Err(StoreError::InvalidOptions {
+                reason: "replacement roster has ambiguous placement replay IDs",
+            });
+        }
+    }
+    Ok(ids)
+}
+
+fn generate_replacement_device_guid(
+    roster: &[[u8; 16]],
+    mut generate: impl FnMut() -> [u8; 16],
+) -> Result<[u8; 16]> {
+    let ids = replacement_roster_replay_ids(roster)?;
     for _ in 0..64 {
-        let candidate = rand::random();
-        if candidate != [0; 16] && !existing.contains(&candidate) {
+        let candidate = generate();
+        if candidate != [0; 16] && !ids.contains(&placement_device_id(&candidate)) {
             return Ok(candidate);
         }
     }
     Err(StoreError::InvalidOptions {
-        reason: "could not generate a unique nonzero device GUID",
+        reason: "could not generate a nonzero replacement GUID with a unique placement replay ID",
     })
+}
+
+fn require_replacement_replay_scope(
+    roster: &[[u8; 16]],
+    evidence: &DeviceReplacementEvidenceMarker,
+) -> Result<()> {
+    // While replacement is unfinished, either incarnation may still be
+    // named by a receipt. The selected roster supplies one at this slot;
+    // durable evidence supplies the other. Compare the full GUIDs first.
+    let other = match roster.get(evidence.device_index) {
+        Some(guid) if *guid == evidence.old_device_guid => evidence.new_device_guid,
+        Some(guid) if *guid == evidence.new_device_guid => evidence.old_device_guid,
+        _ => {
+            return Err(StoreError::InvalidOptions {
+                reason: "replacement evidence does not match the durable roster slot",
+            });
+        }
+    };
+    if replacement_roster_replay_ids(roster)?.contains(&placement_device_id(&other)) {
+        return Err(StoreError::InvalidOptions {
+            reason: "replacement evidence has an ambiguous placement replay ID",
+        });
+    }
+    Ok(())
 }
 
 /// Discover the current logical subjects whose authoritative placement receipt
@@ -6898,13 +6942,13 @@ impl Pool {
     }
 
     fn device_id_for_index(&self, idx: usize) -> u64 {
-        u64::from_le_bytes(self.device_guid_for_index(idx)[..8].try_into().unwrap())
+        placement_device_id(&self.device_guid_for_index(idx))
     }
 
     fn device_index_for_device_id(&self, device_id: u64) -> Option<usize> {
         self.device_guids
             .iter()
-            .position(|guid| u64::from_le_bytes(guid[..8].try_into().unwrap()) == device_id)
+            .position(|guid| placement_device_id(guid) == device_id)
     }
 
     fn resolve_receipt_target(&self, target: &PlacementReceiptTarget) -> Option<usize> {
@@ -14761,7 +14805,7 @@ impl Pool {
         if !self
             .device_guids
             .iter()
-            .map(|guid| u64::from_le_bytes(guid[..8].try_into().unwrap()))
+            .map(placement_device_id)
             .all(|device_id| unique_replay_device_ids.insert(device_id))
         {
             return Err(StoreError::InvalidOptions {
@@ -16014,6 +16058,7 @@ impl Pool {
             .ok_or(StoreError::InvalidOptions {
                 reason: "device to replace not found in pool",
             })?;
+        replacement_roster_replay_ids(&self.durable_device_guids)?;
         let (_, minimum_raw_capacity) = retained_byte_member(old)?;
         let opened = self.open_lifecycle_candidate(config, minimum_raw_capacity)?;
         Ok(opened.map(|(file, capacity)| OpenReplacementCandidate {
@@ -16086,6 +16131,7 @@ impl Pool {
                     reason: "missing-member rebuild request does not match durable evidence",
                 });
             }
+            require_replacement_replay_scope(&self.durable_device_guids, &evidence)?;
             evidence.state = ReplacementRebuildStatusState::Pending;
             evidence.subjects_failed = 0;
             (evidence, true)
@@ -16119,6 +16165,8 @@ impl Pool {
                     reason: "missing-member rebuild candidate must be a distinct same-backing byte-addressable data member",
                 });
             }
+            let new_device_guid =
+                generate_replacement_device_guid(&self.durable_device_guids, rand::random)?;
             let total_subjects =
                 discover_replacement_rebuild_subject_count(self, missing_device_guid)?;
             let topology_epoch = checked_successor_topology_generation(self.placement_epoch)
@@ -16128,7 +16176,7 @@ impl Pool {
             let evidence = DeviceReplacementEvidenceMarker {
                 pool_guid: self.pool_guid,
                 old_device_guid: missing_device_guid,
-                new_device_guid: generate_unique_device_guid(&self.durable_device_guids)?,
+                new_device_guid,
                 topology_epoch,
                 device_index: missing_index,
                 old_path: PathBuf::new(),
@@ -16377,6 +16425,14 @@ impl Pool {
             }
         }
 
+        if let Some(evidence) = self
+            .replacement_evidence
+            .as_ref()
+            .filter(|evidence| evidence.state.is_active())
+        {
+            require_replacement_replay_scope(&self.durable_device_guids, evidence)?;
+        }
+
         if let Some(replacement) = self.replacement.as_ref().filter(|_| {
             self.replacement_evidence
                 .as_ref()
@@ -16550,6 +16606,8 @@ impl Pool {
                 });
             }
             let old_device_guid = self.device_guid_for_index(idx);
+            let new_device_guid =
+                generate_replacement_device_guid(&self.durable_device_guids, rand::random)?;
             let total_subjects = discover_replacement_rebuild_subject_count(self, old_device_guid)?;
             let successor_topology_generation = checked_successor_topology_generation(
                 self.placement_epoch,
@@ -16560,7 +16618,7 @@ impl Pool {
             let evidence = DeviceReplacementEvidenceMarker {
                 pool_guid: self.pool_guid,
                 old_device_guid,
-                new_device_guid: generate_unique_device_guid(&self.device_guids)?,
+                new_device_guid,
                 topology_epoch: successor_topology_generation,
                 device_index: idx,
                 old_path: old_path.to_path_buf(),
@@ -21828,11 +21886,10 @@ mod tests {
             None,
         );
 
-        let unrelated_guid = generate_unique_device_guid(&[
-            missing_device_guid,
-            survivor_device_guid,
-            prepared.new_device_guid,
-        ])
+        let unrelated_guid = generate_replacement_device_guid(
+            &[missing_device_guid, survivor_device_guid, prepared.new_device_guid],
+            rand::random,
+        )
         .expect("make a distinct GUID for the wrong-fence test");
         recovery.allocation_fenced_device_guid = Some(unrelated_guid);
         assert!(matches!(
@@ -22361,8 +22418,11 @@ mod tests {
         let evidence = DeviceReplacementEvidenceMarker {
             pool_guid: recovery.pool_guid,
             old_device_guid: missing_device_guid,
-            new_device_guid: generate_unique_device_guid(&recovery.durable_device_guids)
-                .expect("generate replacement GUID"),
+            new_device_guid: generate_replacement_device_guid(
+                &recovery.durable_device_guids,
+                rand::random,
+            )
+            .expect("generate replacement GUID"),
             topology_epoch: checked_successor_topology_generation(recovery.placement_epoch)
                 .expect("advance topology generation"),
             device_index: missing_index,

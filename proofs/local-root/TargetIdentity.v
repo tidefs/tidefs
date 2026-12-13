@@ -41,6 +41,28 @@ Proof.
       inversion A. subst. contradiction.
     + apply IH. intros x X. exact (H x (or_intror X)).
 Qed.
+(* Replacement can keep both the outgoing and incoming member addressable.
+   [rows] is the complete durable roster, including an absent member. The
+   exact slot check tells the caller which of the two GUIDs is not in it. *)
+Definition admits_replacement rows other :=
+  negb (existsb (fun m => key m =? key other) rows).
+
+Theorem replacement_scope_unique rows other :
+  NoDup (map key (other :: rows)) <->
+  NoDup (map key rows) /\ admits_replacement rows other = true.
+Proof.
+  simpl map. unfold admits_replacement. rewrite negb_true_iff.
+  assert (absent : existsb (fun m => key m =? key other) rows = false
+                   <-> ~ In (key other) (map key rows)).
+  { rewrite <- not_true_iff_false, existsb_exists. split.
+    - intros N I. apply N. apply in_map_iff in I as [m [H M]].
+      exists m. split; [exact M|now apply Nat.eqb_eq].
+    - intros N [m [M H]]. apply N. apply in_map_iff.
+      exists m. split; [now apply Nat.eqb_eq in H|exact M]. }
+  rewrite absent. split.
+  - intro U. inversion U; auto.
+  - intros [U A]. now constructor.
+Qed.
 End Roster.
 
 (* For a strict cap of one, a domain key must not split a real domain.
@@ -90,5 +112,6 @@ Qed.
 
 Print Assumptions ordered_targets.
 Print Assumptions resolver_exists.
+Print Assumptions replacement_scope_unique.
 Print Assumptions preserves_separation.
 Print Assumptions exact_partition.
