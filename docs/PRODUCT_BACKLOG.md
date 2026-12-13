@@ -32038,9 +32038,12 @@ exported single-member and mirrored Pools created with `--no-mount`, refused
 a missing volume and an incomplete mirror, and verified unchanged member
 bytes. Live owner routing and filesystem properties are unchanged.
 
-**Taken — snajpagent deeb, nonwriting repeat offline volume property updates.**
-Skip writable open for an unchanged local entry under the exact exported
-roster claim. Check a block-only mirror and leave live routing unchanged.
+**Unchanged offline volume overrides leave every member untouched.** On
+Linux, clearing an absent override and repeating the same local value left
+member bytes and modification times unchanged on block-only singleton and
+mirrored Pools. Real sets and clears survived reopen with unchanged volume
+geometry. A competing claim or incomplete mirror still refuses a no-op.
+Live routing is unchanged.
 
 **Offline volume property updates do not need a filesystem root.**
 `volume set --devices` validates the volume and assignment in the block
