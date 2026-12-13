@@ -20837,6 +20837,11 @@ comparison. Keep the candidate and runner at `c43a9885f` for reference. A
 future flash candidate needs a way to avoid displacing cheap warm reads
 and a qualified comparison on distinct cache and origin media.
 
+**Taken — Pool cache delivery:** exercise an explicit lower retained-byte
+ceiling on a managed Linux ublk reader. Keep the existing `(Pool, dataset)`
+reservation, fixed node cell size, and quorum checks. Compare with the default
+cell on the same RXE fixture; reject oversized ceilings before taking a grant.
+
 **Managed Linux ublk counts payload and entry storage in its RAM cell.**
 The existing 128 KiB allowance now covers retained payload and the entry
 table together. The frame limit remains 32, but the byte limit can evict
