@@ -1895,15 +1895,17 @@ fn offline_snapshot_hold_and_release_require_exclusive_admission() {
     .unwrap();
     fs.create_snapshot("retained").unwrap();
     fs.hold_snapshot("retained").unwrap();
+    fs.create_bookmark("anchor", "retained").unwrap();
     fs.close_mounted().unwrap();
     drop(fs);
 
-    let command = |operation| {
+    let command_for = |operation, target| {
         let mut cmd = ctl();
-        cmd.args(["snapshot", operation, &pool.name, "retained", "--devices"])
+        cmd.args(["snapshot", operation, &pool.name, target, "--devices"])
             .args(&members);
         cmd
     };
+    let command = |operation| command_for(operation, "retained");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
     let locks = Path::new("/run/tidefs/import");
@@ -1916,7 +1918,25 @@ fn offline_snapshot_hold_and_release_require_exclusive_admission() {
                 .finalize()
         })
     };
+    let modified = || {
+        members.each_ref().map(|member| fs::metadata(member).unwrap().modified().unwrap())
+    };
+    let refuse = |operation, target, reason| {
+        let before = modified();
+        let output = command_for(operation, target).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        // A writable import can restore the same label bytes on export.
+        assert_eq!(modified(), before, "{operation} {target} wrote a member");
+        assert!(!claim.exists());
+    };
     let before = digest();
+    for operation in ["hold", "release"] {
+        refuse(operation, "missing", "snapshot not found");
+        refuse(operation, "anchor", "cannot hold a bookmark");
+    }
+    assert_eq!(digest(), before);
     // Collect the old command outcomes for both mutations before asserting.
     let refused = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
         let record = fs::read(&claim).unwrap();
@@ -1965,6 +1985,9 @@ fn offline_snapshot_hold_and_release_require_exclusive_admission() {
     check(2, "hold", "held");
     check(1, "release", "released");
     check(0, "release", "released");
+    let unheld = digest();
+    refuse("release", "retained", "no active holds to release");
+    assert_eq!(digest(), unheld);
     assert_eq!(
         json(
             ctl()
