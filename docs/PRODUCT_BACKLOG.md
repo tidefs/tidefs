@@ -7651,6 +7651,13 @@ not physical power loss or native performance. Guest b851
 `m3-signed-alias-host.qRz53S` evidence manifest:
 `d83367701b708c8c0f957609d893ef79004a2d4c8561b771895371a6f83a0e23`.
 
+**Taken — session b851, guest reset and durability on the alias package.**
+Use the exact signed `tidefs/tidefs@2076d7804` install and its unmodified
+M4 fixtures to check real guest virtiofs and vhost-user-blk. Cover named
+exports, held writes at reset, exact host readback, replacement attachment,
+and explicit block sync or selector failure. Do not count these runs as
+clustered or physical FPGA acceptance.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
