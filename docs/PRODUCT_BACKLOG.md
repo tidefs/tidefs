@@ -24866,6 +24866,12 @@ Control throughput varied more than 35% from its median. This diagnostic
 neither establishes a speedup nor compares against OpenZFS. The runtime
 remains on `experiment/retained-allocation-union`.
 
+**Taken — Pool cache delivery: bound live inode allocation maps.**
+Charge derived live inode allocation rows to the mounted dataset and Pool
+RAM governor. Check that Linux FUSE can rewrite, sync, and reopen exact
+data when retention is refused. Keep receipt checks and authoritative
+space accounting; leave the retained snapshot union out of this slice.
+
 **Experimental — charge mounted snapshot allocation summaries to inode RAM.**
 `tidefs/tidefs@7b686e662` on `experiment/mounted-retained-root-charge`
 charges the exact root list and allocation rows to the mounted dataset
