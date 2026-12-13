@@ -164,7 +164,8 @@ with tempfile.TemporaryDirectory() as work:
             ('named-raw-needs-ranges', 'tidefs-local-object-store/src/pool/named_raw_needs_ranges.inc'),
             ('named-pack-reopen', 'tidefs-local-object-store/src/pool/named_pack_reopen.inc'),
             ('named-pack-same-inode', 'tidefs-local-object-store/src/pool/named_pack_same_inode.inc'),
-            ('named-pack-admission', 'tidefs-pool-runtime/src/named_pack_admission.inc')):
+            ('named-pack-admission', 'tidefs-pool-runtime/src/named_pack_admission.inc'),
+            ('named-pack-instance', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_instance.inc')):
         emitted = Path(work, rule + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*', emitted)
         code = here.parents[1] / 'crates' / code_path

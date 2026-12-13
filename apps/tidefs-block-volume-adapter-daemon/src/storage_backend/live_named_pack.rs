@@ -40,7 +40,7 @@ impl NamedPackControl {
     pub fn request(&self, volume: &str, action: NamedPackAction, instance: Option<&str>)
         -> Result<NamedPackObservation, String>
     {
-        if !matches!(action, NamedPackAction::Status) && instance != Some(self.instance()) {
+        if !include!("named_pack_instance.inc") {
             return Err("stale attachment instance; inspect live local-pack status".into());
         }
         let (reply, result) = mpsc::channel();

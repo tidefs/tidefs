@@ -433,3 +433,25 @@ Qed.
 
 Print Assumptions pack_funding_refusal_never_attempts_custody.
 Print Assumptions pack_selection_follows_funding_and_exact_custody.
+
+(* The attachment instance is an opaque name of this running backend.
+   Status only observes. Mutation admission does not authorize publication;
+   the owner must still check the dataset identity, funding and custody. *)
+Definition pack_instance_allows (status : bool) (current : nat) (request : option nat) :=
+  status || match request with Some instance => Nat.eqb instance current | None => false end.
+
+Theorem pack_mutation_requires_this_instance current request :
+  pack_instance_allows false current request = true -> request = Some current.
+Proof.
+  destruct request as [instance|]; cbn; try discriminate.
+  intros E. apply Nat.eqb_eq in E. now subst instance.
+Qed.
+
+Theorem pack_status_allows_observation_without_instance current :
+  pack_instance_allows true current None = true.
+Proof. reflexivity. Qed.
+
+Redirect "named-pack-instance" Eval vm_compute in
+  "matches!(action, NamedPackAction::Status) || instance == Some(self.instance())"%string.
+Print Assumptions pack_mutation_requires_this_instance.
+Print Assumptions pack_status_allows_observation_without_instance.
