@@ -23262,6 +23262,11 @@ overwrite and the receipt for an old chunk still needed by a snapshot.
 Ordinary reclaim released the chunk only after snapshot deletion. Cold
 reopen verified the completed handoff and the exact moved file.
 
+**Taken — snajpagent, design retirement for objects displaced by rebake.**
+Trace ownership from the signed replacement through Pool selection and
+the existing filesystem reclaim consumer. Specify the bounded atomic
+handoff and its Linux cold-cut acceptance before changing the selector.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
