@@ -68,11 +68,7 @@ pub struct SnapshotExportSummary {
 
 pub struct SnapshotExportSession {
     summary: SnapshotExportSummary,
-    engine: Option<VfsLocalFileSystem>,
-    /// Filesystem root path, stored for hold release on drop.
-    root: std::path::PathBuf,
-    /// Snapshot name, stored for hold release on drop.
-    snapshot_name: String,
+    engine: VfsLocalFileSystem,
 }
 
 impl SnapshotExportSession {
@@ -82,27 +78,8 @@ impl SnapshotExportSession {
     }
 
     #[must_use]
-    pub fn into_engine(mut self) -> VfsLocalFileSystem {
+    pub fn into_engine(self) -> VfsLocalFileSystem {
         self.engine
-            .take()
-            .expect("SnapshotExportSession engine already consumed")
-    }
-}
-
-impl Drop for SnapshotExportSession {
-    fn drop(&mut self) {
-        // Release the export hold. If the engine is still present
-        // (SnapshotExportSession dropped without into_engine()), close it
-        // first so the filesystem handle is released, then reopen to
-        // release the hold. If the engine was already consumed via
-        // into_engine(), skip the reopen attempt and leave the hold
-        // for stale-export-hold recovery on the next pool open.
-        if self.engine.take().is_some() {
-            // Engine dropped here (filesystem closed). Reopen to release.
-            if let Ok(mut fs) = LocalFileSystem::open(&self.root) {
-                let _ = fs.release_snapshot(&self.snapshot_name);
-            }
-        }
     }
 }
 
@@ -123,55 +100,26 @@ impl LocalFileSystem {
         Ok(normalized)
     }
 
-    pub fn open_snapshot_export(
-        root: impl AsRef<Path>,
+    /// Project a retained snapshot from an already admitted read-only Pool.
+    /// The caller must keep the exclusive import claim until the engine stops.
+    pub fn into_snapshot_export(
+        mut self,
         snapshot_name: impl AsRef<str>,
-        mut config: LocalFileSystemOpenConfig<'_>,
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Result<SnapshotExportSession> {
-        let root = root.as_ref();
-        let snapshot_name = snapshot_name.as_ref();
-        if config.block_devices.is_none() {
-            let device_path = Self::default_development_device_path(root);
-            if !device_path.exists() {
-                return Err(FileSystemError::SnapshotNotFound {
-                    name: snapshot_name.to_string(),
-                });
-            }
+        if !self.store.pool().is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot export requires a read-only Pool",
+            });
         }
-        // The exported engine is read-only, but the source Pool must remain
-        // writable long enough to publish and later release its durable
-        // snapshot hold. ReplayOnly is the narrow recovery policy that permits
-        // that bookkeeping without admitting repair writeback.
-        config.recovery_policy = RecoveryPolicy::ReplayOnly;
-        config.log_device_device_path = None;
-
-        let root_path = root.to_path_buf();
-        let snapshot_name_owned = snapshot_name.to_string();
-        let mut fs = Self::open_with_allocator_policy_and_root_authentication_key(root, config)?;
-        let (summary, exported_state) = fs.load_snapshot_export_state(&snapshot_name_owned)?;
-
-        // All fallible setup is complete. Acquire an export hold on the
-        // snapshot so deletion is blocked while the export session is active.
-        fs.hold_snapshot_tagged(&snapshot_name_owned, Some("export"))?;
-        fs.stop_background_scheduler();
-        fs.state = exported_state;
-        fs.auto_commit = false;
-        fs.uncommitted_mutation_count = 0;
-        fs.recovery_policy = RecoveryPolicy::ReadOnly;
-        fs.write_buffers.clear();
-        fs.pending_permits.clear();
-        fs.dirty_set = Default::default();
-
-        let owner = SharedPoolDatasetOwner::with_read_cache_budget(fs, read_cache_budget);
+        let (summary, exported_state) = self.load_snapshot_export_state(snapshot_name.as_ref())?;
+        self.stop_background_scheduler();
+        self.state = exported_state;
+        self.auto_commit = false;
+        let owner = SharedPoolDatasetOwner::with_read_cache_budget(self, read_cache_budget);
         let mut engine = VfsLocalFileSystem::from_shared_filesystem(owner).with_read_only();
         engine.set_timestamp_policy(TimestampPolicy::Noatime)?;
-        Ok(SnapshotExportSession {
-            summary,
-            engine: Some(engine),
-            root: root_path,
-            snapshot_name: snapshot_name_owned,
-        })
+        Ok(SnapshotExportSession { summary, engine })
     }
 
     pub fn extract_snapshot_file(
@@ -336,9 +284,11 @@ mod tests {
             fs.create_file("/after.txt", 0o644).expect("create after");
         }
 
-        let session = LocalFileSystem::open_snapshot_export(
-            root.path(), "snap0", open_config(), tidefs_cache_core::Governor::mounted_read_cache(),
-        )
+        let mut config = open_config();
+        config.recovery_policy = RecoveryPolicy::ReadOnly;
+        let session = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(root.path(), config)
+            .expect("open read-only filesystem")
+            .into_snapshot_export("snap0", tidefs_cache_core::Governor::mounted_read_cache())
             .expect("open export");
         let summary = session.summary().clone();
         assert_eq!(summary.snapshot.name, "snap0");

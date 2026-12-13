@@ -1686,6 +1686,7 @@ struct PreparedMount {
 fn prepare_mount(
     config: &MountConfig,
     mut import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
     mount: bool,
     managed_root: bool,
 ) -> Result<PreparedMount, String> {
@@ -1772,28 +1773,16 @@ fn prepare_mount(
     {
         // Snapshot export: open the snapshot's committed root as a
         // read-only namespace with no writeback, scrub, or reclaim.
-        use tidefs_local_filesystem::LocalFileSystemOpenConfig;
-        use tidefs_recovery_loop::RecoveryPolicy;
-
-        let open_config = LocalFileSystemOpenConfig {
-            options: StoreOptions::default(),
-            allocator_policy,
-            root_authentication_key: root_auth_key,
-            encryption: None,
-            compression: config.runtime.compression.clone(),
-            log_device_device_path: None,
-            recovery_policy: RecoveryPolicy::ReadOnly,
-            block_devices: config.block_devices.as_deref(),
-        };
+        let pool = snapshot_pool.ok_or("snapshot export requires a claimed read-only Pool")?;
+        let filesystem = PoolDatasetOwner::inspect_read_only_pool(pool, StoreOptions::default(), root_auth_key)
+            .map_err(|error| format!("open snapshot Pool: {error}"))?;
         #[cfg(target_os = "linux")]
         let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache_on_host();
         #[cfg(not(target_os = "linux"))]
         let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache();
         let admission = read_cache_budget.mounted_read_cache_host_status();
-        let session = PoolDatasetOwner::open_snapshot_export(
-            &config.backing_dir, snapshot_name, open_config, read_cache_budget,
-        )
-        .map_err(|e| format!("open snapshot export `{snapshot_name}`: {e}"))?;
+        let session = filesystem.into_snapshot_export(snapshot_name, read_cache_budget)
+            .map_err(|error| format!("open snapshot export `{snapshot_name}`: {error}"))?;
         eprintln!("snapshot export: cache host admission {admission}");
         let summary = session.summary().clone();
         eprintln!(
@@ -1802,13 +1791,8 @@ fn prepare_mount(
             summary.generation,
             summary.root_inode_id.get()
         );
-        let mut engine = session.into_engine();
-        engine
-            .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
-            .map_err(|e| format!("set snapshot export timestamp policy: {e}"))?;
-        engine = engine.with_read_only();
         let dataset_id: Option<DatasetId> = None;
-        (engine, None, dataset_id)
+        (session.into_engine(), None, dataset_id)
     } else {
         use tidefs_local_filesystem::{
             LocalFileSystemOpenConfig, MountedAccessReadonlyProbe, MountedAccessReadonlyProbeConfig,
@@ -2178,6 +2162,7 @@ fn prepare_mount(
 fn start_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
     mount: bool,
     managed_root: bool,
     exit_on_unmount: bool,
@@ -2189,7 +2174,7 @@ fn start_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
-    } = prepare_mount(config, import_owner, mount, managed_root)?;
+    } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
     let live_owner_engine = adapter.engine_handle();
@@ -2536,9 +2521,21 @@ impl From<CanonicalMount> for MountRequest {
 }
 pub fn run_mount(config: impl Into<MountRequest>) -> Result<(), String> {
     match config.into() {
-        MountRequest::Existing(c) => run_existing_mount(*c, true, false, false),
+        MountRequest::Existing(c) => run_existing_mount(*c, None, true, false, false),
         MountRequest::Canonical(c) => canonical_mount::run(c),
     }
+}
+
+/// Serve a retained snapshot until unmount. The caller must keep the exact
+/// offline Pool claim alive until this call returns and all mount I/O stops.
+pub fn run_claimed_snapshot_export(
+    config: MountConfig,
+    pool: tidefs_local_object_store::pool::Pool,
+) -> Result<(), String> {
+    if config.snapshot_name.is_none() || config.import_owner.is_some() || !pool.is_read_only() {
+        return Err("snapshot export requires an already claimed read-only Pool".into());
+    }
+    run_existing_mount(config, Some(pool), true, false, true)
 }
 
 /// Serve a local userspace import with an independently owned root FUSE session.
@@ -2550,9 +2547,9 @@ pub fn run_imported_pool(
 ) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     if mount {
-        return run_existing_mount(config, true, false, false);
+        return run_existing_mount(config, None, true, false, false);
     }
-    run_existing_mount(config, mount, true, exit_on_unmount)
+    run_existing_mount(config, None, mount, true, exit_on_unmount)
 }
 
 /// Bootstrap the TideFS FUSE mount lifecycle.
@@ -2570,6 +2567,7 @@ pub fn run_imported_pool(
 /// startup-unwind, or clean-export failure.
 fn run_existing_mount(
     mut config: MountConfig,
+    snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
     mount: bool,
     managed_root: bool,
     exit_on_unmount: bool,
@@ -2615,7 +2613,7 @@ fn run_existing_mount(
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root, exit_on_unmount) {
+    } = match start_mount(&config, import_owner.as_mut(), snapshot_pool, mount, managed_root, exit_on_unmount) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];

@@ -37,7 +37,7 @@ pub fn run_named_guest(
         adapter,
         shared_pool_owner,
         ..
-    } = match prepare_mount(&config, Some(&mut import), false, false) {
+    } = match prepare_mount(&config, Some(&mut import), None, false, false) {
         Ok(started) => started,
         Err(error) => return finish(Err(error), import.release_for_recovery()),
     };

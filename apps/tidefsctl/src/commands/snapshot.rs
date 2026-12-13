@@ -2916,11 +2916,14 @@ fn handle_export(args: SnapshotExportArgs) {
         process::exit(1);
     };
 
+    let members = [LocalFileSystem::default_development_device_path(&backing_dir)];
+    let selected = scan_device_pool_config(&pool_name, &members, "export");
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "export", &selected.pool_uuid);
     let config = tidefs_posix_filesystem_adapter_daemon::MountConfig {
         encryption: None,
         backing_dir,
         mountpoint: args.export_path.clone(),
-        pool_name: Some(pool_name),
+        pool_name: Some(pool_name.clone()),
         pool_redundancy_policy: tidefs_local_object_store::PoolRedundancyPolicy::default(),
         pool_uuid: None,
         foreground: true,
@@ -2938,7 +2941,16 @@ fn handle_export(args: SnapshotExportArgs) {
         runtime: tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default(),
     };
 
-    if let Err(err) = tidefs_posix_filesystem_adapter_daemon::run_mount(config) {
+    let exported = tidefs_pool_import::with_exported_pool(
+        &members, std::path::Path::new("/run/tidefs/import"), selected.pool_uuid, &metadata_dir, &StoreOptions::default(),
+        |pool| {
+            if pool.config().name != pool_name {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            tidefs_posix_filesystem_adapter_daemon::run_claimed_snapshot_export(config, pool)
+        },
+    ).map_err(|error| format!("offline Pool inspection refused: {error}")).and_then(|result| result);
+    if let Err(err) = exported {
         eprintln!("tidefsctl snapshot export: {err}");
         process::exit(1);
     }

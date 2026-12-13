@@ -50,3 +50,18 @@ Proof.
 Qed.
 
 Print Assumptions complete_inventory_requires_every_read.
+
+(* The same claim spans a mounted export, not just snapshot lookup. It
+   excludes writers until the reader stops; no persistent hold is needed. *)
+Definition export_claim (mounted admitted : bool) := mounted && admitted.
+Definition writer_allowed mounted admitted := negb (export_claim mounted admitted).
+
+Theorem mounted_export_excludes_writer admitted :
+  export_claim true admitted = true -> writer_allowed true admitted = false.
+Proof. unfold writer_allowed. intros H. now rewrite H. Qed.
+
+Theorem finished_export_releases_claim admitted : writer_allowed false admitted = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions mounted_export_excludes_writer.
+Print Assumptions finished_export_releases_claim.
