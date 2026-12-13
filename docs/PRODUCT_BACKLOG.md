@@ -1155,8 +1155,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     **Mixed volume sync:** the [installed trace](../validation/sustained-mirror-zvol/README.md#time-inside-mounted-volume-sync)
     found 31.585 s in Pool checkpoint preparation and 16.036 s in receipt
     selection out of 63.452 s in post-file volume sync. Cold recovery was
-    exact. Examine those two frames without changing the durability
-    boundary; this is separate from stand-alone ext4 and combined file sync.
+    exact. **Taken — session four: mixed checkpoint preparation.** Split
+    the 31.585 s at the mirror pair's join boundary before changing the
+    path. Within the joined phase, count overlapping member I/O once.
+    Keep the post-barrier verification and the ordered receipt choices.
+    This is separate from stand-alone ext4, combined file sync, and the
+    rejected experiment that reused prepared receipt reads.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit
