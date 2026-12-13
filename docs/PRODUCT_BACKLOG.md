@@ -1122,9 +1122,12 @@ evidence that it used combined file preparation.
      content map, reclaim queue and extent edits together. Count staged
      copies even when several precede one selected root. Require the full
      grant to survive all three schedules, not just the two that passed.
-     **Taken — session six:** derive a per-member metadata budget for
-     this grant in `design/pool-writeback-and-reuse.md` and check it
-     against the saved runs. No manifest or allocator implementation.
+     **[Fit both manifests inside one grant](design/pool-writeback-and-reuse.md#fit-both-manifests-inside-one-grant).**
+     Either full row list alone exceeds the available space without reuse.
+     Have the filesystem quote both transitions and Pool verify the joint
+     peak on each member. Record the first forced switch and the actual
+     space returned before each sync. Keep the 80 MiB grant, both copies
+     and the sibling volume. Test a cut on either side of the switch.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

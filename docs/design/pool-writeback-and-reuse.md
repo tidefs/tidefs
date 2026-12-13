@@ -661,6 +661,82 @@ same width and total bytes, the peak varied. This does not establish that
 the [installed mirror](../../validation/local-volume-snapshot-identity/README.md#spend-a-file-reservation-beside-a-named-volume)
 can return slots on that schedule.
 
+#### Fit both manifests inside one grant
+
+**Changing only the file map cannot fund the balanced grant if each
+sync still appends a full transaction manifest and nothing is reused.**
+The converse holds too. The filesystem describes each written chunk in
+two places. Pool must price both, plus the rest of the publication, before
+the caller chooses when to sync.
+
+**Work backwards from the disks.** Start at the saved 80 MiB grant in the
+[sync interval comparison](../../validation/local-volume-snapshot-identity/README.md#change-only-the-file-sync-interval)
+on `3e9f6fc58`, before the sibling volume edit. After the terminator and
+protected reserve, the three append tails have `B = (259459908, 194456422,
+194454270)` bytes. For each of `N = 5120` chunks, reserve one 16,652-byte
+copy on each of two distinct members and a 569-byte receipt on **all three**.
+Without reuse that leaves at most
+`sum(B) - N × (2 × 16652 + 3 × 569) = 469114280` bytes for everything
+else, including the volume edit, gaps, publication, reclaim and close.
+
+That total is not interchangeable between disks. For a proposed vector
+`M` of all those other costs, check `B[d] >= M[d] + 569 × N` everywhere.
+Then apply the [pair test](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots):
+
+```text
+slots[d] = min(N, floor((B[d] - M[d] - 569 × N) / 16652))
+sum(slots) >= 2 × N
+```
+
+For example, set `M[d] = N × m` on all three disks. At **29,084 bytes**
+per member per chunk the slots are `5120, 2560, 2560`. One byte more
+leaves `5120, 2559, 2559`. Enumerating all 13,114,881 ways to split the
+5,120 pairs among AB, AC and BC confirmed the maximum. Only `2560, 2560, 0`
+attained it. This is a ceiling for equal charges and freely placed chunks,
+not an allowance per index or a placement policy. Use actual member costs
+and constraints, including any earlier choices that pin a pair.
+
+**Check the two growing lists separately.** For each file publication,
+match the two `VLFSPLAN` copies to their receipt and the next Pool root.
+Decode [44-byte rows](../../crates/tidefs-local-filesystem/src/encoding.rs).
+The role 5 keys matched exactly the non-hole chunks through that root,
+and the role 4 key matched the file content manifest. All 1,702 transaction
+manifests across the three runs were [inline](../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs).
+Even the completed file had only 5,202 rows (228,924 bytes), below the
+512 KiB paging threshold. At 1,621 whole-grain syncs, chunk rows alone
+accounted for 115,687,528 of the 119,254,400 transaction manifest bytes.
+
+If each sync after chunk `j` keeps appending `j` rows of width `w` twice,
+the [cumulative cost](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync)
+through `k` chunks is `w × k × (k + 1)`. Hold space for **all** payloads
+and their receipts from the start. Ignore even the list headers and give
+the rows the entire remaining 469,114,280 bytes:
+
+| Rows copied at each sync | Bytes through 5,120 chunks | First sync over that budget |
+| --- | ---: | ---: |
+| Content references only (40 bytes) | 1,048,780,800 | 3,425 |
+| Transaction chunk rows only (44 bytes) | 1,153,658,880 | 3,265 |
+| Both | 2,202,439,680 | 2,363 |
+
+These are projections, not observed refusal points. Subtract the actual
+file payload and its receipts from measured log growth. The other costs
+were 2,709,163 bytes with one final sync, 44,744,485 at MiB boundaries
+and 444,208,169 at the failed prefix. Even subtracting both manifest types
+and their receipts from that prefix leaves 213,354,403 bytes. Measure the
+reclaim queue and extent edits too. Their future cost need not be linear.
+
+**Switch before the promise becomes unaffordable.** The filesystem should
+quote inline and [changed-path](bounded-metadata-publication.md#publish-the-changed-paths)
+encodings over the unpaid range. Include the transition itself, both live
+forms, every staged copy and the authenticated root. Pool checks the joint
+plan at each peak. Credit only space demonstrably reusable by then. Keep
+the inline form only if the next edit leaves a funded way to finish,
+including any later switch. Otherwise switch now while the old root can
+still recover. If neither plan fits, refuse a **new** promise or competing
+work. Never shrink an existing grant. Repeat after import with the actual
+remaining range, retained pins and earlier placements. Do not rely on a
+future large sync or a specific file size to trigger paging.
+
 #### Spend equal grants after filling a named volume
 
 On the default Linux install of `67ef41f22`, the mounted filesystem still
