@@ -130,6 +130,7 @@ pub struct PackedVolume {
     cut: Arc<Cut>,
     rows: BTreeMap<u64, PackedFrame>,
     store: Arc<PackDirectory>,
+    complete: bool,
     removed_on_refusal: Option<RootStamp>,
 }
 /// Owns the exact immutable candidate whose pins passed the charge check.
@@ -248,6 +249,9 @@ impl AttachedVolume {
     ) -> Result<(), Error> {
         let ChargeCheckedPlacement(copy) = checked;
         copy.cut.check(self)?;
+        if !copy.complete && self.packed.is_some() {
+            return Err(Error::StalePackCopy);
+        }
         #[cfg(target_os = "linux")]
         copy.store.check_directory_quota()?;
         self.packed = Some(copy);
@@ -273,7 +277,7 @@ impl AttachedVolume {
         Ok(self.take_pack_copy(store))
     }
     pub fn packed_root(&self) -> Option<RootStamp> {
-        self.packed.as_ref().map(PackedVolume::stamp)
+        self.packed.as_ref().filter(|copy| copy.complete).map(PackedVolume::stamp)
     }
     pub fn mapped_pack_frames(&self) -> usize {
         self.packed.as_ref().map_or(0, |p| p.rows.len())
@@ -577,6 +581,23 @@ impl VolumePackPlan {
         Ok(())
     }
 
+    /// Only a cold owner can publish this partial copy. Every row has
+    /// already passed `accept`; the refused batch is not part of `done`.
+    pub(crate) fn first_prefix(&self, v: &AttachedVolume) -> Result<Option<PackedVolume>, Error> {
+        self.cut.check(v)?;
+        if v.packed.is_some() || self.done.is_empty() || self.done.len() >= self.rows.len() {
+            return Ok(None);
+        }
+        Ok(Some(PackedVolume {
+            remote: None,
+            cut: self.cut.clone(),
+            rows: self.rows.iter().map(|(q, _)| *q).zip(self.done.iter().cloned()).collect(),
+            store: self.destination.clone(),
+            complete: false,
+            removed_on_refusal: None,
+        }))
+    }
+
     pub fn finish(self, v: &AttachedVolume) -> Result<PackedVolume, Error> {
         self.cut.check(v)?;
         if self.done.len() != self.rows.len() {
@@ -592,6 +613,7 @@ impl VolumePackPlan {
                 .zip(self.done)
                 .collect(),
             store: self.destination,
+            complete: true,
             removed_on_refusal: None,
         })
     }

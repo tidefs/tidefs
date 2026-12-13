@@ -29,6 +29,9 @@ GROWTH_RACE = sys.argv[4:] == ['growth-refusal-new-root']
 GROWTH_STALE = sys.argv[4:] == ['growth-retry-stale']
 GROWTH_RETRY = sys.argv[4:] == ['growth-retry'] or GROWTH_STALE
 GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal'] or GROWTH_RETRY or GROWTH_RACE
+FIRST_PREFIX_CONTROL = sys.argv[4:] == ['first-prefix-control']
+FIRST_PREFIX_RACE = sys.argv[4:] == ['first-prefix-new-root']
+FIRST_PREFIX = sys.argv[4:] == ['first-prefix'] or FIRST_PREFIX_CONTROL or FIRST_PREFIX_RACE
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
@@ -90,7 +93,7 @@ INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
-                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -332,6 +335,74 @@ def pack_open_count(path):
         yield count
     finally:
         os.close(watch)
+
+
+def first_prefix(left, right):
+    gate = ROOT / 'first-refusal'
+    gate.mkdir()
+    tail = 2 * BLOCK
+    head_value = 0x21
+    with right.attached('first-prefix', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('first-prefix', follow=True, gate=gate) as (a, log):
+            seq_a = left.diskseq
+            try:
+                until((gate / 'refused').exists, log.read_text)
+                first, = left.packs()
+                with first.open('rb') as pin:
+                    inode = os.fstat(pin.fileno()).st_ino
+                    assert project_charge(left.project) == (16, 4 * BLOCK)
+                    exact(a, 0x21)
+                    exact(a, 0x42, tail)
+                    if FIRST_PREFIX_RACE:
+                        head_value = 0x63
+                        write(a, head_value)
+                        exact(a, head_value)
+                    (gate / 'release').touch()
+                    until((gate / 'retry-refused').exists, log.read_text)
+                    if FIRST_PREFIX_CONTROL or FIRST_PREFIX_RACE:
+                        # The held descriptor prevents the discarded first
+                        # pack's charge from funding an intermediate rebuild.
+                        assert not left.packs() and os.fstat(pin.fileno()).st_nlink == 0
+                        exact(a, head_value)
+                        if FIRST_PREFIX_RACE:
+                            print('stale refusal did not publish the first pack; exact successor bytes', flush=True)
+                        else:
+                            print('control discarded the first pack; exact member fallback', flush=True)
+                    else:
+                        assert left.packs() == {first} and first.stat().st_ino == inode
+                        assert_pack_reads(first, a, 0x21)
+                        with pack_open_count(first) as opens:
+                            exact(a, 0x42, tail)
+                            assert opens() == 0, 'tail read used the wrong pack'
+                        print('first pack served reads after repeated EDQUOT; exact tail fallback', flush=True)
+                    assert project_charge(left.project) == (16, 4 * BLOCK)
+                    assert right.diskseq == seq_b
+                    assert_pack_reads(sibling, b, 0x32)
+                set_limit(left.project, 28)
+                until(lambda: len(left.packs()) == 2, log.read_text)
+                assert left.diskseq == seq_a
+                # The first canonical frame for the tail begins before the
+                # direct block and can start with zero padding.
+                head = pack_at(left, head_value)
+                (second,) = left.packs() - {head}
+                assert_pack_reads(head, a, head_value)
+                assert_pack_reads(second, a, 0x42, tail)
+                assert project_charge(left.project) == (28, 7 * BLOCK)
+                if not FIRST_PREFIX_CONTROL and not FIRST_PREFIX_RACE:
+                    assert head == first and head.stat().st_ino == inode
+            finally:
+                (gate / 'release').touch()
+        assert not left.packs() and quota(left.project) == BLOCK
+        assert right.diskseq == seq_b
+        assert_pack_reads(sibling, b, 0x32)
+        with left.attached('first-prefix-cold', readonly=True) as (a, _):
+            exact(a, head_value)
+            exact(a, 0x42, tail)
+    with right.attached('first-prefix-cold', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: both packs served on the original device after quota returned; both members reopened exact', flush=True)
 
 
 def growth_refusal(left, right):
@@ -3275,7 +3346,7 @@ for v, value in ((left, 0x21), (right, 0x32)):
         offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
         write(disk, value, offset)
         exact(disk, value, offset)
-        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
+        if (REUSE or PREFIX or FIRST_PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
         if REMOVED_PACK and v is left:
@@ -3448,6 +3519,10 @@ if HOLE_REFILL:
 
 if GROWTH_REFUSAL:
     growth_refusal(left, right)
+    sys.exit(0)
+
+if FIRST_PREFIX:
+    first_prefix(left, right)
     sys.exit(0)
 
 if RACE:

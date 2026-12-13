@@ -29120,10 +29120,14 @@ verified pack on the same ublk attachment without a write or quota change.
 Both members reopened with exact bytes. This is external quota enforcement,
 not native TideFS tier accounting or physical NVMe qualification.
 
-**Taken — Pool cache delivery:** check whether a cold local ublk
-`--pack-follow` can keep its first verified pack after the next pack hits
-its hard quota. The same device must read uncached ranges from the member
-and fill after quota returns. Excludes named authority packs and mirrors.
+**Fixed — a cold local ublk follow worker keeps verified packs under quota
+pressure.** In the [Linux ublk and ext4 regression](../validation/auxiliary-project-quota/README.md#keep-the-first-verified-pack-under-quota-pressure),
+the old worker discarded the first pack when the second hit `EDQUOT`.
+The fixed worker served the first pack at the same 16 KiB limit and read
+the uncached range from the member. At 28 KiB it cached both ranges on
+the same attachment. A refusal from a superseded root did not install
+its prefix. Both members reopened exactly. Mirrors and authoritative
+named packs are unchanged.
 
 **Recover auxiliary follow packs after capacity returns.** The worker
 retries anonymous `ENOSPC` or `EDQUOT` for the same committed root with

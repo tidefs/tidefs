@@ -66,6 +66,25 @@ withdraws a placement. In this overwrite case, the next attempt also
 receives `EDQUOT`, this time on the current root, before retiring the
 changed pack and installing its replacement under the same limit.
 
+## Keep the first verified pack under quota pressure
+
+Run the same `run.sh` command with `first-prefix`. The cold attachment
+starts with two committed ranges and a 16 KiB ext4 project quota: 4 KiB
+for the directory and 12 KiB for one pack. The second pack hits real
+`EDQUOT`. The first pack must keep serving direct reads, and reads of the
+uncached range must return exact member bytes. After the test raises the
+limit to 28 KiB, both packs must serve reads on the original device, with
+the first pack still on its original inode. The sibling keeps its own
+pack, and both members reopen with exact bytes.
+
+On Linux `7.0.0-44-generic`, the unchanged CLI at `tidefs/tidefs@b7a1fc5c4`
+discarded the first pack (`first-prefix-control`). The fixed build kept it
+through repeated refusal. `first-prefix-new-root` holds the first quota
+error while a write changes the root. The old prefix must not install;
+the same device must read and later cache the successor. This checks local
+quota enforcement and read routing, not throughput, physical NVMe, or a
+cluster-wide tier limit.
+
 ## Keep a verified pack when growth reaches quota
 
 Append `growth-refusal` to run the append test. A 16 KiB project limit
