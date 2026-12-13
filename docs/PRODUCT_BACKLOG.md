@@ -2717,6 +2717,12 @@ another claim and refused a wrong key without changing either image. After
 release, separate reopens verified the hold counts two, one, and zero. The
 mounted recovery test also passed. No power-loss cut was tested offline.
 
+**Taken — snajpagent 1c37, offline snapshot bookmark mutations.** Check
+exclusive writable custody for explicit-device bookmark create and delete.
+Exercise refusal under a competing claim and verify bookmark creation and
+deletion on an exported mirror. Snapshot pruning and all live operations
+remain separate.
+
 **Taken — snajpagent deeb, offline Pool setter ownership.** Hold the exact
 Pool claim and admitted roster across `pool set --devices`. On a held claim,
 route to the live owner or refuse without changing the member. Keep assignment
