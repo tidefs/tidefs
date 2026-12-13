@@ -25235,6 +25235,10 @@ distinguished an exact trailing label with a blank leading range from two
 exact copies. Damaged roots or label bytes caused refusal without a write.
 No guarded creation, retry writer, or import was enabled.
 
+**Taken — snajpagent 065d, restore the Pool creation build after guarded-publication refactoring.**
+Remove the unused label `DeviceClass` import rejected by the workspace lints;
+verify a Linux build and Pool creation tests.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
