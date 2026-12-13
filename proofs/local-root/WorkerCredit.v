@@ -111,6 +111,15 @@ Theorem serial_owner_cannot_bypass_held_permit owner :
   serial_pack_route owner (snd (try_early_serial true)) <> Some true.
 Proof. now destruct owner. Qed.
 
+(* The pin funds the map-backed path, not a serial pack after failure.
+   Once the walk declines, only a successful serial permit funds packing. *)
+Definition pack_after_map_walk (verified owner permit : bool) : option bool :=
+  if verified then Some true else serial_pack_route owner permit.
+
+Theorem failed_map_walk_needs_serial_permit owner permit :
+  pack_after_map_walk false owner permit = Some true -> permit = true.
+Proof. now destruct owner, permit. Qed.
+
 (* One coordinate of a shared host budget, after idle recall. The head is
    ready except for credit. Later work must pass every coordinate together.
    Returns are actual releases, not timeouts or expected completions. *)

@@ -1596,10 +1596,9 @@ fn flush_standalone_volume<'a>(
     if !admission.closed() {
         let pinned = volume.pin_standalone_flush_map(&guard).map_err(map_pool_runtime_error)?;
         if pinned.is_some() || (volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root()) {
-            let _permit = if pinned.is_some() {
+            let permit = if pinned.is_some() {
                 None
             } else {
-                // Owner admission does not grant detached packing space.
                 let Ok(permit) = runtime.early_serial.try_lock() else {
                     return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
                 };
@@ -1615,11 +1614,13 @@ fn flush_standalone_volume<'a>(
                     return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
                 }
             }
-            // A missing or declined observation leaves the map read to the
-            // live owner. The private dirty leaves can still be packed here.
-            if let Some(prepared) = volume.prepare_local_flush() {
-                let mut guard = lock_pool_runtime(runtime)?;
-                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            // A declined map walk dropped its pin. It cannot fund a serial pack.
+            let permit = permit.or_else(|| runtime.early_serial.try_lock().ok());
+            if let Some(_permit) = permit {
+                if let Some(prepared) = volume.prepare_local_flush() {
+                    let mut guard = lock_pool_runtime(runtime)?;
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
             }
             guard = lock_pool_runtime(runtime)?;
         }
