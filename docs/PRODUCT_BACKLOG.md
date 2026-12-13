@@ -22117,6 +22117,11 @@ exact bytes, returned every surviving grant, and refused a new writer
 while quorum still reported the exact lost reader grant. The test did
 not reclaim the lost grant or qualify competitive performance.
 
+**Taken — Pool cache delivery:** expose the experimental block dataset's
+committed peer RAM charges through quorum-confirmed volume status. Check a
+charged reader, an uncharged reader and minority refusal without changing
+admission, grant return, or the data path.
+
 The ordered RAM port (`experiment/current-ordered-peer-ram`, `eb2e96e13`)
 passed the delegation proof audit, replay tests, and a journal compatibility
 test. Uncapped volume and filesystem domains kept their existing wire
