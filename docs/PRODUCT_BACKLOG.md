@@ -1753,6 +1753,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, refuse a file-backed loop on the serving ublk disk.**
+Check the backing inode's block dependency before a live named pack probe.
+Reproduce with ext4 on a loop above the serving attachment, then verify both
+refusal and usable independent loop backing on that attachment.
+
 **Live ublk pack admission follows bounded block dependencies.**
 The [real ublk test](../validation/pack-power/README.md#refuse-stacked-backing-that-depends-on-the-serving-ublk-disk)
 refused ext4 above two layers on the serving disk. Independent
