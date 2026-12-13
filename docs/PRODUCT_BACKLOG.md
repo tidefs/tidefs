@@ -43914,12 +43914,12 @@ This repeated across four Linux runs. The
 [carrier regression](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 and checked turn model landed without changing runtime behavior.
 
-**Taken — complete a verified standalone ublk hole during a reserved checkpoint turn (snajpagent).**
-After a detached singleton volume map read releases its pin, use current
-in-memory evidence to complete a bounded all-hole reply without admitting
-new I/O. Hold the reserved append-limit turn on Linux and verify exact
-zeros, the older writer's retry and exact reopen. Data and stale evidence
-must still wait for ordinary admission.
+**A verified standalone ublk hole can complete during checkpoint drain.**
+After the detached read drops its singleton pin, the owner can verify
+the current import, root and physical births without starting more I/O.
+On Linux the hole returned exact zeros during the held checkpoint turn;
+the baseline and a populated control waited. The older writer retried
+successfully, and both volumes reopened exactly.
 
 **Overlapping standalone read pins can defer a due raw checkpoint.**
 In a 64 MiB Linux raw Pool fixture, 16 map-and-leaf reads completed in

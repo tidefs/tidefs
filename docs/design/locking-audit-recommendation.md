@@ -362,7 +362,11 @@ The verified bytes do not grant capacity or permission to publish.
 Mounted local writes, discard and zeroout use the same two-leaf bound
 as standalone, up to 1 MiB. Clustered admission and the existing space
 and FLUSH rules do not change. Standalone edits also drop both pins
-before waiting to rejoin checkpoint admission. The reserved checkpoint retry remains singleton-only.
+before waiting to rejoin checkpoint admission. The reserved checkpoint
+retry remains singleton-only. An already observed singleton hole within
+one leaf can finish during drain after an in-memory recheck of the import,
+root, and physical births. A populated or stale observation still waits
+for ordinary admission; the terminal hole starts no new member I/O.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

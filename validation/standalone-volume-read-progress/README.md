@@ -499,6 +499,18 @@ Add `--hold-payload-assembly wait` on the baseline or
 `--hold-payload-assembly overlap` on the candidate. The fixture holds
 the exact seeded allocation read before holding assembly.
 
+## Finish an observed hole while a checkpoint drains
+
+Instrument both source copies with `instrument-leaf-wake.py SOURCE
+terminal-hole`. Run with `--hold-volume-leaf --exhaust-while-pinned
+--resume-at 222 --mapped-hole --terminal-hole wait` on the baseline and
+use `--terminal-hole overlap` on the candidate. Hold the woken turn
+after the leaf read releases its pin and before it retakes the owner.
+Only the candidate returns zeros during the hold. Use `--terminal-hole
+data-wait` without `--mapped-hole` to check a populated range on the
+candidate. After release, the original writer must sync without a caller
+retry and both volumes must reopen exactly.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:
