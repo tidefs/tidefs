@@ -8209,11 +8209,28 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
-**Taken — session b851, expanded M2 checks on the signed pending-alias package.**
-Use the exact signed `tidefs/tidefs@149c5fa8f` closure and its locked
-source inputs to repeat emulated NVMe, ordinary FUSE and ublk recovery,
-early replacement cuts, and the software-to-circuit correspondence.
-This run excludes physical power loss and on-board FPGA acceptance.
+**The signed `149c5fa8f` package passes the expanded M2 VM checks.**
+After an empty-store offline install, the packaged CLI and Linux 7.3.8
+passed all seven recovery cases: emulated NVMe cuts and wrong-device
+refusal, ordinary FUSE predecessor and first-publication cuts, damaged
+FUSE receipt refusal, ublk witness recovery and missing-witness refusal,
+and mirror replacement cuts before the first candidate write and after
+16 candidate syncs. Both replacement retries refused a different target
+without changing the media and kept the original replacement GUID. The
+separate [original-mirror and split-selection checks] also passed on this
+package in separate runs.
+
+The exact source and matching locked vendor closure passed the rotation
+and acknowledgement-floor proofs, both Verus negative controls, and the
+software-to-Kôika and clocked RTL correspondence for frame, receipt and
+publication histories. Guest b851 `m2-signed-pending-alias-correspondence.SgVvZp`
+retains the console logs, proof log and seven compressed cut images.
+Evidence manifest SHA-256:
+`0fb4154b71f898944404b6e492c0ae49a0d9c6a824f3a0a90e0afc16e1d8c666`.
+The [physical NVMe test](../validation/power-cut/PHYSICAL.md) and on-board
+FPGA acceptance still require hardware.
+
+[original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
 **Signed install passes native alias unlink with an acknowledged overwrite.**
 The exact `tidefs/tidefs@149c5fa8f` package installed all 28 closure
