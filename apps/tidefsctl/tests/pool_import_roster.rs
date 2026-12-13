@@ -178,6 +178,58 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
+fn pool_scan_text_keeps_each_identity_on_one_line() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let named = PathBuf::from("line\n  device_index=99");
+    let name = "pool\r\n  pool_state=ACTIVE\t\u{1b}";
+    File::create(work.path().join(&named)).unwrap().set_len(CAPACITY).unwrap();
+    PoolCreator::create_pool(&[work.path().join(&named)], &PoolCreateConfig {
+        pool_name: name.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let blanks = [
+        OsStr::from_bytes(b"byte-\x80"),
+        OsStr::from_bytes(b"byte-\x81"),
+        OsStr::new("byte-�"),
+        OsStr::new("\"byte-\\x80\""),
+    ];
+    for path in blanks {
+        fs::write(work.path().join(path), []).unwrap();
+    }
+    let scan = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.current_dir(work.path()).args(["pool", "scan"]);
+        cmd
+    };
+    let output = scan().arg("--devices").arg(&named).args(blanks).output().unwrap();
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let fields = text.lines().filter(|line| line.starts_with("device: ")).collect::<Vec<_>>();
+    assert_eq!(fields, [
+        r#"device: "line\n  device_index=99""#,
+        r#"device: "byte-\x80""#,
+        r#"device: "byte-\x81""#,
+        "device: byte-�",
+        r#"device: "\"byte-\\x80\"""#,
+    ], "{text:?}");
+    assert!(text.lines().any(|line| line == r#"  pool_name="pool\r\n  pool_state=ACTIVE\t\u{1b}""#), "{text:?}");
+    assert!(!text.lines().any(|line| matches!(line, "  device_index=99" | "  pool_state=ACTIVE")), "{text:?}");
+    assert!(!text.contains(['\r', '\t', '\u{1b}']), "{text:?}");
+
+    let output = scan().args(["--json", "--devices"]).arg(&named).output().unwrap();
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["devices"][0]["device_path"], named.to_str().unwrap());
+    assert_eq!(report["devices"][0]["pool_name"], name);
+}
+
+#[test]
 fn pool_scan_reports_a_truncated_label_instead_of_blank_media() {
     use tidefs_types_pool_label_core::{POOL_LABEL_MAGIC, POOL_LABEL_V1_EXT_WIRE_SIZE, POOL_LABEL_V1_VERSION};
 

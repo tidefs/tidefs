@@ -335,3 +335,22 @@ Proof. unfold named_inspection_admitted. destruct same_uuid; simpl; try discrimi
   apply Nat.eqb_eq. Qed.
 
 Print Assumptions offline_inspection_requires_the_admitted_name.
+
+(* In text inventory an unsafe field is rendered on the same line in a
+   quoted form, disjoint from the plain representation of printable fields.
+   Escaping individual bytes is the renderer's responsibility. *)
+Section TextInventory.
+  Context {field : Type}.
+  Inductive displayed_field := Plain (value : field) | Quoted (value : field).
+
+  Definition show_field (plain : bool) (value : field) : displayed_field :=
+    if plain then Plain value else Quoted value.
+
+  Theorem ambiguous_field_never_uses_plain_text raw printable :
+    show_field false raw <> show_field true printable.
+  Proof. discriminate. Qed.
+
+  Theorem quoted_fields_keep_distinct_values x y :
+    show_field false x = show_field false y -> x = y.
+  Proof. intros H. now inversion H. Qed.
+End TextInventory.

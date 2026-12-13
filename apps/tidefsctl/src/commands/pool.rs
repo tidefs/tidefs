@@ -1357,6 +1357,17 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
     Ok(())
 }
 
+fn pool_scan_text_field(value: &std::ffi::OsStr) -> std::borrow::Cow<'_, str> {
+    match value.to_str() {
+        Some(text) if !text.contains(|ch: char| {
+            ch.is_control() || matches!(ch, '"' | '\u{2028}' | '\u{2029}')
+        }) => text.into(),
+        // Debug quotes and escapes the whole field, including invalid UTF-8
+        // bytes. A literal quote cannot be mistaken for an opening delimiter.
+        _ => format!("{value:?}").into(),
+    }
+}
+
 fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
     let entries = tidefs_pool_scan::scan_labels(&devices).unwrap_or_else(|err| {
         exit_pool_scan_error("tidefsctl: label scan failed", json, &err.to_string())
@@ -1374,7 +1385,7 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
         );
     } else {
         for entry in &entries {
-            println!("device: {}", entry.device_path.display());
+            println!("device: {}", pool_scan_text_field(entry.device_path.as_os_str()));
             for line in pool_scan_capability_lines(entry) {
                 println!("  {line}");
             }
@@ -1383,7 +1394,8 @@ fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
                     "  pool_guid={}",
                     entry.pool_guid.map_or_else(|| "-".into(), |g| hex_guid(&g))
                 );
-                println!("  pool_name={}", entry.pool_name.as_deref().unwrap_or("-"));
+                let name = std::ffi::OsStr::new(entry.pool_name.as_deref().unwrap_or("-"));
+                println!("  pool_name={}", pool_scan_text_field(name));
                 println!(
                     "  pool_state={}",
                     entry
