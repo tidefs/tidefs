@@ -113,13 +113,12 @@ class FileLink(LiteXModule):
         self.choice = choice = FrameChoice()
         first, second = hip.link, normal.link
         for name in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                     'minimum_generation', 'online', 'rx_valid', 'rx_last', 'rx_good',
-                     'rx_keep', 'rx_data'):
+                     'minimum_generation', 'online', 'rx_valid', 'rx_last', 'rx_data'):
             signal = getattr(first, name)
             setattr(self, name, signal)
             self.comb += getattr(second, name).eq(signal)
         self.tx_ready, self.tx_valid = choice.ready, choice.valid
-        self.tx_keep, self.tx_data, self.tx_last = Signal(8), Signal(64), choice.last
+        self.tx_data, self.tx_last = Signal(64), choice.last
         self.fenced = Signal()
         select = choice.select_hip
         self.comb += [
@@ -127,6 +126,6 @@ class FileLink(LiteXModule):
             self.fenced.eq(hip.fenced | normal.fenced), choice.cold_reset.eq(cold_reset),
             choice.hip.eq(first.tx_valid), choice.ordinary.eq(second.tx_valid),
             first.tx_ready.eq(choice.ready & select), second.tx_ready.eq(choice.ready & ~select),
-            choice.last.eq(Mux(select, first.tx_last, second.tx_last)), self.tx_keep.eq(255),
+            choice.last.eq(Mux(select, first.tx_last, second.tx_last)),
             self.tx_data.eq(Mux(select, first.tx_data, second.tx_data)),
         ]

@@ -259,8 +259,9 @@ checks the storage effects through a file-backed attachment.
   packet prevents a new admission. Admission allows up to 256 sectors for
   block data and 264 for file packets.
 - `capture_step` tracks the 64-bit words of a frame. Completion requires
-  the expected length and a good final beat. If capture starts while
-  busy or a beat is incomplete, the controller discards through `last`.
+  the expected length. If the lane is busy when a frame starts or stops
+  listening during capture, it discards through `last`. The bridge checks
+  the MAC status and lane masks before this controller sees the frame.
 
 `volume_step` now starts read staging with the request. An early storage
 result interrupts the stream instead of releasing partial data. Read
@@ -271,6 +272,32 @@ don't prove the hash datapath, peer persistence, session provisioning or
 liveness. The [MAC replay](../../gateware/frame/README.md#connect-the-storage-mac)
 compares tags with Rust BLAKE3, injects validly tagged but mismatched
 replies and compares the member's operation history and reopened bytes.
+
+### MAC clock crossings
+
+`card.sh` checks [MacClock.sv](MacClock.sv) at reset and for one inductive
+step. The first property is a protocol model. The other three check the
+generated [LiteX bridge controls](../../gateware/frame/rtl/mac.py).
+
+- `slot_step` models one slot with independent clock enables. Either first
+  synchronizer stage may delay observing a change. At most one change can
+  be in flight around the publish and return path. Neither side can act
+  on a stale toggle that grants it ownership twice.
+- `tx_seal_step` checks the single TX slot. Only word 20 or 84 can seal
+  the frame. The final offer waits for a matching return toggle. The
+  internal sender must hold valid, last and data until acceptance.
+- `rx_seal_step` checks the alternating RX slots. A busy slot or short
+  word rejects the entire frame. Only a good frame of the right size
+  changes a publish bit or moves to the next slot.
+- `drain_step` checks the read address, enable and slot handoff. After
+  the first fetch, a stalled word prevents further reads. Only a final
+  transfer changes the return bit. This assumes a one-cycle RAM that
+  holds its output when disabled and supplies `last` with the data.
+
+The checks don't prove the wiring between controllers, RAM contents,
+clock progress or analog behavior. The [clock crossing replay](../../gateware/frame/rtl/mac_tb.sv)
+checks the RAM and slot order. The [Linux test](../../gateware/frame/README.md#boot-linux-against-the-litex-card)
+also checks reset during a stalled transfer with both links down.
 
 ### Filesystem link
 

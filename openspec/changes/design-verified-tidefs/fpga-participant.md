@@ -56,6 +56,46 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Cross the MAC clocks at frame boundaries
+
+At `tidefs/tidefs@e4464ebcf` the storage engines and the external MACs
+share a clock. The DDR3 model uses a 100 MHz system clock. The 64-bit
+MAC profile in Xilinx PG072 v15.1 uses 156.25 MHz client clocks. An
+asynchronous FIFO of words alone can underrun in the middle of a transmit
+frame. A receive FIFO that discards only the words it can't store can
+splice two frames. Neither failure is acceptable.
+
+Use a separate TX and RX clock for each port. Store complete frames in
+dual-clock RAM. Publish and return each slot by toggling a single bit
+through two destination registers. Don't cross the address, length or
+ready signal. Hold the final system-side TX word until the corresponding
+MAC transfer retires. One slot suffices because the protocol has one
+transmitter per port. Delaying that last handshake keeps the existing
+frame arbiter locked, the reply timer stopped and function reset pending.
+A lost link fences an active exchange, not the physical transfer. The MAC
+must accept a held frame or the owner must isolate and reset the path.
+
+Reserve two RX slots to accommodate adjacent replies to the two file
+credits. Alternate slots only on successful publication or retirement.
+The MAC cannot pause reception. Drop a frame through its last beat if
+the next slot is busy, the lane mask is short, or the length or final
+status is bad. Keep the existing session and tag checks on the receiving
+side. The slower system side can still drop frames under sustained load.
+The protocol retries once, then fails closed. Each of the six slots holds
+up to 84 words. The RAM reserves 128 addresses per slot and stores `last`
+alongside the data. This costs a frame of delay in each direction and
+doesn't provide line-rate service.
+
+Reset both sides of each transfer together at a system cold start. Supply
+synchronous resets in their own domains and hold off traffic until all
+have reset. Never reset a single side on function reset or loss of link.
+Check slot ownership, publication and retirement under stalls. Reject an
+implementation that leaks a partial frame, reuses a live slot, acknowledges
+reset before the last TX beat, or changes the guest or recovered bytes.
+Use independent clocks and overload the actual bridge. Run the card fault
+replay and the Linux boot with shared LiteDRAM. Simulation cannot check
+metastability, physical skew or timing closure.
+
 ### Share the DDR3 controller
 
 The Linux test at `tidefs/tidefs@062505b8f` returned data one clock after
@@ -212,11 +252,12 @@ space. Retain the block-specific segment limits and direction checks.
 
 At `9f41f304d` the simulator supplies a trusted storage result directly.
 Replace that boundary with a private card-to-member link. The board
-supplies the 10 GbE MAC, transceiver, clock crossing and an authenticated
-session for one exclusive attachment. Use the 64-bit PG072 client streams
-with FCS insertion and removal. RX has no backpressure. Buffer an entire
-frame, discard arrivals while busy, and never authenticate the suffix of
-a frame that started while busy. Hold a stalled TX offer even across FLR.
+supplies the 10 GbE MAC, transceiver and an authenticated session for one
+exclusive attachment. The card crosses the client clocks. Use the 64-bit
+PG072 client streams with FCS insertion and removal. RX has no
+backpressure. Buffer an entire frame and discard it if the lane is busy
+when the bridge delivers its first word. Never authenticate the suffix of
+a discarded frame. Hold a stalled TX offer even across FLR.
 
 Use a sector as the unit of credit. Each request carries the session,
 attachment, operation, range, ordinal and preceding request tag. Each

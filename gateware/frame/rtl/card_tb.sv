@@ -115,7 +115,13 @@ module card_test;
   .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
   .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
   .p``_ack_valid(ack[i]), .p``_ack_failed(1'b0), .p``_ack_data(response[i])
-  tidefs_virtio_card dut(`DMA(blk,0), `DMA(hip,1), `DMA(fs,2), .*);
+  // Keep the directed fault edges aligned. The Linux and standalone
+  // bridge tests exercise independent clock edges and rates.
+  wire net_tx_reset=cold_reset, net_rx_reset=cold_reset;
+  wire file_tx_reset=cold_reset, file_rx_reset=cold_reset;
+  wire net_rx_drop, file_rx_drop;
+  tidefs_virtio_card dut(.net_tx_clk(clk), .net_rx_clk(clk), .file_tx_clk(clk),
+                         .file_rx_clk(clk), `DMA(blk,0), `DMA(hip,1), `DMA(fs,2), .*);
 `undef DMA
 
   reg [7:0] ram[0:12287];
@@ -449,7 +455,7 @@ module card_test;
         prior=answer;
       end
       if(cut==CANCEL) begin
-        repeat(7) tick; rd(0,20,0);
+        repeat(12) tick; rd(0,20,0);
         if(blk_irq || ram[block_status]!=='hff || !net_fenced) $fatal(1,"published after reset");
       end else if(cut==SHORT || cut==UNSTABLE || cut==TIMEOUT) begin
         complete_block(1,0);

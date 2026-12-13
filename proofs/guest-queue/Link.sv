@@ -68,17 +68,17 @@ module link_step(input clk, cold_reset, cancel, request, configured, online, fil
         beat==word_no && fenced==lock_out && retry==repeated;
 endmodule
 
-// A non-pausable MAC may start a frame while the receiver isn't listening.
+// The bridge may drain a frame while this sector lane is not listening.
 // It may not treat a later suffix as a new frame or wrap a long frame.
-module capture_step(input clk, cold_reset, listen, valid, last, good, full_word, long_frame,
+module capture_step(input clk, cold_reset, listen, valid, last, long_frame,
     output invariant, transition);
     wire dropped, store, complete;
     wire [6:0] position;
     tidefs_mac_capture dut(.*);
-    wire eligible = !cold_reset && listen && !dropped && full_word;
+    wire eligible = !cold_reset && listen && !dropped;
     wire end_at = position==(long_frame ? 83 : 19);
     assign invariant = position<=83 && store==(eligible && valid) &&
-        complete==(eligible && valid && last && good && end_at);
+        complete==(eligible && valid && last && end_at);
     reg discard;
     reg [6:0] offset;
     always @(posedge clk) begin

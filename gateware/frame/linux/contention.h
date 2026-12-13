@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Drive the same BAR and DMA interface as Linux. Cancel before the card
-// can send any packet. No peer or second implementation of DDR is needed.
+// Drive the same BAR and DMA interface as Linux. Cancel during staging
+// or cut the link with stalled MACs. No peer or second DDR model needed.
 #pragma once
 
 static void configure(Board &b, bool file, unsigned epoch) {
@@ -35,6 +35,47 @@ static void configure(Board &b, bool file, unsigned epoch) {
     }
     wr(20, 1, 15);
     require(b.bar(file, false, 20, 1, 0) == 15, "stress driver admission");
+}
+
+// A stalled MAC is not a lost reply. Stall longer than two reply budgets,
+// cut both links, then release the block MAC while file TX stays stalled.
+static void disconnect(Board &b) {
+    auto &c = b.c;
+    c.net_timeout = c.file_timeout = 512;
+    c.net_tx_ready = c.file_tx_ready = 0;
+    configure(b, false, 3); configure(b, true, 3);
+    b.bar(false, true, 0x100, 2, 0);
+    b.bar(true, true, 0x104, 2, 1);
+    unsigned clocks = 0;
+    auto step = [&] {
+        require(++clocks < 30000, "stuck TX drain");
+        b.tick();
+        require(!(c.blk_dma_valid && c.blk_dma_write) && !(c.fs_dma_valid && c.fs_dma_write) &&
+                !c.blk_irq && !c.fs_irq, "link loss published a result");
+        if (c.blk_reset_done) require(b.net.packets == 1, "block released live TX");
+        if (c.fs_reset_done) require(b.file.packets == 1, "file released live TX");
+    };
+    while (!c.net_tx_valid || !c.file_tx_valid) step();
+    auto net = c.net_tx_data, file = c.file_tx_data;
+    for (unsigned n = 0; n < 1100; ++n) {
+        step();
+        require(c.net_tx_valid && c.file_tx_valid && net == c.net_tx_data && file == c.file_tx_data,
+                "changed TX during MAC stall");
+    }
+    c.net_online = c.file_online = 0;
+    step();
+    require(c.net_fenced && c.file_fenced, "lost link without fencing");
+    c.blk_flr = c.fs_flr = 1;
+    step();
+    c.net_tx_ready = 1;
+    while (!c.blk_reset_done) step();
+    require(c.file_tx_valid && c.file_tx_data == file && !b.file.packets, "file lost pending frame");
+    c.file_tx_ready = 1;
+    while (!c.fs_reset_done) step();
+    step();
+    require(!b.bar(false, false, 20, 1, 0) && !b.bar(true, false, 20, 1, 0) &&
+            c.net_fenced && c.file_fenced, "link loss reused a session");
+    cerr << "PASSED independent MAC drain after link loss and function reset" << endl;
 }
 
 static void contention() {
@@ -94,6 +135,7 @@ static void contention() {
         check(h, b.fs.ram + 4096);
         check(f, b.fs.ram + 16384 + 4096);
     }
-    c.final();
     cerr << "PASSED shared DDR arbitration, function reset and reuse" << endl;
+    disconnect(b);
+    c.final();
 }

@@ -2,12 +2,13 @@
 """Modern virtio PCI functions behind a decoded endpoint BAR."""
 
 from litex.gen import LiteXModule
-from migen import C, Case, Cat, If, Mux, Signal
+from migen import C, Case, Cat, ClockDomainsRenamer, If, Mux, Signal
 
 from block import BlockService, StagedVolume
 from files import FileService
 from file_link import FileLink
 from link import StorageLink
+from mac import MacBridge
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -231,10 +232,20 @@ class VirtioCard(LiteXModule):
         self.net_generation = link.generation
         for prefix, port in (('net_', link), ('file_', files)):
             for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                          'minimum_generation', 'online', 'fenced',
-                          'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
-                          'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
+                          'minimum_generation', 'online', 'fenced'):
                 setattr(self, prefix + field, getattr(port, field))
+            domains = {d: prefix + d for d in ('tx', 'rx')}
+            mac = ClockDomainsRenamer(domains)(MacBridge())
+            self.submodules += mac
+            self.comb += [
+                mac.cold_reset.eq(self.cold_reset), mac.sink_valid.eq(port.tx_valid),
+                mac.sink_last.eq(port.tx_last), mac.sink_data.eq(port.tx_data),
+                port.tx_ready.eq(mac.sink_ready), port.rx_valid.eq(mac.source_valid),
+                port.rx_last.eq(mac.source_last), port.rx_data.eq(mac.source_data),
+            ]
+            for field in ('tx_reset', 'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
+                          'rx_reset', 'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data', 'rx_drop'):
+                setattr(self, prefix + field, getattr(mac, field))
         self.comb += staging.store.extent.eq(layout.blk)
         stores.append(('ddr_', staging.store))
         self._ddr_clients = tuple(store.dram for _, store in stores)

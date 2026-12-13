@@ -44159,11 +44159,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: connect the two MAC clock domains.**
-Bridge both `gateware/frame` frame streams to independently clocked
-10 GbE MAC client ports in LiteX. Check complete frames, stalls, overload,
-link loss and reset with different clock ratios. Reuse the Linux card
-boot and the existing storage owners. Keep the MAC and PHY external.
+**Taken — FPGA gateware maintainer: share the PCIe DMA interface.**
+Replace the three independent DMA handshakes at the card boundary with a
+shared LiteX requester for the modeled endpoint. Preserve function context,
+byte enables, completion order and reset ownership. Exercise contention,
+failed transfers and Linux through that interface. Keep the PCIe IP external.
+
+The [MAC bridges](../gateware/frame/README.md#connect-the-storage-mac)
+now transfer whole frames between the system and four independent TX and
+RX clocks. The crossing test dropped an entire overload frame even when
+space returned mid-frame. With both links down, the block reset completed
+while the file MAC was still stalled. Both sessions stayed fenced. Linux
+passed on the same Verilated card with shared DDR. The [control checks](../proofs/guest-queue/README.md#mac-clock-crossings)
+cover slot handoff, not physical clock crossings.
 
 The [DDR3 test](../gateware/frame/README.md#connect-the-three-ddr-ports)
 now runs the card with one upstream LiteDRAM crossbar and controller.
@@ -44207,11 +44215,11 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With the DDR layout and split block headers, Yosys 0.33 mapped the card
-core to 95 RAMB36E1 blocks, 21,130 flip-flops and an estimated 41,228
-logic cells for `xc7`. This excludes the external controller, MACs and
-PCIe endpoint. The replay ran on generated RTL, not the mapped card.
-Clock closure and board qualification remain open.
+With both MAC bridges, Yosys 0.33 mapped the card core to 99 RAMB36E1
+blocks, 21,234 flip-flops and an estimated 41,316 logic cells for `xc7`.
+This excludes the external controller, MACs and PCIe endpoint. The replay
+ran on generated RTL, not the mapped card. Timing closure and board
+qualification remain open.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR
@@ -44234,7 +44242,8 @@ retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-2,364 clocks for write and 2,449 for read, including the injected delays.
+2,582 clocks for write and 2,670 for read with all clocks aligned, up
+from 2,364 and 2,449 before the bridges. Counts include injected delays.
 The simulated peer runs between clock edges. These aren't latency estimates.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)

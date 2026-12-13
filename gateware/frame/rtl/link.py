@@ -75,15 +75,15 @@ class LinkControl(LiteXModule):
 
 
 class MacCapture(LiteXModule):
-    """The MAC cannot stall. Discard a rejected frame through its last beat."""
+    """Reject the entire sealed frame if the lane is busy or expires mid-frame."""
 
     def __init__(self):
         self.cold_reset, self.listen, self.valid, self.last = (Signal() for _ in range(4))
-        self.good, self.full_word, self.long_frame = Signal(), Signal(), Signal()
+        self.long_frame = Signal()
         self.dropped, self.store, self.complete, self.position = Signal(), Signal(), Signal(), Signal(7)
         self.comb += [
-            self.store.eq(~self.cold_reset & self.listen & self.valid & self.full_word & ~self.dropped),
-            self.complete.eq(self.store & self.last & self.good &
+            self.store.eq(~self.cold_reset & self.listen & self.valid & ~self.dropped),
+            self.complete.eq(self.store & self.last &
                              (self.position == Mux(self.long_frame, 83, 19))),
         ]
         self.sync += If(self.cold_reset | (self.valid & self.last),
@@ -141,9 +141,9 @@ class StorageLink(LiteXModule):
         self.minimum_generation, self.generation = Signal(64), Signal(64)
         self.online, self.fenced, self.timeout = ctrl.online, ctrl.fenced, Signal(32)
         self.tx_valid, self.tx_ready, self.tx_last = Signal(), Signal(), Signal()
-        self.tx_keep, self.tx_data = Signal(8), Signal(64)
-        self.rx_valid, self.rx_last, self.rx_good = rx.valid, rx.last, rx.good
-        self.rx_keep, self.rx_data = Signal(8), Signal(64)
+        self.tx_data = Signal(64)
+        self.rx_valid, self.rx_last = rx.valid, rx.last
+        self.rx_data = Signal(64)
 
         file_frame = domain != b'TIDEBLK1'
         self.operation, self.address, self.length = Signal(64), Signal(64), Signal(18)
@@ -221,7 +221,7 @@ class StorageLink(LiteXModule):
                       Mux(position[0], tx_halves[1], tx_halves[0]))
         end = Mux(writable, 83, 19)
         self.comb += [
-            self.tx_valid.eq(~cold & (phase == send)), self.tx_keep.eq(255),
+            self.tx_valid.eq(~cold & (phase == send)),
             self.tx_last.eq(cursor == end),
             self.tx_data.eq(Mux(cursor >= Mux(writable, 80, 16),
                                 word_at(request_tag, cursor[:2]), tx_word)),
@@ -248,7 +248,7 @@ class StorageLink(LiteXModule):
             self.sync += If(rx.store & (rx.position == 15), self.response.eq(self.rx_data[32:]))
         self.comb += [
             rx.cold_reset.eq(cold), rx.listen.eq(ctrl.listen & ~ctrl.expired & (phase == idle)),
-            rx.long_frame.eq(reading), rx.full_word.eq(self.rx_keep == 255),
+            rx.long_frame.eq(reading),
         ]
         self.sync += If(rx.store,
             If(rx_header,
@@ -266,7 +266,7 @@ class StorageLink(LiteXModule):
             auth.word.eq(Mux(phase == sign, tx_word, check_word)),
             ctrl.accepted.eq((phase == verify) & auth.done & (received_tag == auth.digest)),
         ]
-        # Once the MAC sees valid, finish the frame even across FLR. No new
+        # Once the bridge sees valid, finish the frame even across FLR. No new
         # command can replace its data. A lost link fences the attachment.
         self.sync += If(cold,
             phase.eq(idle), self.generation.eq(self.minimum_generation)

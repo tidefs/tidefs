@@ -172,6 +172,8 @@ parse descriptors. Verilator runs the same LiteX card as the fault replay,
 connected to [one shared DDR3 controller](#connect-the-three-ddr-ports).
 The [bench](linux/card.cpp) checks the DDR transfers without driving them
 and connects the two MAC streams to the file-backed storage owners.
+It schedules four independent MAC clocks near 156.25 MHz, with different
+phases and up to 79 ppm offset from nominal, against a 100 MHz card clock.
 
 Use a disposable Linux x86-64 host with KVM and a single trusted guest.
 Run unprivileged with access to `/dev/kvm`. In addition to the Python
@@ -198,6 +200,13 @@ It checks every store against guest RAM and every return against the
 stored bytes. The card must drain before reset completes, send nothing
 to the peer, leave guest memory untouched and accept new work without
 a controller reset. Look for `PASSED shared DDR arbitration`.
+
+The test then stalls both MACs for 1,100 card clocks with a reply budget
+of 512 clocks. Neither exchange should time out before transmission. It
+cuts both links and resets both functions. Each reset must wait for its
+own MAC to accept all 672 bytes. The block reset must finish even while
+file TX remains stalled. Both sessions must stay fenced. Look for
+`PASSED independent MAC drain`.
 
 The guest has no host disk or network device. It mounts `tidefs` read-write,
 checks a 4 KiB direct block write, flush and readback, and checks `ENOENT`
@@ -236,19 +245,39 @@ no bytes. This tests a file-backed member, not physical power loss.
 
 ### Connect the storage MAC
 
-Connect [StorageLink](rtl/link.py) to a 64-bit 10 GbE client interface
-modelled on Xilinx PG072 v15.1. Use the card clock for the following
-signals. Supply clock crossing, MAC, FCS insertion and removal, PHY and
-transceiver outside the card logic.
+Connect each [frame bridge](rtl/mac.py) to a 64-bit 10 GbE client port
+modeled on Xilinx PG072 v15.1. Supply the MAC, FCS insertion and removal,
+PHY and transceiver. Use `net_*` for block and `file_*` for the filesystem.
+In a LiteX SoC provide the `net_tx`, `net_rx`, `file_tx` and `file_rx`
+clock domains alongside `sys`. The generated Verilog uses these ports:
+
+| Clock | Signals | Nominal frequency |
+| --- | --- | --- |
+| `clk` | BAR, DMA, DDR, session configuration, `*_online`, `*_fenced` | 100 MHz |
+| `net_tx_clk`, `file_tx_clk` | Respective `*_tx_*` signals | 156.25 MHz |
+| `net_rx_clk`, `file_rx_clk` | Respective `*_rx_*` signals | 156.25 MHz |
+
+Assert `cold_reset` and all four MAC-domain `*_reset` inputs together
+while the endpoint and MACs are isolated. Each reset is active high and
+synchronous to its clock. Hold them until every domain has sampled reset.
+Release each synchronously. Resume at a frame boundary after all resets
+have cleared. Don't reset one side of a bridge on link loss or function
+reset. Supply link status in `sys`, not a raw asynchronous pin. Latch
+loss long enough for the card to observe it even if a MAC clock stops.
+
+For the block port:
 
 - Transfer `net_tx_data` when `net_tx_valid` and `net_tx_ready` are high.
-  The card holds stalled words and emits a complete frame without gaps.
-  `net_tx_keep` is `0xff`. `net_tx_last` marks the final word.
+  The bridge holds stalled words and emits a complete frame without gaps.
+  `net_tx_keep` is `0xff`. `net_tx_last` marks the final word. Tie the
+  PG072 transmit abort input `tx_axis_tuser` low.
 - Present `net_rx_data` with `net_rx_valid`, lane zero first. There is no
-  RX ready signal. Assert `net_rx_last` on the final beat and set
-  `net_rx_good` high only for a good frame. Check the polarity if you use
-  a different MAC. The card discards short lanes (`net_rx_keep != 0xff`),
-  wrong lengths, bad frames and frames that start while it is busy.
+  RX ready signal. Assert `net_rx_last` on the final beat. Connect PG072
+  `rx_axis_tuser` to `net_rx_good` (high for good). Check the polarity if
+  you use a different MAC. The bridge pulses `net_rx_drop` on the last
+  beat of a frame rejected for a short lane mask (`net_rx_keep != 0xff`),
+  wrong length, bad status or lack of buffer space. This pulse doesn't
+  count later rejections by the [storage engine](rtl/link.py).
 - Provision distinct `net_mac_local` and `net_mac_peer` addresses in wire
   order, first byte in bits 7:0. Set `net_session`, `net_attachment`,
   `net_minimum_generation` and the 256-bit `net_key` before `cold_reset`.
@@ -257,9 +286,18 @@ transceiver outside the card logic.
   The replay uses test values, not a key exchange or production secrets.
 - Set `net_online` while the link can carry the operation. Set
   `net_timeout` to a reply budget in card clocks (at least 512) covering
-  the peer's storage latency, return frame and tag check. The timer
-  starts after the last TX beat. A stuck TX offer needs the MAC to drain
-  or a reset of the whole path. A timeout cannot withdraw that offer.
+  the peer's storage latency, return frame, clock crossing and tag check.
+  The timer starts after the MAC accepts the last TX beat. If TX stalls,
+  drain the MAC or isolate and reset the whole path. A timeout cannot
+  withdraw the offer.
+
+Each port has one TX slot and two RX slots in dual-clock RAM. Each slot
+has its own publish and return toggles. Constrain each clock and inspect
+both stages of every `ASYNC_REG` synchronizer after implementation. Don't
+exempt the path between the stages from timing. The [crossing test](rtl/mac_tb.sv)
+in `gateware/frame/rtl/check-queue.sh` stops clocks, changes clock ratios,
+overloads both RX slots, and checks stalled and malformed frames. It
+doesn't test physical timing, reset distribution or metastability.
 
 The block port uses the following wire format. One request frame permits
 one reply. Each frame has a 128-byte header,

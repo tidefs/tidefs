@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 // Clock the LiteX card with LiteDRAM and a DFI-level DDR3 model.
 #include "Vtidefs_ddr_sim.h"
+#include <algorithm>
 #include <array>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -29,33 +31,40 @@ static vector<uint8_t> receive() {
 }
 
 struct Mac {
-    vector<uint8_t> request, reply;
+    vector<uint8_t> request;
+    deque<vector<uint8_t>> replies;
     size_t cursor = 0;
     unsigned packets = 0;
 
-    void transmit(const char *port, bool valid, uint64_t data, unsigned keep, bool last) {
-        if (!valid) return;
+    void transmit(const char *port, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
+        require(valid || request.empty(), "gap in TX frame");
+        if (!valid || !ready) return;
         require(keep == 255 && request.size() < 672, "bad TX lanes");
         for (int j = 0; j < 8; ++j) request.push_back(data >> (8*j));
         if (!last) return;
         require(request.size() == 160 || request.size() == 672, "short frame");
-        cout << port << " valid ";
-        for (auto i = request.rbegin(); i != request.rend(); ++i) printf("%02x", *i);
-        cout << endl;
-        auto response = receive();
-        reply.insert(reply.end(), response.begin(), response.end());
+        // A disconnected MAC can still drain its client interface. Do not
+        // send a test frame to a peer after the link has gone down.
+        if (port) {
+            cout << port << " valid ";
+            for (auto i = request.rbegin(); i != request.rend(); ++i) printf("%02x", *i);
+            cout << endl;
+            require(replies.size() < 2, "too many pending MAC replies");
+            replies.push_back(receive());
+        } else require(request.size() == 672, "lost a partial write on link failure");
         request.clear();
         ++packets;
     }
     void drive(CData &valid, QData &data, CData &last) {
-        valid = cursor < reply.size();
+        valid = !replies.empty();
         if (!valid) return;
+        auto &reply = replies.front();
         memcpy(&data, reply.data() + cursor, 8);
         cursor += 8;
         last = cursor == reply.size();
         if (last) {
             cursor = 0;
-            reply.clear();
+            replies.pop_front();
         }
     }
 };
@@ -138,15 +147,51 @@ struct Board {
         require(name == "mounted" && c.file_minimum_generation, "no file attachment");
     }
     void power_on() {
-        c.cold_reset = 1;
-        c.clk = 0; c.eval(); c.clk = 1; c.eval();
-        c.cold_reset = 0;
+        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = 1;
+        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 0;
+        c.eval();
+        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 1;
+        c.eval();
+        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 0;
+        c.eval();
+        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = 0;
+    }
+
+    // Rising edges in tenths of a ps. Distinct phases modulo 5 prevent
+    // coincident edges. Use 100 MHz sys and 156.25 MHz MACs (±78 ppm).
+    uint64_t sys = 0, nt = 1101, nr = 2303, ft = 3407, fr = 4809;
+    void mac_clocks() {
+        sys += 100000;
+        for (;;) {
+            auto edge = min({nt, nr, ft, fr});
+            if (edge > sys) return;
+            if (edge == nr) net.drive(c.net_rx_valid, c.net_rx_data, c.net_rx_last);
+            if (edge == fr) file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
+            c.eval();
+            if (edge == nt)
+                net.transmit(c.net_online ? "packet" : nullptr, c.net_tx_valid, c.net_tx_ready,
+                             c.net_tx_data, c.net_tx_keep, c.net_tx_last);
+            if (edge == ft)
+                file.transmit(c.file_online ? "file" : nullptr, c.file_tx_valid, c.file_tx_ready,
+                              c.file_tx_data, c.file_tx_keep, c.file_tx_last);
+            require(!(edge == nr && c.net_rx_drop) && !(edge == fr && c.file_rx_drop),
+                    "lost a storage reply in the MAC bridge");
+            c.net_tx_clk = edge == nt;
+            c.net_rx_clk = edge == nr;
+            c.file_tx_clk = edge == ft;
+            c.file_rx_clk = edge == fr;
+            c.eval();
+            if (edge == nt) nt += 64000;
+            if (edge == nr) nr += 64005;
+            if (edge == ft) ft += 63995;
+            if (edge == fr) fr += 64000;
+            c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = 0;
+        }
     }
 
     uint32_t tick() {
         c.clk = 0;
-        net.drive(c.net_rx_valid, c.net_rx_data, c.net_rx_last);
-        file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
+        mac_clocks();
         c.eval();
         uint32_t result = c.bar_result;
         if (c.blk_reset_done) require(volume.drained(), "block released live DDR");
@@ -159,8 +204,6 @@ struct Board {
         c.p##_rdata_valid, c.p##_rdata_ready, c.p##_rdata_data)
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
-        net.transmit("packet", c.net_tx_valid, c.net_tx_data, c.net_tx_keep, c.net_tx_last);
-        file.transmit("file", c.file_tx_valid, c.file_tx_data, c.file_tx_keep, c.file_tx_last);
 #define DMA(endpoint, p) endpoint.transfer(c.p##_dma_valid, c.p##_dma_write, c.p##_dma_address, \
         c.p##_dma_size, c.p##_dma_data)
         auto b = DMA(block, blk), h = DMA(fs, hip), f = DMA(fs, fs);
@@ -170,7 +213,8 @@ struct Board {
         h.retire(c.hip_ack_valid, c.hip_ack_data);
         f.retire(c.fs_ack_valid, c.fs_ack_data);
         c.bar_valid = c.blk_flr = c.fs_flr = 0;
-        require(!c.net_fenced && (!c.file_fenced || resetting_file), "storage session fenced");
+        require(!(c.net_online && c.net_fenced) && !(c.file_online && c.file_fenced && !resetting_file),
+                "storage session fenced");
         block.interrupt(c.blk_irq);
         fs.interrupt(c.fs_irq);
         return result;
