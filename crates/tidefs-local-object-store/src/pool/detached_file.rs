@@ -39,6 +39,8 @@ pub(super) struct State {
     hosted_writer: Option<crate::host_manifest_read::AppendWriter>,
     #[cfg(target_os = "linux")]
     completed_write: Option<DetachedBody>,
+    #[cfg(target_os = "linux")]
+    transfer_slots: Arc<AtomicU32>,
 }
 
 /// A live position is admitted while holding the Pool owner. A slot enters
@@ -119,11 +121,27 @@ impl DetachedFileRead {
 pub struct PendingDetachedFileWrite {
     body: DetachedBody,
     write: crate::store::raw_allocation_group::DetachedWrite,
+    slot: TransferSlot,
 }
 
 #[cfg(target_os = "linux")]
 impl PendingDetachedFileWrite {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.write.readiness() }
+}
+
+// A writer can outlive the FUSE reply and its live Pool. Only a terminal,
+// verified collection can return this reservation to the live allocator.
+#[cfg(target_os = "linux")]
+struct TransferSlot {
+    slots: Arc<AtomicU32>,
+    bit: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl TransferSlot {
+    fn release(self) {
+        self.slots.fetch_and(!self.bit, Ordering::Release);
+    }
 }
 
 fn invalid() -> StoreError {
@@ -165,7 +183,17 @@ impl Pool {
     }
 
     fn occupied_detached_file_slots(&self) -> u32 {
-        self.trial_file_bodies().fold(self.detached_file.pins.load(Ordering::Acquire), |bits, row| bits | (1 << row.slot))
+        let pins = self.detached_file.pins.load(Ordering::Acquire);
+        self.trial_file_bodies().fold(pins, |bits, row| bits | (1 << row.slot))
+    }
+
+    fn unavailable_detached_file_slots(&self) -> u32 {
+        let occupied = self.occupied_detached_file_slots();
+        #[cfg(target_os = "linux")]
+        return occupied | self.detached_file.transfer_slots.load(Ordering::Acquire)
+            | self.detached_file.completed_write.map_or(0, |row| 1 << row.slot);
+        #[cfg(not(target_os = "linux"))]
+        occupied
     }
 
     #[cfg(target_os = "linux")]
@@ -187,7 +215,13 @@ impl Pool {
         {
             return Err(invalid());
         }
-        let used = self.occupied_detached_file_slots();
+        // A single outstanding host write keeps its exact slot. The Pool
+        // can still allocate unrelated bodies and publish its own roots.
+        if self.detached_file.transfer_slots.load(Ordering::Acquire) != 0 {
+            return Err(crate::store::io_error("reserve hosted detached body", &self.config.root_path,
+                std::io::ErrorKind::WouldBlock.into()));
+        }
+        let used = self.unavailable_detached_file_slots();
         let slot = (0_u8..32).find(|&slot| used & (1 << slot) == 0).ok_or(StoreError::NoSpace)?;
         self.trial_verify_allocation_selectors()?;
         let birth = self.allocate_placement_receipt_generation()?;
@@ -196,7 +230,11 @@ impl Pool {
             sum: crate::checksum64(bytes).get(), digest: *blake3::hash(bytes).as_bytes() };
         let write = self.devices[0].store_mut().post_detached_body(
             self.detached_file.hosted_writer.as_ref().unwrap(), body, bytes)?;
-        Ok(Some(PendingDetachedFileWrite { body, write }))
+        // Posting and registration take place in the same Pool owner turn.
+        let bit = 1 << slot;
+        let slots = Arc::clone(&self.detached_file.transfer_slots);
+        slots.fetch_or(bit, Ordering::Release);
+        Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, bit } }))
     }
 
     #[cfg(target_os = "linux")]
@@ -205,6 +243,8 @@ impl Pool {
     {
         self.trial_body_group()?.ok_or_else(invalid)?;
         if self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
+            || !Arc::ptr_eq(&self.detached_file.transfer_slots, &pending.slot.slots)
+            || self.detached_file.transfer_slots.load(Ordering::Acquire) != pending.slot.bit
             || self.occupied_detached_file_slots() & (1 << pending.body.slot) != 0
             || pending.body.birth > self.reserved_placement_receipt_generation_through
         { return Err(invalid()); }
@@ -212,6 +252,7 @@ impl Pool {
             return Ok(Some(pending));
         }
         if keep { self.detached_file.completed_write = Some(pending.body); }
+        pending.slot.release();
         Ok(None)
     }
 
@@ -295,7 +336,7 @@ impl PoolStoreMut<'_> {
             }
             bodies.push(body);
         } else {
-            let used = pool.occupied_detached_file_slots();
+            let used = pool.unavailable_detached_file_slots();
             let slots: Vec<_> = (0_u8..32).filter(|&slot| used & (1 << slot) == 0).take(rows.len()).collect();
             if slots.len() != rows.len() { return Err(StoreError::NoSpace); }
             pool.trial_verify_allocation_selectors()?;

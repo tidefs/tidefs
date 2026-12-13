@@ -77,7 +77,6 @@ impl Drop for DetachedWrite {
         if !self.verified {
             self.gate.fence_transition();
         }
-        self.gate.0.fetch_and(!RawMutationGate::APPEND_RESERVED, Ordering::Release);
     }
 }
 
@@ -196,14 +195,10 @@ impl LocalObjectStore {
         if wire.len() > SLOT_BYTES as usize { return Err(invalid()); }
         let install = InventoryInstall { destination: at, digest: frame.digest };
         let gate = Arc::clone(self.pool_raw_mutation_allowed.as_ref().ok_or_else(invalid)?);
-        gate.0.compare_exchange(RawMutationGate::RECEIPT_ALLOWED,
-            RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_RESERVED,
-            Ordering::AcqRel, Ordering::Acquire).map_err(|_| invalid())?;
         match writer.post(&self.current_file, at.record_offset, &wire) {
             Ok(Some(transfer)) => Ok(DetachedWrite { gate, install, transfer, verified: false }),
             outcome => {
                 if outcome.is_err() { self.fence_raw_checkpoint_predecessor(); }
-                gate.0.fetch_and(!RawMutationGate::APPEND_RESERVED, Ordering::Release);
                 Err(io_error("post hosted detached body", &self.root,
                     outcome.err().unwrap_or_else(|| io::ErrorKind::WouldBlock.into())))
             }
@@ -217,7 +212,7 @@ impl LocalObjectStore {
         if pending.verified || at != pending.install.destination || self.read_only
             || self.raw_span_transition_uncertain
             || self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| !Arc::ptr_eq(gate, &pending.gate))
-            || pending.gate.0.load(Ordering::Acquire) != (RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_RESERVED)
+            || !pending.gate.allows_mutation()
         {
             return Err(invalid());
         }
