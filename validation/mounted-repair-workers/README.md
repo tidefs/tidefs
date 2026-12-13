@@ -43,3 +43,34 @@ receipt. The second cuts writable import after the missing copy syncs, before
 publishing a mount. At both boundaries, read-only import must refuse without
 changing either member. The final writable import must preserve both receipts
 and payloads while finishing manifest reconciliation.
+
+## Pool status with one damaged copy
+
+On the installed `c7fbe3dd4` CLI, `pool status` described membership,
+not data integrity. In two runs, both members remained present and
+`health` stayed `Online` even after `pool scrub` exited 1 with one
+unreadable block out of nine. Neither the live text nor the JSON status
+showed that finding. Repair later classified `SingleReplicaCorruption`.
+
+To repeat this diagnostic on the two private images, extend the ordinary
+run without a cut:
+
+1. After setup export, take text and `--json` status with both `--devices`
+   paths. Change the same byte on member 1 as the live damage step. Repeat
+   status, restore that byte, sync and verify both original member hashes.
+   The offline replies were unchanged: `EXPORTED`, `replicated=2`, `ONLINE`.
+2. With the new writable owner, take both formats without device paths
+   before damage, after damage and after the failed scrub. Member hashes
+   matched across each pair of requests. The live source was `live-owner`.
+3. After successful repair and recheck, export and reopen read-only. Both
+   runs read back the 1 MiB file and passed Pool and snapshot scrubs.
+
+An initial run stopped on a hash change immediately after live repair.
+In the two repeats, member 0 changed between successive hashes both with
+and **without** intervening status requests. That interval cannot establish
+whether status wrote anything. Check immutability on quiescent images.
+
+SHA-256 of installed CLI, no-request control log and status log:
+`a18dc97aceb4e08aec428165e88d896a3eb272feac384d9e827b4b3f580ef031`,
+`edf44d8ca7aa83d712b9e82831e787cfa7f52a1fdf9ba3de932b10ec5572f589`,
+`b10b3c9ef3ac9bbc24d895e78d668bdb91014c1b9a3aeab2f0010d437a51a30e`.

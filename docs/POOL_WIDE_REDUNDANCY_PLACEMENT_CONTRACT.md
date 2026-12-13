@@ -175,6 +175,42 @@ coverage evidence report unknown, not healthy. A successful read from one
 replica says nothing about the other. If the binding itself cannot be
 authenticated, fail the query rather than reporting an inferred policy.
 
+#### Separate Pool membership from verified protection
+
+**Both devices can be online while one copy is unreadable.** On the
+[damaged mirror](../validation/mounted-repair-workers/README.md#pool-status-with-one-damaged-copy),
+the installed CLI still reported `Online` after scrub failed. At `c7fbe3dd4`
+the [offline command](../apps/tidefsctl/src/commands/pool.rs) shows health
+from assembled labels. The [mounted owner](../apps/tidefs-posix-filesystem-adapter-daemon/src/live_owner.rs)
+shows topology health. Neither check reads every copy.
+
+Use three separate answers in text and explicit `--json` output:
+
+| Question | Authority and limit |
+| --- | --- |
+| Which members are present? | Label inspection or the admitted owner's topology. Qualify `health` as membership, identify the source and report missing members. A label-only inspection reports data protection as unchecked. |
+| What must this dataset survive? | The authenticated binding above. Report the active policy even when a check fails. Do not copy the Pool's redundancy field into every dataset. |
+| What did the last check find? | The [scrub or repair result](#report-what-scrub-actually-checked) for its exact view. Show scope, completion, failures and unchecked work. An unreadable block alone cannot identify a bad replica. Show a later verified repair separately. |
+
+For example, after a failed mounted check, show **membership: 2 of 2
+present** alongside **last file scrub: failed, 1 unreadable**. A clean
+volume scrub cannot clear that finding. Do not infer the health of a
+snapshot from a live file check, even when both refer to the same chunk.
+
+Have the owner capture the selected view and completed observations in
+one typed reply. Bind each result to the Pool, dataset or walk scope,
+root, policy revision and roster. A late result belongs to its original
+view. Label it historical after a change. If no matching evidence remains,
+report unknown. Preserve the difference between a failed check and a
+failed status request. A successful status request need not mean a clean
+scrub.
+
+Keep bounded summaries in the owner, not one list of receipts per query.
+Charge them to the reporting budget. On eviction, restart or handoff,
+drop unsupported claims rather than reconstructing them from labels.
+Status must not start a walk, repair data or poll every site. Page detail
+under the same view or ask the caller to restart the query.
+
 ## Protect what makes the data reachable
 
 Give each selected view a set of allowed failures, including no loss. For

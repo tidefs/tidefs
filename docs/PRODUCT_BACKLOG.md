@@ -723,9 +723,13 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **Taken — session six:** compare installed offline and live `pool
-     status` with the actual check of a damaged mirror copy. Specify the
-     scope of status versus dataset protection. No runtime edits.
+     **Status:** [separate membership from verified protection](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#separate-pool-membership-from-verified-protection).
+     On the [installed mirror](../validation/mounted-repair-workers/README.md#pool-status-with-one-damaged-copy)
+     status stayed `Online` after scrub found an unreadable block. Keep
+     membership accurate and expose the scoped failure. Run a clean
+     volume check beside it, then repair and reopen. Check both formats,
+     a late result for the old root and unknown coverage after restart.
+     Compare status cost with and without retained observations.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
