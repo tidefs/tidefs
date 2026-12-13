@@ -13286,6 +13286,10 @@ same exclusive output creation to the mounted owner. Use one writer for
 local streams and verify the live route refuses an existing member alias
 without damaging the Pool. Keep transport and encoding unchanged.
 
+**Taken — snajpagent bb61, live snapshot extract destination.** Require a
+new output file for `snapshot extract -o`. Preserve stdout and exact new
+file extraction. Snapshot send and transport are separate work.
+
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
 64 MiB source member to 1,068 bytes. Linux regression checks now reject the
