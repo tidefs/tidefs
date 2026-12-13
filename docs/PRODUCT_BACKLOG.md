@@ -38757,6 +38757,11 @@ either side of the data; the matched baseline waited. The response put the
 zero block in the right place. Guarded fallback, damage refusal and exact
 reopen passed. Mounted and dirty paths are unchanged.
 
+**Taken — verify standalone ublk reads across the 1 EiB map split (snajpagent).**
+Use the full fixed two-path budget for clean standalone reads. Hold the
+second leaf, verify sibling sync and exact bytes, and reject damage.
+Mounted, edit and FLUSH limits remain unchanged.
+
 **Clean standalone cross-leaf reads can verify both leaves outside the Pool lock.**
 On Linux, a sibling read finished while the second leaf was held in flat
 and split maps. The baseline and the over-budget split waited. Damage to
