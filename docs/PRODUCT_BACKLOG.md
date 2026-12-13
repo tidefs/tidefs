@@ -37407,16 +37407,18 @@ intervening zeros during a held sibling member sync; the baseline waited.
 Both volumes reopened byte-for-byte. Reads that need the committed map
 still take the guarded path.
 
-**Taken — serve full-sized mapless standalone ublk reads without the Pool lock (snajpagent).**
-Trace one 1 MiB request at a nonzero offset during a held sibling sync.
-Check an empty export and staged bytes across a leaf boundary; a hole in a
-mapped export still waits. Keep the two-leaf bound and clustered admission.
+**Mapless standalone ublk reads up to 1 MiB bypass the Pool lock.**
+On Linux, single 1 MiB reads at nonzero offsets completed during a held
+sibling member sync. The empty export returned zeros; the staged case
+returned both blocks across the leaf boundary with zeros between them.
+The baseline and the mapped-hole control waited. Both volumes reopened
+byte-for-byte. The two-leaf bound and clustered admission are unchanged.
 
 **A clean empty standalone ublk export serves bounded reads without the Pool lock.**
 On Linux, a nonzero-offset read returned exact zeros during a held sibling
 member sync; the baseline waited. A hole in a mapped volume still waited.
-Both volumes reopened byte-for-byte. The shortcut requires an authenticated
-empty root, no staged edits, and a request of at most 128 KiB.
+Both volumes reopened byte-for-byte. This initial clean-export check used
+the former 128 KiB cap and an authenticated empty root with no staged edits.
 
 **Standalone ublk reads up to 128 KiB entirely from staged edits.** On
 Linux, a fully staged read at a nonzero offset completed during the held

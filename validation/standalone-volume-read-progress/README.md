@@ -124,6 +124,11 @@ for the candidate. The read checks both staged blocks and the intervening
 zeros during the held sibling sync. A clean reopen checks the same range
 after the first FLUSH.
 
+Use `--pending-read full-empty` or `--pending-read full-empty-overlay`
+for the 1 MiB versions. The Linux block issue trace checks that each probe
+submits one read at the requested nonzero offset. Use `--pending-read
+full-mapped-hole` without `--require-overlap` for the guarded control.
+
 Use `--pending-read known-holes` to stage the last block of a committed
 allocation and read it with seven adjacent holes. Add `--require-overlap`
 for the candidate. `--pending-read wide-partial` must still wait when the
