@@ -3281,6 +3281,12 @@ feature. Both now refuse unsupported bits in any of the three feature words
 without reporting health or verifier results. The owner, claim and both images
 stay unchanged. Requests by name or with the supported member still work.
 
+**Taken — snajpagent 1c37, selected label features before live Pool properties.**
+Check explicit `pool get`, `pool list-props`, and `pool set` before routing to
+an existing owner. Verify that unsupported selected labels do not return a
+property or permit a change, and that name-only and supported input still
+work. Keep dataset properties, import, and offline admission separate.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
