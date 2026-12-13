@@ -35745,6 +35745,13 @@ path. It must leave the complete file grant and conversion workspace, plus
 normal receipt and recovery space. The ublk request still needs ordinary
 admission. No new disk format or mirror behavior is involved.
 
+**Taken — session four: restore the existing named-retirement Store tests.**
+Ten test calls still use the three-argument API after the mounted refill
+change. Keep those fixtures on ordinary maintenance admission, without a
+mounted write demand. This changes neither admission nor recovery on the
+carrier. Recheck the affected fixture groups before integrating the mirror
+receipt reader.
+
 On one 16 MiB Linux loop member, both Strict and Writeback completed six
 8 MiB destroy/refill rounds with a pre-existing 505-block FUSE grant and the
 same surviving ublk descriptor. Each refill overwrote an observed prior
