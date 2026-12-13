@@ -207,3 +207,27 @@ Print Assumptions mixed_reserves_turnover.
 Print Assumptions mixed_cold_head_admits.
 Print Assumptions mixed_same_as_full.
 Print Assumptions mixed_skips_are_bounded.
+
+(* The clock has already chosen the victim and spent the chances.
+   Reorder only the suffix [recent fills; aged survivors]. *)
+From Stdlib Require Import Sorting.Permutation.
+Definition after_turn (rest recent aged : list entry) := rest ++ aged ++ recent.
+Theorem turn_same_entries rest recent aged :
+  Permutation (rest ++ recent ++ aged) (after_turn rest recent aged).
+Proof. unfold after_turn. apply Permutation_app_head, Permutation_app_comm. Qed.
+Lemma turn_preserves_totals xs ys : Permutation xs ys ->
+  weight xs = weight ys /\ chances xs = chances ys.
+Proof.
+  intro H. induction H as [|[a b] xs ys _ IH|[a b] [c d] xs|xs ys zs _ IH _ J];
+    simpl in *; lia.
+Qed.
+Theorem turn_same_charge_and_chances rest recent aged :
+  weight (rest ++ recent ++ aged) = weight (after_turn rest recent aged) /\
+  chances (rest ++ recent ++ aged) = chances (after_turn rest recent aged).
+Proof. apply turn_preserves_totals, turn_same_entries. Qed.
+Theorem turn_keeps_fills_last rest recent aged fresh :
+  after_turn rest recent aged ++ [fresh] = (rest ++ aged) ++ (recent ++ [fresh]).
+Proof. unfold after_turn. now rewrite !app_assoc. Qed.
+Print Assumptions turn_same_entries.
+Print Assumptions turn_same_charge_and_chances.
+Print Assumptions turn_keeps_fills_last.

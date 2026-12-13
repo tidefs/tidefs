@@ -255,6 +255,8 @@ pub struct ReadCache {
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: RefusalHistory,
     hot_scan: HotScan,
+    // New whole files at the back since the clock last reached a new fill.
+    recent_fills: usize,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     summaries: [Option<WindowSummary>; WINDOW_SUMMARIES],
     next_candidate: usize,
@@ -1029,6 +1031,7 @@ impl ReadCache {
             pressure: None,
             denied: RefusalHistory::default(),
             hot_scan: HotScan::default(),
+            recent_fills: 0,
             window_misses: [None; WINDOW_HINTS],
             summaries: [None; WINDOW_SUMMARIES],
             next_candidate: 0,
@@ -1763,8 +1766,11 @@ impl ReadCache {
             removed += bytes;
             self.order.retain(|&i| i != ino);
         }
+        let recent = self.recent_fills;
+        let mut rotated = None;
         while self.data.len() >= self.bound || self.current_bytes > remaining {
-            let bytes = self.evict();
+            let (bytes, passed) = self.evict();
+            rotated = Some(passed);
             self.stats.evictions = self.stats.evictions.saturating_add(1);
             self.stats.evicted_bytes = self.stats.evicted_bytes.saturating_add(bytes as u64);
             removed += bytes;
@@ -1798,11 +1804,30 @@ impl ReadCache {
             },
         );
         self.current_bytes += entry_len;
+        // If we are still full after an eviction, this refill had exactly
+        // one victim. Never reorder between victims of the same refill.
+        self.recent_fills = match rotated {
+            Some(passed) if self.data.len() == self.bound && self.budget.is_some() && window.is_none() => {
+                self.keep_recent_last(recent, passed)
+            }
+            _ => 0,
+        };
         self.order.push_back(ino);
         self.hot_scan = HotScan::default();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
         self.release(before.saturating_sub(after));
         true
+    }
+
+    // The clock moved older survivors behind the recent fills. Put the
+    // two runs back in age order before appending the new inode. If the
+    // victim or a survivor was itself a recent fill, start a new run.
+    fn keep_recent_last(&mut self, recent: usize, passed: usize) -> usize {
+        let Some(start) = self.order.len().checked_sub(recent + passed) else { return 1 };
+        if recent != 0 && passed != 0 {
+            self.order.make_contiguous()[start..].rotate_left(recent);
+        }
+        recent + 1
     }
 
     fn trim_clock_head(&mut self, payload: usize, tables: usize) {
@@ -1849,23 +1874,25 @@ impl ReadCache {
         removed
     }
 
-    fn evict(&mut self) -> usize {
+    // Return the victim weight and the number of entries moved to the back.
+    fn evict(&mut self) -> (usize, usize) {
         // Each pass spends one chance per survivor. Even a completely
         // hot queue has an evictable head after two passes.
-        for _ in 0..self.order.len() * usize::from(MAX_CHANCES) {
+        let limit = self.order.len() * usize::from(MAX_CHANCES);
+        for passed in 0..limit {
             let oldest = self.order.pop_front().expect("occupied cache has a victim");
             let entry = self
                 .data
                 .get_mut(&oldest)
                 .expect("queue tracks resident entries");
             if entry.chances == 0 {
-                return self.discard(oldest).expect("queue tracks resident entries");
+                return (self.discard(oldest).expect("queue tracks resident entries"), passed);
             }
             entry.chances -= 1;
             self.order.push_back(oldest);
         }
         let oldest = self.order.pop_front().expect("occupied cache has a victim");
-        self.discard(oldest).expect("queue tracks resident entries")
+        (self.discard(oldest).expect("queue tracks resident entries"), limit)
     }
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
@@ -1889,6 +1916,7 @@ impl ReadCache {
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
+        self.recent_fills = 0;
         self.hot_scan = HotScan::default();
         if removed.layout.clustered() || removed.layout.triple_order().is_some() {
             if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
@@ -1908,6 +1936,7 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
+        self.recent_fills = 0;
         self.hot_scan = HotScan::default();
         self.window_misses.fill(None);
         self.summaries.fill(None);
@@ -3815,23 +3844,57 @@ mod tests {
             for ino in 32..64 {
                 cache.insert(ino, b"new", 7);
             }
-            // All new requests get admitted. In the interleaved order the
-            // clock passes three reused originals after starting the new
-            // set. They outlast the first three new fills by one turn.
-            let left = cache.order.iter().filter(|&&ino| ino < 32).count();
-            assert_eq!(left, if interleaved { 3 } else { 0 });
-            let mut refills = 0;
+            // Neither layout needs a refill on first reuse of the new set.
+            assert!(cache.order.iter().copied().eq(32..64));
             for ino in 32..64 {
-                if cache.get(ino).is_none() {
-                    cache.insert(ino, b"new", 7);
-                    refills += 1;
-                }
+                assert!(cache.get(ino).is_some());
             }
-            assert_eq!(refills, left);
             assert_eq!(cache.stats.scan_bypasses, 24);
             assert!((32..64).all(|ino| cache.data.contains_key(&ino)));
             assert_eq!(governor.total_used(), charge);
         }
+    }
+
+    #[test]
+    fn aged_survivors_stay_ahead_of_new_fills_without_changing_charges() {
+        let (mut cache, governor) = hot_mounted_set();
+        let charge = governor.total_used();
+        for ino in 1..=4 {
+            cache.data.get_mut(&ino).unwrap().chances = (ino % 2) as u8;
+        }
+        cache.insert(5, b"new", 7);
+        assert_eq!(cache.order, [3, 4, 1, 5]);
+        cache.insert(6, b"new", 7);
+        assert_eq!(cache.order, [1, 3, 5, 6]);
+        assert_eq!(cache.recent_fills, 2);
+        assert_eq!(cache.sample().residency.zero_chance_bytes, 12);
+        assert_eq!(governor.total_used(), charge);
+        cache.invalidate(5);
+        assert_eq!(cache.recent_fills, 0);
+        assert_eq!(cache.order, [1, 3, 6]);
+        cache.insert(7, b"new", 7);
+        cache.insert(8, b"new", 7);
+        assert_eq!(cache.recent_fills, 1);
+        cache.clear();
+        assert_eq!(cache.recent_fills, 0);
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
+    fn multiple_victims_keep_the_priced_order_across_a_recent_tail() {
+        let (mut cache, governor) = hot_mounted_set();
+        cache.data.get_mut(&1).unwrap().chances = 0;
+        cache.insert(5, b"new", 7);
+        assert_eq!(cache.recent_fills, 1);
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        cache.insert(6, b"larger", 7);
+        assert_eq!(cache.stats.scan_bypasses, 1);
+        assert_eq!(cache.recent_fills, 1);
+        cache.insert(6, b"larger", 7);
+        assert_eq!(cache.order, [3, 4, 6]);
+        assert_eq!(cache.stats.evicted_bytes, 9);
+        assert_eq!(cache.recent_fills, 0);
+        assert_eq!(governor.total_used(), cache.max_bytes as u64);
     }
 
     #[test]
@@ -3953,7 +4016,7 @@ mod tests {
                 cache.order.retain(|&id| id != replace);
                 for limit in (0..=15).rev() {
                     while cache.data.len() >= cache.bound || cache.current_bytes > limit {
-                        removed += cache.evict();
+                        removed += cache.evict().0;
                     }
                     assert_eq!(planned[limit], removed, "{pattern} {replace} {limit}");
                 }

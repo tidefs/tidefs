@@ -577,9 +577,9 @@ def hot_scan(pool, paths, contents, bound, mode):
         hits = reused if protect else 0
         read_set('original set', frequent, hits, 0, reused - hits)
         read_set('new set', incoming, 0, 0, bound)
-        # The clock passes some reused originals after starting the new
-        # set in interleaved order. Check the refill cost, not just hits.
-        extra = cold - 1 if protect and interleaved else 0
+        # On the prior clock the first fills could leave before the
+        # older files that spent their last chance later in the turn.
+        extra = cold - 1 if mode == 'mixed-scan-interleaved-old-turn' else 0
         read_set('new reuse', incoming, bound - extra, 0, extra)
         if mixed:
             read_set('new steady', incoming, bound, 0, 0)
@@ -2363,7 +2363,8 @@ if __name__ == '__main__':
                                                 'trim', 'trim-before', 'hot-scan-before', 'hot-scan',
                                                 'hot-scan-stats', 'byte-scan', 'byte-scan-before',
                                                 'mixed-scan', 'mixed-scan-before',
-                                                'mixed-scan-interleaved', 'mixed-scan-interleaved-before'],
+                                                'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
+                                                'mixed-scan-interleaved-old-turn'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

@@ -21239,9 +21239,10 @@ the owner served all 224 reused files from cache, up from zero. When
 hot and cold files alternated in groups, switching sets cost 31 extra
 misses on the first reuse of the new set.
 
-**Taken — session 1550, keep new fills through a change of working set.**
-Check the 31 misses on first reuse after an interleaved scan. Preserve
-hot rereads, victim accounting and Pool isolation during the switch.
+**The owner keeps new fills behind older files in the eviction queue.**
+After the [interleaved scan](../validation/mounted-ram-admission/README.md#switch-working-sets-after-a-scan),
+the owner served all 256 files in the new set on first reuse, up from
+225. Both layouts kept all 224 hot reads.
 
 **A full hot set can survive one scan of new files.**
 After a [256-file scan](../validation/mounted-ram-admission/README.md#scan-a-full-hot-set),

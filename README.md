@@ -542,6 +542,11 @@ The remaining 64 fills in a 256-file scan can replace the cold entries
 twice. With free entry slots, the owner still requires two chances on
 all entries before skipping a fill at the byte limit.
 
+When a new whole file replaces one entry at the entry limit, the
+owner keeps recent fills behind older files that just spent a chance.
+This keeps older files from displacing the first new fills during a
+change of working set.
+
 To see how many fills the owner skipped to protect the hot set, check
 `mounted_read_cache.activity.scan_bypasses`. For an active dataset,
 check `datasets[].mount_activity.scan_bypasses`. These counts are part

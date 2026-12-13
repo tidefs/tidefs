@@ -535,6 +535,27 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Keep new fills behind older survivors
+
+At `tidefs/tidefs@93635040f`, the owner moved entries that spent a
+chance to the back of the clock. In an interleaved queue, the older
+survivors could land behind files that had just entered. The first
+reuse of a new 256-file set then missed 31 times.
+
+For a managed whole-file refill at the entry limit, record the number
+of recent fills at the back. After the owner funds the refill and
+removes its single victim, the queue ends in those recent fills followed
+by the entries that spent a chance. Swap the two runs in place before
+appending the new file. Preserve order within each run. Once the clock
+reaches a recent fill, start a new run instead. Forget the boundary on
+other removals, a different kind of insertion or a reset.
+
+Keep the original victim plan for the entire refill, including when
+one large file needs multiple victims. Check that the swap preserves
+membership, credit and remaining chances. Check first reuse after both
+grouped and interleaved scans, denied growth and sibling removal. Only
+the queue of inode numbers moves. Hits need no additional work.
+
 ### Protect hot runs in a full mixed queue
 
 At `tidefs/tidefs@da438dc2a`, even one cold entry prevented scan

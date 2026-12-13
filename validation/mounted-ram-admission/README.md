@@ -1602,10 +1602,35 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Switch working sets after a scan
+
+After the interleaved scan, the owner served all 256 files on first
+reuse of the new set, up from 225. It avoided 31 refills of 8 KiB each.
+Both layouts kept all 224 hot rereads. The first control run took over
+six seconds and the other runs took under a second. The hit counts
+repeated in both build orders. The timings don't establish a speedup.
+
+Follow the [mixed cache procedure](#scan-a-mixed-cache). For the
+interleaved order, use `--replacement mixed-scan-interleaved-old-turn`
+at `tidefs/tidefs@93635040f` and `--replacement mixed-scan-interleaved`
+on the new build. For the grouped order use `--replacement mixed-scan`
+on both builds. Reverse build order on run 2.
+
+| Order | Build | Run | Fill ms | First reuse ms | Second reuse ms | Scan ms | Original set ms | New set ms | New reuse ms | Final pass ms | Total ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Interleaved | Before | 1 | 96.234 | 49.210 | 50.229 | 542.088 | 698.080 | 2785.288 | 1077.541 | 747.770 | 6046.440 |
+| Interleaved | After | 1 | 174.748 | 48.566 | 52.232 | 111.933 | 55.152 | 123.906 | 86.582 | 61.609 | 714.729 |
+| Interleaved | Before | 2 | 124.346 | 52.538 | 35.848 | 116.212 | 63.024 | 122.606 | 80.996 | 94.231 | 689.799 |
+| Interleaved | After | 2 | 135.015 | 56.935 | 42.482 | 314.107 | 38.253 | 93.816 | 81.992 | 47.522 | 810.122 |
+| Grouped | Before | 1 | 152.538 | 79.052 | 57.416 | 89.166 | 46.297 | 117.330 | 47.907 | 61.734 | 651.440 |
+| Grouped | After | 1 | 109.811 | 42.455 | 55.925 | 103.753 | 38.984 | 97.261 | 57.839 | 56.090 | 562.119 |
+| Grouped | Before | 2 | 163.677 | 60.295 | 44.620 | 128.593 | 69.423 | 166.250 | 50.083 | 44.518 | 727.459 |
+| Grouped | After | 2 | 106.913 | 73.429 | 59.568 | 152.747 | 89.574 | 155.291 | 78.896 | 65.251 | 781.669 |
+
 ### Scan a mixed cache
 
-The owner served all 224 reused files from cache after a scan of 256
-new files, up from zero. It skipped 192 fills and admitted 64 during
+At `tidefs/tidefs@aa093e72d`, the owner served all 224 reused files
+from cache after a scan of 256 new files, up from zero. It skipped 192 fills and admitted 64 during
 the scan. When the workload switched to the new set, the owner admitted
 all 256 files. In the interleaved layout, the eviction queue kept some
 originals longer than the first new fills. The next pass hit 225 of 256
