@@ -3041,9 +3041,11 @@ unchanged. Normal background and supervised foreground imports passed.
 Default and virtiofs builds passed; the cluster build requires RDMA headers
 not present in this guest.
 
-**Taken — snajpagent bb61, explicit mountpoint cleanup on failed startup.**
-Do not remove the caller's mountpoint after a failed automatic create or
-import. Keep the existing cleanup for the default private mountpoint.
+**Failed automatic startup preserves explicit mountpoints.** On Linux,
+the old launcher removed an empty replacement directory after the child
+refused a different Pool with the same name. The fixed launcher leaves the
+replacement and both Pool images unchanged. A missing-key startup still
+cleans up the default private mountpoint and keeps its diagnostic log.
 
 **Background Pool import can recover after ordinary owner loss.** The former
 launcher stopped at cached owner metadata even after the provider released the
