@@ -50110,13 +50110,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: recognize offline volume growth on block rebind.**
-The card locks the disk capacity until cold reset, even after the block
-owner returns the Pool. In `gateware/frame`, accept a larger capacity only
-with a fresh grant after retirement. Keep the disk identity and filesystem
-session intact. Refuse shrink and any change under a live driver. Test
-`tidefsctl volume resize`, reprobe, old data and newly addressable sectors
-from Linux. No online resize or software guest command changes.
+**Taken — FPGA gateware maintainer: preserve both attachment histories across manager restart.**
+The test supervisor keeps session numbers and generation floors only in
+memory. In `gateware/frame`, give the named owner path a durable local
+handoff for each link. Start a fresh manager after clean export, refuse a
+stale Pool or an unresolved handback and verify both devices from Linux.
+Keep the state off the I/O path. No automated takeover after a crash.
+
+The [block grant](../gateware/frame/README.md#install-or-replace-a-storage-session)
+now carries the pinned sector count. After `tidefsctl volume resize`,
+Linux reprobed the disk at 136 KiB, verified all 128 KiB of original data
+and checked the new 16 sectors for zeroes. Virtio-fs stayed mounted during
+block replacement. The [management check](../proofs/guest-queue/Management.sv)
+covers atomic growth and shrink refusal. The manager must verify the
+serial and geometry. Live resize remains unsupported.
 
 The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 now checks a single 128 KiB FUSE write and read at the MAC. Each crossed

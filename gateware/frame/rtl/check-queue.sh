@@ -82,6 +82,7 @@ replay() {
 }
 replay bar
 cat "$work/bar-log"
+grep -qx 'PASSED atomic offline capacity growth, shrink and partial grant refusal' "$work/bar-log"
 grep -qx 'PASSED Wishbone load, lock, owner isolation, key read refusal and abort' "$work/bar-log"
 grep -qx 'PASSED independent attachment replacement during block DMA and file sync' "$work/bar-log"
 grep -qx 'PASSED PCIe stopped clocks, held BAR reply, independent FLR and read-to-clear' "$work/bar-log"

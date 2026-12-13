@@ -339,11 +339,13 @@ Look for `PASSED identical terminal write retries on both MACs`.
   changes only the requested bytes and publishes the volume before replying.
   The [sector model](../../proofs/guest-queue/SectorWindow.v) assumes one
   exclusive writer. The board checks write extents and the initial write,
-  flush and read sequence. Before the next attachment the manager runs
-  `tidefsctl volume set cardblk/disk access.readonly=on` on the exported
-  member. A stale writer must fail before grant. Linux checks `BLKROGET`,
-  attempts a direct write and compares all 128 KiB. The read-only session
-  must leave the generation, member digest and modification time unchanged.
+  flush and read sequence. With the block driver detached and virtio-fs
+  still mounted, the manager grows the exported volume from 128 to 136 KiB
+  using `tidefsctl volume resize`, then sets `access.readonly=on`.
+  A stale writer must fail before grant. Linux checks `BLKGETSIZE64` and
+  `BLKROGET`, tries a direct write, compares all original bytes and checks
+  the 16 new sectors for zeroes. The read-only session must leave the
+  generation, member digest and modification time unchanged.
 - Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates a directory
   and file, writes 128 KiB and overwrites 8,193 bytes at offset 4,093.
   It shrinks the file to 122,997 bytes and regrows it. Linux checks the
@@ -567,14 +569,15 @@ returns zero and cancels any incomplete sequence. If you interrupt a
 sequence, write zero to word 31 before restarting it.
 
 Write words 0–29 in order, least significant word first. Then write 1 to
-word 30. A successful lock makes these values immutable until cold reset.
-The card reports zero capacity before lock and ignores guest writes to
-unbound functions. None of the resource or grant words support readback.
+word 30. Lock rejects further writes to the map until cold reset. Only a
+new block grant can increase the sector count. The card reports zero
+capacity before lock and ignores guest writes to unbound functions.
+None of the resource or grant words support readback.
 
 | Word | Value |
 | --- | --- |
 | 0 | [DDR region](#connect-the-three-ddr-ports), 0–511 |
-| 1–2 | Nonzero block capacity in 512-byte sectors |
+| 1–2 | Initial block capacity in 512-byte sectors, a nonzero multiple of 8 below 2⁵⁴ |
 | 3–7 | Block serial, 20 bytes in wire order |
 | 8–11, 12–15 | Block, file: 64-bit DMA base then exclusive limit. Both must be 4 KiB aligned, with base below limit. |
 | 16–22, 23–29 | Block, file: local MAC, peer MAC and nonzero attachment ID (two words each), then reply timeout in system clocks (at least 512) |
@@ -593,16 +596,24 @@ queues share one grant. Select one column for the entire transaction.
 | Operation | Block word | File word |
 | --- | --- | --- |
 | Write session, generation and key, in that order | 32–43 | 48–59 |
-| Install | 44: write 1 for writable or 2 for read-only | 60: write 1 |
-| Write 1 to retire | 45 | 61 |
+| Write sector count, low then high | 44–45 | Not used |
+| Install | 46: write 1 for writable or 2 for read-only | 60: write 1 |
+| Write 1 to retire | 47 | 61 |
 | Read accepted generation, low then high, while drained | 46–47 | 62–63 |
 
 Read word 31 for status. Bit 0 indicates lock. Bits 1–2 indicate bound,
 3–4 fenced, 5–6 synchronized DMA quarantine, and 7–8 online. Block comes
 first in each pair. A status read doesn't change the pending sequence.
 Writing zero to word 31 discards any pending sequence, not a live grant.
-A block driver reset doesn't change the mode. To switch modes without
-changing the serial or capacity, retire the grant and install a new one.
+A block driver reset alone changes neither access mode nor capacity.
+
+Use the sector count returned by the pinned owner. The first grant must
+match the boot map. A replacement can keep the same count or increase it
+at a strictly newer Pool generation. Check the same serial before every
+install. The card rejects shrink, partial grants and counts outside the
+initial alignment and size limits. Both capacity words change on the
+same successful install edge. There is no live resize notification: detach
+the driver before retiring the grant and reprobe after installation.
 
 For the first grant after lock, start at step 3. To replace one session:
 
@@ -615,14 +626,15 @@ For the first grant after lock, start at step 3. To replace one session:
    session number or generation. Revoke the peer's old rights, including
    open file handles. Resolve uncertain writes at the recovered root.
    Don't replay them on a fresh owner.
-3. Keep the link offline. Write all 12 grant words in ascending order:
+3. Keep the link offline. Write the grant words in ascending order:
    a strictly increasing 64-bit session number, a nonzero 64-bit generation
    at least as high as the accepted generation, and a nonzero 256-bit key.
-   Send the low word first for each field.
+   For block, append the 64-bit sector count. Send the low word first for
+   each field.
 4. Install the grant. Check the acknowledgment and the bound bit before
    taking the link online and enabling the driver. Success clears the fence
    and restarts the operation counter. Commit consumes the staged grant
-   even on refusal. Restage all 12 words before retrying.
+   even on refusal. Restage all 14 block or 12 file words before retrying.
 
 Neither install nor retirement succeeds during a BAR access to that
 function, reset, drain, nonzero device status or while online. The

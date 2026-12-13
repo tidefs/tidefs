@@ -14,7 +14,7 @@ module management_step(
     wire net_read_only;
     wire [5:0] cursor;
     wire [959:0] resources;
-    wire [383:0] grant;
+    wire [447:0] grant;
     tidefs_management dut(.*);
     wire request = !cold_reset && mgmt_cyc && mgmt_stb;
     wire fire = waiting && request;
@@ -22,14 +22,22 @@ module management_step(
     wire write = whole && mgmt_we;
     wire [5:0] a = mgmt_adr;
     wire boot = write && !locked && a==cursor && a<30;
-    wire seal = write && !locked && a==30 && cursor==30 && mgmt_dat_w==1 && valid_map;
+    wire [63:0] sectors = resources[95:32];
+    wire [63:0] proposed = grant[447:384];
+    // The byte length is a multiple of 4096 and fits in a signed offset.
+    function automatic size_ok(input [63:0] count);
+        size_ok = count!=0 && count[2:0]==0 && count<64'h0040000000000000;
+    endfunction
+    wire seal = write && !locked && a==30 && cursor==30 && mgmt_dat_w==1 && valid_map && size_ok(sectors);
     wire cancel = write && a==31 && !mgmt_dat_w;
-    wire stage = write && locked && ((a>=32 && a<=43) || (a>=48 && a<=59)) &&
+    wire stage = write && locked && ((a>=32 && a<=45) || (a>=48 && a<=59)) &&
         (cursor==0 ? a==32 || a==48 : a==cursor);
     wire command = write && locked && mgmt_dat_w==1;
-    wire nl = write && locked && cursor==44 && a==44 && (mgmt_dat_w==1 || mgmt_dat_w==2);
+    wire growth = proposed>sectors && net_generation!=0 && grant[127:64]>net_generation;
+    wire nl = write && locked && cursor==46 && a==46 && (mgmt_dat_w==1 || mgmt_dat_w==2) &&
+        size_ok(proposed) && (proposed==sectors || growth);
     wire fl = command && cursor==60 && a==60;
-    wire nr = command && !cursor && a==45;
+    wire nr = command && !cursor && a==47;
     wire fr = command && !cursor && a==61;
     wire read = whole && !mgmt_we && (a==31 || a==46 || a==47 || a==62 || a==63);
     wire ok = read || boot || seal || cancel || stage || (nl && net_installed) ||
@@ -39,12 +47,12 @@ module management_step(
         a==62 ? file_generation[31:0] : file_generation[63:32];
     assign invariant = mgmt_ack==ok && mgmt_err==(fire && !ok) && mgmt_dat_r==result &&
         {net_load,file_load,net_retire,file_retire}=={nl,fl,nr,fr} &&
-        (locked ? !cursor || (cursor>=33 && cursor<=44) || (cursor>=49 && cursor<=60) : cursor<=30) &&
-        ((locked && cursor!=0) || !grant);
+        (locked ? !cursor || (cursor>=33 && cursor<=46) || (cursor>=49 && cursor<=60) : cursor<=30) &&
+        (!locked || size_ok(sectors)) && ((locked && cursor!=0) || !grant);
     reg next_locked, next_waiting, next_read_only;
     reg [5:0] next_cursor;
     reg [959:0] next_resources;
-    reg [383:0] next_grant;
+    reg [447:0] next_grant;
     integer i;
     always @(posedge clk) begin
         // Only a successful block install may enable writes. A failed
@@ -56,7 +64,10 @@ module management_step(
         next_cursor <= cold_reset ? 0 : boot || stage ? a+1 : fire && !read ? 0 : cursor;
         for (i=0;i<30;i=i+1)
             next_resources[i*32+:32] <= cold_reset ? 0 : boot && a==i ? mgmt_dat_w : resources[i*32+:32];
-        for (i=0;i<12;i=i+1)
+        // The entire resource map is immutable after lock except for an
+        // atomic capacity update on a successful block install.
+        if (nl && net_installed) next_resources[95:32] <= proposed;
+        for (i=0;i<14;i=i+1)
             next_grant[i*32+:32] <= cold_reset || (fire && !stage && !read) ? 0 :
                 stage && (a==32+i || a==48+i) ? mgmt_dat_w : grant[i*32+:32];
     end

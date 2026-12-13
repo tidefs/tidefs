@@ -58,7 +58,7 @@ struct Mac {
         require(next && next >= generation, "regressed attachment");
         generation = next;
         if (!files) {
-            require(size && (initial || (sectors == size && !memcmp(serial.data(), bytes+16, 20))),
+            require(size && (initial || (sectors <= size && !memcmp(serial.data(), bytes+16, 20))),
                     "changed volume identity");
             sectors = size;
             memcpy(serial.data(), bytes+16, 20);
@@ -330,7 +330,11 @@ struct Board {
         program(start+2, generation[files]); program(start+3, generation[files] >> 32);
         auto &port = files ? file : net;
         for (int i = 0; i < 8; ++i) program(start+4+i, port.manager < 0 ? 1 : port.key[i]);
-        program(start+12, port.read_only ? 2 : 1);
+        if (!files) {
+            program(44, sectors);
+            program(45, sectors >> 32);
+        }
+        program(files ? 60 : 46, port.read_only ? 2 : 1);
         uint64_t seen = read_word(start+14);
         seen |= uint64_t(read_word(start+15)) << 32;
         require((read_word(31) & (2u << files)) && seen == generation[files] &&
@@ -363,7 +367,7 @@ struct Board {
         uint32_t unused;
         require(!manage(true, 0, 0, unused) && !manage(true, 8, 0, unused), "unlocked resource");
         program(32, 1);
-        require(!manage(true, 44, 1, unused) && !manage(false, 36, 0, unused), "partial grant");
+        require(!manage(true, 46, 1, unused) && !manage(false, 36, 0, unused), "partial grant");
         install(false); install(true);
         require((read_word(31) & 7) == 7, "missing initial grant");
     }
@@ -477,7 +481,7 @@ struct Board {
         uint32_t unused;
         // A status write acknowledges the access, not necessarily the drain.
         for (int i = 0; i < 100000; ++i)
-            if (manage(true, files ? 61 : 45, 1, unused)) break;
+            if (manage(true, files ? 61 : 47, 1, unused)) break;
         require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
         require((files ? file : net).drained(), "MAC still active at replacement");
         auto &port = files ? file : net;

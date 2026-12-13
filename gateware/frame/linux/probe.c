@@ -62,7 +62,9 @@ int main(int argc, char **argv) {
             puts("Linux: read-only virtio-blk refused writable open");
         }
     }
-    CHECK(ioctl(disk, BLKGETSIZE64, &bytes) == 0 && bytes == 128 * 1024);
+    enum { original = 128 * 1024, extension = 8 * 1024 };
+    CHECK(ioctl(disk, BLKGETSIZE64, &bytes) == 0);
+    CHECK(bytes == (readback ? original + extension : original));
     for (unsigned i = 0; i < sizeof page; ++i) page[i] = i * 37 + 13;
     if (!readback) {
         CHECK(pwrite(disk, page, sizeof page, 4096) == sizeof page);
@@ -79,10 +81,17 @@ int main(int argc, char **argv) {
     memset(page, 0x5c, 512);
     CHECK(pread(disk, result, sizeof result, 4096) == sizeof result);
     CHECK(memcmp(page, result, sizeof page) == 0);
-    CHECK(pread(disk, result, 512, bytes - 512) == 512 && !memcmp(page, result, 512));
+    CHECK(pread(disk, result, 512, original - 512) == 512 && !memcmp(page, result, 512));
+    if (readback) {
+        static unsigned char tail[extension] __attribute__((aligned(4096)));
+        memset(tail, 0x37, sizeof tail);
+        CHECK(pread(disk, tail, sizeof tail, original) == sizeof tail);
+        for (unsigned i = 0; i < sizeof tail; ++i) CHECK(tail[i] == 0);
+        puts("Linux: grew to 136 KiB, old last sector intact and all 16 new sectors zero");
+    }
     CHECK(pread(disk, result, 512, bytes) == 0);
     if (restricted) {
-        static unsigned char volume[128 * 1024] __attribute__((aligned(4096)));
+        static unsigned char volume[original] __attribute__((aligned(4096)));
         static unsigned char expected[sizeof volume];
         memcpy(expected + 4096, page, sizeof page);
         memset(expected + 3584, 0x5c, 1024);

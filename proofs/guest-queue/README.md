@@ -330,14 +330,20 @@ checks the storage effects through a file-backed attachment.
 The model checks the response edge, every resource and grant word, order,
 owner selection and the lock. Only an accepted block install can enable
 writes. Retirement or cold reset returns the block mode to read-only.
-A rejected transfer discards grant staging without changing a live mode.
+A rejected transfer discards grant staging without changing mode or size.
+The first block count must match the boot map. After retirement, only an
+accepted block install with a newer generation can increase the count.
+Both halves change together. The checker enforces the named volume's
+4 KiB alignment and signed byte-offset range at lock and install.
 Reads return only status and generation inputs. An error returns zero.
 
 The model takes map validity and attachment decisions as inputs. The
 [card replay](../../gateware/frame/rtl/card_tb.sv) checks the wiring with
 invalid regions and DMA bounds, aborted and mixed grants, attempted key
-reads through the bus and both BARs, and resource writes after lock. The
-proof doesn't cover manager isolation or the external address decoder.
+reads through the bus and both BARs, and resource writes after lock. It
+also checks a two-word capacity increase and rejects shrink and live
+growth. The proof assumes the manager uses the actual pinned geometry.
+It doesn't cover manager isolation or the external address decoder.
 
 ### Storage attachment
 

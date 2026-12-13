@@ -493,7 +493,7 @@ module card_test;
       manage(0,files ? 63 : 47,0,1); seen[63:32]=sampled;
     end
   endtask
-  task stage_grant(input bit files, input [63:0] floor);
+  task stage_identity(input bit files, input [63:0] floor);
     reg [383:0] payload;
     integer i;
     begin
@@ -501,11 +501,17 @@ module card_test;
       for(i=0;i<12;i=i+1) manage(1,(files ? 48 : 32)+i,payload[32*i+:32],1);
     end
   endtask
+  task stage_grant(input bit files, input [63:0] floor);
+    begin
+      stage_identity(files,floor);
+      if(!files) begin manage(1,44,sectors[31:0],1); manage(1,45,sectors[63:32],1); end
+    end
+  endtask
   task install(input bit files);
     reg [63:0] floor;
     begin
       floor=files ? file_minimum_generation : net_minimum_generation;
-      stage_grant(files,floor); manage(1,files ? 60 : 44,1,1);
+      stage_grant(files,floor); manage(1,files ? 60 : 46,1,1);
       check_bound(files,1); generation(files);
       if(seen!==floor || (files ? file_fenced : net_fenced)) $fatal(1,"failed attachment");
       if(files) file_online=1; else net_online=1;
@@ -529,6 +535,34 @@ module card_test;
       install(0);
     end
   endtask
+  // A grant can span both halves of the visible count. Try a high word
+  // on a cold test map before the file-backed replay supplies live I/O.
+  task capacity_changes;
+    reg [63:0] initial_size, prior;
+    begin
+      initial_size=sectors; prior=net_minimum_generation;
+      sectors=initial_size+8;
+      stage_grant(0,prior); manage(1,46,1,0); // first must match boot map
+      sectors=initial_size; install(0);
+      net_online=0; manage(1,47,1,1);
+      net_session=net_session+1;
+      stage_identity(0,prior+1); manage(1,44,24,1); manage(1,46,1,0); // missing high half
+      manage(1,45,1,0); manage(1,46,1,0); // no leftover low half
+      sectors=initial_size-8; stage_grant(0,prior+1); manage(1,46,1,0);
+      sectors=initial_size+1; stage_grant(0,prior+1); manage(1,46,1,0);
+      sectors=64'h0040000000000000; stage_grant(0,prior+1); manage(1,46,1,0);
+      sectors=64'h0000000100000018;
+      stage_grant(0,prior); manage(1,46,1,0); // growth without publication
+      stage_grant(0,prior+1); rd(0,'h300,initial_size); rd(0,'h304,0);
+      manage(1,46,1,1); rd(0,'h300,24); rd(0,'h304,1);
+      manage(1,47,1,1);
+      sectors=initial_size; net_session=net_session+1;
+      stage_grant(0,prior+2); manage(1,46,1,0); // shrink to original
+      rd(0,'h300,24); rd(0,'h304,1); check_bound(0,0);
+      net_session=1;
+      $display("PASSED atomic offline capacity growth, shrink and partial grant refusal");
+    end
+  endtask
   task management_faults;
     integer i;
     begin
@@ -543,19 +577,20 @@ module card_test;
       blk_limit=BASE+4096; rd(0,'h300,0); wr(0,20,1,1); rd(0,20,0);
       write_map(ddr_region); manage(1,30,1,1);
       manage(1,32,1,1); manage(1,49,0,0); manage(1,33,0,0);
-      stage_grant(0,net_minimum_generation); manage(1,31,0,1); manage(1,44,1,0);
-      stage_grant(0,net_minimum_generation); manage(1,60,1,0); manage(1,44,1,0);
+      stage_grant(0,net_minimum_generation); manage(1,31,0,1); manage(1,46,1,0);
+      stage_grant(0,net_minimum_generation); manage(1,60,1,0); manage(1,46,1,0);
       for(i=0;i<8;i=i+1) begin
         stage_grant(0,net_minimum_generation);
-        manage(0,36+i,0,0); manage(1,44,1,0);
+        manage(0,36+i,0,0); manage(1,46,1,0);
         stage_grant(1,1); manage(0,52+i,0,0); manage(1,60,1,0);
         rd(0,(36+i)*4,0); rd(1,(52+i)*4,0);
       end
       check_bound(0,0); check_bound(1,0);
       // A cold reset must also invalidate a complete but uncommitted grant.
       stage_grant(0,net_minimum_generation); cold_reset=1; tick; cold_reset=0;
-      write_map(ddr_region); manage(1,30,1,1); manage(1,44,1,0);
+      write_map(ddr_region); manage(1,30,1,1); manage(1,46,1,0);
       check_bound(0,0);
+      capacity_changes;
       $display("PASSED Wishbone load, lock, owner isolation, key read refusal and abort");
     end
   endtask
@@ -563,16 +598,16 @@ module card_test;
     reg [63:0] previous;
     begin
       wr(0,20,1,0); rd(0,20,0); admitted[0]=0;
-      manage(1,45,1,0); check_bound(0,1); // still online
-      net_online=0; manage(1,45,1,1); check_bound(0,0);
+      manage(1,47,1,0); check_bound(0,1); // still online
+      net_online=0; manage(1,47,1,1); check_bound(0,0);
       wr(0,20,1,1); rd(0,20,0); // no guest admission while detached
       generation(0); previous=seen;
-      stage_grant(0,previous); manage(1,44,1,0); // same session
+      stage_grant(0,previous); manage(1,46,1,0); // same session
       net_session=net_session+1;
-      stage_grant(0,previous-1); manage(1,44,1,0);
+      stage_grant(0,previous-1); manage(1,46,1,0);
       check_bound(0,0); generation(0);
       if(seen!==previous) $fatal(1,"block rollback");
-      stage_grant(0,previous); manage(1,44,3,0); check_bound(0,0);
+      stage_grant(0,previous); manage(1,46,3,0); check_bound(0,0);
       $display("bind %d",net_session); $fflush();
       if(!$fgets(line,32'h80000000) || $sscanf(line,"bound %h",net_minimum_generation)!=1)
         $fatal(1,"no new attachment");
@@ -928,7 +963,7 @@ module card_test;
       while(!blk_irq) tick;
       rd(0,'h200,2); before_reset=resets;
       blk_flr=1; tick; blk_flr=0; repeat(20) tick;
-      net_online=0; manage(1,45,1,0); check_bound(0,1);
+      net_online=0; manage(1,47,1,0); check_bound(0,1);
       if(!blk_quarantine || fs_quarantine || resets!=before_reset || releases[0])
         $fatal(1,"failed drain released");
       // Only destructive isolation can recover. A wrong-function return
@@ -939,7 +974,7 @@ module card_test;
       wrong_function=1; tick; wrong_function=0;
       if(!blk_quarantine || !fs_quarantine) $fatal(1,"misrouted completion");
       blk_flr=1; fs_flr=1; tick; blk_flr=0; fs_flr=0; repeat(6) tick;
-      net_online=0; repeat(12) tick; manage(1,45,1,0); check_bound(0,1);
+      net_online=0; repeat(12) tick; manage(1,47,1,0); check_bound(0,1);
       if(!blk_quarantine || !fs_quarantine || blk_reset_done || fs_reset_done || !stalls || !drains)
         $fatal(1,"quarantine cleared");
       $display("PASSED shared DMA stalls, split read failure, posted writes and quarantine");
@@ -966,7 +1001,10 @@ module card_test;
     // The block operation is live. A second manager transaction must
     // neither displace its DMA bounds nor move any DDR reservation.
     manage(1,0,0,0); manage(1,8,0,0); manage(1,30,1,0);
-    stage_grant(0,net_minimum_generation); manage(1,44,1,0); check_bound(0,1);
+    net_session=net_session+1; sectors=sectors+8;
+    stage_grant(0,net_minimum_generation+1); manage(1,46,1,0); check_bound(0,1);
+    net_session=net_session-1; sectors=sectors-8;
+    rd(0,'h300,16); rd(0,'h304,0);
     volume(2,LIVE);
     post(1,15,512,1); volume(1,LOST);
     post(4,0,0,0); volume(2,LIVE);

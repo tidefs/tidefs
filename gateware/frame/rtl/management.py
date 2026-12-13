@@ -12,7 +12,7 @@ class Management(LiteXModule):
     def __init__(self):
         self.bus = bus = wishbone.Interface(data_width=32, adr_width=6, addressing='word')
         self.cold_reset, self.waiting, self.locked, self.valid_map = (Signal() for _ in range(4))
-        self.resources, self.grant, self.cursor = Signal(30*32), Signal(12*32), Signal(6)
+        self.resources, self.grant, self.cursor = Signal(30*32), Signal(14*32), Signal(6)
         self.status, self.net_generation, self.file_generation = Signal(8), Signal(64), Signal(64)
         self.net_load, self.file_load, self.net_retire, self.file_retire = (Signal() for _ in range(4))
         self.net_read_only = Signal(reset=1)
@@ -27,16 +27,29 @@ class Management(LiteXModule):
         full = fire & (bus.sel == 15) & (bus.cti == 0) & (bus.bte == 0)
         write = full & bus.we
         boot = write & ~locked & (addr == cursor) & (addr < 30)
-        seal = write & ~locked & (addr == 30) & (cursor == 30) & (bus.dat_w == 1) & self.valid_map
+        # linux_block_sectors: one or more complete 4 KiB blocks and an
+        # end-of-device byte offset representable by signed 64-bit Linux.
+        def size_ok(count):
+            return (count != 0) & (count[:3] == 0) & (count[54:] == 0)
+
+        sectors, proposed = self.resources[32:96], self.grant[384:448]
+        seal = (write & ~locked & (addr == 30) & (cursor == 30) & (bus.dat_w == 1) &
+                self.valid_map & size_ok(sectors))
         cancel = write & (addr == 31) & (bus.dat_w == 0)
-        stage = write & locked & addr[5] & (addr[:4] < 12) & Mux(cursor == 0, addr[:4] == 0, addr == cursor)
+        stage = (write & locked & addr[5] & (addr[:4] < Mux(addr[4], 12, 14)) &
+                 Mux(cursor == 0, addr[:4] == 0, addr == cursor))
+        # Generation zero marks the initial grant, which must match the
+        # boot map exactly. A retired link retains its last accepted root.
+        growth = ((proposed > sectors) & (self.net_generation != 0) &
+                  (self.grant[64:128] > self.net_generation))
         command = write & locked & (bus.dat_w == 1)
         read_only = write & locked & (bus.dat_w == 2)
         read = full & ~bus.we & ((addr == 31) | (addr[5] & (addr[:4] >= 14)))
         self.comb += [
-            self.net_load.eq((command | read_only) & (addr == 44) & (cursor == 44)),
+            self.net_load.eq((command | read_only) & (addr == 46) & (cursor == 46) &
+                             size_ok(proposed) & ((proposed == sectors) | growth)),
             self.file_load.eq(command & (addr == 60) & (cursor == 60)),
-            self.net_retire.eq(command & (addr == 45) & (cursor == 0)),
+            self.net_retire.eq(command & (addr == 47) & (cursor == 0)),
             self.file_retire.eq(command & (addr == 61) & (cursor == 0)),
             bus.ack.eq(read | boot | seal | cancel | stage |
                        (self.net_load & self.net_installed) | (self.file_load & self.file_installed) |
@@ -64,6 +77,9 @@ class Management(LiteXModule):
             for i in range(len(bank)//32):
                 word = bank[32*i:32*i+32]
                 self.sync += If(clear, word.eq(0)).Elif(store & (index == i), word.eq(bus.dat_w))
+        # Both the BAR and the range checker use this pair. Neither sees
+        # a staged capacity, even if the manager is interrupted mid-grant.
+        self.sync += If(self.net_load & self.net_installed, sectors.eq(proposed))
 
     def connect(self, region, sectors, serial, blk, fs, net, file, net_fenced, file_fenced):
         def words(first, count=1):
@@ -75,7 +91,7 @@ class Management(LiteXModule):
             self.status.eq(Cat(net.bound, file.bound, net_fenced, file_fenced,
                                blk.quarantine, fs.quarantine, net.online, file.online)),
         ]
-        valid = (words(0) < 512) & (words(1, 2) != 0)
+        valid = words(0) < 512
         for prefix, function, owner, aperture, link in (
                 ('net_', blk, net, 8, 16), ('file_', fs, file, 12, 23)):
             local, peer = words(link, 2), words(link+2, 2)
@@ -83,7 +99,7 @@ class Management(LiteXModule):
                 function.base.eq(words(aperture, 2)), function.limit.eq(words(aperture+2, 2)),
                 owner.mac_local.eq(local[:48]), owner.mac_peer.eq(peer[:48]),
                 owner.attachment.eq(words(link+4, 2)), owner.timeout.eq(words(link+6)),
-                Cat(owner.session, owner.minimum_generation, owner.key).eq(self.grant),
+                Cat(owner.session, owner.minimum_generation, owner.key).eq(self.grant[:384]),
                 owner.load.eq(getattr(self, prefix+'load')), owner.retire.eq(getattr(self, prefix+'retire')),
                 getattr(self, prefix+'installed').eq(owner.install), getattr(self, prefix+'removed').eq(owner.remove),
                 getattr(self, prefix+'generation').eq(owner.generation),

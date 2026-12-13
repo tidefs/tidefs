@@ -120,6 +120,10 @@ def manage(peer, cli, directory, kind):
                 command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
             block_ro = not files and session == 2
             if block_ro:
+                resized = command(cli, member, root, 'volume', 'resize', 'cardblk/disk', '--size', '136KiB')
+                require(resized['size'] == 136 * 1024 and resized['generation'] > selection['minimum_generation'],
+                        'offline volume growth did not advance the Pool')
+                selection['minimum_generation'] = resized['generation']
                 command(cli, member, root, 'volume', 'set', 'cardblk/disk', 'access.readonly=on')
             if session > 1:
                 before = member_state(member)
@@ -148,7 +152,7 @@ def manage(peer, cli, directory, kind):
                     raise SystemExit('missing ready record')
                 opened, sectors = struct.unpack_from('<QQ', ready)
                 require(ready[36] == block_ro and opened >= selection['minimum_generation'] and
-                        sectors == (0 if files else 256), 'bad attachment')
+                        sectors == (0 if files else 272 if block_ro else 256), 'bad attachment')
                 board.sendall(ready + key)
                 # Worker EOF or output before D is a failure, never a new grant.
                 readable, _, _ = select.select([board, control], [], [])

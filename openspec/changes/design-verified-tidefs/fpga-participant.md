@@ -105,6 +105,7 @@ one trusted manager. The two guest BARs must have no route to this slave.
 Keep physical link state separate: loss must not wait for a bus access.
 
 Write all resource words in order, then lock the map until cold reset.
+Only a fresh block grant can advance the capacity as described below.
 Validate the DDR region, capacity, aligned nonempty DMA intervals, MAC
 identities, attachments and timeout budgets before locking. Keep guest
 capacity zero and both owners detached until then. Authorize the exact
@@ -139,8 +140,8 @@ The manager must give the [block](../../../gateware/frame/peer/src/block.rs)
 and [file](../../../gateware/frame/peer/src/file.rs) peers a strictly
 higher session and a nondecreasing generation. Check both on the card. Trust the manager to retire the peer's old rights,
 resolve ambiguous operations at the selected root, and preserve freshness
-across power loss. Keep the export, MAC addresses, serial, and capacity
-fixed. Install the new key, session, and generation together. Reset only
+across power loss. Keep the export, MAC addresses and serial fixed.
+Install the new key, session, generation and block capacity together. Reset only
 this attachment's operation numbers and protocol state. Neither the MAC
 bridges nor the shared DDR and PCIe interfaces restart. Finish discarding
 an old partial RX frame through its last beat. Reject delayed responses
@@ -623,10 +624,10 @@ never writer activation. Even an authenticated block write on this link
 must fail before accepting payload or acknowledging a sector. Apply the
 same read-only policy as the software guest; flush has no dirty data.
 
-Capacity and serial stay fixed. Access can change only on a fresh block
-grant, after detach, never by changing driver features or a guest reset.
+Keep the serial fixed. Access can change only on a fresh block grant,
+after detach, never by changing driver features or a guest reset.
 Install a single mode bit with the grant: write 1 for writable or 2 for
-read-only to management word 44. Reject other values. Changing a file
+read-only to management word 46. Reject other values. Changing a file
 grant cannot change this bit. Offer and require `VIRTIO_BLK_F_RO` on a
 read-only grant. Reject every OUT with IOERR, consuming its descriptors
 without starting a storage command. Retain the normal read and ID paths.
@@ -637,6 +638,32 @@ operator sets `access.readonly=on`. Compare the complete member before
 and after read-only service. Separately post an OUT below the driver and
 try a write at the peer boundary. A guest `BLKROGET` check alone tests
 neither. Keep the mounted file device available throughout the switch.
+
+### Grow the volume between block drivers
+
+At `73cab69eb` the resource lock also freezes the disk capacity. This
+forces a cold reset of both functions even when only the block driver
+has detached and the exported volume has grown. Follow the detached
+resize rule in [guest interfaces](guest-interfaces.md): no live config
+change, no implicit shrink and no unpinning the disk identity.
+
+Use the initial sector count as the first grant's exact size. Stage the
+pinned worker's count after the block key (words 44 and 45, low first).
+Write word 46 to install and word 47 to retire. Reads of those addresses
+still report the accepted generation. File grants do not change. Check the
+same 4 KiB alignment and signed byte-offset range as the named owner.
+Preserve the accepted count across retirement and refuse smaller counts.
+For growth require a prior grant and a strictly newer Pool generation.
+A manager must verify the serial and use the exact capacity and generation
+returned by the new owner. The card cannot itself verify a Pool resize.
+
+Change both halves of the visible count only on the accepted block
+install edge. Feed the same register to configuration and I/O admission.
+Keep the rest of the resource map locked. Test failed staging, rollback,
+shrink and a live grant, then grow an exported volume with `tidefsctl`.
+Have Linux reprobe it without detaching the filesystem. Check the old
+extent, the zero-filled extension and the new end of device. No capacity
+change notification is required: the new driver reads it at probe.
 
 ### Restrict a named filesystem session
 
