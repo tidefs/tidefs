@@ -13770,6 +13770,12 @@ loss cuts recovered the exact successor and expected CLI accounting.
 The final Store tail still runs under the owner. The OpenZFS gate did
 not pass. See the [final member barrier evidence](../validation/performance/hosted-singleton/FINAL-MEMBER-BARRIER.md).
 
+**Taken — snajpagent, avoid rewriting an unchanged open-unlink index.**
+On a raw singleton, compare the nonempty orphan index with its current
+receipted object before republishing it. Verify that an unrelated sync
+keeps the existing receipt and that owner loss still reclaims the
+unlinked inode. Keep the final barrier and other layouts unchanged.
+
 **Hosted singleton filesystem tail, private trace:** the post-selection
 space delta advanced the raw frontier in every observed commit. Holding
 the final inode sync stopped same-mount FUSE ingress even with two
