@@ -22644,12 +22644,13 @@ On a Linux loop member, an inode ID found a unique signed inode row without
 a full filesystem load for nomination. A short metadata grant and a missing
 inode refused without writing. The funded move selected and reopened with
 the exact sparse file and retained snapshot. The fixture still checks full
-predecessor semantics and intent replay separately before writing.
+predecessor semantics separately before writing.
 
-**Taken — snajpagent, refuse an exported rebake with a live raw intent head.**
-Check the source dataset's head index under the retained singleton claim
-before reserving receipts. Verify that a covered but present head still
-refuses without member I/O or replay.
+**The exported rebake fixture refuses a present raw intent head.**
+Before reserving receipts, it checks the source dataset's head in the
+retained singleton index. A covered but present head refused on a Linux
+loop member without member I/O, credit use, or log retirement. Cold reopen
+kept the predecessor and the log. The absent-head control selected the move.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

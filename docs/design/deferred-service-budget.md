@@ -278,7 +278,7 @@ The signed fixture now runs under the ordinary import claim on an exported
 singleton. The retained writer skips mount activation, label publication and
 startup writeback. It refuses pending Pool deletion recovery or an unsettled
 selector rather than repairing them. The fixture authenticates the committed
-filesystem, checks that its intent log needs no replay, then runs the move.
+filesystem, requires an absent raw intent head, then runs the move.
 The import helper reports release separately from the move result. The
 operator command still needs to enforce these checks and report both results.
 
@@ -287,9 +287,13 @@ finds one matching record in the bounded inline manifest using the same
 read balance as the copy. An inherited inode may keep a key from an older
 transaction. The resolver charges the actual signed rows it reads and
 rejects an absent or duplicate match. It does not need a full filesystem
-load to find the inode. The fixture still checks full predecessor semantics
-and intent replay before issuing a marker. A production entry point cannot
-claim bounded admission until those checks also have a bound.
+load to find the inode. Before issuing a marker, check the dataset's exact
+raw intent head in the retained singleton index. Ordinary raw recovery
+loads only the prefix named by this head; an absent head names none. Refuse
+any present head, even if its entries might already be covered, rather
+than reading or retiring the prefix. This is not a replay check for a
+separate log device or another carrier. The full predecessor semantic load
+still needs a bound before an operator path can claim bounded admission.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the

@@ -124,3 +124,22 @@ Proof.
 Qed.
 
 Print Assumptions nomination_requires_one_signed_row.
+
+(* On this carrier recovery obtains its visible prefix from the raw head.
+   A retained entry by itself is not a replay head. A present head is
+   outside this admission subset even when its prefix is covered. *)
+Definition raw_replay_prefix (head : option nat) (entries : list nat) :=
+  firstn (match head with Some end_id => end_id | None => 0 end) entries.
+
+Definition admit_exported_rebake (head : option nat) :=
+  match head with None => true | Some _ => false end.
+
+Theorem exported_rebake_admits_no_raw_replay head entries :
+  admit_exported_rebake head = true -> raw_replay_prefix head entries = [].
+Proof. now destruct head. Qed.
+
+Theorem present_head_refuses_even_if_empty : admit_exported_rebake (Some 0) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions exported_rebake_admits_no_raw_replay.
+Print Assumptions present_head_refuses_even_if_empty.

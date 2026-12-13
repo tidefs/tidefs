@@ -287,6 +287,24 @@ The loop test and the file-backed signed suite ran at
 passed 14 cases; its injected staging-barrier error case was not run.
 Log SHA-256: `ebfc92dd896f498a355776567c5c14f48217d432db190bf4e04e15d286d80001`.
 
+## Refuse an exported move with a covered intent head
+
+On a fresh 64 MiB Linux loop member, seal one raw intent entry already
+covered by the selected filesystem root. Release the claim, then try the
+move under a fresh exported claim. The first-write gate refuses without
+changing the append frontier, marker credit, or selected root. The marked
+`strace` interval contained no loop-member reads, writes, or syncs. A cold
+read-only reopen still found the log entry, predecessor, exact sparse
+file, and snapshot root. An absent-head control selected and reopened
+the successor.
+
+The focused loop pair and the file-backed signed suite ran at
+`tidefs/tidefs@549d17285` with the gate applied. The suite passed 15 cases;
+its injected staging-barrier error case was not run. The refusal interval
+SHA-256 was `1be7180eab1cb7d6293433ffe127f9ecf5d303dae86d4dfd6fa80eddf54d3804`.
+The interval excludes import and predecessor validation and is not a
+bound on total offline admission time.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

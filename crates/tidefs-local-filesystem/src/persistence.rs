@@ -2459,6 +2459,12 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_refuses_covered_intent_head() {
+        signed_serial_rebake_cold_open(RebakeCase::CoveredIntentHead);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_open_refuses_late_inherited_damage() {
         signed_serial_rebake_cold_open(RebakeCase::LateDamage);
     }
@@ -2541,6 +2547,7 @@ mod prior_manifest_tests {
     enum RebakeCase {
         Select,
         ColdQuote,
+        CoveredIntentHead,
         LateDamage,
         ForegroundFsync,
         Cancel,
@@ -2675,9 +2682,10 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
-        if case == RebakeCase::ColdQuote {
+        if matches!(case, RebakeCase::ColdQuote | RebakeCase::CoveredIntentHead) {
             use std::sync::atomic::AtomicBool;
 
+            use crate::intent_log::{intent_log_requires_commit_after, IntentLog, IntentLogEntryKind, IntentLogRootAnchor};
             use tidefs_pool_import::{pool_export, with_exported_singleton_rebake, ImportError};
             let pool_guid = fs.pool_runtime().pool().pool_guid();
             drop(fs);
@@ -2688,6 +2696,22 @@ mod prior_manifest_tests {
             let options = StoreOptions::default();
             let claim = locks.join(pool_guid.iter().map(|b| format!("{b:02x}")).collect::<String>());
             pool_export(&devices, &locks, pool_guid, false).unwrap();
+            if case == RebakeCase::CoveredIntentHead {
+                // Leave a well-formed raw head on disk, not a dirty mounted
+                // owner whose shutdown could consume it before the test.
+                let seeded = with_exported_singleton_rebake(&devices[0], &locks, pool_guid, dir.path(), &options, |pool| {
+                    let mut runtime = PoolRuntime::open(pool).unwrap();
+                    let (_, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
+                    let anchor = IntentLogRootAnchor::from_committed_root_summary(&root.summary());
+                    let store = runtime.pool_mut().raw_primary_store_mut();
+                    let mut log = IntentLog::load_for_dataset(store, id).unwrap();
+                    assert!(log.is_empty());
+                    assert!(log.append(store, IntentLogEntryKind::PressureFallback, anchor.clone(), 0).unwrap());
+                    log.flush_and_sync(store).unwrap();
+                    assert!(!intent_log_requires_commit_after(&log, &anchor));
+                }).unwrap();
+                seeded.release.unwrap();
+            }
             let label_copies = |path: &std::path::Path| {
                 use std::io::{Read, Seek, SeekFrom};
                 let size = tidefs_types_pool_label_core::POOL_LABEL_SIZE;
@@ -2751,19 +2775,35 @@ mod prior_manifest_tests {
                 let prepared = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
                     .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled).unwrap();
 
-                // The existing fixture still checks full predecessor semantics
-                // and replay before any durable effect. The nominated source
-                // and its budget are independent of that compatibility check.
+                // Keep full predecessor semantics separate from nomination and
+                // the bounded raw head check at the first write.
                 let (_, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
-                let log = crate::intent_log::IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
-                assert!(!crate::intent_log::intent_log_requires_commit_after(
-                    &log, &crate::intent_log::IntentLogRootAnchor::from_committed_root_summary(&root.summary()),
-                ));
                 let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
                 };
                 let frontier = runtime.pool().raw_member_next_records();
+                if case == RebakeCase::CoveredIntentHead {
+                    let before = runtime.pool().stats();
+                    let credit = marker;
+                    eprintln!("exported rebake intent refusal: begin");
+                    let outcome = prepared.reserve_cold_receipts(&mut runtime, &mut marker);
+                    eprintln!("exported rebake intent refusal: end");
+                    assert!(matches!(outcome, Err(FileSystemError::CorruptState {
+                        reason: "exported rebake requires an absent intent log head",
+                    })));
+                    let after = runtime.pool().stats();
+                    assert_eq!(after.total_read_ops, before.total_read_ops);
+                    assert_eq!(after.total_write_ops, before.total_write_ops);
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert_eq!(marker, credit);
+                    assert!(!runtime.pool().has_reserved_replacement_generation());
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    let log = IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert!(!intent_log_requires_commit_after(&log, &IntentLogRootAnchor::from_committed_root_summary(&root.summary())));
+                    return old_reference;
+                }
                 assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
                     data_barriers: 0, ..marker
                 }).unwrap());
@@ -2797,6 +2837,11 @@ mod prior_manifest_tests {
 
             let fs = open_child_read_only().unwrap();
             assert_eq!(fs.pool_runtime().dataset_root(id), Some(&successor));
+            if case == RebakeCase::CoveredIntentHead {
+                assert_eq!(successor, old_reference);
+                let log = IntentLog::load_for_dataset(fs.pool_runtime().pool().raw_primary_store(), id).unwrap();
+                assert_eq!(log.len(), 1);
+            }
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;

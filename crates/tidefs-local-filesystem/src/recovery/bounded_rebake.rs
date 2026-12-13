@@ -257,18 +257,27 @@ impl PreparedChunkMove {
         self.credit.reads
     }
 
-    /// Price the exact encodings on the authenticated predecessor before
-    /// either stage can append. Replacing the chunk/layout rows changes
-    /// only fixed-width fields in the manifest and signed root.
+    /// Admit the first write on the retained exported singleton. A present
+    /// replay head requires ordinary recovery, even if its entries might
+    /// already be covered. Then price the exact successor encodings.
     pub(crate) fn reserve_cold_receipts(
         &self,
         runtime: &mut PoolRuntime,
         marker_credit: &mut ReplacementCommitCredit,
     ) -> Result<bool> {
+        if !runtime.pool().is_offline_rebake() {
+            return Err(refuse("cold rebake needs an exported singleton"));
+        }
         if runtime.filesystem_replacement_source(&self.captured) != Some(self.source)
             || !exact_births_current(runtime.pool(), &self.evidence)
         {
             return Ok(false);
+        }
+        // The settled raw index is the same authority used to find the
+        // replay head. Do not fetch its body, walk entries, or retire keys.
+        let head = FilesystemObjectKeyspace::new(self.source.dataset_id).intent_log_head();
+        if runtime.pool().raw_primary_store().location_of(head).is_some() {
+            return Err(refuse("exported rebake requires an absent intent log head"));
         }
         let prior = &self.predecessor;
         let generation = prior.successor_generation()?;
