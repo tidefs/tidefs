@@ -3507,6 +3507,12 @@ aggregate took 1.323× and 1.299× the zvol medians, above the 1.25× limit.
 of the two later `generic/047` pairs also exceeded the limit. The earlier
 pass does not qualify this revision or explain which change caused the gap.
 
+**Taken — session 926a, explain the timed `generic/047` miss.** Compare
+`4ee2b9758` and `159e8bde3` with the same unchanged ext4 row, kernel and
+paired backing-member counters. Distinguish extra writes or barriers
+from longer waits on unchanged I/O. No shared-owner, mixed-carrier or
+xfstests changes.
+
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
