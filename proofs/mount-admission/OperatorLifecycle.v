@@ -397,19 +397,26 @@ Proof. destruct records, bytes; cbn; intuition discriminate. Qed.
 
 Print Assumptions integrity_check_admits_only_without_limits.
 
-(* A userspace mount request reaches the owner only with an expressible
-   path and no kernel-only option. Failure preserves the requested format. *)
+(* Mount requires an expressible mountpoint and no kernel-only option.
+   Both mount and unmount require a valid dataset target; unmount has no
+   mountpoint or mount-mode option to check. *)
 Inductive mount_preflight_result := RouteUserspaceMount | RefuseMountJson | RefuseMountText.
-Definition userspace_mount_preflight range_writes path_expressible (json : bool) :=
-  if import_mode_allowed false range_writes && path_expressible then RouteUserspaceMount
+Definition userspace_mount_preflight range_writes path_expressible target_valid (json : bool) :=
+  if import_mode_allowed false range_writes && path_expressible && target_valid then RouteUserspaceMount
   else if json then RefuseMountJson else RefuseMountText.
 
-Theorem userspace_mount_json_refuses_invalid_request range_writes path_expressible :
-  range_writes = true \/ path_expressible = false ->
-  userspace_mount_preflight range_writes path_expressible true = RefuseMountJson.
-Proof. destruct range_writes, path_expressible; cbn; intuition discriminate. Qed.
+Theorem userspace_mount_json_refuses_invalid_request range_writes path_expressible target_valid :
+  range_writes = true \/ path_expressible = false \/ target_valid = false ->
+  userspace_mount_preflight range_writes path_expressible target_valid true = RefuseMountJson.
+Proof. destruct range_writes, path_expressible, target_valid; cbn; intuition discriminate. Qed.
+
+Theorem invalid_userspace_mount_target_never_routes range_writes path_expressible json :
+  userspace_mount_preflight range_writes path_expressible false json =
+  (if json then RefuseMountJson else RefuseMountText).
+Proof. destruct range_writes, path_expressible, json; reflexivity. Qed.
 
 Print Assumptions userspace_mount_json_refuses_invalid_request.
+Print Assumptions invalid_userspace_mount_target_never_routes.
 
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)

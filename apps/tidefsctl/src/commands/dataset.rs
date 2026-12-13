@@ -634,8 +634,7 @@ fn route_filesystem_mount(
         _ => unreachable!("filesystem carrier operation"),
     });
     let target = parser::parse_filesystem_target(target).unwrap_or_else(|error| {
-        eprintln!("tidefsctl filesystem {operation}: {error}");
-        process::exit(1);
+        exit_dataset_error(&format!("filesystem {operation}"), error, json);
     });
     let args = super::live_owner::live_admin_args(
         [("dataset", LivePoolAdminArg::String(target.dataset))]
