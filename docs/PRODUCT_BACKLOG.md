@@ -14463,6 +14463,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial selected debt turnover between mounted overwrites.**
+Use an idle maintenance turn on the existing Pool owner to freeze and
+fold debt. Keep the strict sync check; measure where the bounded base stops.
+
 **One private mounted overwrite held debt credit through `fsync`.**
 A [Linux FUSE trial](design/foreground-storage-redesign.md#trial-one-mounted-overwrite-with-selected-debt)
 recovered exact file bytes and debt on both sides of selection. A full
