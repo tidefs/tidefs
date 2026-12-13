@@ -244,7 +244,7 @@ fn held_sync_result_cannot_clean_later_alias_overwrite() {
         .unwrap();
     let fs = LocalFileSystem::open_with_block_devices(
         scratch.path(),
-        &[member],
+        std::slice::from_ref(&member),
         StoreOptions::default(),
         RootAuthenticationKey::demo_key(),
     )
@@ -294,12 +294,25 @@ fn held_sync_result_cannot_clean_later_alias_overwrite() {
             .unwrap();
         boundary
     };
-    let selected = owner.borrow().committed_root_pointer();
+    let committed_bytes = || {
+        let reader = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            scratch.path(),
+            std::slice::from_ref(&member),
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
+        reader.read_file("/alias").unwrap()
+    };
+    assert_eq!(committed_bytes(), &[0x41; 4096]);
     assert_eq!(
         adapter.dispatch_write(&ctx, ino, second.adapter_fh, 0, &[0x42; 4096], 0),
         Ok(4096)
     );
-    assert_eq!(owner.borrow().committed_root_pointer(), selected);
+    assert_eq!(committed_bytes(), &[0x41; 4096]);
     {
         let _guard = adapter.write_cache_reconciliation.lock(ino);
         assert_eq!(
@@ -319,6 +332,5 @@ fn held_sync_result_cannot_clean_later_alias_overwrite() {
         .dispatch_fsync(&ctx, ino, second.adapter_fh)
         .unwrap();
     assert!(!cache.has_dirty_pages_for_inode(ino));
-    assert_ne!(owner.borrow().committed_root_pointer(), selected);
-    assert_eq!(owner.borrow().read_file("/alias").unwrap(), &[0x42; 4096]);
+    assert_eq!(committed_bytes(), &[0x42; 4096]);
 }
