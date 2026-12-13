@@ -1863,20 +1863,23 @@ fn handle_resize(args: DatasetResizeArgs) {
     }
 }
 
-fn rename_offline_dataset(
+fn edit_offline_dataset<T>(
     source: &DatasetTarget,
-    destination: &str,
     object_type: DatasetTypeArg,
+    operation: &str,
     devices: &[PathBuf],
+    json: bool,
     live_args: LivePoolAdminArgs,
-) -> Result<(), String> {
+    validate: impl FnOnce(&DatasetCatalog) -> Result<(), String>,
+    edit: impl FnOnce(&mut PoolRuntime) -> Result<T, String>,
+) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
     let pool = &source.pool;
     let (devices, config) = route_dataset_devices(
-        pool, Some(devices), "rename", object_type.command("rename"), false, live_args.clone(),
+        pool, Some(devices), operation, object_type.command(operation), json, live_args.clone(),
     );
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", "rename", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
     let options = StoreOptions::default();
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devices, Path::new("/run/tidefs/import"), config.pool_uuid,
@@ -1884,7 +1887,7 @@ fn rename_offline_dataset(
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
-                "dataset", "rename", pool, pool_uuid, false, live_args,
+                "dataset", operation, pool, pool_uuid, json, live_args,
             )
         }
         Err(error) => return Err(format!("offline Pool import refused: {error}")),
@@ -1901,8 +1904,7 @@ fn rename_offline_dataset(
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
         let catalog = runtime.dataset_catalog();
         let source_id = require_catalog_object_type(catalog, &source.dataset, object_type)?;
-        catalog.validate_rename(&source.dataset, destination)
-            .map_err(|error| error.to_string())?;
+        validate(catalog)?;
         Ok(source_id)
     })();
     let source_id = match preflight {
@@ -1925,23 +1927,35 @@ fn rename_offline_dataset(
         .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
     let mut runtime = PoolRuntime::open(writable)
         .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
-    let renamed = (|| {
+    let edited = (|| {
         if require_catalog_object_type(runtime.dataset_catalog(), &source.dataset, object_type)? != source_id {
             return Err("dataset identity changed during writable recovery".into());
         }
-        runtime.rename_dataset(&source.dataset, destination)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        edit(&mut runtime)
     })();
     if runtime.publication_requires_reopen() {
-        return Err(recover(renamed.err().unwrap_or_else(|| "rename requires reopen".into())));
+        return Err(recover(edited.err().unwrap_or_else(|| format!("{operation} requires reopen"))));
     }
     drop(runtime);
-    match (renamed, owner.export()) {
+    match (edited, owner.export()) {
         (result, Ok(())) => result,
-        (Ok(()), Err(error)) => Err(format!("rename committed but Pool export failed: {error}")),
-        (Err(rename), Err(export)) => Err(format!("{rename}; Pool export also failed: {export}")),
+        (Ok(_), Err(error)) => Err(format!("{operation} committed but Pool export failed: {error}")),
+        (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
     }
+}
+
+fn rename_offline_dataset(
+    source: &DatasetTarget,
+    destination: &str,
+    object_type: DatasetTypeArg,
+    devices: &[PathBuf],
+    live_args: LivePoolAdminArgs,
+) -> Result<(), String> {
+    edit_offline_dataset(
+        source, object_type, "rename", devices, false, live_args,
+        |catalog| catalog.validate_rename(&source.dataset, destination).map_err(|error| error.to_string()),
+        |runtime| runtime.rename_dataset(&source.dataset, destination).map(|_| ()).map_err(|error| error.to_string()),
+    )
 }
 
 fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
@@ -2774,13 +2788,16 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
                 "dataset", "destroy", &target.pool, args.json, live_args,
             );
         };
-        let result = with_offline_pool_runtime(
-            &target.pool, devices, "destroy", command, args.json, &live_args,
-            |runtime| {
-                require_catalog_object_type(runtime.dataset_catalog(), &name, object_type)?;
-                runtime.destroy_volume(&name).map_err(|error| error.to_string())
-            },
-        );
+        let result = edit_offline_dataset(
+            &target,
+            object_type,
+            "destroy",
+            devices,
+            args.json,
+            live_args,
+            |_| Ok(()),
+            |runtime| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
+        ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         if args.json {
             print_json_or_exit(serde_json::json!({
                 "ok": true,

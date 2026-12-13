@@ -12,6 +12,10 @@ Definition may_rename
   activate_writer has_claim typed_source valid_destination
     && recovered_same_source && recovered_valid_destination.
 
+(* Volume destroy has no destination; the same admission checks the source. *)
+Definition may_destroy_volume (has_claim typed_volume recovered_same_volume : bool) :=
+  activate_writer has_claim typed_volume true && recovered_same_volume.
+
 Theorem no_writer_for_missing_or_wrong_kind has_claim valid_destination :
   activate_writer has_claim false valid_destination = false.
 Proof. destruct has_claim; reflexivity. Qed.
@@ -30,6 +34,12 @@ Proof.
     recovered_valid_destination; cbn; intuition discriminate.
 Qed.
 
+Theorem destroy_requires_the_same_claimed_volume has_claim typed_volume recovered_same_volume :
+  may_destroy_volume has_claim typed_volume recovered_same_volume = true ->
+  has_claim = true /\ typed_volume = true /\ recovered_same_volume = true.
+Proof. destruct has_claim, typed_volume, recovered_same_volume; cbn; intuition discriminate. Qed.
+
 Print Assumptions no_writer_for_missing_or_wrong_kind.
 Print Assumptions no_writer_for_invalid_destination.
 Print Assumptions rename_requires_the_same_claimed_source_and_valid_destination.
+Print Assumptions destroy_requires_the_same_claimed_volume.
