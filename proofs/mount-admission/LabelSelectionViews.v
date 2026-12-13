@@ -64,6 +64,29 @@ Section ReadEvidence.
   Proof. reflexivity. Qed.
 End ReadEvidence.
 
+Section PathAdmission.
+  Inductive backing := RegularFile | BlockDevice | NonMember.
+
+  Definition supported_backing (kind : backing) :=
+    match kind with
+    | RegularFile | BlockDevice => true
+    | NonMember => false
+    end.
+
+  (* The path check prevents opening known non-members. The descriptor
+     check prevents reading a different, unsupported object after lookup. *)
+  Definition label_read_admitted path_kind opened_kind :=
+    andb (supported_backing path_kind) (supported_backing opened_kind).
+
+  Theorem nonmember_path_cannot_authorize_label_read opened_kind :
+    label_read_admitted NonMember opened_kind = false.
+  Proof. reflexivity. Qed.
+
+  Theorem nonmember_descriptor_cannot_authorize_label_read path_kind :
+    label_read_admitted path_kind NonMember = false.
+  Proof. now destruct path_kind. Qed.
+End PathAdmission.
+
 Section LabelReport.
   Context {copy : Type}.
 

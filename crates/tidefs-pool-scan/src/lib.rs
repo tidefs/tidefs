@@ -940,7 +940,7 @@ impl PoolLabelReader {
     }
 
     fn read_label_copies(device_path: &Path) -> Result<ScannedMemberLabels, ScanError> {
-        let mut file = std::fs::File::open(device_path).map_err(|e| ScanError::Io {
+        let (mut file, _, _) = open_scan_member(device_path).map_err(|e| ScanError::Io {
             path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
         })?;
@@ -1322,15 +1322,14 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
     let mut scanned = Vec::with_capacity(device_paths.len());
     for p in device_paths {
         let mut info = DeviceInfo::new(p.clone());
-        // Read size from the device file or block-device ioctl.
-        if let Ok(size) = device_capacity_bytes(p) {
-            info.size_bytes = size;
-        }
-        if let Ok(backing) = classify_pool_device_backing(p) {
-            info.device_backing = Some(backing);
-            info.discard_capability = discard_capability_for_backing(p, backing);
-        }
-        let copies = PoolLabelReader::read_label_copies(p)?;
+        let (mut file, meta, backing) = open_scan_member(p).map_err(|e| ScanError::Io {
+            path: p.clone(),
+            msg: format!("open: {e}"),
+        })?;
+        info.size_bytes = opened_device_capacity(&file, &meta, backing);
+        info.device_backing = Some(backing);
+        info.discard_capability = discard_capability_for_backing(p, backing);
+        let copies = PoolLabelReader::read_open_label_copies(&mut file, p)?;
         scanned.push((info, copies));
     }
 
@@ -1653,7 +1652,10 @@ impl PoolDeviceBacking {
 /// regular files used explicitly for development. Directory object stores are
 /// compatibility stores, not pool-member media.
 pub fn classify_pool_device_backing(path: &Path) -> Result<PoolDeviceBacking, std::io::Error> {
-    let meta = std::fs::metadata(path)?;
+    classify_member_metadata(&std::fs::metadata(path)?)
+}
+
+fn classify_member_metadata(meta: &fs::Metadata) -> Result<PoolDeviceBacking, std::io::Error> {
     let file_type = meta.file_type();
     if file_type.is_block_device() {
         return Ok(PoolDeviceBacking::BlockDevice);
@@ -1672,6 +1674,35 @@ pub fn classify_pool_device_backing(path: &Path) -> Result<PoolDeviceBacking, st
     ))
 }
 
+fn open_scan_member(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
+    classify_pool_device_backing(path)?;
+    // The path can change after classification. On Linux, do not wait
+    // for a FIFO writer if a different object was substituted at open.
+    #[cfg(target_os = "linux")]
+    let file = {
+        use rustix::fs::{open, Mode, OFlags};
+        fs::File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let backing = classify_member_metadata(&meta)?;
+    Ok((file, meta, backing))
+}
+
+fn opened_device_capacity(file: &fs::File, meta: &fs::Metadata, backing: PoolDeviceBacking) -> u64 {
+    match backing {
+        PoolDeviceBacking::RegularFileDev => meta.len(),
+        PoolDeviceBacking::BlockDevice => blkgetsize64(file)
+            .filter(|size| *size > 0)
+            .unwrap_or(meta.len()),
+    }
+}
+
 /// Get the capacity of a block device or regular file in bytes.
 ///
 /// For Linux block devices, uses the `BLKGETSIZE64` ioctl to query the
@@ -1686,9 +1717,8 @@ pub fn device_capacity_bytes(path: &Path) -> Result<u64, std::io::Error> {
         PoolDeviceBacking::BlockDevice => {}
     }
     // Block device: use BLKGETSIZE64 ioctl on Linux.
-    let capacity = blkgetsize64_from_path(path).unwrap_or(0);
-    if capacity > 0 {
-        return Ok(capacity);
+    if let Ok((file, meta, backing)) = open_scan_member(path) {
+        return Ok(opened_device_capacity(&file, &meta, backing));
     }
     // ioctl failed or returned zero — fall back to metadata (will be 0
     // for block special files, which is correct: an unreadable device
@@ -1698,8 +1728,7 @@ pub fn device_capacity_bytes(path: &Path) -> Result<u64, std::io::Error> {
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn blkgetsize64_from_path(path: &Path) -> Option<u64> {
-    use std::fs::OpenOptions;
+fn blkgetsize64(file: &fs::File) -> Option<u64> {
     use std::os::fd::AsRawFd;
     // _IOR(0x12, 114, u64) = 0x80081272 on both 32- and 64-bit.
     const BLKGETSIZE64: u64 = 0x80081272;
@@ -1712,7 +1741,6 @@ fn blkgetsize64_from_path(path: &Path) -> Option<u64> {
         ) -> std::os::raw::c_int;
     }
 
-    let file = OpenOptions::new().read(true).open(path).ok()?;
     let fd = file.as_raw_fd();
     let mut size: u64 = 0;
     // SAFETY: BLKGETSIZE64 is a well-known Linux block ioctl that writes
@@ -1727,7 +1755,7 @@ fn blkgetsize64_from_path(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn blkgetsize64_from_path(_path: &Path) -> Option<u64> {
+fn blkgetsize64(_file: &fs::File) -> Option<u64> {
     None
 }
 

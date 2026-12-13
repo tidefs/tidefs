@@ -2795,10 +2795,13 @@ when only the leading copy is malformed. Read failures, unsupported
 versions, and lifecycle checks are unchanged. This is diagnostic evidence
 from regular files, not media repair or physical fault qualification.
 
-**Taken — snajpagent ba0690, ordinary Pool discovery path types.**
-Reject non-member file types rather than waiting on a named pipe. Check
-explicit text and JSON scans, retain regular-file aliases and block
-members, and keep opened-member custody separate from path discovery.
+**Local Pool discovery rejects non-member paths.** The previous Linux
+CLI hung on a named pipe without writers. The [carrier check](../validation/pool-label-read/README.md)
+now sees prompt refusal for the pipe, its alias, and a directory, with no
+partial inventory in text or JSON. A regular-file alias and a read-only
+Linux loop alias retained the exact member identity and capacity. Linux
+opens nonblocking and checks the descriptor before reading labels.
+This does not qualify arbitrary device drivers or concurrent block remapping.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous

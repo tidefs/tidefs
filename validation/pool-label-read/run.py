@@ -53,6 +53,28 @@ def main():
             return labeled['device_guid']
 
         expected_guid = healthy_scan()
+        member_alias = root / 'member-alias'
+        member_alias.symlink_to(member)
+        aliased = run('pool', 'scan', '--json', '--devices', member_alias)
+        assert aliased.returncode == 0, aliased
+        row, = json.loads(aliased.stdout)['devices']
+        assert row['device_path'] == str(member_alias), row
+        assert row['device_guid'] == expected_guid and row['label_valid'], row
+        assert row['device_backing'] == 'regular-file-dev' and row['size_bytes'] == MEMBER_SIZE, row
+
+        fifo, fifo_alias = root / 'fifo', root / 'fifo-alias'
+        os.mkfifo(fifo)
+        fifo_alias.symlink_to(fifo)
+        directory = root / 'directory'
+        directory.mkdir()
+        for invalid_path in (fifo, fifo_alias, directory):
+            for output in ((), ('--json',)):
+                result = run('pool', 'scan', *output, '--devices', member, invalid_path)
+                assert result.returncode == 1 and not result.stdout, result
+                assert f'I/O error on {invalid_path}: open:' in result.stderr, result
+                assert 'block device or regular file' in result.stderr, result
+        assert (digest(blank), digest(member)) == before
+
         for faulted, offset, operation in ((blank, 0, 'prefix'), (member, 0, 'prefix'),
                                            (member, BASE_LABEL_SIZE, 'extension'),
                                            (member, MEMBER_SIZE - LABEL_AREA, 'prefix')):
@@ -161,7 +183,8 @@ def main():
         before = (digest(blank), digest(member))
         assert healthy_scan() == expected_guid
         assert (digest(blank), digest(member)) == before
-        print('Pool label scan distinguished read failures, unsupported versions, invalid labels, blank media, and a valid backup.')
+        print('Pool label scan refused non-member paths and distinguished read failures, '
+              'unsupported versions, invalid labels, blank media, and a valid backup.')
 
 
 if __name__ == '__main__':
