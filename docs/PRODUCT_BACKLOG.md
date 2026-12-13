@@ -508,6 +508,24 @@ the same certificate went from current to expired for a remote slot, then
 caused refusal when selected locally. No voter started or journal opened.
 This is a static check, not live status or credential renewal.
 
+**Five expiry checks passed with the guest clock verified.** On signed
+`tidefs/tidefs@7600ff336`, the test set and read back Linux time strictly
+between the target and first surviving certificate end dates. The offline
+check booted three times without opening a journal. The four restart
+checks refused the selected expired role, recovered two acknowledged
+blocks, synced a third, verified all three, and returned the grant. For
+each endpoint case the original pair recovered and a lone voter refused
+both status confirmation and write acquisition. This does not qualify
+replacement after candidate expiry or established streams crossing expiry.
+
+| Installed check | Run log SHA-256 |
+| --- | --- |
+| `credential-preflight` | `ff0fb9086f02ebb18030fd84232279cda056d697ea3a954a4dfac26ca367a754` |
+| `holder-expiry` | `0153d3969b17fe8ec9532c093674efcdaa74fbf11387cb57cd0c4056a408c958` |
+| `operator-expiry` | `7c7449a4365349a1276a16af8fefd3e88f59df3ae73cadf4b65315eb653323e6` |
+| `consensus-expiry` | `71475ef6a4fd06a707dedaa2873b2ea69451bfd7d82f22ef83aecba13e409583` |
+| `service-expiry` | `511bb9cdb1396af5c5d39e917691bed15f92ca4ca60ff7629ef5e45e010edab2` |
+
 **Clustered block replacement receipts survive candidate service expiry.**
 After the final replacement and a full participant cut, the installed
 `--block-replace --replacement-expiry` check recovered the exact saved
@@ -516,6 +534,11 @@ voter refused startup. The surviving quorum confirmed the unchanged hold,
 resumed, and served exact Linux block I/O. A new replacement still needs
 current credentials and both live probes; this does not rotate credentials
 or change quorum requirements.
+The combined packaged-kernel check is still open: this fixture separately
+uses QEMU RTC for restarted voters, which the clock probe showed is
+insufficient on Linux 7.3.8 under nested KVM. Keep the original refusal
+and receipt checks; verify the guest clock on both restarted voters and
+the still-running operator before counting this path on that package.
 
 **Taken — session nine, clustered block Raft stream expiry:** verify that
 reusing an authenticated voter stream cannot count a voter after either
