@@ -2913,6 +2913,11 @@ inventory rows, and neither image changes. Restoring the roster restores the
 same inventory. Base-label checksum fallback still passes. The checks use
 synthetic label damage on development files, not physical-media fault recovery.
 
+**Taken — snajpagent ba0690, label extension refusal locations.**
+Have ordinary `pool scan` name the member path and label-copy offset for
+invalid lifecycle and completed-evacuation evidence. Keep refusal and
+topology selection unchanged; verify text and JSON on development members.
+
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.
 The [carrier check](../validation/pool-label-read/README.md) now reports
