@@ -128,13 +128,24 @@ def block_io(fd, offset, data, write=False):
             assert buf[:] == data
 
 
-def check_volume_node(members, disk, offsets, node):
-    checks = ((3 * BLOCK, SPAN[BLOCK:2 * BLOCK]), (BLOCK, bytes(BLOCK)), (BOUNDARY, bytes(BLOCK)))
-    with ExitStack() as stack, mmap.mmap(-1, BLOCK) as page:
+def check_volume_node(members, disk, offsets, node, split):
+    if split:
+        checks = ((split - 2 * BLOCK, PAIR_PREFIX[-2 * BLOCK:] + SPAN[:2 * BLOCK]),
+                  (split + len(SPAN), bytes(BLOCK)))
+        unaffected = (split - BLOCK, PAIR_PREFIX[-BLOCK:])
+    else:
+        checks = ((3 * BLOCK, SPAN[BLOCK:2 * BLOCK]), (BLOCK, bytes(BLOCK)))
+        if node == 'leaf':
+            unaffected = (BOUNDARY, bytes(BLOCK))
+        else:
+            unaffected = None
+            checks += ((BOUNDARY, bytes(BLOCK)),)
+    with ExitStack() as stack:
         changed = []
         fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
         stack.callback(os.close, fd)
-        for offset, expected in checks:
+        verified = checks + ((unaffected,) if unaffected else ())
+        for offset, expected in verified:
             block_io(fd, offset, expected)
         try:
             for member, at in zip(members, offsets, strict=True):
@@ -146,25 +157,25 @@ def check_volume_node(members, disk, offsets, node):
                 assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
                 os.fsync(backing.fileno())
                 if len(changed) < len(members):
-                    for offset, expected in checks:
+                    for offset, expected in verified:
                         block_io(fd, offset, expected)
             for offset, expected in checks:
-                if node == 'leaf' and offset == BOUNDARY:
-                    block_io(fd, offset, expected)
-                    continue
-                sentinel = b'\xa7' * BLOCK
-                page[:] = sentinel
-                try:
-                    os.preadv(fd, [page], offset)
-                except OSError as error:
-                    assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
-                else:
-                    raise AssertionError(f'warm read returned bytes under damaged volume {node}')
+                with mmap.mmap(-1, len(expected)) as page:
+                    sentinel = b'\xa7' * len(expected)
+                    page[:] = sentinel
+                    try:
+                        os.preadv(fd, [page], offset)
+                    except OSError as error:
+                        assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                    else:
+                        raise AssertionError(f'warm read returned bytes under damaged volume {node}')
+            if unaffected:
+                block_io(fd, *unaffected)
         finally:
             for backing, child, old in changed:
                 assert os.pwrite(backing.fileno(), old, child) == 1
                 os.fsync(backing.fileno())
-        for offset, expected in checks:
+        for offset, expected in verified:
             block_io(fd, offset, expected)
     if len(members) == 2:
         print(f'one damaged {node} copy fell back to the peer', flush=True)
@@ -282,7 +293,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             if same_side:
                 prefix = PAIR_PREFIX[BLOCK:2 * BLOCK] + DIRTY_BLOCK + bytes(BLOCK)
             gap_bytes = DIRTY_BLOCK + gap[BLOCK:] if gap_edit else gap
-            block_io(fd, BOUNDARY - len(prefix), prefix + gap_bytes + suffix)
+            block_io(fd, branch_offset - len(prefix), prefix + gap_bytes + suffix)
             print('done', flush=True)
             if dirty or zero or gap_edit:
                 os.fsync(fd)
@@ -470,7 +481,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
     print('done', flush=True)
 
 
-def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
+def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -488,6 +499,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
+    split = BOUNDARY << (8 * read_map_level) if read_split else 0
     edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
     edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
@@ -1203,7 +1215,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
             for volume in volumes:
                 deep_edit = mode.startswith(('plan-committed-leaf-deep-', 'plan-wide-committed-leaf-deep-'))
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
-                if read_map_level:
+                if split:
+                    size = split + len(SPAN) + 2 * BLOCK
+                elif read_map_level:
                     size = (BOUNDARY << (8 * read_map_level)) + BLOCK
                 if mode == 'plan-committed-leaf-three-level-serial':
                     size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
@@ -1363,6 +1377,10 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
                         block_io(fd, 2 * BLOCK, PAIR_PREFIX, write=True)
                         os.fsync(fd)
                         block_io(fd, 6 * BLOCK + len(gap), SPAN, write=True)
+                    elif split:
+                        block_io(fd, split - len(PAIR_PREFIX), PAIR_PREFIX, write=True)
+                        os.fsync(fd)
+                        block_io(fd, split, SPAN, write=True)
                     elif leaf_read or pending_cross:
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX), PAIR_PREFIX, write=True)
                         block_io(fd, BOUNDARY + len(leaf_gap), SPAN, write=True)
@@ -1380,7 +1398,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
                     # The wide row seeds two spans on the left and one starting at zero on the right.
-                    prefix = (b'TFSVSP01\x01\0\0\0' if edit_pair_hold else
+                    prefix = (b'TFSVSP01\x01\0\0\0\x08\0\0\0\x08\0' if split else
+                              b'TFSVSP01\x01\0\0\0' if edit_pair_hold else
                               b'TFSVSP01' if node_hold == 'leaf' or edit_leaf_hold else
                               b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold or branch_split else 2, 0, 0]))
                     at = media.find(prefix)
@@ -1403,6 +1422,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
             if pair_read:
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
                 block = start(kind, disks['volume'])
+            elif split:
+                block = start('read-cross-leaf', disks['volume'], str(split))
             elif leaf_read:
                 kind = {BLOCK: 'read-cross-leaf-gap', 2 * BLOCK: 'read-cross-leaf-wide-gap',
                         3 * BLOCK: 'read-cross-leaf-three-gap'}.get(
@@ -1413,7 +1434,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
                     kind = 'read-cross-leaf-same-side'
                 if leaf_gap_edit:
                     kind += '-edit'
-                block = start(kind, disks['volume'])
+                block = start(kind, disks['volume'], str(BOUNDARY))
             elif mapless_read:
                 block = start('read-mapless-staged' if mapless_staged else 'read-mapless', disks['volume'])
             elif captured_read:
@@ -1578,7 +1599,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
                 print('short peer node read fell back to the guarded mirror', flush=True)
             if node_hold:
                 offsets = [at, peer_at] if mirror else [at]
-                check_volume_node(members, disks['volume'], offsets, node_hold)
+                check_volume_node(members, disks['volume'], offsets, node_hold, split)
             if receipt_hold:
                 check_allocation_damage(member, disks['volume'], allocation, receipt)
             export()
@@ -1632,6 +1653,10 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX[:-BLOCK] + DIRTY_BLOCK
                                  + bytes(BLOCK) + SPAN[BLOCK:] + bytes(BLOCK))
+                    elif split:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK))
+                        block_io(fd, split - len(PAIR_PREFIX) - BLOCK,
+                                 bytes(BLOCK) + PAIR_PREFIX + SPAN + bytes(BLOCK))
                     elif node_hold or receipt_hold:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
                         block_io(fd, BOUNDARY, bytes(BLOCK))
@@ -1896,7 +1921,10 @@ if __name__ == '__main__':
         parser.add_argument('--short-peer-map', action='store_true', help='shorten the held node on its peer')
         parser.add_argument('--read-map-level', type=int, choices=range(1, 6), default=0,
                             help='hold a clean leaf or bottom map at the given root level')
+        parser.add_argument('--read-split', action='store_true', help='hold the second leaf of a clean split read')
         args = parser.parse_args()
+        if args.read_split and not args.mode.startswith('block-read-node-leaf-'):
+            parser.error('--read-split requires a clean leaf hold')
         if args.read_map_level and not args.mode.startswith('block-read-node-'):
             parser.error('--read-map-level requires a clean map or leaf hold')
         if args.mirror and args.mode not in ('block-read-node-map-serial',
@@ -1915,4 +1943,4 @@ if __name__ == '__main__':
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.mirror, args.short_peer_map, args.read_map_level)
+                 args.mirror, args.short_peer_map, args.read_map_level, args.read_split)
