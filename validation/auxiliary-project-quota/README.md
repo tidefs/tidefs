@@ -484,6 +484,38 @@ under operator custody and stop the worker before changing quota metadata.
 | CLI | `fb59a25c9c1907b519963952e1110d27b298937aae9d7b0f1d7606457dd6c866` |
 | Owner marker and inode rename log | `a0693f49697516992a61334d6966224ab8f2cd7bfa183e2ff3261affbdd45d95` |
 
+## Limit bytes held by a following attachment
+
+On the experimental branch, run `custody-control` and `custody-limit`
+in separate guests with the same CLI. Both cases use canonical ublk and
+give the two directories separate ext4 project quotas. The capped
+attachment uses `--pack-custody-bytes 12288` with `--pack-follow`. Its
+first pack occupies 12 KiB, including the header. Ext4 still has room for
+a second pack: the uncapped run installs both. The capped run refuses
+growth but keeps serving the original pack and reads the new range from
+the member. The sibling continues serving its own pack in both runs.
+
+The capped case then discards the growth, replaces the original range,
+and waits for three injected retirement directory-sync errors after unlink. The old
+inode remains charged and no replacement appears. When sync can finish,
+the replacement is verified on the original device. Cold reads through
+fresh attachments check the live and snapshot data. The capped run
+reports a 12,288-byte peak and three custody refusals, with no ext4 quota
+or free-space refusals. The existing `retire-sync` and `reuse` cases also
+pass with this CLI.
+
+This ceiling counts complete logical pack bytes held by this attachment.
+It does not measure total RAM, disk allocation, objects left by a dead
+process, or handles held by other processes. Keep the kernel quotas in
+place. This test does not qualify performance or cluster accounting.
+
+| Linux carrier log | SHA-256 |
+| --- | --- |
+| `custody-limit` | `2e8bb4cb2cd79f1969546ff0bff92227ee2d359fa7d791792558a62e932aebac` |
+| `custody-control` | `9eb607743b5e544ce6d6ce5749e28ba3bc346ba69bf3d4c674a8660d1528936f` |
+| `retire-sync` | `fee06cdb62a9bd5769c799eb8541f988b5d9625572bbf0bac298961a4f5038b2` |
+| `reuse` | `36d6d8d6265f46d73ab1c5208cd83390707b997d0a6981a2997268264be367fe` |
+
 ## Lower a live shared project limit
 
 Append `shared-contract` to start with a 32 KiB ext4 project limit shared
