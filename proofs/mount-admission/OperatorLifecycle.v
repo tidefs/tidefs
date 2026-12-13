@@ -362,3 +362,14 @@ Theorem invalid_offline_property_key_refuses_before_inspection json :
 Proof. reflexivity. Qed.
 
 Print Assumptions invalid_offline_property_key_refuses_before_inspection.
+
+(* The import claim already pins the Pool UUID. The name that qualifies
+   inventory rows must also match the name on the retained opened Pool. *)
+Definition offline_inventory {A : Type} requested opened (rows : A) :=
+  if Nat.eqb requested opened then Some rows else None.
+
+Theorem offline_inventory_refuses_reopened_name_mismatch {A : Type} requested opened (rows : A) :
+  requested <> opened -> offline_inventory requested opened rows = None.
+Proof. intro H. apply Nat.eqb_neq in H. now unfold offline_inventory; rewrite H. Qed.
+
+Print Assumptions offline_inventory_refuses_reopened_name_mismatch.

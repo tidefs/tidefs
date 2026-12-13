@@ -1038,6 +1038,9 @@ fn inspect_offline_catalog(
     let result = tidefs_pool_import::with_exported_pool(
         devices, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
+            if admitted.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
             PoolRuntime::open(admitted)
                 .map(|runtime| runtime.dataset_catalog().clone())
                 .map_err(|err| format!("read-only Pool open failed: {err}"))
