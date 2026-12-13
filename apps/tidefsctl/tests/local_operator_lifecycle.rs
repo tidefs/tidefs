@@ -751,6 +751,56 @@ fn offline_pool_set_honors_the_import_claim_before_any_publication() {
 }
 
 #[test]
+fn offline_dataset_rename_admits_the_source_under_the_exact_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-rename-claim");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let qualified = |name| format!("{}/{name}", pool.name);
+    success(ctl().args(["volume", "create", &qualified("volume"), "--size", "1MiB", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    success(ctl().args(["filesystem", "create", &qualified("file"), "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let rename = |kind, before, after| {
+        ctl().args([kind, "rename", &qualified(before), &qualified(after), "--devices"])
+            .arg(&pool.member).output().unwrap()
+    };
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    for (kind, source, reason) in [
+        ("volume", "missing", "does not exist"),
+        ("volume", "file", "not a volume"),
+        ("filesystem", "volume", "not a filesystem"),
+    ] {
+        let output = rename(kind, source, "refused");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert_eq!(digest(), before);
+    }
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let output = rename("volume", "volume", "refused");
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert_eq!(digest(), before);
+        },
+    ).unwrap();
+    success(rename("volume", "volume", "renamed-volume"));
+    success(rename("filesystem", "file", "renamed-file"));
+    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    let rows = catalog["items"].as_array().unwrap();
+    for name in ["renamed-volume", "renamed-file"] {
+        assert!(rows.iter().any(|row| row["name"] == qualified(name)), "{catalog}");
+    }
+    assert!(!rows.iter().any(|row| ["volume", "file", "refused"].iter()
+        .any(|name| row["name"] == qualified(*name))), "{catalog}");
+}
+
+#[test]
 fn offline_pool_properties_read_a_block_only_catalog() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-only-properties");
