@@ -2762,6 +2762,79 @@ mod tests {
     }
 
     #[test]
+    fn rename_checks_snapshot_suffix_against_component_byte_limit() {
+        let mut cat = DatasetCatalog::new();
+        for (path, id, kind) in [
+            ("v", 1, DatasetType::Volume),
+            ("v@s", 2, DatasetType::Snapshot),
+        ] {
+            cat.create(
+                path,
+                did(id),
+                kind,
+                u64::from(id),
+                empty_props(),
+                DatasetFlags::NONE,
+                SyncGuarantee::default(),
+            )
+            .unwrap();
+        }
+        let before = cat.encode();
+        assert_eq!(
+            cat.rename("v", &"n".repeat(254)),
+            Err(CatalogError::InvalidName)
+        );
+        assert_eq!(cat.encode(), before);
+        let exact = "n".repeat(253);
+        cat.rename("v", &exact).unwrap();
+        assert_eq!(cat.lookup(&exact), Ok(did(1)));
+        assert_eq!(cat.snapshot_lookup(&format!("{exact}@s")), Ok(did(2)));
+    }
+
+    #[test]
+    fn rename_checks_descendant_against_full_path_byte_limit() {
+        let mut cat = DatasetCatalog::new();
+        let mut parent = String::new();
+        let component = "p".repeat(255);
+        for id in 1..=15 {
+            if !parent.is_empty() {
+                parent.push('/');
+            }
+            parent.push_str(&component);
+            cat.create(
+                &parent,
+                did(id),
+                DatasetType::Filesystem,
+                u64::from(id),
+                empty_props(),
+                DatasetFlags::NONE,
+                SyncGuarantee::default(),
+            )
+            .unwrap();
+        }
+        for (path, id) in [("src", 16), ("src/x", 17)] {
+            cat.create(
+                path,
+                did(id),
+                DatasetType::Filesystem,
+                u64::from(id),
+                empty_props(),
+                DatasetFlags::NONE,
+                SyncGuarantee::default(),
+            )
+            .unwrap();
+        }
+        let before = cat.encode();
+        let excess = format!("{parent}/{component}");
+        assert_eq!(cat.rename("src", &excess), Err(CatalogError::InvalidPath));
+        assert_eq!(cat.encode(), before);
+        let exact = format!("{parent}/{}", "q".repeat(254));
+        cat.rename("src", &exact).unwrap();
+        assert_eq!(cat.lookup(&exact), Ok(did(16)));
+        assert_eq!(cat.lookup(&format!("{exact}/x")), Ok(did(17)));
+    }
+
+    #[test]
     fn rename_snapshot_collision_preserves_original_catalog() {
         let mut cat = DatasetCatalog::new();
         for (path, id, dataset_type) in [
