@@ -9256,6 +9256,103 @@ fn explicit_dataset_commands_refuse_disagreeing_commit_groups_before_owner_routi
 }
 
 #[test]
+#[ignore = "requires Linux procfs and writable TideFS runtime directories"]
+fn offline_dataset_list_refuses_a_different_name_after_discovery() {
+    use rustix::fs::{flock, FlockOperation};
+    use std::os::unix::fs::{symlink, FileExt};
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-list-name");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let original = work.path().join("member-link");
+    symlink(&pool.member, &original).unwrap();
+    let replacement = work.path().join("alternate.img");
+    fs::copy(&pool.member, &replacement).unwrap();
+    let file = File::options().read(true).write(true).open(&replacement).unwrap();
+    let mut bytes = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut bytes, 0).unwrap();
+    let mut label = decode_label(&bytes).unwrap();
+    let layout = decode_device_layout_v1_bytes(&bytes).unwrap();
+    let roster = decode_topology_roster_v1(&bytes).unwrap().map(|roster| {
+        (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+    });
+    let lifecycle = decode_pool_lifecycle_v1(&bytes).unwrap();
+    let other_name = "alternate";
+    label.pool_name.fill(0);
+    label.pool_name[..other_name.len()].copy_from_slice(other_name.as_bytes());
+    label.pool_name_len = other_name.len() as u16;
+    let sealed = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+    let mut renamed = vec![0; POOL_LABEL_SIZE];
+    encode_label_with_all_extensions(&sealed, layout.as_ref(), roster.as_deref(), lifecycle, &mut renamed).unwrap();
+    for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+        file.write_all_at(&renamed, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    let pending = work.path().join("replacement-link");
+    symlink(&replacement, &pending).unwrap();
+    let digest = |path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    };
+    let before = [&pool.member, &replacement].map(digest);
+    let list = |name| {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", name, "--devices"]).arg(&original);
+        command
+    };
+    assert_eq!(json(&mut list(&pool.name))["pool"], pool.name);
+    let lock_dir = Path::new("/run/tidefs/import");
+    let gate = File::open(lock_dir).unwrap();
+    flock(&gate, FlockOperation::LockExclusive).unwrap();
+    let mut child = list(&pool.name).arg("--json").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let fds = format!("/proc/{}/fd", child.id());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::read_dir(&fds).is_ok_and(|fds| fds.flatten().any(|fd| {
+            fs::read_link(fd.path()).is_ok_and(|target| target == lock_dir)
+        })) {
+            break;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("dataset list did not reach import admission: {:?}", child.wait_with_output().unwrap());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Discovery read the original name. Reopen now sees the same UUID with a different name.
+    let substitution = fs::rename(&pending, &original);
+    drop(gate);
+    if let Err(error) = substitution {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("replace member link: {error}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("dataset list did not finish: {:?}", child.wait_with_output().unwrap());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&result.stdout).unwrap(), serde_json::json!({
+        "ok": false, "command": "dataset list", "operation": "list",
+        "error": "opened member name no longer matches the requested Pool",
+    }));
+    assert!(!lock_dir.join(uuid).exists());
+    assert_eq!(json(&mut list(other_name))["pool"], other_name);
+    assert_eq!([&pool.member, &replacement].map(digest), before);
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn live_dataset_commands_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
