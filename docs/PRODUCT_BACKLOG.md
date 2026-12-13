@@ -3693,11 +3693,12 @@ confirmed claim release, unchanged member bytes and modification times, and
 identical results on exact-roster retry. This does not change receipt policy,
 singleton rebake, or writable admission.
 
-**Taken — snajpagent 1c37, exact supplied paths before live Pool status.**
-Check whether ordinary `pool status --devices` ignores an unselected path
-before reaching the live owner. Refuse that input without reporting health
-and verify that the exact list still reports the same owner. Keep exported
-and canonical status, other owner routes, and topology policy separate.
+**Ordinary Pool status refuses unused paths before contacting the owner.**
+Linux reproduced `Online` and a live PID when a blank image was included.
+Status now refuses in either input order without reporting health or a PID.
+Both images were unchanged, the exact list still reached the same owner,
+and after export it returned the original offline status. Canonical status
+and the retained-handle checks on exported members are unchanged.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
