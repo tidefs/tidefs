@@ -349,6 +349,95 @@ pub(super) mod tests {
         eprintln!("selected debt applies frozen then active; staged-only debt leaves the flat queue selected");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "creates disposable raw members for the format transition runner"]
+    fn verified_flat_transition_media() {
+        use std::os::unix::fs::FileExt;
+        use tidefs_pool_import::pool_export;
+        use tidefs_pool_runtime::filesystem_reclaim_index::empty_debt_index;
+
+        let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
+        assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+        let open = |member: &std::path::PathBuf, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &area, std::slice::from_ref(member), "tidefs", Default::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+        );
+        for name in ["before", "after", "damaged"] {
+            let member = area.join(name);
+            let raw = std::fs::File::create(&member).unwrap();
+            raw.set_len(64 << 20).unwrap();
+            let mut fs = open(&member, RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.create_file("/guard", 0o600).unwrap();
+            fs.write_file("/guard", 0, b"durable guard").unwrap();
+            fs.sync_all().unwrap();
+            let keyspace = fs.object_keyspace();
+            let id = keyspace.dataset_id();
+            let mut old = BPlusTreeReclaimQueue::new();
+            for k in [1, 2, 3] {
+                old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), -i64::from(k), ReclaimQueueFamily::Extent));
+            }
+            encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap()
+                .persist(&mut fs.store, keyspace).unwrap();
+            *fs.filesystem.reclaim_queue.lock().unwrap() = old.clone();
+            let (_, base) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+            let generation = fs.store.generation();
+            let selection = fs.store.pool().raw_canonical_selection().unwrap();
+            let frontier = fs.store.pool().raw_member_next_records();
+            if name == "damaged" {
+                let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                let (_, digest) = index_rows(&index).unwrap().next().unwrap();
+                let location = fs.store.pool().raw_primary_store().location_of(page_key(id, digest)).unwrap();
+                raw.write_all_at(&[0xFF], location.payload_offset).unwrap();
+                raw.sync_all().unwrap();
+                assert!(select_verified_debt(&mut fs).is_err());
+                assert_eq!(fs.store.generation(), generation);
+                assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
+                assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                fs.recovery_policy = RecoveryPolicy::ReadOnly;
+                continue;
+            }
+            if name == "after" {
+                assert!(!fs.store.select_verified_flat_reclaim_base(generation - 1, base).unwrap());
+                assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
+                assert!(select_verified_debt(&mut fs).unwrap());
+                assert_eq!(fs.store.generation(), generation + 1);
+                assert!(fs.store.publication_requires_reopen());
+                assert_eq!(fs.store.filesystem_reclaim_index(id).unwrap().unwrap(), empty_debt_index(base));
+            }
+            // Skip destructor writes on both sides of the format selection.
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let cold = open(&member, RecoveryPolicy::ReadOnly).unwrap();
+            assert_eq!(cold.filesystem.reclaim_queue.lock().unwrap().entries(), old.entries());
+            drop(cold);
+            pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+        }
+        eprintln!("exact flat rows before and after the selecting root; stale and damaged predecessors left the frontier unchanged");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn select_verified_debt(fs: &mut LocalFileSystem) -> Result<bool> {
+        if fs.mounted_mutation_quiescence_failure().is_some() {
+            return Ok(false);
+        }
+        let keyspace = fs.object_keyspace();
+        let id = keyspace.dataset_id();
+        let generation = fs.store.generation();
+        let Some((_, digest)) = fs.store.filesystem_reclaim_index_reference(id) else { return Ok(false); };
+        let index = fs.store.filesystem_reclaim_base(id, digest)?;
+        if index_rows(&index)?.count() > MAX_DEBT_BASE_PAGES {
+            return Ok(false);
+        }
+        let verified = load_flat(&fs.store, keyspace, &index)?;
+        if verified.entries() != fs.filesystem.reclaim_queue.lock().unwrap().entries() {
+            return Ok(false);
+        }
+        fs.store.select_verified_flat_reclaim_base(generation, digest).map_err(Into::into)
+    }
+
     use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
     use tidefs_pool_runtime::{FilesystemRootReplacement, ReplacementReadCredit};
 
