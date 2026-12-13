@@ -10,6 +10,7 @@ pub mod intent_wire;
 pub mod leaf_wire;
 pub mod member_label;
 pub mod namespace_wire;
+pub mod overwrite_arena;
 mod pack_count;
 pub use pack_count::pack_frame_count;
 pub mod redo_layout;
