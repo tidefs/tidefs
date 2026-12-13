@@ -23144,6 +23144,14 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
+**Taken — session b851, refresh the installed M2 recovery check.**
+Build one current `master` revision on the pinned Linux 7.3.8 kernel and
+install the signed bundle in an empty disconnected Nix store. Rerun the
+canonical FUSE/ublk two-cut workload through the existing external-boot
+fixture, and check ordinary raw Pool recovery on the same install. Keep
+the physical NVMe gate open. This does not claim changes to the recovery
+protocol, mounted performance or other carriers.
+
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
 The initramfs checks the scratch ext4 UUID before mounting. It reuses the
 canonical FUSE rename, ublk flush, interrupted writer takeover and corruption
