@@ -153,7 +153,7 @@ class Volume:
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
                  pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
-                 link_sync_number=None):
+                 two_linked_packs=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -207,9 +207,9 @@ class Volume:
                 env['TIDEFS_TEST_FAIL_LINK_READBACK'] = '1'
             if keep_link_sync:
                 env['TIDEFS_TEST_KEEP_LINK_SYNC'] = '1'
-            if link_sync_number is not None:
+            if two_linked_packs:
                 assert keep_link_sync and not link_readback
-                env['TIDEFS_TEST_LINK_SYNC_NUMBER'] = str(link_sync_number)
+                env['TIDEFS_TEST_TWO_LINKED_PACKS'] = '1'
         if retire_header_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
@@ -1302,7 +1302,6 @@ def install_pack_charge(left, right):
     foreign = 24602
     gate = ROOT / 'second-link'
     gate.mkdir()
-    tail = 2 * BLOCK
 
     def foreign_charge():
         raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(foreign)], text=True, timeout=10)
@@ -1314,7 +1313,7 @@ def install_pack_charge(left, right):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
         with left.attached('install-charge-drift', follow=True, link_sync_gate=gate,
-                           keep_link_sync=True, link_sync_number=4,
+                           keep_link_sync=True, two_linked_packs=True,
                            quota_identity='21:24601', quota_max_kib='40:48',
                            pack_bytes=2 * BLOCK) as (a, log):
             seq_a = left.diskseq
@@ -1322,13 +1321,13 @@ def install_pack_charge(left, right):
                 until(lambda: (gate / 'entered').exists() and (gate / 'entered').stat().st_size == 1,
                       log.read_text)
                 packs = sorted(left.packs())
-                detail = [(p.name, p.stat().st_size, p.read_bytes()[BLOCK + 64]) for p in packs]
-                print('linked packs at second sync:', detail, flush=True)
-                assert len(packs) == 4, detail
-                first = min(packs, key=lambda p: p.stat().st_ctime_ns)
-                current = max(packs, key=lambda p: p.stat().st_ctime_ns)
-                assert first != current
+                assert len(packs) == 2, packs
                 pinned = {p: (p.stat().st_ino, p.read_bytes()) for p in packs}
+                # The single write spans canonical ordinals 0 and 1.
+                by_ordinal = {int.from_bytes(data[BLOCK + 40:BLOCK + 48], 'little'): path
+                              for path, (_, data) in pinned.items()}
+                assert set(by_ordinal) == {0, 1}, by_ordinal
+                first, current = by_ordinal[0], by_ordinal[1]
                 assert project_charge(21) == (base[0], base[1] + sum(len(data) for _, data in pinned.values()))
                 assert all(p.stat().st_gid == left.directory.stat().st_gid == 24601 for p in packs)
                 os.chown(first, -1, foreign)
@@ -1338,7 +1337,6 @@ def install_pack_charge(left, right):
                     until(lambda: current_opens() >= 1, log.read_text)
                     for _ in range(20):
                         exact(a, 0x21)
-                        exact(a, 0x42, tail)
                         time.sleep(0.025)
                     reads = first_opens(), current_opens()
             finally:
@@ -1354,13 +1352,13 @@ def install_pack_charge(left, right):
             assert reads[0] > 0 and reads[1] > 1 and 'auxiliary pack reads=0 ' not in report, (reads, report)
         else:
             assert reads == (0, 1), reads
-            assert 'auxiliary pack reads=0 ' in report and ' retired=4 ' in report, report
+            assert 'auxiliary pack reads=0 ' in report and ' retired=2 ' in report, report
             assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
         assert_pack_reads(sibling, b, 0x32)
         assert right.diskseq == seq_b
         with left.attached('install-charge-reopen', readonly=True) as (a, _):
             exact(a, 0x21)
-            exact(a, 0x42, tail)
+            exact(a, 0, BLOCK)
     with right.attached('install-charge-sibling-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
     print(f'PASS: install charge: {"published" if control else "refused"} the placement; '
@@ -3277,7 +3275,7 @@ for v, value in ((left, 0x21), (right, 0x32)):
         offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
         write(disk, value, offset)
         exact(disk, value, offset)
-        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH or INSTALL_PACK_CHARGE) and v is left:
+        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
         if REMOVED_PACK and v is left:

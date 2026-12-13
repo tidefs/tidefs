@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 // Stop at the first directory sync after link. Optionally fail the next body read.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 static _Thread_local int fail_readback;
-static _Atomic unsigned directory_syncs;
+
+static unsigned linked_packs(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) _exit(86);
+    unsigned packs = 0;
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL) {
+        if (strlen(entry->d_name) == 70 && !strcmp(entry->d_name + 64, ".tpack")) packs++;
+    }
+    if (closedir(d)) _exit(87);
+    return packs;
+}
 
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
@@ -52,9 +64,7 @@ int fsync(int fd)
     ssize_t n = readlink(proc, path, sizeof path);
     if (n < 0 || (size_t)n != strlen(dir) || memcmp(path, dir, (size_t)n))
         return sync(fd);
-    const char *selected = getenv("TIDEFS_TEST_LINK_SYNC_NUMBER");
-    if (selected && atomic_fetch_add(&directory_syncs, 1) + 1 !=
-            (unsigned)strtoul(selected, NULL, 10)) return sync(fd);
+    if (getenv("TIDEFS_TEST_TWO_LINKED_PACKS") && linked_packs(dir) != 2) return sync(fd);
     if (snprintf(entered, sizeof entered, "%s/entered", gate) >= (int)sizeof entered ||
         snprintf(release, sizeof release, "%s/release", gate) >= (int)sizeof release) _exit(81);
     int event = open(entered, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
