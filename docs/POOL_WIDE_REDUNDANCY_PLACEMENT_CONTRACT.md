@@ -175,6 +175,54 @@ coverage evidence report unknown, not healthy. A successful read from one
 replica says nothing about the other. If the binding itself cannot be
 authenticated, fail the query rather than reporting an inferred policy.
 
+#### Reject a placement string without a binding
+
+**Observed below the CLI.** The [installed CLI](../validation/local-dataset-identity/README.md#explicit-placement-before-the-catalog-change)
+refused explicit placement before dispatch. A Linux library test on
+`81e5c0ad2` passed property bytes directly to
+[`create_filesystem_dataset` and `create_volume_dataset`](../crates/tidefs-local-filesystem/src/lib.rs).
+Both published all six cases on a 64 MiB singleton and on a pair of
+64 MiB members with two-copy replication. The volume size was 1 MiB and
+both kinds used local sync. After closing and reopening each Pool, the
+test checked all 24 dataset IDs, typed root keys and metadata receipts.
+It repeated on fresh media with the same results.
+
+| Input lines for `layout.placement` | Local property after catalog decode | Typed root targets on singleton / mirror |
+| --- | --- | --- |
+| Omitted | Absent | 1 / 2 |
+| `single` | `single` | 1 / 2 |
+| `replicated=2` | `replicated=2` | 1 / 2 |
+| `replicated=2` then `single` | `single` | 1 / 2 |
+| Key without `=` | Absent | 1 / 2 |
+| Key followed by `=` | Empty value | 1 / 2 |
+
+The receipt policy followed the Pool in every case. Even the singleton
+returned `replicated=2` through `get_properties` with only one target
+in the root receipt. This is not a supported operator setting or a test
+of payload placement. It shows why exposing the stored string as active
+protection would mislead the caller. The [property decoder](../crates/tidefs-dataset-properties/src/lib.rs)
+skips malformed lines and replaces earlier values for the same key.
+After that conversion the owner cannot distinguish omission from a broken
+request or a single value from a conflict.
+
+**First implementation task.** Reserve the key at the shared create
+boundary before either engine prepares metadata. Repeat the check at
+[`PoolRuntime::create_dataset_with_initial_metadata`](../crates/tidefs-pool-runtime/src/lib.rs)
+for direct callers. Use one bounded parser on the original fields, before
+any map insertion, inheritance or reserialization. Preserve everything
+after the first `=` as the value. Reject duplicate, malformed and empty
+placement fields. Until the binding is supported, reject even a valid
+explicit value matching today's Pool. Keep omission working. Do not let
+generic property edits introduce the reserved key.
+
+Once the [catalog and receipt changes](design/mixed-dataset-recovery.md#bind-the-policy-once-and-verify-it-at-every-use)
+land together, carry explicit or omitted intent separately from ordinary
+properties. Resolve it once under the selected parent. Never promote
+unbound text found on disk into policy. Test every refusal against the
+previous generation, name vacancy, pending grants and member bytes. Test
+successful creates against the bound revision and actual receipts after
+reopen, not against a property round trip.
+
 #### Which create won?
 
 A dataset ID identifies a selected dataset, not an attempt. At `d032e539e`

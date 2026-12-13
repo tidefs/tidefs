@@ -775,10 +775,12 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **Taken — session six:** test the direct filesystem and volume
-     creation paths below CLI validation. Specify how to distinguish a
-     stored property from an enforced policy at the owner boundary in
-     the placement contract. No runtime change.
+     **First, reserve the placement key at the owner.** The [direct
+     create matrix](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
+     published `replicated=2` on a singleton for both kinds, with one
+     target per typed root. Reject unbound input before normalizing the
+     property map. Repeat all 24 cases without the CLI, including the
+     omission controls. Do not report the stored string as protection.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange
