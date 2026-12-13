@@ -1,5 +1,31 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool Strings.String.
+Open Scope string_scope.
+
+(* Exact CLI values are checked before create can write a member or an
+   envelope. Other features belong to the separate filesystem command. *)
+Definition create_feature (value : string) : option bool :=
+  if String.eqb value "" then Some false
+  else if String.eqb value "encryption" then Some true
+  else None.
+
+Theorem encryption_requires_exact_opt_in value :
+  create_feature value = Some true <-> value = "encryption".
+Proof.
+  unfold create_feature.
+  destruct (String.eqb_spec value "") as [->|H]; [simpl; intuition discriminate|].
+  destruct (String.eqb_spec value "encryption"); intuition discriminate.
+Qed.
+
+Theorem unsupported_feature_refuses value :
+  value <> "" -> value <> "encryption" -> create_feature value = None.
+Proof.
+  unfold create_feature.
+  intros E K. apply String.eqb_neq in E, K. now rewrite E, K.
+Qed.
+
+Print Assumptions encryption_requires_exact_opt_in.
+Print Assumptions unsupported_feature_refuses.
 
 (* This is admission to side effects, not a proof of later mount success.
    available comes from the same compiled Pool policy check as mount. *)

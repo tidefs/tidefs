@@ -48,6 +48,58 @@ fn digest(path: &Path) -> blake3::Hash {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn pool_encryption_requires_an_exact_feature_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let envelope = dir.path().join("key.envelope");
+    let _member = member(&path);
+    let before = digest(&path);
+    let create = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args([
+                "pool", "create", "encryption-opt-in", "--no-mount", "--file-devices", "--zero",
+            ])
+            .arg("--encryption-envelope")
+            .arg(&envelope);
+        command
+    };
+
+    for value in [
+        "no-encryption",
+        "encryption,compression",
+        "compression,encryption",
+        "compression",
+    ] {
+        let refused = create()
+            .args(["--feature-flags", value, "--devices"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("unsupported --feature-flags"),
+            "{refused:?}"
+        );
+        assert_eq!(digest(&path), before);
+        assert!(!envelope.exists());
+    }
+
+    let exported = create()
+        .args(["--feature-flags", "encryption", "--devices"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(exported.status.success(), "{exported:?}");
+    assert!(String::from_utf8_lossy(&exported.stdout).contains("EXPORTED"), "{exported:?}");
+    assert_ne!(digest(&path), before);
+    assert!(envelope.metadata().unwrap().len() > 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn create_reports_external_lock_without_mutating_other_members() {
     use rustix::fs::{flock, FlockOperation};
 

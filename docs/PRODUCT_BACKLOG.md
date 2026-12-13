@@ -598,10 +598,12 @@ evidence that it used combined file preparation.
   checked both written label copies, and verified unchanged members on
   exhaustion. The CLI created and discovered two valid members in both
   modes. This does not qualify writable import, device add, or crash recovery.
-  **Taken — snajpagent ba0690, Pool create feature selection.** Refuse
-  unknown or mixed `--feature-flags` values that happen to contain
-  `encryption`, before zeroing media or writing an envelope. Preserve
-  ordinary plaintext creation and exact opt-in to offline encryption.
+  **Pool creation requires exact encryption opt-in.** The previous CLI
+  accepted `no-encryption` and wrote both the member and the envelope.
+  Linux tests now refuse that value and mixed feature lists even with
+  `--zero`, leaving the full member digest unchanged and no envelope.
+  Plaintext creation and exact `encryption` for an exported Pool still
+  work. This does not enable encrypted filesystem mounts.
   **Local member replacement:** a new candidate needs a distinct replay ID
   across the full durable roster, including the retiring or missing member.
   Generation retries at most 64 times. Resume keeps the nominated full GUID

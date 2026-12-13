@@ -57,7 +57,7 @@ pub enum PoolCommand {
         #[arg(short = 'r', long = "redundancy", default_value = "single")]
         redundancy: String,
 
-        /// Comma-separated feature flags (e.g. "encryption,compression")
+        /// Set to `encryption` to prepare an encrypted Pool; omit for plaintext
         #[arg(long = "feature-flags", default_value = "")]
         feature_flags: String,
 
@@ -697,17 +697,18 @@ fn handle_pool_create(
     zero: bool,
     automatic_mount: Option<Option<&std::path::Path>>,
 ) {
-    // encryption is a pool-level feature; all other feature flags are
-    // per-filesystem (set via `tidefsctl filesystem set-strategy`).
-    let encrypt_pool = feature_flags.contains("encryption");
-    if !feature_flags.is_empty() && !encrypt_pool {
-        eprintln!(
-            "tidefsctl pool create: --feature-flags is not a pool-level setting.\n\
-            Use 'tidefsctl filesystem set-strategy <dataset> --enable <features>' to enable\n\
-            per-filesystem feature flags after pool creation."
-        );
-        process::exit(1);
-    }
+    let encrypt_pool = match feature_flags.as_str() {
+        "" => false,
+        "encryption" => true,
+        _ => {
+            eprintln!(
+                "tidefsctl pool create: unsupported --feature-flags value {feature_flags:?}; \
+                 use 'encryption' alone or omit the option.\n\
+                 Set per-filesystem features with 'tidefsctl filesystem set-strategy' after creation."
+            );
+            process::exit(1);
+        }
+    };
     use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
 
     // --- validate redundancy policy ---
