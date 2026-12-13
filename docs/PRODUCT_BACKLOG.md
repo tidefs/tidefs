@@ -32437,6 +32437,23 @@ on both opens. This validates one fault placement on the historical
 prototype, not a physical power cut or a release-format implementation.
 Evidence SHA-256: `76bd111c9bb15ea11cad989c79bb42454369bb23f443c4457db94a8793fb27b5`.
 
+The current ordinary-format candidate reproduced both mounted outcomes on
+fresh single-member Pools, with no fixture activator. In Strict and
+Writeback, two 8 KiB writes at offsets 294912 and 303104, one `fdatasync`,
+and two full readbacks used the held member descriptor. A successful
+checkpoint preceded the acknowledged reply. In the cut run, the first
+ordinary selector write after the pair returned injected `EIO` and the
+ublk client's sync failed. Cold read-only attach returned all 8 MiB
+without changing the member; cold writable attach selected the same
+bytes. The unrelated FUSE file kept its bytes, inode, mode, and xattr.
+After a separate reopen, the checkpoint planner declined the inline
+path and the ordinary overwrite completed; that control did not exercise
+the pair. Keep the candidate private until replay has independent credit,
+coverage survives topology changes, and later cuts and native admission
+are verified. The acknowledged trial spent three member barriers, so it
+is not an equal-durability performance result.
+Evidence SHA-256: `03347609689111fdea9f5ec2103f0ead1c96840e4f6f5e9abe3b8d564e2c459f`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
