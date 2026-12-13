@@ -6195,11 +6195,14 @@ the exact contents. Root and child bind aliases still refuse before detach.
 This check is limited to the owner's mount namespace at preflight. Open
 references or concurrent external mount changes can still block later unmounts.
 
-**Taken — snajpagent, refuse export before detaching around a replaced mount path.**
-Check all registered FUSE paths for a replacement mount before detaching any
-of them. An external filesystem at a former explicit TideFS mountpoint must
-remain untouched without taking a sibling out of service. Keep already absent
-paths retryable and verify clean export and exact reopen after removal.
+**Pool export leaves siblings serving when a FUSE mount path is replaced.**
+Preflight and the check immediately before unmount both require the registered
+mount identity or an already vacant path. In the Linux test, an external
+unmount followed by tmpfs at the old explicit path used to leave a sibling
+detached. Export now names the replacement before detaching anything. The
+tmpfs contents stayed intact, and removing it let the same owner export and
+both datasets reopen read-only with exact contents. This does not exclude
+mount changes after preflight or between the final check and unmount.
 
 ### Installed named filesystem lifecycle
 
