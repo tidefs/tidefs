@@ -2923,11 +2923,14 @@ same Pool claim and export cleanly. After deleting the original snapshot, a
 fresh read confirmed the promoted volume's capacity and the deleted clone's
 absence. Clone creation and live routing retain their existing behavior.
 
-**Taken — session e384, offline volume snapshot create and destroy.**
-Validate the typed source or snapshot and its catalog constraints on the
-admitted roster before writable recovery. Keep those members and the Pool
-claim through export. Check duplicates and retained lineage without member
-writes. Clone commands and live snapshot operations are separate.
+**Offline volume snapshot create and destroy validate before writing.**
+On Linux, the old commands modified members while refusing invalid requests.
+With the same admitted roster and claim through export, duplicate creation,
+missing-snapshot destruction, and destruction blocked by a retained clone
+now cause no member writes. The mirror test created two snapshots and
+removed the unretained one; cold reopen verified the retained snapshot,
+the source and clone bytes, and exported labels. Clone commands and live
+snapshot operations are separate.
 
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
