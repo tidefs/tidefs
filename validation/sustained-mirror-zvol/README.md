@@ -923,3 +923,37 @@ failed readiness result separate from the write-side measurement.
 | Write and export console | `75924aad6bc3c9bba66f6bf99c219d54ec848c47b33738d18941dd8bea450594` |
 | Cold FUSE readiness timeout | `8d35fa14ef907dcb93ed214ee885d34f02615c5e11c83f64aadb285f305f85da` |
 | Cold retry refusal on active labels | `0bb1802ac0466badbb59e306a9df375a1dea1185e2a03dc4e5c2dcc539304e83` |
+
+
+## Adjacent normal selector write trial
+
+Do not ship the contiguous prepared-selector write. It replaced two
+80-byte positioned writes with one 8 KiB write across the reserved pages.
+It left the disjoint witness, both ordered sync stages and all readback
+checks in place. It did not assume the write was atomic.
+
+Each arm ran 12,288 direct page overwrites and synced every overwrite.
+Three rounds rotated stock, trial and zvol on the same KVM host and Linux
+`7.0.0-44-generic`. All nine guests were killed with the writer still open;
+a separate boot checked all 16,384 volume pages for each run. These cuts
+check acknowledged bytes on the intact mirror, not prepare-only recovery,
+snapshot rebuild, physical power loss or timed xfstests.
+
+| Arm | Writes/s, rounds 1 / 2 / 3 | Median writes/s | p95 ms, rounds 1 / 2 / 3 | Median p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS stock | 178.67 / 185.96 / 186.46 | 185.96 | 6.319 / 5.932 / 5.912 | 5.932 |
+| Contiguous selectors | 181.66 / 169.75 / 187.08 | 181.66 | 6.277 / 6.975 / 5.846 | 6.277 |
+| OpenZFS zvol | 376.42 / 390.38 / 380.09 | 380.09 | 3.023 / 2.904 / 2.973 | 2.973 |
+
+The trial missed the 5% stability bound, so the small stock-to-trial
+change is inconclusive. The fastest trial completed less than half as
+many writes per second as the slowest zvol. This does not justify another
+selector-only change that leaves the two ordered waits in place.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Stock revision | `57280bf7c16e67c70115619a7ab9407505661d25` |
+| Local trial revision (not published) | `01418818f18e9daebe68e4ac1c7c24c32303157e` |
+| Stock CLI | `f5120b0a54e91cb924a89c4abcd388e712a965a5c6eda96043f665bfa36d82da` |
+| Trial CLI | `c6c49fca14f36f1e07240c3c5e73ad01e19399e031667bcd75215b0c8d27d88b` |
+| Comparison log | `754db2c6f902a8ca85d7a3e891c2196e7405cf2c344e25e493342881fa5342fd` |
