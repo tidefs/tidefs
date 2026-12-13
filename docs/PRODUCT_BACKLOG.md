@@ -14665,8 +14665,10 @@ binds admission to placement, checkpoint, recovery and retirement. Do not
 start a packed-index-only change. The first implementation must select new
 mappings, recover at owner cuts, and spend retired space at new births
 under the same Pool authority. The [singleton sizing contract](design/foreground-storage-redesign.md#size-the-first-supported-closure)
-sets the proposed page and drain bounds. New selectors name the root by
-physical address so recovery does not need the legacy inventory scan.
+sets the proposed page and drain bounds. The [wire and release rules](design/foreground-storage-redesign.md#encode-exact-references-and-packed-slots)
+price exact records and retain fresh verification of the full bounded
+retirement index at file sync. New selectors name the root by physical
+address so recovery does not need the legacy inventory scan.
 
 **Idle debt turnover tripled mounted overwrite headroom, then hit the page cap.**
 The [singleton trial](design/foreground-storage-redesign.md#trial-idle-debt-turnover-on-a-mounted-singleton)

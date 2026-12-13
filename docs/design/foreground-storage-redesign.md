@@ -317,8 +317,9 @@ sequence, and digest. Bind it to the Pool and member identities, publication
 generation, and the exact predecessor choice. Use one 4 KiB frame per copy.
 Advance the writer epoch through a selected root before submitting any work
 as the new owner. Use a checked sequence within the epoch and refuse overflow;
-a restart cannot issue the same birth. The root fits in one arena page and names the catalog, logical mapping,
-range map, retained views, and retirement index. Open those roots by direct
+a restart cannot issue the same birth. The root fits in one arena page. It
+names the catalog, logical mapping, range map, retained views, and retirement
+index. Open those roots by direct
 positioned reads; the new path never starts the old Store inventory scan.
 Use slots at the existing strides only on newly initialized media that
 select the new layout. No old reader may interpret the new copies.
@@ -331,13 +332,41 @@ newer choice names the exact older one when both are present. The witness
 cannot override a valid normal but can supply the candidate if neither
 normal authenticates. Validate the selected closure after choosing it. This
 covers the specified activation cuts, not arbitrary loss of all current
-selector evidence. A valid choice with an unreadable root or mismatched dependency refuses;
-recovery must not switch to a different generation to make progress.
+selector evidence. Refuse recovery if the winning choice names an
+unreadable root or a mismatched dependency. Do not select an older view.
 Read-only open never repairs. Writable recovery verifies the selected
 closure, excludes old providers, and repairs and verifies the copies before
 freeing anything that a surviving older choice could still name. If an
 activation error leaves selection uncertain, preserve both closures and
 fence the live owner; do not retry an allocation or publish around it.
+
+At takeover, keep allocation disabled while any selector copy can name an
+older or prepared closure. Read and classify all three fixed slots, verify
+the winner, and bring all copies to that exact choice under exclusive
+custody. This repair writes only the fixed slots; it does not allocate and
+does not need to walk a losing closure. If repair cannot converge, refuse
+writable admission. The first epoch handoff then spends its dedicated page
+and selects a new root over the verified maps. An unselected handoff page is
+not a provider grant. It may be restaged only after terminal custody has
+been established. No provider gets a ticket in an epoch before it is
+selected, so after a cut each admitted ticket epoch is strictly newer than
+the previous owner's. Reserve sequence zero for the handoff page; checked
+nonzero sequences distinguish pages and data grants in the live epoch.
+
+| Authority | Read-only open | Writable open or takeover |
+| --- | --- | --- |
+| All copies converge and the closure verifies | Serve the exact selected view. | Acquire custody, select a new epoch, then issue grants. |
+| Copies differ but the selection rule names one valid closure | Serve that view without repairing or claiming its space. | Disable allocation. Repair to the verified winner, then select the new epoch. |
+| Selected closure cannot verify, or the choice is ambiguous | Refuse that view. | Refuse without attempting repair, allocation or older fallback. |
+| A previous provider still holds member custody | Serve only if the existing shared-read policy grants a stable view. | Do not write repair copies or free any range until terminal custody or an effective fence. |
+
+Reuse [import's retained member custody](../../crates/tidefs-pool-import/src/lib.rs)
+for local providers. `retain_member_io` keeps the import lock held after the
+owner exits while a provider still holds the descriptor. Give a submitted
+request both that custody and an exact placement ticket. Release custody only
+on terminal I/O completion, not on caller timeout, process cancellation
+notification or failure to deliver the reply. A provider with an independent
+unfenced write path is outside this scope.
 
 #### Allocate control pages without using the data allocator
 
@@ -436,6 +465,92 @@ actual used bytes, arena utilization and latency before choosing a product
 size. Exclude the whole arena and its selector area from allocatable data.
 Do not set the format or capacity on an existing Pool.
 
+#### Encode exact references and packed slots
+
+Use little-endian fields and zero reserved bytes. A metadata reference is
+56 bytes: an eight-byte arena slot, eight-byte epoch, eight-byte allocation
+sequence, and a 32-byte frame digest. The expected tree kind, level, Pool
+and dataset are inherited from the verified parent and checked at that slot.
+Use the canonical frame's 64-byte header and frame digest. Derive the frame
+key from the parent: dataset, tree identity, the birth epoch in the version
+field, and slot in the ordinal field. Bind the birth sequence in the page
+payload header and verify it against the reference. Never use a digest or
+identity supplied by the page as the expected value. Root choices authenticate the same reference under
+the selected Pool and member identities.
+
+| First-scope record | Fixed fields | Bytes |
+| --- | --- | ---: |
+| Internal slot | Lower and exclusive upper fences, 32 bytes each; child reference | 120 |
+| Logical grain | Inode, incarnation and logical grain, eight bytes each; physical grain, epoch and sequence, eight bytes each; four-byte length and four reserved bytes; 32-byte payload digest | 88 |
+| Physical grain | Eight-byte grain number; eight-byte state field; birth epoch and sequence; introduction and death generations, eight bytes each | 48 |
+| Retirement | Earliest candidate generation, grain, epoch and sequence, eight bytes each. The physical grain row supplies the matching lifetime. | 32 |
+| Regular inode | Inode and incarnation; mode, uid, gid and link count; size, data version and metadata version; four signed nanosecond times; subtree revision; an eight-byte flags field | 104 |
+| Retained view | Eight-byte view ID, eight-byte selected generation, reference to an immutable view root | 72 |
+
+The 64-byte page payload header holds four two-byte fields for version, tree
+kind, level and slot count; the eight-byte birth sequence; an eight-byte
+flags field; a 32-byte min key; and eight zero bytes. A common 32-slot cap
+applies even when rows are narrower than internal slots. The narrow inode
+record is a projection for initialized regular files and does not encode
+arbitrary `InodeRecord` facets, xattrs or device numbers. Keep the initialized
+namespace immutable. A retained view root binds its namespace, inode and
+logical mapping references, not an independently writable range map. Its
+locator can be read only while the live range map protects that exact birth.
+Keep unvisited siblings in the same authenticated key ranges. Refuse empty,
+inverted, mixed-kind or overlapping child slots. Reject leaves that violate
+their parent bounds even if their digests match. Use a page-header flag to
+mark an unbounded upper fence on its last slot. All other slots have finite
+exclusive upper fences; never reserve a real maximum key as infinity. Root and selector codecs each fit one frame and must
+check identity, version, reserved fields, arithmetic and canonical encoding.
+
+#### Release detached page edges in bounded owner turns
+
+Track one incoming reference per live root, pin or page edge. On dropping
+the last incoming reference, enqueue the exact page birth with a cursor into
+its outgoing edges; do not mark its slot free. One maintenance turn advances
+a bounded number of edge decrements under the owner. Decrement each edge
+once, and free a page only after all of its outgoing edges are discharged.
+A child shared by the successor or a retained view keeps its other reference.
+Deferred pages remain allocated and retain unread outgoing edges. A detached
+page at zero incoming references cannot gain a new reference; prepared
+plans hold pins before detaching anything they intend to reuse. Store
+per-slot release state in the bounded in-memory arena table. In this scope
+start with at most 32 edge discharges per turn and leave more work pending
+when credit runs out. Reserve a runnable maintenance turn instead of
+assuming foreground idle time. If an edge cannot authenticate, keep its possible
+children unavailable and fence reuse. After a cut, rebuild from the converged
+selected closure and retained views under the new fenced epoch. Never replay
+volatile decrements against a rebuilt count. A previous reader/provider can
+keep a volatile claim from becoming free until that provider is fenced.
+
+#### Bound fresh retirement verification at file sync
+
+Keep the current check against corruption of older selected reclaim state.
+For this first format, require a fresh read of the entire selected retirement
+index at selecting sync, including leaves unrelated to that write, and check
+its page intervals, counts and digests. Do not equate this with reading every
+file body or every unrelated logical mapping. Bound selected retirement rows
+plus held grants to 128. With 32 slots per page and a 16-slot minimum for
+non-root pages, a nonempty two-level retirement tree fits at most eight
+leaves and one root. Require the exact shape and row budget at admission and
+recovery. One overwrite can consume one retirement row; selecting it moves
+the reservation to the selected count. A selected free transition returns
+one row only after the birth becomes reusable. Include the nine verification
+reads and their 36 KiB of framed data in the sync quote. Read those frames
+outside the owner, and use the evidence only if the exact physical retirement
+reference is still current at selection. Do not reuse the fresh-read result
+across selecting syncs. If a peer selects a different index, discard the
+observation and reverify within the held work budget before acknowledging. Refusal from
+corruption does not select or acknowledge the edit. Measure this cost with
+both control page and data reuse; raising the bound is not a performance fix.
+
+[OverwriteArenaReuse.v](../../proofs/local-root/OverwriteArenaReuse.v) checks
+that issue needs convergence, verified selection, old-provider fencing, and
+a strictly newer epoch. It also checks retained-slot exclusion, the effect
+of discarding volatile release state, birth non-aliasing, refusal of an
+unverified winner, and the retirement admission inequality. It does not
+model the disk chooser, tree decoder, graph traversal or actual fence.
+
 #### Reject the design at the relevant cut
 
 | Cut or conflict | Required outcome |
@@ -470,15 +585,15 @@ old ordinary mutation path as a per-mount fallback in the new format.
 Keep the current strict `fsync` checks on the existing format. On the new
 path, verify every dependency that authorizes the affected edit or retirement,
 including inherited nodes on its authenticated path; verify returned data
-and fence reuse against its exact birth. Require cold recovery to reject
-damaged selected state and scrub to inspect the whole reachable graph.
-A cached receipt proves what was sealed, not that an untouched sector has
-not decayed since then. Do not claim bounded foreground detection of arbitrary
-unvisited damage. If the mounted durability contract requires an untouched
-branch to be freshly checked at every sync, keep that check until a reviewed
-integrity design satisfies it. Test selected-path, unrelated inherited and
+and fence reuse against its exact birth. Verify the complete bounded
+retirement index at selecting sync. Cold recovery rejects damaged selected
+metadata; scrub inspects the whole reachable graph.
+
+A cached receipt proves what was sealed. It cannot detect later decay of an
+unread sector. Keep any stronger existing check until a reviewed integrity
+design satisfies it. Test selected-path, unrelated inherited, and
 retirement-map corruption separately. Do not substitute older acknowledged
-bytes on any selected-state verification failure.
+bytes on selected-state verification failure.
 
 #### Decision and rejection criteria
 
