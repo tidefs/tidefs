@@ -824,6 +824,10 @@ evidence that it used combined file preparation.
      to refuse the grant without changing size or blocks. On the balanced
      control write, sync and recover all 160 MiB. Repeat while a volume
      spends unrelated space. Preserve the remaining file grant on import.
+     **Taken — session six:** specify which target choices preserve
+     remaining mixed reservations. Check the selection rule in `TargetBatch.v`
+     and give the Pool implementation task in the placement contract.
+     No runtime changes.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
