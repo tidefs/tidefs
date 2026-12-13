@@ -268,15 +268,21 @@ impl FilesystemQueue<'_> {
         // sweeps share one call budget starting before that first sweep.
         use tokio::time::{sleep_until, timeout_at, Instant};
         self.first_failed_route = None;
-        let deadline = Instant::now() + LIMIT;
+        let start = Instant::now();
+        let deadline = start + LIMIT;
         let mut failure = match self.observe_once(request, |result| result).await {
             Ok(result) => return Ok(result),
             Err(failure) => failure,
         };
-        for delay in [250, 500, 1000] {
-            let wake = Instant::now() + Duration::from_millis(delay);
+        // Allow a quick reconnect, then a normal election and a split vote.
+        // Skip missed slots rather than bunching probes after a slow sweep.
+        for offset in [250, 1_750, 2_500] {
+            let wake = start + Duration::from_millis(offset);
             if !failure.election_possible || wake >= deadline {
                 break;
+            }
+            if Instant::now() >= wake {
+                continue;
             }
             sleep_until(wake).await;
             if Instant::now() >= deadline {

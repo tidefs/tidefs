@@ -69,11 +69,21 @@ read-only barrier may repeat a sweep. Require transport interruptions on
 all three routes and connection closures on at least two distinct routes.
 This is a reason to wait, not evidence of a vote. Refused connections alone,
 a local gate failure or a malformed reply cannot justify another sweep.
-Keep ordinary reads and the first sweep unchanged. Wait 250, 500 and 1000 ms
-between additional sweeps, stopping at the first successful barrier or when
-the condition no longer holds. Fit all additional work inside three seconds
-from the first sweep's start. The original sweep still has its existing
-per-route limits. A slow first sweep can consume the whole retry window.
+Keep ordinary reads and the first sweep unchanged. Stop at the first
+successful barrier or when the interruption condition no longer holds.
+Schedule the three possible rechecks at 250, 1,750 and 2,500 ms from the
+start of the first sweep. Skip a time already passed rather than issuing
+back-to-back requests. The deadline for all extra work stays at three
+seconds from the same start. The first sweep retains its per-route limits
+and can consume the whole window.
+
+The first recheck covers a short interruption. The [mounted election
+trace](../../../validation/clustered-filesystem/README.md#time-from-leader-loss-to-commit)
+showed that a recheck at 750 ms could precede even the first vote. Keep
+one near the original last check for an ordinary election. Reserve one
+for a second election after a split vote, with 500 ms left for replies.
+This trades a longer wait on some interrupted calls for a chance to
+confirm a late majority. A slow sweep or late wake can still miss it.
 
 This bounds the extra work to nine route calls on the fixed roster with no
 new worker, log entry or protocol change. Failed attempts contribute no
