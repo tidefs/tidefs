@@ -14096,6 +14096,10 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial freezing the selected debt reference.**
+Move the active reference without rewriting its payload. Verify that a
+fresh active batch can add newer rows while both batches stay protected.
+
 **The migrating owner selected an active batch at the exact limit.**
 The [private trial](design/foreground-storage-redesign.md#trial-bounded-active-debt-append)
 selected 64 ordered rows. An over-limit or stale attempt left the
