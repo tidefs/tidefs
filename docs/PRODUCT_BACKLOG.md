@@ -44228,11 +44228,12 @@ This repeated across four Linux runs. The
 [carrier regression](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 and checked turn model landed without changing runtime behavior.
 
-**Taken — preserve a pin-free standalone checkpoint turn against a late clean FLUSH (snajpagent).**
-After the last read pin drops, a new clean local ublk FLUSH should wait
-for an already reserved, ready checkpoint. Check the original write
-and clean FLUSH on Linux without changing the existing barrier, the
-while-pinned path, or the timeout of the reserved writer.
+**A pin-free standalone checkpoint turn takes priority over a new clean FLUSH.**
+After the last tracked read pin drops, a new clean local ublk FLUSH
+waits without the Pool owner. On Linux the baseline entered the member
+barrier ahead of the reserved checkpoint; the candidate waited. A clean
+FLUSH still completed with the pin held. The original write retried
+without a caller retry, and all three volumes reopened exactly.
 
 **A verified standalone ublk hole can cross two leaves during checkpoint drain.**
 The detached map must still prove absence in both parts of the range.

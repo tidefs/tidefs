@@ -369,6 +369,10 @@ a verified one- or two-leaf map plan can finish during drain. Recheck
 the import, root, and all observed physical births from memory, and
 require absence across the entire range. Populated or stale observations
 still wait for ordinary admission; the hole starts no new member I/O.
+Once the last tracked pin drops, a new clean local standalone FLUSH
+also waits without the owner until the reserved turn reopens. A FLUSH
+admitted earlier can finish its real barrier and receipt checks. The
+writer still uses the same deadline and can withdraw the reservation.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

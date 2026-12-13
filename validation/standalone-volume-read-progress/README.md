@@ -516,6 +516,18 @@ a mapped leaf and the first block of an absent leaf. Use a baseline that
 already has the single-leaf optimization. Linux tracing must show one
 8 KiB read rather than two requests that could finish separately.
 
+## Preserve a ready checkpoint against a late clean FLUSH
+
+Use the `terminal-hole` instrumentation and run with `--hold-volume-leaf
+--exhaust-while-pinned --resume-at 220 --mapped-hole --terminal-hole overlap`.
+The extra volume holds a clean export. Its first FLUSH must complete while
+the read pin is held. When the pin drops but the reserved turn is still held
+before retaking the owner, send another clean FLUSH. With `--late-clean-flush
+admit`, the baseline reaches the actual member barrier. Use
+`--late-clean-flush defer` on the candidate: the late FLUSH must wait until
+the turn is released. The boundary write must sync without a caller retry,
+and all three volumes must reopen exactly.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:
