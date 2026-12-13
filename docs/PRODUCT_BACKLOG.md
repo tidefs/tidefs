@@ -3806,9 +3806,13 @@ either order, without changing the catalog, import claim, or blank image.
 An exact-device request still creates and lists the volume, and offline
 inventory finds it after export. Snapshot routing is separate.
 
-**Taken — snajpagent bb61, unused devices before block attach routing.**
-Reject unselected explicit paths before contacting a live owner or reserving
-a standalone attachment. Keep the existing opened-member checks.
+**Block attach refuses unused paths before contacting the owner.**
+On Linux, `block attach --devices` with an extra blank image previously reached
+the live owner's ublk host preflight. It now refuses either path order with a
+live owner and after export, leaving the claim and blank image unchanged and
+publishing no standalone disk record. Exact-device and name-only requests
+still reach the owner. The guest verified refusal ordering, not a successful
+native ublk attachment.
 
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
