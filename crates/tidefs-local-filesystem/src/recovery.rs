@@ -6748,80 +6748,61 @@ mod cross_device_quorum_tests {
         cleanup_all(&[&primary, &rep]);
     }
 
-    /// Two stores, live filesystem writes, commit, then recovery probe
-    /// verifies committed-root quorum across primary+replica. Data is
-    /// re-opened to confirm integrity after post-recovery open.
     #[test]
-    fn two_store_committed_root_quorum_with_live_writes_and_recovery() {
-        let primary = PathBuf::from("/tmp/tidefs-workers/s8/test-quorum-live-p");
-        let replica = PathBuf::from("/tmp/tidefs-workers/s8/test-quorum-live-r");
-        cleanup_all(&[&primary, &replica]);
-
-        let root_auth_key = RootAuthenticationKey::demo_key();
-        let file_data = b"committed-root-quorum-live-write-payload";
+    fn two_member_pool_recovers_exact_committed_filesystem_root() {
+        let dir = tempfile::tempdir().expect("temporary mirror");
+        let devices = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for (path, mib) in devices.iter().zip([16, 20]) {
+            std::fs::File::create(path).unwrap().set_len(mib << 20).unwrap();
+        }
+        let root_key = RootAuthenticationKey::demo_key();
+        let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let open = |policy| {
+            crate::LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path().join("metadata"),
+                &devices,
+                "quorum",
+                tidefs_local_object_store::PoolRedundancyPolicy::Replicated { copies: 2 },
+                StoreOptions::test_fast(),
+                root_key,
+                policy,
+            ).expect("open two-member Pool")
+        };
         let file_path = "/quorum-test-file";
-
-        // Phase 1: open with replica, write file, commit.
-        let recovery_report = {
-            let mut opts = make_store_opts(vec![replica.clone()]);
-            opts.sync_on_write = true;
-            opts.max_segment_bytes = 65536;
-
-            let mut fs = crate::LocalFileSystem::open_with_root_authentication_key(
-                &primary,
-                opts,
-                root_auth_key,
-            )
-            .expect("open fs with replica");
-
+        let file_data = b"committed-root-quorum-live-write-payload";
+        let (expected, root) = {
+            let mut fs = open(RecoveryPolicy::default());
+            assert!(fs.pool_runtime().pool().has_complete_raw_protection_mirror());
+            let before = *fs.pool_runtime().dataset_root(dataset_id).unwrap();
             fs.create_file(file_path, 0o644).expect("create file");
             fs.write_file(file_path, 0, file_data).expect("write file");
-            fs.commit().expect("commit");
-
-            let got = fs.read_file(file_path).expect("read back");
-            assert_eq!(got, file_data, "live readback must match");
-
-            drop(fs);
-
-            let probe_opts = make_store_opts(vec![replica.clone()]);
-            crate::LocalFileSystem::probe_recovery_with_root_authentication_key(
-                &primary,
-                probe_opts,
-                root_auth_key,
-            )
-            .expect("probe recovery")
+            fs.sync_all().expect("persist both members");
+            assert_eq!(fs.read_file(file_path).unwrap(), file_data);
+            let runtime = fs.pool_runtime();
+            let selected = *runtime.dataset_root(dataset_id).expect("committed typed root");
+            assert_ne!(selected, before);
+            let (_, root) = load_canonical_committed_state_for_dataset(runtime, dataset_id, root_key)
+                .expect("authenticate selected live root");
+            (selected, root.summary())
         };
 
-        // Phase 2: verify recovery probe found a valid committed root.
-        // root_slot_records_seen counts across all slots and stores;
-        // with 4 slots x 2 stores, we expect multiple records.
-        assert!(
-            recovery_report.root_slot_records_seen >= 1,
-            "should see root slot records, got {}",
-            recovery_report.root_slot_records_seen
+        let mut fs = open(RecoveryPolicy::ReadOnly);
+        let runtime = fs.pool_runtime();
+        assert!(runtime.pool().is_read_only());
+        assert!(runtime.pool().has_complete_raw_protection_mirror());
+        runtime.pool().verify_live_canonical_receipt_selectors()
+            .expect("verify persisted selectors on both raw members");
+        assert_eq!(runtime.dataset_root(dataset_id), Some(&expected));
+        assert_eq!(
+            runtime.pool().read_verified_mirror_payload(expected.object_key, expected.digest)
+                .expect("both member copies of the typed root are readable"),
+            runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem).unwrap(),
         );
-        assert!(
-            recovery_report.valid_committed_roots_seen >= 1,
-            "must see >= 1 valid committed root: {recovery_report:?}"
-        );
-        assert!(
-            !matches!(
-                recovery_report.outcome,
-                RecoveryProbeOutcome::ExplicitIntegrityOrMediaError
-            ),
-            "quorum should succeed: both stores have the root"
-        );
-
-        // Phase 3: re-open and verify persisted data.
-        let reopen_opts = make_store_opts(vec![replica.clone()]);
-        let fs2 = crate::LocalFileSystem::open_with_root_authentication_key(
-            &primary,
-            reopen_opts,
-            root_auth_key,
-        )
-        .expect("reopen fs");
-        let got2 = fs2.read_file(file_path).expect("read after reopen");
-        assert_eq!(got2, file_data, "data intact after recovery+reopen");
+        let verifier = fs.canonical_dataset_online_verifier_report()
+            .expect("verify the reopened canonical root");
+        assert!(verifier.passed(), "{verifier:?}");
+        assert_eq!(verifier.selected_root, Some(root));
+        assert_eq!(fs.read_file(file_path).expect("read after reopen"), file_data);
     }
 }
 
