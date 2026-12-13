@@ -326,11 +326,13 @@ stay on their existing paths.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
-With unchanged EOF, one dirty extent within one materialized plain chunk
-or across the boundary between two can verify its predecessors off-lock.
-Each chunk is at most 128 KiB; both copies and both receipt observations
-must match the exact manifest row. Use neither seed if either refuses.
-Recheck the dirty image, manifest and chunk births before materializing.
+With unchanged EOF, one dirty extent within one stored plain chunk or
+across two adjacent chunks can verify its predecessors off-lock. Each
+chunk is at most 128 KiB. For stored data, both copies and both receipt
+observations must match the exact manifest row. A crossing edit may use
+one hole proven by that manifest, never a failed payload read. Discard
+the entire preparation if either side refuses. Before materializing,
+recheck the dirty image, the manifest, and each chunk birth or hole.
 Other partial edits stay guarded. Fsync still waits for the existing
 publication and barrier.
 

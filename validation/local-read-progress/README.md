@@ -73,7 +73,10 @@ peer instead of the manifest. The baseline must wait; the candidate must
 let the root sync finish without an early child fsync reply. Check both
 files after reopen. `overwrite-sync-crossing` stages a 32 KiB edit across
 a chunk boundary and holds the exact second predecessor on the peer.
-Run it on both builds with the same wait and overlap expectations.
+`overwrite-sync-crossing-hole` crosses into a seeded hole and holds the
+exact stored chunk instead. It checks the original hole with `SEEK_HOLE`
+and `SEEK_DATA`, then checks exact bytes after reopen. Run these cases on
+both builds with the same wait and overlap expectations.
 
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
