@@ -413,10 +413,19 @@ the drain returned `EIO` to the new writer without accepting its bytes.
 Recovery then found the previously synced empty files and guard. Each
 case passed twice (tidefs/tidefs@e0bd46741).
 
+Snapshot creation drained a retained file before selecting the
+snapshot. After owner loss, the live filesystem and `snapshot extract`
+returned the exact target and guard. A barrier failure during that
+drain failed creation; the CLI refused direct-device fallback on retry.
+Recovery found the empty predecessor and synced guard, with no snapshot.
+Both cases passed twice. The test did not inject a failure during the
+later snapshot publication (tidefs/tidefs@5a16a5f27).
+
 Keep the opt-in trial off `master`. Before proposing a supported
 option, specify who observes a failed group after the original handle
-closes. Test background and administrative errors, byte and physical
-capacity limits, cross-dataset credit, and mixed namespace operations.
+closes. Test background and other administrative errors, byte and
+physical capacity limits, cross-dataset credit, and mixed namespace
+operations.
 
 ## Reserve a persistent intent log per dataset
 

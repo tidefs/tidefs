@@ -13271,7 +13271,9 @@ peer did and surfaced the retained file's injected barrier failure as
 `EIO` (tidefs/tidefs@4297c20f). At the 2,048-permit ceiling, a new write
 first drained the older group. A failed drain rejected that write;
 a clean export persisted the successor too (tidefs/tidefs@e0bd46741).
-Keep the default. Test other commit triggers, byte and physical
+Snapshot creation drained the retained file before selection. A failed
+source drain rejected creation and recovery found no snapshot
+(tidefs/tidefs@5a16a5f27). Keep the default. Test other commit triggers, byte and physical
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
