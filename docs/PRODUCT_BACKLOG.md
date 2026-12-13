@@ -17544,9 +17544,14 @@ succeeded and both cold imports verified the overwrite. The eligible
 shared path still succeeded with the read pinned. Keep this experiment
 off `master`; it does not qualify span reuse or post-selection work.
 
-**Taken — snajpagent, measure the legacy parked sync tail with a live read pin.**
-Separate post-selection member writes from the final barrier on the
-private FUSE singleton. Leave the new-format reuse implementation alone.
+**A legacy quota change adds member writes after parked sync selection.**
+On the private FUSE singleton, the unchanged-table case reused the
+selector barrier without any traced member writes or sync calls after
+selection. Changing the legacy quota table advanced the frontier and
+added writes and sync calls in both the commit tail and final barrier.
+Both cases kept the disjoint read pinned through `fsync`; cold imports
+verified the overwrite and, when changed, the quota. This is a carrier
+trace, not admission to write behind an arbitrary live pin.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member

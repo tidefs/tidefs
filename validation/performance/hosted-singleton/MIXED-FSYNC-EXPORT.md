@@ -331,6 +331,33 @@ passed. This isolates a shared-publisher refusal, not span exhaustion.
 Linux run log SHA-256:
 `db165e0e2bf8de9836540831c88c48791a5317d6b78ecf4a82a24492e1154c63`.
 
+#### Trace post-selection writes with a live read pin
+
+With the same shim and a fresh scratch directory per run, use
+`mounted_reclaim_traces_live_pin_sync_tail` for the unchanged table and
+`mounted_reclaim_traces_live_pin_sync_tail_with_changed_quota` for the
+changed table. The latter changes the legacy quota table in the fixture
+without publishing it before the tested `fsync`. The tests check whether
+the append frontier advances after selection. The shim records matching
+`member.img` libc calls in `$TIDEFS_TEST_RECLAIM_HOLD/tail-io`, split by
+the `tail-begin`, `barrier-begin`, and `barrier-end` markers. An absent
+log with all three markers present means no calls matched.
+
+| Legacy quota table | Commit tail | Final barrier |
+| --- | --- | --- |
+| Unchanged | None | None |
+| Changed | 3 `pwrite64`, 3 `fdatasync`, 1 `fsync` | 2 `pwrite64`, 2 `fdatasync`, 1 `fsync` |
+
+Each result repeated three times on Linux from `tidefs/tidefs@748072f0e`
+with the test and shim applied. `fsync` returned before the read was
+released. The read returned exact bytes, and cold read-only and writable
+imports verified the overwrite and the changed quota. Nine other mounted
+cases and nine reclaim-persistence tests passed. The counts cover libc
+calls to this member, not direct syscalls or drive flushes. The fixture
+does not force span reuse or test a crash between selection and the tail.
+Linux run log SHA-256:
+`89d29322bbe5f7382c48c1dfa3606f7980076be35c64bcca9bee514cd114a1be`.
+
 #### Other private cases
 
 On the experiment branch, use the same command with

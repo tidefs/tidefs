@@ -1494,6 +1494,16 @@ still issue writes. Qualify those paths or defer them before using
 shared-only selection as production admission. Keep uncertainty fenced;
 an attempted write is not a clean decline.
 
+The [legacy tail trace](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#trace-post-selection-writes-with-a-live-read-pin)
+separates the quiet case from one changed quota table. Only the quiet
+case reused the selector barrier without further member writes or
+sync calls. The quota table is read separately on recovery: do not
+classify its update as deferred maintenance merely because it runs
+after selection. Before admitting publication with a live pin, either
+include required updates in the funded selection or prove them already
+durable. Defer only work that cannot change what recovery owes the caller.
+The trace does not qualify reclamation or selector repair with a live pin.
+
 A file-backed singleton test compared the worker result with the strict
 queue encoder on a candidate that retained, removed, and added pages.
 The two produced identical index bytes and page writes. Revalidating

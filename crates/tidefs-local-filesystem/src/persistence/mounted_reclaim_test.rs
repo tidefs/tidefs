@@ -149,6 +149,7 @@ struct ReclaimMount {
     lane: PreparationLane<WorkResult>,
     deferred_read: Option<DeferredRead>,
     trial_selection_with_read: bool,
+    tail_trace: Option<(std::path::PathBuf, bool)>,
     exact_read_credit: Option<ExactReadCredit>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     late_interrupt_cut: Option<LateInterruptCut>,
@@ -318,14 +319,31 @@ impl ReclaimMount {
             drop(staged);
             drop(queue);
             fs.complete_mounted_selection(&mut attempt, previous, selected)?;
+            let tail_before = self.tail_trace.as_ref().map(|(area, _)| {
+                assert!(self.read_pending() && fs.store.pool().raw_singleton_read_pins_active());
+                std::fs::File::create(area.join("tail-begin")).unwrap();
+                fs.store.pool().raw_member_next_records()
+            });
             fs.finish_mounted_commit(
                 prepared.had_intent_log_entries,
                 prepared.protect_snapshot_append,
-            )
+            )?;
+            if let Some((area, changed_quota)) = &self.tail_trace {
+                std::fs::File::create(area.join("barrier-begin")).unwrap();
+                let unchanged = fs.store.pool().raw_member_next_records() == tail_before.unwrap();
+                assert_eq!(unchanged, !changed_quota);
+            }
+            Ok(())
         })();
         let result = fs
             .settle_mounted_commit(attempt, result)
-            .and_then(|()| fs.finish_inode_sync_barrier(Some(boundary)))
+            .and_then(|()| {
+                fs.finish_inode_sync_barrier(Some(boundary))?;
+                if let Some((area, _)) = &self.tail_trace {
+                    std::fs::File::create(area.join("barrier-end")).unwrap();
+                }
+                Ok(())
+            })
             .and_then(|()| fs.selected_committed_root_summary());
         match result {
             Ok(root) => {
@@ -856,6 +874,28 @@ fn mounted_reclaim_selects_with_a_disjoint_read_pin() {
     mounted_checked_reclaim_page(false, ParkedExit::SelectWithRead);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_traces_live_pin_sync_tail() {
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::TraceTail {
+            changed_quota: false,
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_traces_live_pin_sync_tail_with_changed_quota() {
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::TraceTail {
+            changed_quota: true,
+        },
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
@@ -864,6 +904,7 @@ enum ParkedExit {
     InlineRead,
     DeferredRead,
     SelectWithRead,
+    TraceTail { changed_quota: bool },
     Interrupt,
     Shutdown,
 }
@@ -969,7 +1010,23 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
-    let off_receiver = matches!(exit, ParkedExit::DeferredRead | ParkedExit::SelectWithRead);
+    let trace_tail = match exit {
+        ParkedExit::TraceTail { changed_quota } => Some(changed_quota),
+        _ => None,
+    };
+    let select_with_read = exit == ParkedExit::SelectWithRead || trace_tail.is_some();
+    let off_receiver = exit == ParkedExit::DeferredRead || select_with_read;
+    let quota_limit = crate::quota::QuotaConfig {
+        hard_limit_bytes: 8 << 20,
+        ..Default::default()
+    };
+    if trace_tail == Some(true) {
+        // Force a real legacy tail write, not a synthetic member append.
+        fs.filesystem
+            .state
+            .quota_table
+            .set_quota(crate::ROOT_INODE_ID, quota_limit);
+    }
     let read_manifest = (exit == ParkedExit::InlineRead || off_receiver).then(|| {
         let inode = fs.stat("/read").unwrap();
         let key = keyspace.scope(content_object_key_for_version(
@@ -983,7 +1040,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
             .unwrap()
             .record_offset
     });
-    let read_keys = (exit == ParkedExit::SelectWithRead).then(|| {
+    let read_keys = select_with_read.then(|| {
         let inode = fs.stat("/read").unwrap();
         let key = keyspace.scope(content_object_key_for_version(
             read_inode,
@@ -1176,7 +1233,8 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         budget: budget.clone(),
         lane,
         deferred_read,
-        trial_selection_with_read: exit == ParkedExit::SelectWithRead,
+        trial_selection_with_read: select_with_read,
+        tail_trace: trace_tail.map(|changed_quota| (area.clone(), changed_quota)),
         exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
@@ -1512,6 +1570,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             | ParkedExit::InlineRead
             | ParkedExit::DeferredRead
             | ParkedExit::SelectWithRead
+            | ParkedExit::TraceTail { .. }
             | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {
@@ -1726,7 +1785,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 direct_result.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
-            if exit == ParkedExit::SelectWithRead {
+            if select_with_read {
                 reply
                     .recv_timeout(WAIT)
                     .expect("fsync must finish before releasing the read")
@@ -1767,7 +1826,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             }
             assert!(budget.try_reserve(usize::from(slots)).is_none());
             assert_custody(true);
-            if exit != ParkedExit::SelectWithRead {
+            if !select_with_read {
                 assert_eq!(
                     fs.borrow().store.pool().raw_canonical_selection(),
                     Some(before)
@@ -1840,6 +1899,17 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
         assert_eq!(cold.read_file("/sync-alias").unwrap(), NEW);
+        if trace_tail == Some(true) {
+            assert_eq!(
+                cold.filesystem
+                    .state
+                    .quota_table
+                    .get(crate::ROOT_INODE_ID)
+                    .unwrap()
+                    .config,
+                quota_limit
+            );
+        }
         if let Some(snapshot) = &retained {
             assert_eq!(
                 cold.verify_retained_snapshot("retained")
