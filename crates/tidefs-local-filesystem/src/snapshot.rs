@@ -1478,6 +1478,28 @@ impl LocalFileSystem {
         policy: SnapshotRetentionPolicy,
     ) -> Result<SnapshotRetentionReport> {
         self.ensure_mutation_allowed("prune mounted filesystem snapshots")?;
+        let (names, mut report) = self.plan_snapshot_prune(policy);
+        for name in names {
+            report.pruned_snapshots.push(self.delete_snapshot(&name)?);
+        }
+        Ok(self.finish_snapshot_prune_report(report))
+    }
+
+    /// Report a retention request that needs no deletion, without publishing.
+    /// A nonempty plan must be evaluated again by the writable owner.
+    pub fn snapshot_prune_noop_report(
+        &self,
+        policy: SnapshotRetentionPolicy,
+    ) -> Result<Option<SnapshotRetentionReport>> {
+        self.ensure_snapshot_authority_consistent()?;
+        let (names, report) = self.plan_snapshot_prune(policy);
+        Ok(names.is_empty().then(|| self.finish_snapshot_prune_report(report)))
+    }
+
+    fn plan_snapshot_prune(
+        &self,
+        policy: SnapshotRetentionPolicy,
+    ) -> (Vec<String>, SnapshotRetentionReport) {
         let evaluated_at_generation = self.state.generation;
         let regular_snapshots = self.regular_snapshots_by_age();
         let excluded_catalog_entries = self
@@ -1521,32 +1543,25 @@ impl LocalFileSystem {
 
         sort_snapshot_summaries(&mut skipped_held_snapshots);
 
-        let mut pruned_snapshots = Vec::new();
-        for name in prune_snapshot_names {
-            pruned_snapshots.push(self.delete_snapshot(&name)?);
-        }
-        sort_snapshot_summaries(&mut pruned_snapshots);
-
-        let published_generation = if pruned_snapshots.is_empty() {
-            evaluated_at_generation
-        } else {
-            self.state.generation
-        };
-
-        let mut retained_snapshots = self.regular_snapshot_summaries();
-        sort_snapshot_summaries(&mut retained_snapshots);
-
-        let report = SnapshotRetentionReport {
+        (prune_snapshot_names, SnapshotRetentionReport {
             policy,
             evaluated_at_generation,
-            published_generation,
-            pruned_snapshots,
-            retained_snapshots,
+            published_generation: evaluated_at_generation,
+            pruned_snapshots: Vec::new(),
+            retained_snapshots: Vec::new(),
             skipped_held_snapshots,
             excluded_catalog_entries,
-        };
+        })
+    }
 
-        Ok(report)
+    fn finish_snapshot_prune_report(&self, mut report: SnapshotRetentionReport) -> SnapshotRetentionReport {
+        if !report.pruned_snapshots.is_empty() {
+            report.published_generation = self.state.generation;
+            sort_snapshot_summaries(&mut report.pruned_snapshots);
+        }
+        report.retained_snapshots = self.regular_snapshot_summaries();
+        sort_snapshot_summaries(&mut report.retained_snapshots);
+        report
     }
 
     fn regular_snapshots_by_age(&self) -> Vec<(Vec<u8>, SnapshotRecord)> {

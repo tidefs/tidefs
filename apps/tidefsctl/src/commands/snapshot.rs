@@ -2429,7 +2429,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, |_| Ok(()), create)
+        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, |_| Ok(None), create)
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
@@ -2474,7 +2474,7 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, |_| Ok(()), delete)
+        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, |_| Ok(None), delete)
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
@@ -2544,6 +2544,7 @@ fn change_snapshot_hold(
         change_exported_snapshot_root(
             pool, devices, operation, live_args,
             |fs| fs.check_snapshot_hold_change(&name, adjustment)
+                .map(|()| None)
                 .map_err(|error| format!("failed to {operation} '{name}': {error}")),
             mutate,
         )
@@ -2567,7 +2568,7 @@ fn change_exported_snapshot_root<T>(
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
-    validate: impl FnOnce(&LocalFileSystem) -> Result<(), String>,
+    inspect: impl FnOnce(&LocalFileSystem) -> Result<Option<T>, String>,
     change: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
@@ -2604,11 +2605,14 @@ fn change_exported_snapshot_root<T>(
         let key = super::required_root_authentication_key(&format!("snapshot {operation}"))?;
         let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
             .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
-        validate(&fs)?;
-        Ok(key)
+        Ok((key, inspect(&fs)?))
     })();
     let key = match preflight {
-        Ok(key) => key,
+        Ok((_, Some(report))) => {
+            owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
+            return Ok(report);
+        }
+        Ok((key, None)) => key,
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2775,12 +2779,19 @@ fn handle_prune(args: SnapshotPruneArgs) {
         ),
     ]);
     let prune = |fs: &mut LocalFileSystem| {
-        fs.prune_snapshots(policy)
+        fs.prune_snapshots(policy.clone())
             .map_err(|error| format!("failed to prune snapshots: {error}"))
     };
     let report = if let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) {
         let pool = args.pool.as_deref().expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "prune", live_args, |_| Ok(()), prune)
+        change_exported_snapshot_root(
+            pool,
+            devices,
+            "prune",
+            live_args,
+            |fs| fs.snapshot_prune_noop_report(policy.clone()).map_err(|error| error.to_string()),
+            prune,
+        )
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
