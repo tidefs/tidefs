@@ -1,18 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::filesystem_apply::Edit;
-use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer, Holder, Use};
+use tidefs_delegation_rpc::{
+    GrantOffer, Holder, Use,
+    authority::{WriteOutcome, WriteStatus},
+};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
-struct ObservationFailure {
+struct SweepFailure {
     error: io::Error,
-    election_possible: bool,
+    closures: u8,
+    only_interruptions: bool,
 }
 
-impl From<io::Error> for ObservationFailure {
+impl SweepFailure {
+    fn new() -> Self {
+        Self {
+            error: denied(),
+            closures: 0,
+            only_interruptions: true,
+        }
+    }
+
+    // Each slot occurs once. A follower can close without answering
+    // during an election. This is a reason to wait, not a vote.
+    fn record(&mut self, error: io::Error) {
+        use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+        self.only_interruptions &= interrupted(&error);
+        if matches!(error.kind(), UnexpectedEof | ConnectionReset | BrokenPipe) {
+            self.closures += 1;
+        }
+        self.error = error;
+    }
+}
+
+impl From<io::Error> for SweepFailure {
     fn from(error: io::Error) -> Self {
         Self {
             error,
-            election_possible: false,
+            closures: 0,
+            only_interruptions: false,
         }
     }
 }
@@ -129,10 +156,15 @@ impl FilesystemQueue<'_> {
         if self.pending.is_some() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        self.check_writer()
+    }
+
+    fn check_writer(&self) -> io::Result<()> {
         self.pin
             .publish_writer_observation(|| ())
             .map_err(|_| denied())
     }
+
     pub async fn observe<T>(
         &mut self,
         req: FilesystemObservation<'_>,
@@ -146,12 +178,10 @@ impl FilesystemQueue<'_> {
         &mut self,
         req: FilesystemObservation<'_>,
         publish: impl FnOnce(FilesystemResult) -> T,
-    ) -> Result<T, ObservationFailure> {
+    ) -> Result<T, SweepFailure> {
         self.open()?;
         let mut publish = Some(publish);
-        let mut only_interruptions = true;
-        let mut closures = 0;
-        let mut err = denied();
+        let mut failure = SweepFailure::new();
         for id in voter_slots(self.voter)? {
             let got = self
                 .client
@@ -169,21 +199,11 @@ impl FilesystemQueue<'_> {
                     if publish.is_none() {
                         return Err(e.into());
                     }
-                    only_interruptions &= interrupted(&e);
-                    // Each slot occurs once. A follower can close without
-                    // answering during an election. This is not a vote.
-                    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
-                    if matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe) {
-                        closures += 1;
-                    }
-                    err = e;
+                    failure.record(e);
                 }
             }
         }
-        Err(ObservationFailure {
-            error: err,
-            election_possible: only_interruptions && closures >= 2,
-        })
+        Err(failure)
     }
 
     pub async fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -221,7 +241,11 @@ impl FilesystemQueue<'_> {
                 edit: PendingEdit::new(req),
             });
         }
-        self.resolve_pending().await
+        let reply = self.pending_once().await.map_err(|e| e.error)?;
+        if self.accept_pending(reply)? == WriteStatus::NoSpace {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
     }
 
     /// Recover only an already selected request. A sync may complete an
@@ -229,18 +253,19 @@ impl FilesystemQueue<'_> {
     /// Report a definitive refusal before the independent barrier: even if
     /// that barrier fails, the rejected edit is no longer pending.
     pub async fn sync(&mut self, on_refused: impl FnOnce()) -> io::Result<()> {
+        let start = Instant::now();
         if self.pending.is_some() {
-            self.first_failed_route = None;
-            match self.resolve_pending().await {
-                Ok(()) => (),
-                // A transport error alone cannot confirm NoSpace.
-                Err(e) if e.kind() == io::ErrorKind::StorageFull && self.pending.is_none() => {
-                    on_refused();
-                }
-                Err(e) => return Err(e),
+            let reply = self
+                .through_election(start, async |q| {
+                    q.check_writer()?;
+                    q.pending_once().await
+                })
+                .await?;
+            if self.accept_pending(reply)? == WriteStatus::NoSpace {
+                on_refused();
             }
         }
-        self.observe_through_election(FilesystemObservation::Barrier)
+        self.observe_through_election(start, FilesystemObservation::Barrier)
             .await
             .map(|_| ())
     }
@@ -253,7 +278,10 @@ impl FilesystemQueue<'_> {
             offset: 0,
             size: 0,
         };
-        match self.observe_through_election(request).await? {
+        match self
+            .observe_through_election(Instant::now(), request)
+            .await?
+        {
             FilesystemResult::File(file, _) => Ok(Some(file.size)),
             FilesystemResult::Absent => Ok(None),
             FilesystemResult::Directory(_) => Err(denied()),
@@ -262,15 +290,26 @@ impl FilesystemQueue<'_> {
 
     async fn observe_through_election(
         &mut self,
+        start: Instant,
         request: FilesystemObservation<'_>,
     ) -> io::Result<FilesystemResult> {
-        // Keep the first sweep's existing per-route timeouts. Additional
-        // sweeps share one call budget starting before that first sweep.
-        use tokio::time::{sleep_until, timeout_at, Instant};
+        self.through_election(start, async |q| {
+            q.observe_once(request, |result| result).await
+        })
+        .await
+    }
+
+    // Both phases of a sync use the same start. Each gets its initial
+    // sweep, but a recheck slot used for recovery has passed by the time
+    // the barrier starts. Neither phase counts failed routes as votes.
+    async fn through_election<T>(
+        &mut self,
+        start: Instant,
+        mut sweep: impl AsyncFnMut(&mut Self) -> Result<T, SweepFailure>,
+    ) -> io::Result<T> {
         self.first_failed_route = None;
-        let start = Instant::now();
         let deadline = start + LIMIT;
-        let mut failure = match self.observe_once(request, |result| result).await {
+        let mut failure = match sweep(self).await {
             Ok(result) => return Ok(result),
             Err(failure) => failure,
         };
@@ -278,7 +317,7 @@ impl FilesystemQueue<'_> {
         // Skip missed slots rather than bunching probes after a slow sweep.
         for offset in [250, 1_750, 2_500] {
             let wake = start + Duration::from_millis(offset);
-            if !failure.election_possible || wake >= deadline {
+            if !failure.only_interruptions || failure.closures < 2 || wake >= deadline {
                 break;
             }
             if Instant::now() >= wake {
@@ -288,7 +327,7 @@ impl FilesystemQueue<'_> {
             if Instant::now() >= deadline {
                 break;
             }
-            match timeout_at(deadline, self.observe_once(request, |result| result)).await {
+            match timeout_at(deadline, sweep(self)).await {
                 Ok(Ok(result)) if Instant::now() < deadline => return Ok(result),
                 Ok(Err(next)) => failure = next,
                 _ => return Err(io::ErrorKind::TimedOut.into()),
@@ -297,9 +336,11 @@ impl FilesystemQueue<'_> {
         Err(failure.error)
     }
 
-    async fn resolve_pending(&mut self) -> io::Result<()> {
+    // A recheck can time out even if a voter committed the request.
+    // Keep the edit pending until the caller accepts a complete answer.
+    async fn pending_once(&mut self) -> Result<(u64, WriteOutcome), SweepFailure> {
         let p = self.pending.as_ref().unwrap();
-        let mut err = denied();
+        let mut failure = SweepFailure::new();
         for id in voter_slots(self.voter)? {
             match self
                 .client
@@ -313,38 +354,37 @@ impl FilesystemQueue<'_> {
                 )
                 .await
             {
-                Ok(reply)
-                    if reply.status == WriteStatus::Written
-                        && (!matches!(p.edit, PendingEdit::Rename(..))
-                            || reply.root != p.before)
-                        && reply.root != [0; 32] =>
-                {
-                    self.root = reply.root;
-                    self.seq = p.seq.checked_add(1);
-                    self.pending = None;
-                    self.voter = id;
-                    return self.open();
-                }
-                Ok(reply) if reply.status == WriteStatus::NoSpace && reply.root == p.before => {
-                    self.seq = p.seq.checked_add(1);
-                    self.pending = None;
-                    self.voter = id;
-                    self.open()?;
-                    return Err(io::ErrorKind::StorageFull.into());
-                }
-                // An authenticated negative reply is not a new local root.
-                Ok(_) => {
-                    let e = denied();
-                    self.first_failed_route.get_or_insert((id, e.kind()));
-                    return Err(e);
-                }
+                Ok(reply) => return Ok((id, reply)),
                 Err(e) => {
                     self.first_failed_route.get_or_insert((id, e.kind()));
-                    err = e;
+                    failure.record(e);
                 }
             }
         }
-        Err(err)
+        Err(failure)
+    }
+
+    fn accept_pending(&mut self, (id, reply): (u64, WriteOutcome)) -> io::Result<WriteStatus> {
+        let p = self.pending.as_ref().unwrap();
+        match reply.status {
+            WriteStatus::Written
+                if (!matches!(p.edit, PendingEdit::Rename(..)) || reply.root != p.before)
+                    && reply.root != [0; 32] =>
+            {
+                self.root = reply.root;
+            }
+            WriteStatus::NoSpace if reply.root == p.before => (),
+            _ => {
+                let e = denied();
+                self.first_failed_route.get_or_insert((id, e.kind()));
+                return Err(e);
+            }
+        }
+        self.seq = p.seq.checked_add(1);
+        self.pending = None;
+        self.voter = id;
+        self.open()?;
+        Ok(reply.status)
     }
 
     /// Use only after the consumer has stopped. Unknown writes keep the

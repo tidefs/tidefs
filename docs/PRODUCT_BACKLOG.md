@@ -43219,10 +43219,12 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, pending clustered FUSE sync during election.**
-Lose the overwrite reply and then stop the leader just before `fsync`.
-Check whether `FilesystemQueue` can recover the same request on the
-surviving majority, with no second edit or minority acknowledgment.
+**Clustered FUSE sync after a lost reply and leader loss.** Explicit
+sync now shares one election window between recovering the exact edit
+and checking the final barrier. In the [mounted test](../validation/clustered-filesystem/README.md#sync-a-pending-overwrite-during-election),
+the first `fsync` succeeded on the surviving pair without a second
+edit. One voter still returned `EIO`. A long election can still outlast
+the rechecks.
 
 **Clustered FUSE write timeout after truncation.** The first write
 after `O_TRUNC` returned `EIO`, but all three members applied it.

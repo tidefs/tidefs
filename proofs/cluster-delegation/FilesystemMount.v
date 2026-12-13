@@ -240,6 +240,26 @@ Proof.
   apply sync_recheck_bounded in H. tauto.
 Qed.
 
+(* Sync of a pending edit has two separate answers. Only the exact saved
+   request may be retried. The first sweep in each phase is unconditional;
+   both phases draw from the same three extra slots. *)
+Definition pending_sync live exact receipt barrier :=
+  directory_sync live Pending exact (barrier_ok 3 receipt)
+    (barrier_ok (4 - sweeps receipt) barrier).
+
+Theorem pending_sync_bounded live exact receipt barrier :
+  pending_sync live exact receipt barrier = true ->
+  live = true /\ exact = true /\ final_answer receipt = true /\
+  final_answer barrier = true /\ sweeps receipt + sweeps barrier <= 5.
+Proof.
+  unfold pending_sync. intro H.
+  pose proof (pending_directory_sync_requires_exact_quorum _ _ _ _ H) as [E R].
+  apply directory_sync_requires_live_handle_and_fresh_barrier in H as [L B].
+  apply sync_recheck_bounded in R as [F C].
+  apply sync_recheck_bounded in B as [G D].
+  repeat split; try assumption; lia.
+Qed.
+
 (* The overwrite uses a zero-length inode observation before submission.
    A failed sweep consumes no edit. Only the final checked inode can
    supply the size used by the kernel-size fence. *)

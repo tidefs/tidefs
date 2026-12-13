@@ -96,18 +96,33 @@ Waiting for the old leader to respond cannot fix that case. An acknowledged
 write is not a fresh barrier and a new election does not resolve an unknown
 edit by itself.
 
-Resolve any pending edit once by the existing queue rule. Only the final
-read-only barrier may repeat a sweep. Require transport interruptions on
-all three routes and connection closures on at least two distinct routes.
+If the reply also went missing, the first sync has two jobs. At
+`tidefs/tidefs@9398f7003` the pending request failed in 27 ms. The
+surviving pair committed a new term after 1.43 seconds. Only a second
+sync recovered the original receipt.
+
+Let explicit sync use one election window for both jobs. First resolve
+only the pinned request: same grant, sequence, prior root and operands.
+A new leader checks its applied history after a majority barrier. If the
+request already committed it returns that result. If not, the existing
+exact retry rule can still submit it. Accept a decision only after the
+sweep completes in budget. A timeout must not clear the pending request
+or the size fence. An exact refusal can clear the fence even if the
+subsequent read-only barrier fails. Always require that independent
+barrier for sync success. Do not retry the original write syscall.
+
+Require transport interruptions on all three routes and connection
+closures on at least two distinct routes.
 This is a reason to wait, not evidence of a vote. Refused connections alone,
 a local gate failure or a malformed reply cannot justify another sweep.
-Keep ordinary reads and the first sweep unchanged. Stop at the first
-successful barrier or when the interruption condition no longer holds.
+Keep ordinary reads and the first sweep of each job unchanged. Stop
+rechecking a job on success or when the interruption condition fails.
 Schedule the three possible rechecks at 250, 1,750 and 2,500 ms from the
 start of the first sweep. Skip a time already passed rather than issuing
 back-to-back requests. The deadline for all extra work stays at three
-seconds from the same start. The first sweep retains its per-route limits
-and can consume the whole window.
+seconds from the same start. Each initial sweep retains its per-route
+limits and can consume the whole window. This is not a three-second
+limit on the entire sync.
 
 The first recheck covers a short interruption. The [mounted election
 trace](../../../validation/clustered-filesystem/README.md#time-from-leader-loss-to-commit)
@@ -117,10 +132,11 @@ for a second election after a split vote, with 500 ms left for replies.
 This trades a longer wait on some interrupted calls for a chance to
 confirm a late majority. A slow sweep or late wake can still miss it.
 
-This bounds the extra work to nine route calls on the fixed roster with no
-new worker, log entry or protocol change. Failed attempts contribute no
-votes. Every attempt rechecks the pin, grant, root and applied state with
-a fresh round. This also applies to the guest using the same queue. An
+This bounds the extra work to nine route calls across both jobs on the
+fixed roster. It needs no new worker or protocol change. Failed attempts
+contribute no votes. Each sweep checks the pin and uses fresh rounds.
+The final barrier checks the grant, root and applied state. The guest
+uses the same queue. An
 extended election may still fail. Reject the change if the original file
 descriptor cannot sync through a prompt election, if one voter can confirm
 sync, or if the barrier repeats a mutation or changes grant return.

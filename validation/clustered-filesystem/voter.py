@@ -262,8 +262,9 @@ def main():
         p.error('--stop-holder requires --return-cut recall or release')
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
-    if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
-                       or args.mount_refused or waiter):
+    pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
+    if cut_leader and (not args.overwrite or (args.reply_cut and not pending_sync)
+                       or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires its own mounted overwrite')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
@@ -693,9 +694,11 @@ def main():
         print(f'lost {args.return_cut} reply: recall {index} term {t}, one release at {slot}', flush=True)
 
     def after_sync_eio(fd, leader, pair):
-        # The leader already acknowledged the overwrite. A fresh barrier
-        # must neither submit an edit nor publish the same root again.
+        # Only the pending case has to recover the original receipt.
+        # Neither case can append an edit or publish the same root again.
         prefix = committed_edits(journal(leader), 2)
+        if pending_sync:
+            fail_with(errno.EIO, lambda: os.pread(fd, 1, 0), 'failed sync lost the pending edit')
         wait_for(lambda: all(applied(s, 2, prefix[-1][0]) for s in pair),
                  'pair did not apply the acknowledged overwrite')
         roots = {s: root_slots(seeded[s][1][0]) for s in pair}
@@ -1879,6 +1882,8 @@ def main():
             if args.reply_cut:
                 if reopen:
                     opened.close()  # No descriptor survives the failed open.
+                if pending_sync:
+                    before_cut = current_leader()
                 previous = max(boundary(i)['committed']['index'] for i in SLOTS)
                 cutting.set()
                 fail_with(errno.EIO, mutate, 'a dropped mutation reply reached FUSE')
@@ -1931,6 +1936,9 @@ def main():
                 require(any(n > 68 for _, n in exchanges), f'no protected reply discarded: {exchanges}')
                 require(all(fingerprint(seeded[i][1][0]) != seeded[i][1][1] for i in SLOTS),
                         'committed mutation was not published by all members')
+                if pending_sync:
+                    wait_for(lambda: all(applied(s, 2, previous + 1) for s in SLOTS),
+                             'the committed overwrite did not reach both root copies')
                 fingerprints = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
                 check_size_warning(log)
                 if args.reply_cut == 'abandon':
@@ -1960,6 +1968,7 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
+            if args.reply_cut and not pending_sync:
                 if reopen:
                     via = 'fresh directory fsync'
                     recover_truncating_open(mount)
@@ -1996,7 +2005,10 @@ def main():
                 leader, term = current_leader()
                 if args.lose_slot_one:
                     require(leader == 1, f'wanted voter 1 as leader, got {leader}')
-                if not args.write_election:
+                if pending_sync:
+                    require((leader, term) == before_cut and any(s == leader and n > 68 for s, n in exchanges),
+                            'expected the committed reply from the leader being stopped')
+                elif not args.write_election:
                     mutate()
                 if args.return_cut:
                     os.fsync(opened.fileno())
@@ -2063,7 +2075,13 @@ def main():
                 previous = 1 if args.write_election else 2
                 require(committed_edits(journal(leader), previous) == edits[:previous]
                         and committed_edits(journal(pair[1]), 2) == edits,
-                        'election lost or duplicated the acknowledged overwrite')
+                        'election lost or duplicated the committed overwrite')
+                if pending_sync:
+                    # The restarted follower can publish a takeover root.
+                    live = pair[:1] if args.sync_minority else pair
+                    require(all(fingerprint(seeded[s][1][0]) == fingerprints[s] for s in live),
+                            'recovering the lost reply rewrote a surviving member')
+                    print('sync recovered the pending overwrite without republication', flush=True)
             elif args.observe_window:
                 fd = opened.fileno()
                 elapsed = interrupted_call('refused write', 3.25, lambda: fail_with(

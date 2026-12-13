@@ -1020,6 +1020,26 @@ sustained overwrite failure or test the clustered block path.
 | Trial log with per-arm hashes | `8540cd5e5334fa5ed8b7770b44a425884722a4091f29668760f7572cdf807f06` |
 
 
+### Sync a pending overwrite during election
+
+Add `--reply-cut retry` to `--mounted --overwrite --sync-election`.
+The relay drops the leader's reply to the second overwrite. The write
+must return `EIO` and the descriptor must not serve reads. After all
+three members apply the overwrite, stop that leader and immediately
+call `fsync` on the same descriptor.
+
+Before the fix, the first sync returned `EIO` in 27 ms. The two voters
+committed a new term after 1.43 seconds, and a second sync succeeded.
+With the fix, the first sync succeeded in 2.109 seconds. The surviving
+members stayed byte-for-byte unchanged. All three journals still held
+the same two edits after restart. These are individual runs on one
+Linux VM, not a latency guarantee.
+
+Replace `--sync-election` with `--sync-minority` to leave only one voter.
+The first sync must return `EIO`. Restore a second voter and wait for a
+new term. Reads must still fail until a second sync recovers the original
+request. Both tests check cold readback and grant return.
+
 ### Retry a failed file sync
 
 Use `--mounted --overwrite --sync-minority` to stop the leader and one
