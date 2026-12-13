@@ -760,6 +760,9 @@ evidence that it used combined file preparation.
      passed on `1fcd0f3c5`. Source and clone kept their distinct writes
      and IDs after promotion, snapshot deletion and clean reopen. This
      does not check physical sharing, mixed protection or repair.
+     **Taken — session six:** rerun the volume snapshot identity fixture
+     including mirror promotion and both rename boundaries on the exact
+     Linux package built from `c7fbe3dd4`.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
