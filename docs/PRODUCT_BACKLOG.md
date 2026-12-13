@@ -45460,6 +45460,12 @@ voters agreed on the last applied write in both cases. In one, they also
 stored the next write past their recorded commit boundary. The original
 mounts stopped without resolving the errors.
 
+**Taken — session 6952, clustered FUSE capacity after journal recovery.**
+In `validation/clustered-filesystem/voter.py`, establish the common
+committed term after the old voter rejoins. Distinguish an election
+from a missing mirror. Keep the fixed-leader requirement, exact applied
+positions and write 105 refusal.
+
 **Uncertain clustered FUSE overwrites.** Three [controlled interruptions](../validation/clustered-filesystem/README.md#resolve-a-failed-overwrite)
 with the CLI built from `1a70f6036` distinguished cases that look alike
 on disk. After a failed inode check, `fsync` left 39 writes. When the
