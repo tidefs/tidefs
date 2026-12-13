@@ -33171,6 +33171,18 @@ It does not yet overlap selection and the next receipt or qualify an early
 reply. Evidence SHA-256:
 `28b5103f717f1feee0234ae444a74f9b2bb4073824c0781ec46e6e795d3e1977`.
 
+The private serial path now writes the inline pair, witness and ordinary
+append before the same prepare barrier. It verifies both inline copies
+before issuing either selecting write. Mounted traces in both profiles
+showed two member barriers per eligible overwrite, down from three.
+Cutting the second overwrite before the append left the inline bytes
+recoverable without a read-only repair and used the funded writable
+fold. Cutting after the prepare barrier and again at writable selection
+still recovered without a second append. Each case checked the entire
+volume and both synced FUSE files on the same filled-member fixture.
+The acknowledgement still waits for ordinary selection. Evidence SHA-256:
+`291f8401efe38215b34c501528bbb02a34ce49f5a7d49deb347b60e2f6ae7f9a`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
