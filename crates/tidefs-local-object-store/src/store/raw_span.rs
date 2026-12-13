@@ -51,6 +51,25 @@ impl Active {
         Ok(())
     }
 
+    pub(super) fn read_settled_genesis(
+        file: &File,
+        path: &Path,
+        id: BlockStoreIdentity,
+        end: u64,
+    ) -> Result<Self> {
+        let selection = Selector::GENESIS;
+        let expected = selection.encode(id);
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            let mut bytes = [0; SELECTOR_LEN];
+            file.read_exact_at(&mut bytes, offset)
+                .map_err(|source| io_error("read guarded genesis span selector", path, source))?;
+            if bytes != expected {
+                return Err(invalid("guarded inspection requires a settled genesis span"));
+            }
+        }
+        Ok(Self { id, selection, start: DATA_START, end, checkpoint_metadata_end: None, repair_copy: None })
+    }
+
     pub(super) fn recover(
         file: &File,
         path: &Path,

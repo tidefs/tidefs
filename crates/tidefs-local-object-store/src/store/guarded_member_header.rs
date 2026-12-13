@@ -20,7 +20,7 @@ fn digest(header: &[u8]) -> [u8; 32] {
     blake3::derive_key("TideFS guarded raw member header v3", header)
 }
 
-pub(super) fn validate(header: &[u8; HEADER_BYTES]) -> Result<(), &'static str> {
+pub(super) fn validate(header: &[u8; HEADER_BYTES]) -> Result<raw_receipt_wire::BlockStoreIdentity, &'static str> {
     if !recognizes(header)
         || header[8..12] != VERSION.to_le_bytes()
         || header[12..16] != (HEADER_BYTES as u32).to_le_bytes()
@@ -33,7 +33,10 @@ pub(super) fn validate(header: &[u8; HEADER_BYTES]) -> Result<(), &'static str> 
     if header[16..32] == [0; 16] || header[32..48] == [0; 16] {
         return Err("guarded raw member header has a missing Pool or member identity");
     }
-    Ok(())
+    Ok(raw_receipt_wire::BlockStoreIdentity {
+        pool_guid: header[16..32].try_into().unwrap(),
+        device_guid: header[32..48].try_into().unwrap(),
+    })
 }
 
 /// Byte geometry only. Provisioning must also establish that the backing

@@ -560,9 +560,9 @@ and no attempt or digest. `Preparing` uses its revision as the attempt ID;
 `Armed` keeps that ID and advances the revision by one without wrapping.
 Both held states carry a nonzero expected inventory digest. The decoder
 checks a single observation, not its persistence or order against earlier
-observations. Every result still refuses replay or mutation. This does not
-qualify physical alignment or enable guarded creation. The legacy shared
-decoder still refuses the new raw magic.
+observations. Ordinary opens still refuse every guarded state. This does
+not qualify physical alignment or enable guarded creation. The legacy
+shared decoder still refuses the new raw magic.
 
 Derive one immutable geometry on the retained descriptor. Pass its data end
 to Store replay, span recovery and rollover, checkpoint inventory verification,
@@ -579,8 +579,16 @@ per span, and needs no search or per-write format probe.
 Userspace now retains the replay end with the whole-member size. Direct,
 leased, and receipt-wave reads use that end rather than subtracting the
 label size again. Write-space checks may narrow the admitted end if the
-backing shrinks, but cannot widen it. Admission still uses the legacy end
-for opened members and refuses guarded members before replay.
+backing shrinks, but cannot widen it.
+
+The explicit raw Store guarded inspection opens a read-only descriptor and
+requires exact Pool and member identities, a clear guard, both genesis span
+selectors, and settled receipt selectors. It scans only below the guard and
+requires a complete zero stop there. A visible attempt key contradicts a
+clear guard and refuses inspection. The caller must keep the member stable;
+this is not a Pool import or recovery owner. It does not open checkpoint or
+sealed-span descriptors. Ordinary Store, bootstrap and native paths still
+refuse guarded media.
 
 Current `PoolCreator::create_pool_inner` publishes discovery labels before
 `bootstrap_labelled_pool`. Do not use that order for guarded creation.

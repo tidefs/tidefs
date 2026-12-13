@@ -2183,6 +2183,15 @@ impl LocalObjectStore {
         file: &mut File,
         data_start: u64,
     ) -> Result<BlockFormatHeaderState> {
+        Self::read_block_format_for_open(file, data_start, None).map(|(header, _)| header)
+    }
+
+    // Only the explicit, identity-bound read-only open supplies a capacity.
+    fn read_block_format_for_open(
+        file: &mut File,
+        data_start: u64,
+        guarded_read_capacity: Option<u64>,
+    ) -> Result<(BlockFormatHeaderState, Option<u64>)> {
         let mut encoded = [0u8; BLOCK_DATA_FORMAT_HEADER_SIZE as usize];
         file.seek(SeekFrom::Start(data_start))
             .map_err(|source| StoreError::Io {
@@ -2197,16 +2206,22 @@ impl LocalObjectStore {
                 source,
             })?;
         if guarded_member_header::recognizes(&encoded) {
-            guarded_member_header::validate(&encoded)
+            let identity = guarded_member_header::validate(&encoded)
                 .map_err(|reason| StoreError::InvalidOptions { reason })?;
-            let capacity = file.seek(SeekFrom::End(0))
-                .map_err(|source| io_error("guarded_member_capacity", Path::new("<block-device>"), source))?;
+            let capacity = match guarded_read_capacity {
+                Some(capacity) => capacity,
+                None => file.seek(SeekFrom::End(0))
+                    .map_err(|source| io_error("guarded_member_capacity", Path::new("<block-device>"), source))?,
+            };
             let guard = guarded_member_header::guard_range(capacity)
                 .map_err(|reason| StoreError::InvalidOptions { reason })?;
             let mut sector = [0; rebake_guard::SECTOR_BYTES];
             file.read_exact_at(&mut sector, guard.start)
                 .map_err(|source| io_error("read_rebake_guard", Path::new("<block-device>"), source))?;
             let reason = match rebake_guard::decode(&encoded, guard.start, &sector) {
+                Ok(rebake_guard::State::Clear) if guarded_read_capacity.is_some() => {
+                    return Ok((BlockFormatHeaderState::Current(BlockFormatHeader { identity }), Some(guard.start)));
+                }
                 Ok(rebake_guard::State::Clear) => "guarded raw member has a clear guard; replay and mutation are not enabled",
                 Ok(rebake_guard::State::Preparing) => "guarded raw member has a preparing rebake guard",
                 Ok(rebake_guard::State::Armed) => "guarded raw member has an armed rebake guard",
@@ -2214,7 +2229,10 @@ impl LocalObjectStore {
             };
             return Err(StoreError::InvalidOptions { reason });
         }
-        Self::decode_block_format_header(&encoded)
+        if guarded_read_capacity.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "guarded inspection requires a guarded raw member" });
+        }
+        Self::decode_block_format_header(&encoded).map(|header| (header, None))
     }
 
     /// Read the immutable Pool/member IDs and optional zeroing witness from
@@ -3053,6 +3071,22 @@ impl LocalObjectStore {
         )
     }
 
+    /// Inspect a guarded raw member with exact Pool and member identities.
+    /// This does not admit a Pool owner. Only a clear guard and settled
+    /// genesis span can be read; the descriptor is opened read-only.
+    /// The caller must keep the member stable for this inspection.
+    pub fn open_guarded_block_device_read_only(
+        device_path: impl AsRef<Path>,
+        options: StoreOptions,
+        pool_guid: [u8; 16],
+        device_guid: [u8; 16],
+    ) -> Result<Self> {
+        Self::open_block_device_with_mode(
+            device_path, options, StoreOpenMode::GuardedReadOnly,
+            Some(BlockStoreIdentity { pool_guid, device_guid }),
+        )
+    }
+
     pub(crate) fn open_block_device_writable_existing(
         device_path: impl AsRef<Path>,
         options: StoreOptions,
@@ -3175,7 +3209,11 @@ impl LocalObjectStore {
             });
         }
 
-        let header = match Self::read_block_format_header(&mut file, format_start)? {
+        let guarded_read = mode == StoreOpenMode::GuardedReadOnly;
+        let (header, guarded_end) = Self::read_block_format_for_open(
+            &mut file, format_start, guarded_read.then_some(capacity),
+        )?;
+        let header = match header {
             BlockFormatHeaderState::Current(header) => header,
             BlockFormatHeaderState::Blank => {
                 return Err(StoreError::InvalidOptions {
@@ -3187,9 +3225,12 @@ impl LocalObjectStore {
             Self::validate_block_format_identity(header, expected)?;
         }
 
-        let device_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
-        let (active, sealed, checkpoint) =
-            raw_span::Active::recover(&file, &device_path, header.identity, device_end)?;
+        let device_end = guarded_end.unwrap_or_else(|| capacity.saturating_sub(POOL_LABEL_SIZE as u64));
+        let (active, sealed, checkpoint) = if guarded_read {
+            (raw_span::Active::read_settled_genesis(&file, &device_path, header.identity, device_end)?, Vec::new(), None)
+        } else {
+            raw_span::Active::recover(&file, &device_path, header.identity, device_end)?
+        };
         if expected_identity.is_none()
             && mode.is_writable()
             && (!sealed.is_empty() || checkpoint.is_some())
@@ -3200,6 +3241,9 @@ impl LocalObjectStore {
         }
         let receipt_selection =
             raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
+        if guarded_read && receipt_selection.needs_repair() {
+            return Err(StoreError::InvalidOptions { reason: "guarded inspection requires settled receipt selectors" });
+        }
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
@@ -3213,9 +3257,20 @@ impl LocalObjectStore {
                 expected_identity.is_some(),
                 RawPositionedIo::Recovery,
             )?;
+        if guarded_read {
+            if current_offset.checked_add(RECORD_HEADER_LEN_U64).is_none_or(|end| end > device_end) {
+                return Err(StoreError::InvalidOptions { reason: "guarded inspection has no complete raw stop header" });
+            }
+            let mut stop = [0; RECORD_HEADER_LEN];
+            file.read_exact_at(&mut stop, current_offset)
+                .map_err(|source| io_error("read_guarded_raw_stop", &device_path, source))?;
+            if stop != [0; RECORD_HEADER_LEN] {
+                return Err(StoreError::InvalidOptions { reason: "guarded inspection requires a zero raw stop header" });
+            }
+        }
         // A visible live attempt must not be overwritten by ordinary
         // recovery or by another rebake. Do not interpret its body here.
-        if mode.is_writable()
+        if (mode.is_writable() || guarded_read)
             && index.contains_key(&ObjectKey::from_bytes32(crate::pool_keys_wire::REBAKE_ATTEMPT_KEY))
         {
             return Err(StoreError::InvalidOptions {
@@ -3565,7 +3620,7 @@ impl LocalObjectStore {
                 StoreOpenMode::WritableCreate => {
                     LocalObjectStore::open_with_options(&mpath, StoreOptions::default()).map(Some)
                 }
-                StoreOpenMode::ReadOnlyExisting | StoreOpenMode::PreflightExisting => {
+                StoreOpenMode::ReadOnlyExisting | StoreOpenMode::PreflightExisting | StoreOpenMode::GuardedReadOnly => {
                     LocalObjectStore::open_with_mode(&mpath, StoreOptions::default(), mode)
                 }
             };
@@ -3584,7 +3639,7 @@ impl LocalObjectStore {
                 StoreOpenMode::WritableCreate => {
                     LocalObjectStore::open_with_options(rp, StoreOptions::default()).map(Some)
                 }
-                StoreOpenMode::ReadOnlyExisting | StoreOpenMode::PreflightExisting => {
+                StoreOpenMode::ReadOnlyExisting | StoreOpenMode::PreflightExisting | StoreOpenMode::GuardedReadOnly => {
                     LocalObjectStore::open_with_mode(rp, StoreOptions::default(), mode)
                 }
             };
@@ -13217,6 +13272,7 @@ pub(crate) enum StoreOpenMode {
     WritableCreate,
     ReadOnlyExisting,
     PreflightExisting,
+    GuardedReadOnly,
 }
 
 impl StoreOpenMode {
@@ -15771,6 +15827,121 @@ mod block_device_open_tests {
                         if reason == "record header extends beyond the admitted data region"), "read must refuse at the header bound");
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guarded_read_only_replays_only_a_settled_prefix() {
+        let dir = tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_REPLAY_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("guarded.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let id = block_test_identity();
+        let options = StoreOptions::test_fast();
+        let inspect = || LocalObjectStore::open_guarded_block_device_read_only(
+            &path, options.clone(), id.pool_guid, id.device_guid,
+        );
+        let key = ObjectKey::from_name(b"guarded prefix");
+        let receipt = crate::pool::canonical_root_receipt_key();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(&path, options.clone(), id).unwrap();
+        writer.put(key, b"prefix").unwrap();
+        writer.put_pool_internal(receipt, b"selected receipt").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let stop = writer.current_offset;
+        let next_sequence = writer.next_sequence;
+        drop(writer);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_eq!((&disk).seek(SeekFrom::End(0)).unwrap(), capacity);
+        let header = guarded_member_header::encode_fixture(id);
+        let guard = guarded_member_header::guard_range(capacity).unwrap();
+        let clear = rebake_guard::fixture(&header, guard.start, 0, 1, 0, [0; 32]);
+        disk.write_all_at(&header, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        disk.write_all_at(&clear, guard.start).unwrap();
+        disk.sync_all().unwrap();
+        let image = || {
+            let mut hash = blake3::Hasher::new();
+            let mut block = [0; 64 << 10];
+            for offset in (0..capacity).step_by(block.len()) {
+                disk.read_exact_at(&mut block, offset).unwrap();
+                hash.update(&block);
+            }
+            hash.finalize()
+        };
+        let before = image();
+        let mut reader = inspect().unwrap();
+        assert!(reader.is_read_only());
+        assert_eq!(reader.current_offset, stop);
+        assert_eq!(reader.capacity_bytes(), guard.start);
+        assert_eq!(reader.retained_byte_member().unwrap().1, capacity);
+        assert_eq!(reader.get(key).unwrap().as_deref(), Some(b"prefix".as_slice()));
+        assert_eq!(reader.get(receipt).unwrap().as_deref(), Some(b"selected receipt".as_slice()));
+        assert!(reader.put(key, b"not allowed").is_err());
+        drop(reader);
+        assert_eq!(image(), before);
+
+        let refuse_without_writes = |result: Result<LocalObjectStore>, reason: &'static str, before| {
+            assert!(matches!(result, Err(StoreError::InvalidOptions { reason: actual }) if actual.contains(reason)), "expected {reason}: {result:?}");
+            assert_eq!(image(), before);
+        };
+        refuse_without_writes(LocalObjectStore::open_guarded_block_device_read_only(
+            &path, options.clone(), id.pool_guid, [0x81; 16],
+        ), "identity does not match", before);
+        refuse_without_writes(LocalObjectStore::open_block_device_preflight_existing(
+            &path, options.clone(), id,
+        ), "replay and mutation are not enabled", before);
+
+        for (phase, revision, reason) in [(1, 2, "preparing"), (2, 3, "armed")] {
+            let held = rebake_guard::fixture(&header, guard.start, phase, revision, 2, [0x61; 32]);
+            disk.write_all_at(&held, guard.start).unwrap();
+            disk.sync_all().unwrap();
+            let before = image();
+            refuse_without_writes(inspect(), reason, before);
+        }
+        disk.write_all_at(&clear, guard.start).unwrap();
+
+        let span_at = raw_span::SELECTOR + raw_span::ALIGN;
+        let genesis = raw_span_wire::Selector::GENESIS.encode(id);
+        disk.write_all_at(&[0; raw_span_wire::SELECTOR_LEN], span_at).unwrap();
+        disk.sync_all().unwrap();
+        let before = image();
+        refuse_without_writes(inspect(), "requires a settled genesis span", before);
+        disk.write_all_at(&genesis, span_at).unwrap();
+
+        let saved = raw_receipt_selection::Selection::read_slot(&disk, 1);
+        raw_receipt_selection::Selection::overwrite_slot(&disk, 1, &[0; raw_receipt_wire::LEN]);
+        let before = image();
+        refuse_without_writes(inspect(), "requires settled receipt selectors", before);
+        raw_receipt_selection::Selection::overwrite_slot(&disk, 1, &saved);
+
+        let frame = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION,
+            raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: next_sequence,
+            key: ObjectKey::from_name(b"crossing guard"),
+            payload_len: guard.start + 1 - stop - record_overhead_for_format(RECORD_FORMAT_VERSION),
+            payload_checksum: checksum64(&[]),
+            compression_algorithm: 0,
+        };
+        assert_eq!(checked_record_range(frame, 0, stop).unwrap().end_offset, guard.start + 1);
+        let mut crossed = [0; RECORD_HEADER_LEN];
+        encode_header(&mut crossed, frame);
+        for bytes in [&[0x5a; RECORD_HEADER_LEN], &crossed] {
+            disk.write_all_at(bytes, stop).unwrap();
+            disk.sync_all().unwrap();
+            let before = image();
+            refuse_without_writes(inspect(), "requires a zero raw stop header", before);
         }
     }
 

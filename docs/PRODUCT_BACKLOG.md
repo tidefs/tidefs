@@ -24689,11 +24689,13 @@ refused without changing the image. Replay, bootstrap and writes stay disabled.
 **Raw Store retains the admitted log end separately from carrier size.**
 Direct and leased reads on a Linux loop member accepted a frame ending
 exactly at a reduced test bound and refused a one-byte header or frame
-overrun. Guarded replay and writes remain disabled.
+overrun. This test did not replay guarded media.
 
-**Taken — snajpagent, replay a clear guarded Store read-only at the reduced end.**
-Exercise the bound raw Store, not Pool or native admission. Keep held
-guards, ambiguous stops, and writable opens fenced.
+**Explicit guarded inspection reads only a settled genesis span.**
+On a Linux loop member, an identity-bound raw Store read recovered the
+exact object and selected receipt without writing. Held guards, unsettled
+selectors, torn stops, and a frame crossing the guard boundary refused.
+Ordinary Pool, native, bootstrap, and writable admission are unchanged.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

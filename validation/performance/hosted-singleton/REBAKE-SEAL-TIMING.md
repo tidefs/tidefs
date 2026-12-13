@@ -494,6 +494,22 @@ regression checks also passed. All eight focused invocations ran on
 `tidefs/tidefs@af9e2acea` without the earlier retirement test adjustments.
 Log SHA-256: `c91f36513c42e5a44ba61469341a873007f47611bd1578abc94937d7365ebe89`.
 
+## Read a settled guarded prefix without writing
+
+On a regular file and a 64 MiB Linux loop device, explicit identity-bound
+inspection recovered the exact object, selected receipt and replay frontier
+under a clear guard. It reported the log end separately from the whole
+member length. A wrong identity, held guard, damaged span or receipt
+selector, torn stop, and a frame whose declared end crossed the guard by
+one byte all refused. Full-image hashes matched before and after each
+open; a put through the successful read-only handle also refused. Ordinary
+preflight and guarded refusal controls remained unchanged.
+
+Nine focused invocations passed on `tidefs/tidefs@a00ba7722` with this
+change applied. The fixture did not provision a guarded Pool or exercise
+guarded checkpoints, native admission, or a guard writer. Log SHA-256:
+`9386414cc10e1d550758bd5db6b94ab9b342529ea793258f6671a4b2e3e94d72`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
