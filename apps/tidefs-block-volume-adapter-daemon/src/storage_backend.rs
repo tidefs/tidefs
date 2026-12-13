@@ -16,7 +16,7 @@ use tidefs_block_volume_adapter_core::{
 use tidefs_cluster::{
     cluster_lease_renewal_at, ClusterLeaseGrant, ClusterLeaseSession, PoolLeaseToken,
 };
-use tidefs_pool_runtime::{ExternalMutationDeadline, ParkedLocalVolumeFlush, PoolVolume};
+use tidefs_pool_runtime::{ExternalMutationDeadline, ParkedLocalVolumeFlush, PoolVolume, PreparedStandalonePair};
 
 /// Geometry consumed by the Linux block carrier.
 ///
@@ -1518,7 +1518,18 @@ fn flush_ready_volume(
                 (left, right)
             };
             match (left, right) {
-                (Some(left), Some(right)) => left.try_flush_standalone_pair(right, &mut guard),
+                (Some(left), Some(right)) => match left.try_flush_standalone_pair(right, &mut guard) {
+                    Ok(PreparedStandalonePair::Published) => Ok(true),
+                    Ok(PreparedStandalonePair::Declined(Some(left)))
+                        if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() =>
+                    {
+                        drop(leader);
+                        peer.complete(None);
+                        return left.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                    }
+                    Ok(PreparedStandalonePair::Declined(_)) => Ok(false),
+                    Err(error) => Err(error),
+                },
                 _ => Ok(false),
             }
         } else {

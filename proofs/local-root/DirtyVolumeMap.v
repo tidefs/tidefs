@@ -288,6 +288,22 @@ Proof.
   intros [-> | [-> | ->]]; now rewrite ?andb_false_r.
 Qed.
 
+(* Only a clean refusal may return a private leader pack. Its map
+   observation is checked again and the serial publication prices its own
+   successor; a pair's quote never grants serial authority. *)
+Inductive pair_finish := PairSelected | PairDeclined | PairUncertain.
+
+Definition reuse_refused_leader finish verified current funded :=
+  match finish with
+  | PairDeclined => verified && current && funded
+  | _ => false
+  end.
+
+Theorem reuse_requires_clean_refusal_and_live_serial_credit finish verified current funded :
+  reuse_refused_leader finish verified current funded = true ->
+  finish = PairDeclined /\ verified = true /\ current = true /\ funded = true.
+Proof. destruct finish; simpl; try discriminate. rewrite !andb_true_iff. intuition. Qed.
+
 (* A zero/discard keeps a tombstone only when committed data exists at that
    block. Cancelling an edit over a hole removes it instead. *)
 Definition planned_zero (in_base : bool) : option (option nat) :=
