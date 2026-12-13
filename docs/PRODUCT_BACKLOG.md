@@ -7936,10 +7936,19 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
-**Taken — session b851, signed native linked-file checkpoint.**
-Build and install an exact signed `tidefs/tidefs@e461df2e` bundle in an empty
-receiver. Use the installed kernel and module for full sync, selector cuts,
-and the pending-alias refusal. No module substitution.
+**Signed install passes native full sync on a linked inode.**
+The exact `tidefs/tidefs@e461df2e` bundle installed into an empty,
+network-isolated receiver; eight invalid bundles were refused. The
+installed CLI, Linux 7.3.8 kernel and modules passed the ordinary M2
+emulated-cut and M3 descriptor and block handoff checks. All 128 boots
+of the alias/final-link suite passed using those same installed files,
+without swapping the module. Native and FUSE readback preserved the
+acknowledged bytes before selection, after exact repair and after
+successful full sync. Damaged prepares were refused without media
+changes. Unlink with an outstanding range and no full sync still refuses
+without writing. This is not a physical power-cut or performance result.
+Evidence: `m3-offline-linked-checkpoint.bUD0rF`, SHA-256
+`fa9a712481581abb5e78c1a0684e870f0feb2c20b7cee9635ac78f2d5f1b0936`.
 
 **Native full file sync preserves the links of the selected inode.**
 The existing bounded checkpoint now accepts a linked regular file on full
