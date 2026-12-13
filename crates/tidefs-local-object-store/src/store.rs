@@ -1472,6 +1472,7 @@ fn is_stats_internal_key(key: ObjectKey) -> bool {
         || is_persistent_reclaim_metadata_key(key)
         || crate::is_pool_placement_receipt_key(key)
         || crate::is_pool_receipt_generation_high_water_key(key)
+        || key.as_bytes() == &crate::pool_keys_wire::REBAKE_ATTEMPT_KEY
         || is_pool_pending_deletion_key(key)
         || is_compaction_target_key(key)
 }
@@ -3188,6 +3189,15 @@ impl LocalObjectStore {
                 expected_identity.is_some(),
                 RawPositionedIo::Recovery,
             )?;
+        // A visible live attempt must not be overwritten by ordinary
+        // recovery or by another rebake. Do not interpret its body here.
+        if mode.is_writable()
+            && index.contains_key(&ObjectKey::from_bytes32(crate::pool_keys_wire::REBAKE_ATTEMPT_KEY))
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw member has unresolved rebake staging inventory",
+            });
+        }
         Self::apply_raw_receipt_selection(
             &file, &device_path, device_end, RawReceiptLocationCheck::Recover(receipt_selection),
             &history, &retired_raw_births, &mut index,

@@ -19,6 +19,8 @@ pub(crate) fn placement_receipt_key(key: [u8; 32]) -> [u8; 32] {
 }
 
 pub(crate) const POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX: [u8; 8] = *b"TFSPRGHW";
+/// Fixed Pool-internal key for one unresolved offline rebake attempt.
+pub(crate) const REBAKE_ATTEMPT_KEY: [u8; 32] = *b"TFSRBAKE\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 pub(crate) const GENERATION_HIGH_WATER_MAGIC: [u8; 8] = *b"TFSPGH1\0";
 
 pub(crate) fn generation_high_water_key() -> [u8; 32] {

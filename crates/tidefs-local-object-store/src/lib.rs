@@ -208,6 +208,7 @@ pub(crate) fn is_pool_placement_scan_internal_key(key: ObjectKey) -> bool {
     bytes[..8] == POOL_PLACEMENT_RECEIPT_KEY_PREFIX
         || bytes[..8] == POOL_PLACEMENT_SHARD_KEY_PREFIX
         || is_pool_receipt_generation_high_water_key(key)
+        || key.as_bytes() == &pool_keys_wire::REBAKE_ATTEMPT_KEY
 }
 
 impl fmt::Debug for ObjectKey {

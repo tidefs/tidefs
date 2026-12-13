@@ -24131,10 +24131,11 @@ refused rebake admission without changing the image. Read-only inspection
 still recovered the predecessor. Normal replay and native admission are
 unchanged; the attempt inventory is not yet implemented.
 
-**Taken — snajpagent, refuse visible rebake inventory on userspace write open.**
-Reserve the fixed Pool key and check its presence after raw replay but
-before writable recovery. Verify nonwriting refusal and read-only recovery
-on a Linux loop member. Native admission and inventory writes are separate.
+**Userspace write open refuses visible rebake inventory.**
+On a Linux loop member, ordinary writable and exported rebake admission
+refused a complete raw record at the reserved attempt key without changing
+the image. Read-only inspection recovered the predecessor. Native admission
+and inventory writes are unchanged.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

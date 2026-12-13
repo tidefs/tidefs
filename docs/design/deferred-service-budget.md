@@ -497,6 +497,12 @@ read-only inspection and ordinary replay keep that behavior. A zero stop
 is only one admission condition. It does not prove that earlier records
 contain no unresolved attempt.
 
+Userspace raw Store open now refuses writable admission if replay finds
+the fixed attempt key. The check precedes receipt and deletion recovery
+and does not decode or clear the record. Read-only open can still recover
+the predecessor. This covers visible records only; native admission and
+cases where a damaged prefix hides the key still gate inventory writes.
+
 Publish an installed-attempt digest in the same canonical selector as
 the successor filesystem and reclaim references. Before selection, check
 that every newly sealed data or queue object transfers into the exact

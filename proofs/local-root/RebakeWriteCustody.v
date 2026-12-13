@@ -147,3 +147,19 @@ Theorem recovered_prefix_alone_cannot_admit_rebake complete_stop zero_stop :
 Proof. destruct complete_stop, zero_stop; simpl; intuition discriminate. Qed.
 
 Print Assumptions recovered_prefix_alone_cannot_admit_rebake.
+
+(* This gate uses only a positive observation from replay. False does not
+   prove that a damaged or incomplete prefix contained no inventory. *)
+Definition admits_open_by_inventory writable visible :=
+  negb (writable && visible).
+
+Theorem visible_inventory_refuses_write_open :
+  admits_open_by_inventory true true = false.
+Proof. reflexivity. Qed.
+
+Theorem inventory_presence_does_not_block_read_only visible :
+  admits_open_by_inventory false visible = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions visible_inventory_refuses_write_open.
+Print Assumptions inventory_presence_does_not_block_read_only.

@@ -38162,6 +38162,66 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn visible_rebake_inventory_refuses_userspace_writers() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "rebake-inventory", 64 << 20);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_REBAKE_INVENTORY_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let member = &config.devices[0];
+        let key = ObjectKey::from_bytes32(pool_keys_wire::REBAKE_ATTEMPT_KEY);
+        let open = |mode| {
+            let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let selected_label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            Pool::open_admitted(
+                config.clone(), properties.clone(), &options, mode,
+                [(member.path.clone(), AdmittedPoolMember { file, selected_label })].into(),
+            )
+        };
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, Pool::canonical_root_key(), b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.put(IoClass::Data, key, b"ordinary data").is_err());
+        assert!(pool.raw_primary_store_mut().put(key, b"ordinary data").is_err());
+        pool.export().unwrap();
+        drop(pool);
+        assert!(open(AdmittedPoolOpen::Writable).is_ok());
+        let mut pool = open(AdmittedPoolOpen::OfflineRebake).unwrap();
+        // A complete raw frame with an intentionally opaque body suffices.
+        // Admission refuses by presence; it cannot clear or interpret the record.
+        pool.devices[0].put_pool_internal(key, b"test-only unresolved attempt").unwrap();
+        pool.sync_all().unwrap();
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let disk = fs::File::open(&member.path).unwrap();
+        let image = || {
+            let mut bytes = vec![0; 64 << 20];
+            disk.read_exact_at(&mut bytes, 0).unwrap();
+            bytes
+        };
+        let before = image();
+        for mode in [AdmittedPoolOpen::Writable, AdmittedPoolOpen::OfflineRebake] {
+            assert_invalid_options_reason_contains(open(mode), "unresolved rebake staging inventory");
+            assert_eq!(image(), before);
+        }
+        let inspect = open(AdmittedPoolOpen::OfflineInspection).unwrap();
+        assert_eq!(inspect.raw_member_next_records(), frontier);
+        assert!(inspect.raw_primary_store().location_of(key).is_some());
+        assert_eq!(inspect.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
+        drop(inspect);
+        assert_eq!(image(), before);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn exported_rebake_refuses_a_nonzero_replay_stop() {
         use std::os::unix::fs::FileTypeExt;
 

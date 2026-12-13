@@ -414,6 +414,21 @@ passed at `tidefs/tidefs@6636375af` with the change applied. The injected
 staging-barrier case was not run. Log SHA-256:
 `9713acc7409a381f14463abb03bcfe863d67f69e4577b2e875dcb90647f644eb`.
 
+## Refuse a visible attempt before userspace recovery writes
+
+On a 64 MiB Linux loop member, a complete test-only raw record at the
+reserved inventory key refused ordinary writable and exported rebake Pool
+admission. Read-only inspection recovered the exact predecessor and
+frontier. Whole-image comparison found no changes after either refusal
+or inspection. Ordinary Pool and raw Store puts also refused the key.
+This did not exercise native admission, torn records, or attempt cleanup.
+
+The file-backed case, funded marker test, 19 signed rebake tests, and
+funded signed selection on a fresh loop member also passed at
+`tidefs/tidefs@ac4d9a473` with the change applied. The injected staging-barrier
+case was not run. Log SHA-256:
+`c6893104bc6508d074e81fc277e18392004aa3c8eeed7ecef40a4a1ffba1ef6b`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
