@@ -179,6 +179,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&held).unwrap().parse::<u64>().unwrap(), arena.start);
         assert!(pool.trial_file_bodies().next().is_none(), "a transfer reservation is not a selected body");
         assert!(!pool.private_append_pending(), "detached data must not own the append frontier");
+        assert!(matches!(pool.trial_write_body(0, transfer_key, b"unrelated raw write"),
+            Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::WouldBlock));
         assert!(matches!(pool.trial_post_detached_file_write(transfer_key, &held_bytes),
             Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::WouldBlock));
 
