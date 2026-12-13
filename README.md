@@ -236,6 +236,11 @@ filesystem. The pool stays imported, answers `pool status`, and can be
 exported without a mount. Repeating an import does not change existing mounts
 or the owner's access mode. If the pool already has a writable owner,
 `pool import --read-only` refuses. Export it before importing read-only.
+If read-only import reports a missing automatic mount directory, retry with
+`--read-only --no-mount` and omit `--mountpoint`. For background import, check
+the log named in the error. Then use `tidefsctl filesystem mount <pool>/<path>
+<empty-dir>` with an existing empty host directory. The explicit mount inherits
+read-only access.
 `--owner userspace` is the explicit form of the default.
 `--owner kernel` (also `native`) is rejected before opening member devices:
 the existing kernel validation mount does not implement a Pool owner that can

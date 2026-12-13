@@ -9264,11 +9264,15 @@ lifecycle test still verifies nonempty-path refusal and `--no-mount`. This
 covers new live automatic creates, not repair of older missing directories or
 physical power loss.
 
-**Taken — snajpagent, read-only recovery with missing automatic mount path:**
-check a live dataset renamed while detached, then cold-import its Pool
-read-only. Keep missing-path refusal nonwriting and tell the operator how to
-import with no mounts and attach the named dataset at an existing directory.
-Verify that recovery uses the same dataset and leaves every member byte intact.
+**Recover renamed filesystems without a writable import.** When a detached
+automatic filesystem has been renamed and its new mount directory is missing,
+read-only import refuses before attempting directory creation. The owner error
+names the missing path and explains how to retry with `--read-only --no-mount`
+and attach the dataset at an existing empty host directory. The Linux operator
+test read that advice from the background import's log, found the same dataset
+ID and exact payload at the explicit mountpoint, and verified `EROFS` and
+unchanged member bytes. This leaves automatic mount selection and writable
+import unchanged; it does not repair directories on read-only media.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
