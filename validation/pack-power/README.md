@@ -541,6 +541,35 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Refuse a loop-backed pack directory on the serving ublk disk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL loop-backing`.
+The fixture mounts ext4 on a loop backed by a file in ext4 on the serving
+ublk disk. `tidefs/tidefs@3e0cf0bcb` timed out after starting configuration.
+`tidefs/tidefs@99419bb2d` refused that directory and its bind alias without
+selecting backing or creating a pack. The same attachment then configured
+an independent loop, moved a pack, and completed another synced write
+while the recursive backing stayed mounted.
+
+The admin thread reads loop backing identities by device, not by opening
+the recorded filename. The serving queue compares the collected block
+identities with its own disk before handing the held directory to the
+Pool. The walk is bounded at 64 links. Keep the mounted backing graph
+stable and independent: the check cannot discover dependencies hidden
+inside filesystems with anonymous device IDs.
+
+On Linux `7.0.0-44-generic` in KVM, a cold boot after each of seven VM kills
+matched all 64 MiB of the live volume and all 64 MiB of the snapshot and
+refused the stale attachment. The cases include both coalescing selector
+boundaries. The reader waits for a complete console marker before a cut.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `228709e74b94cc467d9286a34cdaba0312e38ad8abd5259cbb6b6a17034782b5` |
+| Published release CLI | `936b3feb57944c5bc23f40c570eed1a1a732d4e3059e6493de8decf66b241622` |
+| Seven published carrier cases | `7e3ab7209c0d4d23cd6a572cfee38a8d18e4113fbc1f780b11c19d9cddc27e1a` |
+| Published Rocq and generated rule checks | `e29501b61d06c4873894556953e22cef63dce2637be6231bf2e7869d0a763191` |
+
 ## Refuse stacked backing that depends on the serving ublk disk
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL stacked-backing`.
@@ -555,8 +584,9 @@ completed another synced write while the first filesystem stayed mounted.
 The check follows up to 64 sysfs dependency links, including partition
 parents. It refuses an incomplete walk for a block device. Keep backing
 storage independent: this check cannot see arbitrary filesystem-level
-dependencies, such as a file behind a loop device, and does not guard
-against changing a mounted backing stack after admission.
+dependencies or guard against changes after admission. The
+[later loop test](#refuse-a-loop-backed-pack-directory-on-the-serving-ublk-disk)
+checks the extension through block-addressable loop backing.
 
 After a whole-VM kill, the cold boot matched all 64 MiB of the live volume
 and snapshot using direct I/O and refused the stale attachment. Ordinary
