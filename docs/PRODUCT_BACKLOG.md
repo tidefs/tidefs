@@ -3497,11 +3497,13 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — snajpagent 1c37, exact opened roster for strict exported inspection.**
-Check why `admit_exported_members` drops unused opened handles. Make the
-strict read-only inspection consumers refuse an unused path instead of giving
-inventory for a subset of the supplied devices. Verify unchanged media and
-exact-roster retry; preserve receipt policy, rebake and writable admission.
+**Strict exported inspection refuses unused opened members.** Linux
+`dataset list` previously returned a volume row while ignoring a blank
+image. Both `dataset list` and `pool status` now refuse that image before
+reporting inventory or health, whichever position it occupies. The tests
+confirmed claim release, unchanged member bytes and modification times, and
+identical results on exact-roster retry. This does not change receipt policy,
+singleton rebake, or writable admission.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
