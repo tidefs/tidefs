@@ -160,13 +160,41 @@ for 1.571 and 0.959 seconds of that time. A heavier follow-up captured
 both adapter calls again for each file sync but was too slow to compare
 as a timing sample. Its nested checks for predecessor, successor and
 root composition did not account for the rest of the publisher time.
-Keep the durability edges and distinguish the remaining shared publisher
-work from the two measured stages before proposing a change. These
-traces did not change writes or acknowledgements, run `generic/057`, or
-qualify the timed gate.
+Keep the durability edges. These traces did not change writes or
+acknowledgements, run `generic/057`, or qualify the timed gate.
 
 | Evidence | SHA-256 |
 | --- | --- |
 | Four-arm kernel trace analysis | `06d2d11a80130e1b1b82e50c7b94fb4008c78ed982e81cb4b7e2eb8b53f9d166` |
 | Publisher trace analysis | `57999bcfb70f9acb00307f3a321a1c3603d1714fb3adb3ab7cd94f528e3cda85` |
 | Follow-up run and nested trace analysis | `a4e809f952daca07d4f35586f2e22fdddf0d60be70d9282d57f4cc990236b1ba` |
+
+
+### Inside the dependency batch
+
+Four additional ublk-only runs used a fresh `37231b5be` build with
+Rust 1.88.0 and the same pinned `generic/047` inputs, kernel and geometry.
+All four passed recovery and teardown, with no dropped trace events.
+In the first run, the 999 file syncs enclosed 4.457 seconds in shared
+dependency batches. Prepare and select took 2.689 of those seconds. Root
+funding, predecessor verification, and final root bookkeeping took
+0.114, 0.047, and 0.020 seconds in the same trace; those checks are not
+where the remaining batch time went.
+
+Two runs that probed the per-object append counted 9,956 and 9,952
+calls inside shared batches during file sync, taking 1.564 and 1.554
+seconds respectively. Those calls stage payloads and receipts for the
+later prepare barrier. The second probe also traced sleep syscalls and
+found none nested in the append calls. In a separate run with deeper
+probes, 10,032 per-object appends issued 40,128 raw record appends:
+one payload and one receipt on each member. The extra probes add overhead;
+use the counts, not that run's timings, to identify the work. None of
+these runs measures a speedup or qualifies the timed gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Fresh `tidefsctl` | `5b4b6274cb3a39f746d35b42bee28f558f03480b84063a8ca308f382ec3dd0f3` |
+| Shared admission and return | `5500e94574de2d4f2c3c5a4b5680ef9b4c901f28bae46d1052e4266991d45fb1` |
+| Dependency batch | `cd37fe3ae57783d6a7ab6ca821797a2dd4305ce8883a63bc758325c7966b83c2` |
+| Dependency sleep attribution | `2387d3e4e767498db5e48a5e38dd400b70fed4e7a0146b6dc39a5b7b7444c9a1` |
+| Raw append counts | `a7fb3005738a2cfb319098030634c329527a1fb8fdb64589df7745c57e897af6` |

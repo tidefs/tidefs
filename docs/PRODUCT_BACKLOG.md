@@ -3725,10 +3725,15 @@ of mirrored publication. Recovery passed; neither trace qualifies timing.
 Keep both filesystem durability edges. Trace the rest of the serial
 publisher before choosing a change or re-running the timed comparison.
 
-**Taken — session 926a, isolate serial mirror publisher admission.**
-Use the unchanged ext4 recovery row to measure the remaining time between
-adapter entry, shared publisher admission and return. Preserve the two
-verified durability stages and skip rare fallbacks as a parity candidate.
+**Measured — dependency appends, not admission, take the remaining `047` time.**
+[Follow-up traces](../validation/mirrored-block-xfstests/README.md#inside-the-dependency-batch)
+on a fresh build found 1.55–1.56 seconds in per-object appends outside
+mirrored prepare and select. There were no scheduler sleep syscalls in
+those appends. Root funding, predecessor verification, and final root
+bookkeeping totaled 0.18 seconds in a separate trace. Do not tune the
+scheduler or weaken verification on this evidence. An append optimization
+would need its own untraced `047` comparison and would not remove either
+required durability stage in the sustained mirror workload.
 
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
