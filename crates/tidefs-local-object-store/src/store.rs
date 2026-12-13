@@ -8946,70 +8946,94 @@ impl LocalObjectStore {
             });
         }
         let slots = RawReceiptSlots(self.index.read().unwrap());
-        let mut locations = slots.locations();
+        let mut receipts = self.read_raw_receipt_slots(&slots);
+        receipts.try_for_each(|(key, raw)| visit(key, &raw?))
+    }
+
+    /// Join a bounded wave of exact reads, then yield each slot and its
+    /// result in key order. The caller decides when a slot error is final.
+    pub(crate) fn read_raw_receipt_slots<'a>(
+        &'a self,
+        slots: &'a RawReceiptSlots<'_>,
+    ) -> impl Iterator<Item = (ObjectKey, Result<Vec<u8>>)> + 'a {
         const WAVE: usize = 256;
         const MIN_INVENTORY: usize = 1024;
+        let mut locations = slots.locations();
         let desired = *CHECKSUM_READBACK_THREADS;
-        if desired < 2
-            || self.options.worker_budget.limit(desired) < 2
-            || !self.prepublication_readback_records.is_empty()
-            || locations.clone().nth(MIN_INVENTORY - 1).is_none()
-        {
-            return locations
-                .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
-        }
-        let Some(capacity) = self.block_device_capacity else {
-            return locations
-                .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
-        };
-        let (file, path, data_end) = (
-            &self.current_file,
-            self.root.as_path(),
-            capacity.saturating_sub(POOL_LABEL_SIZE as u64),
-        );
-        let mut wave = Vec::with_capacity(WAVE);
-        let mut checked = Vec::with_capacity(WAVE);
-        loop {
-            wave.clear();
-            wave.extend(locations.by_ref().take(WAVE));
-            if wave.is_empty() {
-                break;
-            }
-            // This borrows only the immutable handle and exact indexed
-            // locations. Small reads admit at most 1 KiB of frame bytes per
-            // row and verify through the normal decoder. No receipt effect
-            // or mutable Store state goes into the worker pool.
-            let joined =
-                CHECKSUM_READBACK_WORKERS.try_install(&self.options.worker_budget, desired, || {
-                    wave.par_iter()
-                        .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
-                        .map(|&(_, location)| {
-                            Self::try_read_small_raw_record(file, path, location, data_end)
-                        })
-                        .collect_into_vec(&mut checked);
-                });
-            if joined.is_none() {
-                // No reservation or a busy worker pool: don't wait for it.
-                return wave
-                    .iter()
-                    .copied()
-                    .chain(locations)
-                    .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
-            }
-            for ((key, location), candidate) in wave.iter().copied().zip(checked.drain(..)) {
-                if let Some(result) = candidate {
-                    Self::validate_indexed_payload_offset(location)?;
-                    let (stored, compression) = result?;
-                    let raw = Self::decode_location_payload(location, stored, compression)?;
-                    visit(key, &raw)?;
-                } else {
-                    // Oversized/short reads retain the exact normal Store
-                    // path and its error at this position in receipt order.
-                    visit(key, &self.read_location(location)?)?;
+        let mut read_ahead = self.block_device_capacity.filter(|_| {
+            self.options.worker_budget.limit(desired) >= 2
+                && self.prepublication_readback_records.is_empty()
+                && locations.clone().nth(MIN_INVENTORY - 1).is_some()
+        });
+        let window = if read_ahead.is_some() { WAVE } else { 0 };
+        let mut wave = Vec::with_capacity(window);
+        let mut checked = Vec::with_capacity(window);
+        let mut next = 0;
+        std::iter::from_fn(move || {
+            if next == wave.len() {
+                let Some(capacity) = read_ahead else {
+                    return locations
+                        .next()
+                        .map(|(key, location)| (key, self.read_location(location)));
+                };
+                wave.clear();
+                wave.extend(locations.by_ref().take(WAVE));
+                if wave.is_empty() {
+                    return None;
+                }
+                next = 0;
+                checked.clear();
+                let data_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
+                // The workers borrow only the immutable handle and indexed
+                // locations. Small reads verify at most 1 KiB of frame bytes
+                // per slot through the same decoder as the inline reader.
+                let (file, path) = (&self.current_file, self.root.as_path());
+                if CHECKSUM_READBACK_WORKERS
+                    .try_install(&self.options.worker_budget, desired, || {
+                        wave.par_iter()
+                            .with_min_len(CHECKSUM_READBACK_MIN_RECORDS_PER_TASK)
+                            .map(|&(_, location)| {
+                                match Self::validate_indexed_payload_offset(location) {
+                                    Ok(()) => Self::try_read_small_raw_record(
+                                        file, path, location, data_end,
+                                    ),
+                                    Err(error) => Some(Err(error)),
+                                }
+                            })
+                            .collect_into_vec(&mut checked);
+                    })
+                    .is_none()
+                {
+                    // Finish the loaded slots inline and do not queue for a
+                    // busy lane on subsequent waves.
+                    read_ahead = None;
                 }
             }
-        }
-        Ok(())
+            let (key, location) = wave[next];
+            let candidate = checked.get_mut(next).and_then(Option::take);
+            next += 1;
+            let stored = match candidate {
+                Some(result) => result,
+                // The worker already tried the small read. A short or
+                // oversized frame takes the remaining exact reader at this
+                // position, without trying the small read a second time.
+                None => {
+                    let Some(capacity) = read_ahead else {
+                        return Some((key, self.read_location(location)));
+                    };
+                    Self::read_raw_record(
+                        &self.current_file,
+                        &self.root,
+                        capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+                        location,
+                    )
+                }
+            };
+            let result = stored.and_then(|(payload, compression)| {
+                Self::decode_location_payload(location, payload, compression)
+            });
+            Some((key, result))
+        })
     }
 
     #[cfg(any(feature = "distributed-repair", test))]

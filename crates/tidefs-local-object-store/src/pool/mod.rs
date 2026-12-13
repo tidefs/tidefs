@@ -4143,14 +4143,19 @@ fn compact_mirror_receipt_max(stores: [&LocalObjectStore; 2]) -> Result<Option<u
         return Ok(None);
     }
 
-    let mut left = left.locations().enumerate().peekable();
-    let mut right = right.locations().enumerate().peekable();
+    let mut left = stores[0]
+        .read_raw_receipt_slots(&left)
+        .enumerate()
+        .peekable();
+    let mut right = stores[1]
+        .read_raw_receipt_slots(&right)
+        .enumerate()
+        .peekable();
     let mut first = None;
-    let read = |first: &mut Option<ReceiptFailure>,
-                member: usize,
-                slot: Option<(usize, (ObjectKey, ObjectLocation))>| {
-        let (row, (key, location)) = slot?;
-        let raw = match stores[member].get_at_location(location) {
+    type CheckedSlot = (usize, (ObjectKey, Result<Vec<u8>>));
+    let read = |first: &mut Option<ReceiptFailure>, member: usize, slot: Option<CheckedSlot>| {
+        let (row, (key, result)) = slot?;
+        let raw = match result {
             Ok(raw) => raw,
             Err(e) => {
                 retain_first_receipt_failure(first, member, row, ReceiptCheck::Frame, e);
