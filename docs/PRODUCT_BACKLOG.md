@@ -37466,10 +37466,12 @@ member sync; the baseline waited. A hole in a mapped volume still waited.
 Both volumes reopened byte-for-byte. This initial clean-export check used
 the former 128 KiB cap and an authenticated empty root with no staged edits.
 
-**Taken — serve full-sized standalone ublk reads from staged edits and captured holes (snajpagent).**
-Trace one 1 MiB read across two dirty leaves with a held sibling member
-sync. Verify staged data, tombstones and holes; one unstaged mapped block
-must still wait. Keep mounted and clustered admission unchanged.
+**Standalone ublk reads up to 1 MiB can use staged edits and captured holes without the Pool lock.**
+On Linux, a single nonzero-offset read across two dirty leaves returned
+exact staged data, tombstones and holes while a sibling member sync was
+held. The baseline and the control with one unstaged mapped block waited.
+Both volumes reopened byte-for-byte. Mounted and clustered admission are
+unchanged.
 
 **Standalone ublk reads up to 128 KiB entirely from staged edits.** On
 Linux, a fully staged read at a nonzero offset completed during the held

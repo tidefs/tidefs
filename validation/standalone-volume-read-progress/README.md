@@ -135,6 +135,11 @@ for the candidate. `--pending-read wide-partial` must still wait when the
 last block needs committed payload; `--pending-read mapped-hole` must wait
 when no staged edit has captured the leaf map.
 
+Use `--pending-read full-captured` for the traced 1 MiB read across two
+dirty leaves. It checks staged data, a discarded block and known holes.
+Use `--pending-read full-captured-partial` without `--require-overlap`
+for the control that still needs one committed block.
+
 ## Hold the private copy after write admission
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
