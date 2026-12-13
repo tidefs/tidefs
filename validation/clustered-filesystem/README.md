@@ -644,3 +644,37 @@ Both mounts recovered without reopening the file. On all three voters
 in each failed run, the second edit at index 6 contained `LIVE`. Neither
 failed `QUORUM` write appeared in the journals. The root copies matched
 on each member and the apply cursor pointed to the second edit.
+
+### Time from leader loss to commit
+
+`--write-election` and `--sync-election` check that all three journals
+agree on the leader and committed term before stopping the leader. A
+voter's first readiness message can outlive its term. The test samples
+the two surviving journal images and waits 5 ms between samples. The
+sampler sends no requests to the voters. `voted` reports a candidate.
+`elected` reports a committed vote. Check `log term` separately to see
+whether the new leader has committed a log entry.
+
+The 420–719 ms election timeout alone does not predict the first vote.
+With the [voter configuration](../../crates/tidefs-pool-log/src/voter.rs)
+and OpenRaft 0.9.24, `handle_tick_election` adds the 720 ms leader lease
+when the last vote was committed. It checks elapsed time since the last
+vote update, not since the test killed the process. After a split vote,
+the candidate waits for its election timeout without that lease.
+
+In eight trials on one Linux VM with the CLI from `tidefs/tidefs@844106611`,
+the first new vote appeared 1.229–1.502 seconds into the call. All six
+writes with no observed split succeeded. Both remaining trials showed a split:
+
+- Voters 1 and 2 voted for themselves in term 3. Both recorded a term 4
+  commit by 2.040 seconds. The write succeeded at 2.159 seconds.
+- Voters 1 and 3 voted for themselves in term 4. The write returned `EIO`
+  at 2.074 seconds. The first term 5 vote appeared at 2.201 seconds and
+  the first committed vote at 2.265 seconds. Both journals showed a term 5
+  commit by 2.434 seconds. A different write on the same descriptor worked.
+
+The sampler can miss short states. These are observation times, not
+exact transition times or a failover guarantee. In an earlier set of
+eight trials that included sampler startup in the timed call, two writes
+failed. One failure came after a committed vote was visible but before
+either journal showed a newer log commit.

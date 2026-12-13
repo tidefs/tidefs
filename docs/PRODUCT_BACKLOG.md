@@ -39563,16 +39563,15 @@ In both failures, the same descriptor served the original bytes and
 accepted a different write after the pair committed a new term. No
 remount or retry of the failed write was needed for that recovery.
 
-**Taken — session 6952, first clustered FUSE write during a slow election.**
-Trace both survivors in `validation/clustered-filesystem` from leader
-loss to a new commit. Distinguish split votes from delay after election.
-No voter, holder or timer changes.
-
-The original call still
-returns `EIO` if the writer cannot confirm the inode. In one trial the
-write failed at 2.044 seconds. The test saw a newer commit on both
-survivors at 3.258 seconds. Identify what delays the election before
-changing the wait. A vote cannot replace a fresh majority.
+**Open — first clustered FUSE write during a slow election.** The
+[election trace](../validation/clustered-filesystem/README.md#time-from-leader-loss-to-commit)
+shows why a write can fail before the surviving pair commits. Both
+voters can start elections in the same term and vote for themselves.
+In one trial the write failed at 2.074 seconds, before the next vote.
+The pair committed in a newer term and the same descriptor recovered.
+Check whether the holder can use its existing observation budget more
+effectively without delaying a known refusal. A vote cannot replace a
+fresh majority. Elections can also outlast the entire budget.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)

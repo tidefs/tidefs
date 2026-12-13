@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise installed three-voter admission and cold restart on real members."""
 import argparse
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import ctypes
 import errno
 import json
@@ -304,6 +305,53 @@ def main():
             reported(i, 'confirmed a fresh majority') for i in slots) and all(
             (record := boundary(i))['committed'] is not None
             and record['committed']['leader_id'] > earlier for i in slots)
+
+    def current_leader():
+        # The CLI reports readiness only once. Its first leader may no
+        # longer hold the term when this mount starts the cut.
+        records = [boundary(s) for s in SLOTS]
+        vote = records[0]['vote']
+        term = vote['leader_id']['term']
+        require(vote['committed'] and all(r['vote'] == vote and r['committed']['leader_id'] == term
+                                          for r in records), 'no common leader before cut')
+        return vote['leader_id']['voted_for'], term
+
+    @contextmanager
+    def trace_election(leader, term):
+        # Read only the atomically replaced images. No voter RPCs or
+        # member reads while the application is blocked in the kernel.
+        pair = tuple(s for s in SLOTS if s != leader)
+        stop_trace = Event()
+        started = None
+
+        def sample():
+            previous = {}
+            while not stop_trace.wait(.005):
+                if started is None:
+                    continue
+                for slot in pair:
+                    r = boundary(slot)
+                    vote = r['vote']
+                    commit = r['committed']['leader_id']
+                    if previous.get(slot) != (vote, commit):
+                        previous[slot] = (vote, commit)
+                        status = 'elected' if vote['committed'] else 'voted'
+                        who = vote['leader_id']
+                        print(f"{time.monotonic() - started:.3f}s voter {slot}: {status} "
+                              f"{who['voted_for']} term {who['term']}, log term {commit}", flush=True)
+                if all(commit > term for _, commit in previous.values()):
+                    return
+
+        # Start the worker before the cut, outside the timed call.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            trace = pool.submit(sample)
+            try:
+                kill(leader)
+                started = time.monotonic()
+                yield pair, started
+            finally:
+                stop_trace.set()
+                trace.result()
 
     def after_write_eio(fd, leader, pair, term, started):
         for slot in pair:
@@ -1257,39 +1305,39 @@ def main():
                             'refused post-recovery append changed file bytes')
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             elif cut_leader:
-                leader = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
-                term = boundary(leader)['committed']['leader_id']
+                leader, term = current_leader()
                 if args.sync_election:
                     mutate()
-                kill(leader)
                 # Do not wait for an election or retry the original operation.
                 step = 'write' if args.write_election else 'sync'
-                started = time.monotonic()
-                try:
-                    if args.write_election:
-                        mutate()
+                with trace_election(leader, term) as (pair, started):
+                    try:
+                        if args.write_election:
+                            mutate()
+                        else:
+                            os.fsync(opened.fileno())
+                    except OSError as exc:
+                        if not args.write_election or exc.errno != errno.EIO:
+                            raise
+                        failed_write = exc
+                        print('first write failed with EIO; checking recovery separately', flush=True)
+                    finally:
+                        print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
+                              flush=True)
+                    if failed_write is not None:
+                        expected = after_write_eio(opened.fileno(), leader, pair, term, started)
                     else:
+                        require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
+                                f'{step} succeeded before a new term committed')
+                    if args.write_election:
                         os.fsync(opened.fileno())
-                except OSError as exc:
-                    if not args.write_election or exc.errno != errno.EIO:
-                        raise
-                    failed_write = exc
-                    print('first write failed with EIO; checking recovery separately', flush=True)
-                finally:
-                    print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
-                          flush=True)
-                pair = tuple(running)
-                if failed_write is not None:
-                    expected = after_write_eio(opened.fileno(), leader, pair, term, started)
-                else:
-                    require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
-                            f'{step} succeeded before a new term committed')
-                if args.write_election:
-                    os.fsync(opened.fileno())
-                floor = max(boundary(s)['committed']['index'] for s in pair)
-                wait_for(lambda: ready(term, pair) and all(
-                    boundary(s)['committed']['index'] >= floor for s in pair),
-                    'new pair did not commit the acknowledged edit')
+                    floor = max(boundary(s)['committed']['index'] for s in pair)
+                    wait_for(lambda: ready(term, pair) and all(
+                        boundary(s)['committed']['index'] >= floor for s in pair),
+                        'new pair did not commit the acknowledged edit')
+                stopped = boundary(leader)['vote']
+                require(stopped['committed'] and stopped['leader_id']['term'] == term
+                        and stopped['leader_id']['voted_for'] == leader, 'leader changed during cut')
                 edits = committed_edits(journal(pair[0]), 2)
                 previous = 1 if args.write_election else 2
                 require(committed_edits(journal(leader), previous) == edits[:previous]
