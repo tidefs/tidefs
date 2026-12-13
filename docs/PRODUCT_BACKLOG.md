@@ -9955,11 +9955,23 @@ manifest SHA-256 `8c8853f2de73c60822b5e6a2853d545f57452bd76d2405e8aa1df275c364af
 and `29bdd65751a7946f2f5c4fd6a409681624525fe0ffc28fcd29866aac4cfbb00e`.
 These are ordinary VM cases, not clustered fencing or physical power loss.
 
-**Taken — session b851, ordinary M3 host handoffs on the installed `921ccfd9df` package.**
-Repeat the local host owner-loss and native block and VFS matrices using
-this exact offline installation, including the FUSE and ublk recovery
-views. Keep this separate from FUSE mount-wide durability, performance,
-physical power loss, and clustered holder loss.
+**The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
+The empty offline Nix store installed the same signed manifest as the M4
+guest checks above. The native VFS matrix retained 506 guest consoles and
+matching exit/signal records: FUSE-created filesystems reopened without
+conversion, held inodes preserved identity through rename, and cold
+native and FUSE views checked exact selected names and bytes after cuts.
+The matrix also checked required-record damage and alternate receipt
+selection, plus 12 rename, link, and unlink rows with and without directory
+fill. The block fixture refused a live writer, then acknowledged a native
+flush; after SIGKILL of the VM, ublk reopened the same volume and checked
+all 2,048 blocks. With the owner killed during I/O, FUSE `fsync` returned
+`ECONNABORTED` and the ublk write returned `EIO`; both recovered in a fresh
+owner. The CLI, kernel and both module hashes match the receiver output.
+Guest b851 `m3-current-offline-host.WXhRl7` evidence manifest:
+`2071ac6c0eedac1632fc2d8119dbead12faf646d80dedbfa03e44d44997638f9`.
+This does not qualify mount-wide FUSE durability, performance, physical
+power loss, or clustered holder loss.
 
 **Taken — session b851, clustered filesystem cut correspondence on `921ccfd9df`.**
 Use the installed closure from the ordinary host and guest validation to
