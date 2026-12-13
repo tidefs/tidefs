@@ -19747,6 +19747,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, remove the FUSE read sender allocation.**
+Keep the request sender inline for mounted READ replies. Preserve
+single delivery, deferred replies and the dropped-reply error. Count
+small allocations around verified cache hits and compare both builds.
+
 **Mounted cache hits reuse the FUSE receive buffer.** The owner copied
 4,096 page replies without a page-sized heap allocation. It used to
 allocate once per hit. [Paired mounted reads](../validation/mounted-ram-admission/README.md#receive-buffer-reuse)
