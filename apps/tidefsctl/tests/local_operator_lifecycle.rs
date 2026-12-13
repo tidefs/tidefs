@@ -8570,7 +8570,7 @@ fn integrity_check_refuses_any_parsed_limit_before_discovery() {
         }
         cmd.arg("--devices").arg(&missing).output().unwrap()
     };
-    let reason = "pool integrity-check does not support --max-records or --max-bytes; omit both to run the full check";
+    let reason = "pool integrity-check does not support --max-records or --max-bytes; omit both to check the selected filesystem";
     for (flag, value) in [
         ("--max-records", "0"),
         ("--max-bytes", "0"),
@@ -8783,7 +8783,7 @@ fn live_and_exported_integrity_refuse_unused_mirror_inputs() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn offline_integrity_accepts_a_verified_root_without_content_objects() {
+fn integrity_reports_the_offline_root_and_live_named_filesystem_scope() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
     File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
@@ -8794,25 +8794,51 @@ fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
-    let check = || {
+    json(
+        ctl()
+            .args(["filesystem", "create", &format!("{}/named", pool.name), "--devices"])
+            .arg(&pool.member),
+    );
+    let check = |pool: &Pool, offline| {
         let mut command = ctl();
-        command.args(["pool", "integrity-check", &pool.name, "--devices"]).arg(&pool.member);
+        command.args(["pool", "integrity-check", &pool.name]);
+        if offline {
+            command.arg("--devices").arg(&pool.member);
+        }
         command
     };
     let before = blake3::hash(&fs::read(&pool.member).unwrap());
-    let report = json(&mut check());
+    let report = json(&mut check(&pool, true));
     assert_eq!(report["pass"], true);
     assert_eq!(report["state_source"], "offline-explicit-devices");
+    assert_eq!(report["scope"], "filesystem-dataset", "offline scope missing: {report}");
+    assert_eq!(report["dataset_path"], "root");
     assert_eq!(report["filesystem"]["directory_count"], 2);
     assert_eq!(report["verifier"]["checked_content_objects"], 0);
     assert_eq!(report["verifier"]["checked_transaction_manifests"], 1);
     assert_eq!(report["verifier"]["selected_root"]["has_root_authentication"], true);
 
-    let refused = check().env(KEY, "43".repeat(32)).arg("--json").output().unwrap();
+    let text = success(check(&pool, true).output().unwrap());
+    assert!(String::from_utf8_lossy(&text).contains("filesystem dataset 'root' (not the whole Pool)"));
+    let refused = check(&pool, true).env(KEY, "43".repeat(32)).arg("--json").output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(report["pass"], false);
+    assert!(report.get("scope").is_none(), "{report}");
+    assert!(report.get("dataset_path").is_none(), "{report}");
     assert_eq!(blake3::hash(&fs::read(&pool.member).unwrap()), before);
+
+    pool.mount_dataset_again(Some("named"), &["--read-only"], &[]);
+    let report = json(&mut check(&pool, false));
+    assert_eq!(report["pass"], true, "{report}");
+    assert_eq!(report["state_source"], "live-owner");
+    assert_eq!(report["scope"], "filesystem-dataset");
+    assert_eq!(report["dataset_path"], "named");
+    assert_eq!(report["filesystem"]["directory_count"], 1);
+    let text = success(check(&pool, false).output().unwrap());
+    assert!(String::from_utf8_lossy(&text).contains("filesystem dataset 'named' (not the whole Pool)"));
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
 }
 
 #[test]
@@ -8878,6 +8904,8 @@ fn live_integrity_refuses_missing_raw_mirror_selectors_without_writing() {
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(report["pass"], false);
     assert_eq!(report["state_source"], "live-owner");
+    assert_eq!(report["scope"], "filesystem-dataset");
+    assert_eq!(report["dataset_path"], "root");
     assert!(report["verifier"]["issues"].as_array().unwrap().iter().any(|issue| {
         issue["reason"].as_str().is_some_and(|reason| reason.contains("selector"))
     }), "{report}");
