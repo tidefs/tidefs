@@ -94,7 +94,7 @@ impl Filesystem for Carrier {
         let bytes = bytes.try_into().expect("bounded write length");
         let accepted = AcceptedWrite { permit, credit, bytes, reply };
         if let Err(error) = self.writes.try_send(accepted) {
-            let accepted = error.into_inner();
+            let (mpsc::TrySendError::Full(accepted) | mpsc::TrySendError::Disconnected(accepted)) = error;
             intake.issuer.release(accepted.permit).unwrap();
             accepted.reply.error(libc::EIO);
             return;
@@ -108,7 +108,8 @@ impl Filesystem for Carrier {
         }
         eprintln!("received kernel FSYNC unique={} ino={ino} fh={fh}", req.unique());
         if let Err(error) = self.sync.try_send((ino, reply)) {
-            error.into_inner().1.error(libc::EAGAIN);
+            let (mpsc::TrySendError::Full((_, reply)) | mpsc::TrySendError::Disconnected((_, reply))) = error;
+            reply.error(libc::EAGAIN);
         }
     }
 
