@@ -53,6 +53,8 @@ MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 CUSTODY_CONTROL = sys.argv[4:] == ['custody-control']
 CUSTODY = sys.argv[4:] == ['custody-limit'] or CUSTODY_CONTROL
+NODE_LOSS = sys.argv[4:] == ['node-custody-loss']
+NODE_CUSTODY = sys.argv[4:] == ['node-custody'] or NODE_LOSS
 DETACH_MISSING = sys.argv[4:] == ['detach-missing']
 DETACH_REFUSE = DETACH_MISSING or sys.argv[4:] == ['detach-refused']
 LIVE_REFUSAL_DETACH = sys.argv[4:] == ['live-refusal-detach']
@@ -98,7 +100,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -2842,6 +2844,75 @@ def custody_limit(left, right):
     print('PASS: exact live and cold bytes, snapshot, same-device refill and continuous sibling', flush=True)
 
 
+def node_custody(left, right):
+    policy = Path('/run/tidefs/cache-pack-pages')
+    stat = policy.stat()
+    assert stat.st_size == 3
+    identity = f'{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}'
+
+    def ranges():
+        rows = [line.split() for line in Path('/proc/locks').read_text().splitlines()]
+        return [tuple(line[1:4] + line[6:]) for line in rows if len(line) >= 8 and line[5] == identity
+                and line[1] == 'OFDLCK']
+
+    held = [('OFDLCK', 'ADVISORY', 'WRITE', '0', '2')]
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'node-retire'
+    gate.mkdir()
+    with contextlib.ExitStack() as live:
+        a, alog = live.enter_context(left.attached('node-holder', follow=True, crash=NODE_LOSS, retire_gate=gate))
+        original = installed(left, a, 0x21)
+        seq_a = left.diskseq
+        assert ranges() == held and quota(21) == 4 * BLOCK
+        with right.attached('node-waiter', follow=True) as (b, blog):
+            seq_b = right.diskseq
+            for _ in range(10):
+                exact(b, 0x32)
+                assert ranges() == held and not right.packs() and quota(22) == BLOCK
+                time.sleep(.15)
+            if NODE_LOSS:
+                live.close()
+                assert left.packs() == {original} and quota(21) == 4 * BLOCK
+                print('PASS: lost owner left its disk charge; waiter can reuse the released lock', flush=True)
+            else:
+                (gate / 'old').symlink_to(original)
+                fcntl.ioctl(a, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+                os.fsync(a)
+                attempts = gate / 'attempts'
+                try:
+                    until(lambda: attempts.exists() and attempts.read_bytes().count(b'EIO\n') >= 3, alog.read_text)
+                    assert not original.exists() and not left.packs()
+                    assert ranges() == held and quota(21) == 4 * BLOCK and not right.packs()
+                    exact(a, 0)
+                    exact(b, 0x32)
+                    print('PASS: uncertain retirement kept the shared lock; both foreground reads exact', flush=True)
+                finally:
+                    (gate / 'release').touch()
+            replacement = installed(right, b, 0x32)
+            assert ranges() == held and quota(22) == 4 * BLOCK and right.diskseq == seq_b
+            if not NODE_LOSS:
+                assert quota(21) == BLOCK and left.diskseq == seq_a
+                exact(a, 0)
+                live.close()
+            with left.attached('node-cold', readonly=True) as (cold, _):
+                exact(cold, 0x21 if NODE_LOSS else 0)
+            sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+            with left.attached('node-snapshot', readonly=True) as (cold, _):
+                exact(cold, 0x21)
+            assert_pack_reads(replacement, b, 0x32)
+            assert right.diskseq == seq_b
+        report = blog.read_text()
+        count = re.search(r'auxiliary pack node custody bypasses=(\d+)', report)
+        assert count and int(count[1]) >= 2 and 'space_bypasses=0 quota_bypasses=0' in report, report
+        print(count[0], flush=True)
+    assert not ranges()
+    if not NODE_LOSS:
+        assert not left.packs() and quota(21) == BLOCK
+    assert not right.packs() and quota(22) == BLOCK
+    print('PASS: exact live and snapshot reads; same waiter acquired and returned node credit', flush=True)
+
+
 @contextlib.contextmanager
 def versity_gateway(enabled, *, deferred=False):
     if not enabled:
@@ -3722,6 +3793,10 @@ if LINK_SYNC:
 
 if RETIRE_HEADER:
     retry_retirement_header(left, right)
+    sys.exit(0)
+
+if NODE_CUSTODY:
+    node_custody(left, right)
     sys.exit(0)
 
 if CUSTODY:
