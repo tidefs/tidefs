@@ -9060,6 +9060,57 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
 
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_extract_selects_the_named_filesystem() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-child");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let dataset = format!("{}/child", pool.name);
+    let child = pool.mount.join("child");
+    let created = json(ctl().args(["filesystem", "create", &dataset]));
+    assert_eq!(created["mountpoint"], child.to_str().unwrap());
+    let root_snapshot = format!("{}@saved", pool.name);
+    let child_snapshot = format!("{dataset}@saved");
+    let root_bytes = b"root snapshot";
+    let child_bytes = b"child snapshot";
+    for (mount, snapshot, saved) in [
+        (pool.mount.as_path(), &root_snapshot, root_bytes.as_slice()),
+        (child.as_path(), &child_snapshot, child_bytes.as_slice()),
+    ] {
+        let file = mount.join("payload");
+        fs::write(&file, saved).unwrap();
+        File::open(&file).unwrap().sync_all().unwrap();
+        success(ctl().args(["snapshot", "create", snapshot]).output().unwrap());
+        fs::write(&file, b"different live bytes").unwrap();
+    }
+    let extract = |mount: &Path, snapshot: &str, output: Option<&Path>| {
+        let mut args = vec!["snapshot", "extract", snapshot, "/payload"];
+        if let Some(output) = output {
+            args.extend(["--output", output.to_str().unwrap()]);
+        }
+        bounded_mount_ctl(mount, &args)
+    };
+    assert_eq!(success(extract(&pool.mount, &root_snapshot, None)), root_bytes);
+    assert_eq!(success(extract(&child, &child_snapshot, None)), child_bytes);
+    let output = child.join("recovered");
+    success(extract(&child, &child_snapshot, Some(&output)));
+    assert_eq!(fs::read(output).unwrap(), child_bytes);
+
+    success(ctl().args(["filesystem", "unmount", &dataset]).output().unwrap());
+    let destination = work.path().join("must-not-be-published");
+    for output in [None, Some(destination.as_path())] {
+        let refused = extract(&pool.mount, &child_snapshot, output);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("'child' is not mounted"), "{refused:?}");
+    }
+    assert!(!destination.exists());
+    assert_eq!(success(extract(&pool.mount, &root_snapshot, None)), root_bytes);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "extract-on-mount");
