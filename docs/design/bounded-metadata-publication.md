@@ -352,7 +352,19 @@ summaries, retained-reference accounting, and raw publication records
 before the first write. This is a staging bound, not a balance, placement,
 or runtime guarantee.
 
+The [join model] covers the lowest shared page where the two paths use
+distinct child slots. It checks both predecessor references and the view
+that supplied them before accepting either successor. It then replaces
+both references in one page, preserves every other slot exactly, and
+charges one page in addition to the two child edits. A different view, a
+stale child, overlapping slots, or insufficient credit returns no plan.
+This charge applies when each child edit returns one root reference, even
+if it split internally. It does not cover a split at the join, a shared
+leaf, encoded page capacity, or selection on media. Keep the existing
+single Pool selection and durability protocol.
+
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
+[join model]: ../../proofs/local-namespace/NativeMoveJoin.v
 For the native before/after comparison, seed two fixed parents through
 FUSE, hold the moved inode open, and run 33 alternating vacant-destination
 moves. Put 0, 16, or 32 nonempty files in a third directory and check every

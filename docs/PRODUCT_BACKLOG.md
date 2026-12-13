@@ -9829,6 +9829,16 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Checked the join of two child edits for a bounded native file move.**
+`NativeMoveJoin.v` requires both exact predecessor references in one view
+and commits neither edit without credit for both. The joined page preserves
+all other slots, and the order in which the two edits arrive does not change
+the result. It assumes each child supplies one successor reference; it does
+not cover an overflowing join page or change Pool selection. Coq 8.20.1
+checked the namespace suite: 200 closed theorems, with production namespace
+expressions unchanged. Guest `m3-native-move-join.krdjB3` log SHA-256
+`173632cd8634bd4bf5389b40c66443efc4f8e31110c20a576efcfe11103c2c15`.
+
 **Checked the local accounting for an authenticated native file move.**
 `NativeMoveAccounting.v` proves that removing the exact source and
 inserting at a vacant destination changes just the two parent entry
