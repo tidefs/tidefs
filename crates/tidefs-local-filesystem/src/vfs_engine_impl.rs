@@ -9175,6 +9175,70 @@ mod tests {
     }
 
     #[test]
+    fn clean_noatime_direct_handle_reads_while_pool_owner_is_held() {
+        use std::{sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = PoolDatasetOwner::open_with_block_devices(
+            dir.path(), &[member], tidefs_local_object_store::StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let span = 256 << 10;
+        let expected = vec![0x31; span];
+        let guard = fs.create_file("/guard", 0o644).unwrap().inode_id;
+        let writer = fs.create_file("/writer", 0o644).unwrap().inode_id;
+        fs.write_file_by_inode(guard, 0, &[expected.as_slice(), expected.as_slice()].concat()).unwrap();
+        fs.write_file_by_inode(writer, 0, &[0x21; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        let shared = SharedPoolDatasetOwner::new(fs);
+        let mut engine = VfsLocalFileSystem::from_shared_filesystem(shared.clone());
+        engine.set_timestamp_policy(TimestampPolicy::Noatime).unwrap();
+        let fh = engine.open(guard, O_RDONLY | tidefs_posix_semantics::O_DIRECT, &ctx()).unwrap();
+        let mut offset = 0;
+        shared.write_open_handle(writer, &mut offset, false, &[0x42; 4096], TimestampPolicy::Noatime).unwrap();
+
+        let owner = shared.borrow();
+        let selection = owner.store.pool().raw_canonical_selection().unwrap();
+        let frontier = owner.store.pool().raw_member_next_records();
+        let writes = owner.store.pool().stats().total_write_ops;
+        let atime = owner.inode(guard).unwrap().posix_time.atime_ns;
+        assert!(owner.has_buffered_file_state(writer));
+        assert!(!owner.inode_has_pending_sync_work(guard));
+        let (ready, result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = ready.send(engine.read(&fh, span as u64, span as u32, &ctx()));
+            (engine, fh)
+        });
+        let read_while_held = result.recv_timeout(Duration::from_secs(5));
+        drop(owner);
+        let (mut engine, fh) = worker.join().unwrap();
+        assert_eq!(read_while_held.expect("direct read entered the Pool owner").unwrap(), expected);
+
+        {
+            let owner = shared.borrow();
+            assert_eq!(owner.store.pool().raw_canonical_selection(), Some(selection));
+            assert_eq!(owner.store.pool().raw_member_next_records(), frontier);
+            assert_eq!(owner.store.pool().stats().total_write_ops, writes);
+            assert_eq!(owner.inode(guard).unwrap().posix_time.atime_ns, atime);
+            assert!(owner.has_buffered_file_state(writer));
+            assert!(!owner.inode_has_pending_sync_work(guard));
+        }
+
+        // The same direct handle under strictatime is not a read-only
+        // exception: reading it may dirty metadata for a later commit.
+        engine.set_timestamp_policy(TimestampPolicy::Strictatime).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        assert_eq!(engine.read(&fh, span as u64, span as u32, &ctx()).unwrap(), expected);
+        let owner = shared.borrow();
+        assert!(owner.inode(guard).unwrap().posix_time.atime_ns > atime);
+        assert!(owner.inode_has_pending_sync_work(guard));
+    }
+
+    #[test]
     fn vfs_read_atime_is_visible_without_counting_deferred_mutation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root_key = RootAuthenticationKey::demo_key();

@@ -622,6 +622,31 @@ or refuse to park when such a route can run. Check copy, background
 writeback, handle release, and shutdown at that same boundary. A
 worker's version check alone does not close these races.
 
+For the first mounted progress trial, admit only a clean, already open
+read-only `O_DIRECT` handle on a different inode of the same `noatime`
+mount. Use the existing exact open-file view. If the view, handle, or pin
+no longer matches, the read must leave this trial path rather than fall
+back to the owner while the check is held. Exclude buffered cache fills,
+write-only fallback handles, and the optional block-volume route. Direct
+I/O alone is not enough: on a Linux raw singleton, a 256 KiB read through
+the normal VFS engine returned exact bytes while the Pool owner was held
+under `noatime`, without changing the root, append frontier, or the other
+inode's buffered data. With `strictatime`, the same handle dirtied inode
+metadata. This was an engine test, not a FUSE dispatch test.
+
+Start the private carrier with a conservative mutation gate. Close it
+before sealing the checkpoint and wait outside the owner for previously
+admitted mutators to finish. While it is closed, let only the verified read
+route pass and permit terminal collection, interruption and shutdown
+control. A conflicting request can wait for admission without holding a
+dispatch slot; do not silently drop release, forget or a pending flush.
+Treat unknown opcodes and live admin, background drain and checkpoint work
+as conflicting until covered. An opcode check for writable mounts or
+pressure classification, by itself, is not that gate. Reopen admission
+only after the check is collected and selection or refusal is settled.
+This verifies read progress, not independent write progress. Retain the
+ordinary route when the trial cannot drain or hold these boundaries.
+
 [MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
 the distinct stale, failed and cancelled outcomes and protects later dirty
 versions under these assumptions. It does not model dispatch or durable media.
