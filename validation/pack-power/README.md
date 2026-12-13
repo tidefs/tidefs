@@ -512,6 +512,38 @@ change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Recover a coalescing result after a timeout
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce-late`.
+The fixture holds the serving owner after a real pack custody `fsync`
+until the control request times out. Once released, the owner finishes
+publication. On `tidefs/tidefs@9d4a2fa46`, `status` reported the same
+attachment and no publication fence, but not the former pack keys.
+
+On `tidefs/tidefs@a184fedf5`, human and JSON status identified the same
+attachment, turn 1 and chunk 2. JSON reported both exact former keys
+without another coalesce. Retirement raised free 4 KiB backing blocks
+from 663 to 699; the previously refused move succeeded, leaving 681.
+Three more churn cycles kept that bound with the original descriptor
+open (disk sequence 12). After a whole-VM kill, the fresh attachment
+reported no old coalescing result, refused the old instance, and read
+back the full 64 MiB live volume and 64 MiB snapshot exactly. Ordinary
+coalescing and retirement, both selector cuts, and both directory cuts
+also passed on Linux `7.0.0-44-generic` in KVM.
+
+The [checked result rule](../../proofs/local-root/VolumeHandleRetirement.v)
+keeps one result when the requester misses the reply. The attachment
+records it only after the Pool call succeeds and before trying to reply.
+Status does not retry publication or grant retirement authority. This
+is not durable job status or recovery of an older turn.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock refusal log | `bddb2cca55d28bcd7c72c059f2894bf539004a094eb6f8a8857d51e937fe9b06` |
+| Tested release CLI | `0c49e4be2348076339688fc94b813e5b202b988895112a8a12958c2e73ef6070` |
+| Seven integrated cases | `a60f3513d537449c533a5674da6ace33fb297ab2b8132eba504483df96bc5dfe` |
+| Rocq check and generated rule comparison | `970237b09d6c0fab9958c34bfbdf2c4e28f08167e06366af8cf07e1dcb03c695` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
