@@ -945,7 +945,7 @@ the same physical limit for several datasets in `publish_dataset_space`.
 `project_statfs` also applies logical limits and reserves. Changing just
 the width in the division would still overstate what fits on uneven disks.
 
-**Fix the existing two-copy report first.** On the [installed uneven mirror](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
+**Fix the shared two-copy credit first.** On the [installed uneven mirror](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members),
 all three reports exceeded even the *entire* size of the two smaller
 members combined. In the existing raw credit walk, accumulate the maximum
 eligible payload credit alongside the sum after per-member costs. Cap the
@@ -955,6 +955,26 @@ generation checks on every required authority. Apply outstanding claims
 once. Do not patch `df` alone or apply the pair formula to erasure coding.
 This tightens the upper bound. It does not show that an individual extent
 fits or that a reservation can survive the next publication.
+
+**A reservation must remain spendable.** On `0c2830283`, a [160 MiB grant](../validation/local-fuse-quota/README.md#spending-the-reservation)
+survived reopen but ran out of space after 67 MiB. Trace the decision from
+`begin_range_mutation` through `PoolRuntime::check_unwritten_growth`.
+`file_append_floor` prices the logical range with framing and receipts.
+`check_payload_capacity` compares the increase against the same available
+credit, then `check_data_claim_admission` checks width and the low-water
+mark. Neither aggregate test establishes a feasible second copy for the
+whole range.
+
+Reject an impossible grant before changing extents, size or accounting.
+For grants that pass the bound, require a [funded conversion plan](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+for the remaining ranges. Deduct required receipt copies and publication
+workspace on the members that owe them. A logical price averaged across
+targets is not a debit on those members. Persist enough information to
+restore the claim before admitting sibling writes on import. Converting a
+range consumes its own funding, not fresh free space. Retain the old claim
+until selection replaces it. If an existing grant cannot be backed on
+reopen, report the deficit and stop competing allocations. Do not silently
+shrink the file or report the unpaid range as available.
 
 **One exact case.** Start with the same eligible disks for every new unit.
 Use equal, interchangeable slots after charging existing claims and funding

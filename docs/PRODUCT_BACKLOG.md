@@ -818,10 +818,12 @@ evidence that it used combined file preparation.
      Cap two-copy credit at the sum outside the largest eligible member
      as well as half the total. Repeat `--uneven-mirror` through reopen.
      Preserve the quota distinction and check a balanced roster too.
-     **Taken — session six:** check whether the uneven mirror grants
-     an impossible preallocation on mounted FUSE. Compare with an equal
-     total on balanced members through fsync and reopen. Specify the
-     admission outcome in the placement contract. No runtime edits.
+     **Broken preallocation on the same build:** [a 160 MiB reservation](../validation/local-fuse-quota/README.md#spending-the-reservation)
+     survived reopen but failed with `ENOSPC` after 67 MiB. Fix admission
+     before range mutation, not just reporting. Require the uneven Pool
+     to refuse the grant without changing size or blocks. On the balanced
+     control write, sync and recover all 160 MiB. Repeat while a volume
+     spends unrelated space. Preserve the remaining file grant on import.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root

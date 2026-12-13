@@ -156,6 +156,22 @@ def run(root, devices, file_device):
             assert original == accepted
         finally:
             os.close(fd)
+        if args.uneven_mirror:
+            # Below half the total, above the entire 128 MiB off the largest
+            # member. Defer the verdict so a bad grant also crosses reopen.
+            grant = root_mnt / 'outside'
+            with grant.open('xb') as f:
+                try:
+                    os.posix_fallocate(f.fileno(), 0, 160 * MIB)
+                except OSError as e:
+                    assert e.errno == errno.ENOSPC, e
+                    granted = False
+                else:
+                    granted = True
+                os.fsync(f.fileno())
+                before = os.fstat(f.fileno())
+                print('MIRROR-RESERVATION', 'accepted' if granted else 'ENOSPC',
+                      before.st_size, before.st_blocks, flush=True)
         if args.inherited:
             owner.kill()
             assert owner.wait(timeout=15) == -9
@@ -168,6 +184,8 @@ def run(root, devices, file_device):
         ctl('filesystem', 'mount', target, limited)
         if args.uneven_mirror:
             samples.append(mirror_space(pool, root_mnt, 'reopened'))
+            after = grant.stat()
+            print('MIRROR-RESERVATION reopened', after.st_size, after.st_blocks, flush=True)
         fd = os.open(path, os.O_RDWR)
         try:
             assert path.read_bytes() == original
@@ -184,6 +202,8 @@ def run(root, devices, file_device):
         print('RECOVERED-BYTES', len(original), hashlib.sha256(original).hexdigest(), flush=True)
         export(owner)
         if args.uneven_mirror:
+            assert not granted, '160 MiB granted with at most 128 MiB for the other copy'
+            assert before.st_size == after.st_size == before.st_blocks == after.st_blocks == 0
             # At least one copy must fit outside the largest member, even
             # if both smaller members could devote every byte to payload.
             sizes = [device.stat().st_size for device in devices]
