@@ -437,6 +437,8 @@ pub enum CatalogError {
     InvalidPath,
     /// The parent dataset was not found.
     ParentNotFound,
+    /// The rename destination parent is not a filesystem.
+    ParentNotFilesystem,
     /// The dataset has children and cannot be destroyed.
     HasChildren,
     /// The target is a descendant of the source (rename would create a cycle).
@@ -472,6 +474,7 @@ impl fmt::Display for CatalogError {
             CatalogError::AlreadyExists => f.write_str("dataset already exists"),
             CatalogError::InvalidPath => f.write_str("invalid path"),
             CatalogError::ParentNotFound => f.write_str("parent dataset not found"),
+            CatalogError::ParentNotFilesystem => f.write_str("parent dataset is not a filesystem"),
             CatalogError::HasChildren => {
                 f.write_str("dataset has children and cannot be destroyed")
             }
@@ -984,6 +987,7 @@ impl DatasetCatalog {
     ///   either argument or any derived destination is malformed.
     /// - [`CatalogError::ParentNotFound`] if the parent of `new_path`
     ///   does not exist.
+    /// - [`CatalogError::ParentNotFilesystem`] if that parent is not a filesystem.
     pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
         let affected = self.validated_rename_entries(old_path, new_path)?;
 
@@ -1037,11 +1041,10 @@ impl DatasetCatalog {
             return Err(CatalogError::AlreadyExists);
         }
 
-        // Verify new parent exists (if any)
-        let new_parent = parent_path(new_path);
-        if let Some(ref np) = new_parent {
-            if !self.contains(np) {
-                return Err(CatalogError::ParentNotFound);
+        if let Some(parent) = parent_path(new_path) {
+            let entry = self.tree.get(&parent).ok_or(CatalogError::ParentNotFound)?;
+            if entry.dataset_type != DatasetType::Filesystem {
+                return Err(CatalogError::ParentNotFilesystem);
             }
         }
 

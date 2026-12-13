@@ -89,3 +89,15 @@ Proof. reflexivity. Qed.
 
 Print Assumptions nested_create_requires_filesystem_parent.
 Print Assumptions top_level_create_does_not_require_a_parent.
+
+(* Rename uses the same destination-parent rule as create. Rejected moves
+   leave the entire catalog unchanged; a top-level move still has no parent. *)
+Definition rename_catalog {A : Type} nested parent (before proposed : A) :=
+  if create_parent_allowed nested parent then proposed else before.
+
+Theorem rename_under_nonfilesystem_preserves_catalog {A : Type} parent (before proposed : A) :
+  parent <> Some ParentFilesystem ->
+  rename_catalog true parent before proposed = before.
+Proof. destruct parent as [[]|]; simpl; intuition congruence. Qed.
+
+Print Assumptions rename_under_nonfilesystem_preserves_catalog.
