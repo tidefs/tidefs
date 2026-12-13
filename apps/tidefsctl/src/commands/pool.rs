@@ -1123,11 +1123,9 @@ fn handle_pool_import(
         );
     };
 
-    let exact_mountpoint = mountpoint.as_ref().map(|path| {
-        path.to_str().unwrap_or_else(|| {
-            exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
-        })
-    });
+    if let Some(path) = mountpoint.as_ref().filter(|path| path.to_str().is_none()) {
+        exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
+    }
     if foreground {
         if !no_mount && mountpoint.is_none() {
             eprintln!("tidefsctl pool import: --foreground requires --mountpoint or --no-mount");
@@ -1141,20 +1139,6 @@ fn handle_pool_import(
         );
         return;
     }
-
-    let mut owner_args = live_args;
-    if let Some(exact) = exact_mountpoint {
-        owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
-    }
-    owner_args.0.insert(
-        "devices".to_string(),
-        LivePoolAdminArg::Array(
-            devices
-                .iter()
-                .map(|path| LivePoolAdminArg::String(path.display().to_string()))
-                .collect(),
-        ),
-    );
 
     let config = named_device_pool_config(&devices, &pool_name)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error));
@@ -1172,6 +1156,24 @@ fn handle_pool_import(
         #[cfg(target_os = "linux")]
         tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        let mut owner_args = live_args;
+        if let Some(path) = &mountpoint {
+            // The owner resolves the mountpoint, but its working directory
+            // is not the importing client's working directory.
+            let absolute = std::path::absolute(path).unwrap_or_else(|error| {
+                exit_pool_import_error(&pool_name, json, &format!("resolve mountpoint {path:?}: {error}"));
+            });
+            let exact = absolute.to_str().unwrap_or_else(|| {
+                exit_pool_import_error(&pool_name, json, &format!("mountpoint {absolute:?} is not valid UTF-8"));
+            });
+            owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
+        }
+        owner_args.0.insert(
+            "devices".into(),
+            LivePoolAdminArg::Array(devices.iter()
+                .map(|path| LivePoolAdminArg::String(path.display().to_string()))
+                .collect()),
+        );
         super::live_owner::route_imported_with_format_and_args(
             "pool", "import", &pool_name, config.pool_uuid, json, owner_args,
         );
