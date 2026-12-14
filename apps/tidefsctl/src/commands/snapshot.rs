@@ -1690,6 +1690,14 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
         );
     };
     let (_, name) = target.rsplit_once('@').expect("parsed snapshot target");
+    let response = |created: CreatedSnapshot| match created {
+        CreatedSnapshot::Volume(summary) => format!("{} created", volume_snapshot_line(&summary)),
+        CreatedSnapshot::Filesystem(summary) => format!(
+            "snapshot '{}' (source tx={}, source gen={}, created gen={}) created",
+            if source == "root" { &summary.name } else { &target },
+            summary.source_transaction_id, summary.source_generation, summary.created_at_generation,
+        ),
+    };
     let created = with_admitted_snapshot_mutation(
         &pool, devices, "create", live_args,
         |read_only, options| inspect_offline_snapshot_create(read_only, options, &source, &target, name),
@@ -1704,16 +1712,9 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
                 },
             ),
         },
+        |created| Some(response(created)),
     ).unwrap_or_else(|error| volume_snapshot_exit("create", error, false));
-    let response = match created {
-        CreatedSnapshot::Volume(summary) => format!("{} created", volume_snapshot_line(&summary)),
-        CreatedSnapshot::Filesystem(summary) => format!(
-            "snapshot '{}' (source tx={}, source gen={}, created gen={}) created",
-            if source == "root" { &summary.name } else { &target },
-            summary.source_transaction_id, summary.source_generation, summary.created_at_generation,
-        ),
-    };
-    print_exported_snapshot_confirmation("create", "creation", &pool, &target, &response);
+    print_exported_snapshot_confirmation("create", "creation", &pool, &target, &response(created));
 }
 
 enum OfflineSnapshotCreate {
@@ -1924,6 +1925,7 @@ fn rollback_exported_snapshot(
                 ))
             }
         },
+        Some,
     )
 }
 
@@ -1945,11 +1947,18 @@ fn release_snapshot_claim_for_recovery(
 fn finish_offline_snapshot_mutation<T>(
     result: Result<T, String>,
     exported: Result<(), tidefs_pool_import::ImportError>,
+    confirmed_receipt: impl FnOnce(T) -> Option<String>,
 ) -> Result<T, String> {
     match (result, exported) {
         (result, Ok(())) => result,
         (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
-            let mutation = result.err().unwrap_or_else(|| "snapshot change committed".into());
+            let mutation = match result {
+                Ok(value) => match confirmed_receipt(value) {
+                    Some(receipt) => format!("snapshot change committed: {receipt}"),
+                    None => "snapshot change committed".into(),
+                },
+                Err(refusal) => refusal,
+            };
             Err(format!("{mutation}; {error}; inspect the local import claim before re-importing the Pool"))
         }
         (Ok(_), Err(error)) => Err(offline_snapshot_reopen(format!("export Pool: {error}"))),
@@ -1964,6 +1973,7 @@ fn with_admitted_snapshot_mutation<S, T>(
     live_args: LivePoolAdminArgs,
     check: impl FnOnce(Pool, &StoreOptions) -> Result<S, String>,
     apply: impl FnOnce(Pool, StoreOptions, S) -> Result<T, OfflineSnapshotError>,
+    confirmed_receipt: impl FnOnce(T) -> Option<String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_args(
@@ -2020,7 +2030,7 @@ fn with_admitted_snapshot_mutation<S, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Ok(value) => Ok(value),
     };
-    finish_offline_snapshot_mutation(result, owner.export_offline())
+    finish_offline_snapshot_mutation(result, owner.export_offline(), confirmed_receipt)
 }
 
 fn rollback_offline_filesystem(
@@ -2156,6 +2166,7 @@ fn handle_snapshot_destroy(target: NamedSnapshotTarget, devices: Option<&[PathBu
                     super::dataset::volume_reclaim_line(&result.reclaim)))
             }
         },
+        Some,
     ).unwrap_or_else(|error| volume_snapshot_exit("destroy", error, false));
     print_exported_snapshot_confirmation("destroy", "deletion", &target.pool, &target.target, &response);
 }
@@ -2505,6 +2516,7 @@ fn change_exported_volume_clone<A, R>(
             inspect(&runtime)
         },
         |pool, _, admitted| mutate_volume_snapshot(pool, |runtime| apply(runtime, admitted)),
+        |_| None,
     )
 }
 
@@ -3099,7 +3111,7 @@ fn change_exported_filesystem_snapshot<A, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_snapshot_claim_for_recovery(owner, error)),
     };
-    finish_offline_snapshot_mutation(result, owner.export_offline())
+    finish_offline_snapshot_mutation(result, owner.export_offline(), |_| None)
 }
 
 fn mutate_admitted_filesystem_snapshot<T>(

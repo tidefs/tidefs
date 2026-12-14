@@ -398,6 +398,27 @@ Proof. reflexivity. Qed.
 Print Assumptions confirmed_snapshot_with_retained_claim_is_not_success.
 Print Assumptions refused_snapshot_with_retained_claim_is_not_confirmed.
 
+(* Exact mutation evidence may accompany the retained claim diagnostic; it
+   does not certify that the claim was released. *)
+Definition offline_snapshot_retained_claim_receipt {Receipt : Type}
+    (confirmed : option Receipt) labels_verified claim_removed :=
+  if verified_labels_with_retained_claim labels_verified claim_removed
+  then confirmed else None.
+
+Theorem offline_snapshot_claim_failure_keeps_exact_receipt {Receipt : Type}
+    (receipt : Receipt) :
+  offline_snapshot_retained_claim_receipt (Some receipt) true false = Some receipt /\
+  offline_snapshot_mutation_report true true false = (true, true, false).
+Proof. split; reflexivity. Qed.
+
+Theorem offline_snapshot_refusal_has_no_retained_claim_receipt {Receipt : Type}
+    labels_verified claim_removed :
+  @offline_snapshot_retained_claim_receipt Receipt None labels_verified claim_removed = None.
+Proof. destruct labels_verified, claim_removed; reflexivity. Qed.
+
+Print Assumptions offline_snapshot_claim_failure_keeps_exact_receipt.
+Print Assumptions offline_snapshot_refusal_has_no_retained_claim_receipt.
+
 (* A refusal may name the original selection, even if the opened roster
    is incomplete or changes. It never certifies the exported state. *)
 Definition offline_export_json_identity {UUID : Type} (selected : option UUID)
