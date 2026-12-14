@@ -1263,3 +1263,57 @@ rerun the same paired durable cycles before widening scope.
 | 24-run stage timing and exact recovery batch | `88752d8a1531f6e9c251a5e4c3dfdac78d1227efd787dceef6d63eb7a2a2f3d0` |
 | Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `707e28e81ec061ed1117821aaa56098bbb0ef2b890da1512b6a3e6c2652f1421` |
 | Filesystem release check without the probe feature | `d75d103f8e4ad0c5136d9c0413fc4cc575460fce51d53bb0e6b0c4831876f101` |
+
+## Seal two overwrites together
+
+The mounted trial sealed two first-chunk overwrites in one immutable
+Pool batch. Each of the two manifests received its own new leaf and
+retained its own second chunk. The Pool supplied the receipt generations
+and verified the bytes before replying. A subsequent mount-wide barrier
+selected one filesystem root. This was a two-inode test on a singleton
+raw member with Pool-backed allocation limits, not a production route.
+
+Each benchmark batch ran six repetitions of three arms for both
+compressible and dense input, with eight warmup groups and 64 measured
+groups per run. All arms used a fresh 512 MiB member, the same allocation
+and codec policy, and the same counted FUSE `fsync`. The fixture checked
+the old root before the first `fsync`, the new bytes after it, and exact
+recovery of both files and codec bodies at the end. The profiler counted
+one strict member barrier and readback for the batched arm, against two
+for each control. On the shared path, the member-barrier p50 fell from
+2.215 to 1.548 ms per compressible pair and from 4.143 to 2.561 ms per
+dense pair. Final publication still took about 9 ms per pair.
+
+| Input | Cycle p50: ordinary / two seals / one seal, ms | One-seal throughput vs ordinary | One-seal throughput vs two seals |
+| --- | ---: | ---: | ---: |
+| Compressible | 16.937 / 15.289 / 14.335 | +12.33% | +5.50% |
+| Dense | 18.729 / 19.214 / 20.003 | −0.88% | +11.88% |
+
+The table reports the timing-disabled batch on the fault-qualified
+executable. Cycle times are medians of run p50s; throughput changes are
+medians of paired differences. Dense throughput versus ordinary varied
+from −18.31% to +9.85%, and the profiled batch had a different ranking.
+Keep the prototype off `master`; the result does not establish a general
+throughput gain or a matched OpenZFS result.
+
+In three mounted failure runs, the test injected a member barrier error,
+a strict readback error, or a failure after the first inode installation.
+Both writers and the subsequent `fsync` returned `EIO` in each run.
+Read-only and repair-writeback imports recovered the exact old root and
+both old files. The [model](../../proofs/local-root/SingleMemberSealPair.v)
+checks rejection of crossed leaf identities and the abstract seal,
+installation, fence and selection transitions. It does not model sector
+tears. The fixture refuses both unadmitted requests if either preparation
+fails and may return `EAGAIN` to the clean request. It does not establish
+production progress for a lone writer or a canceling or lost peer.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Profiled experiment revision | `7ba7eb36f2ab8b4b3debc8f9d7d29c1d622ad02d` |
+| Profiled executable | `cd32b76652c147371749f85a1fb39a21f51c33289c66d569cc04056e6df4b906` |
+| Profiled 36-run matrix | `698f9fe2dd969644ee30e9e4302745b06e2b630cf9d37d2387665fbc2aebb759` |
+| Fault-qualified experiment revision | `d074f55e6d80e3973a132497194c9c9104afddc1` |
+| Fault-qualified executable | `c69873f2bf181903d856ba50238521d305f2d6c213da636803b626cda3d473dc` |
+| 36-run matrix with timing disabled | `bfa8caebdfc88104378216674b2610d19960531346ad15e83f1cb719f1d196a0` |
+| Three mounted failure cuts and exact imports | `95439eea0129424462b5d254f9fc448387b246513fca256bf9b0a02e01a9d88e` |
+| Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `ec76f457d68625a248564fd78769c7caebac7a33491eb7561387ee04d2f8d666` |

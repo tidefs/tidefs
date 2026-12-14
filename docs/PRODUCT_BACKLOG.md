@@ -19455,8 +19455,10 @@ it delivered no throughput gain. The [stage timings](../validation/mounted-succe
 put more time in serial materialization and publication than in codec
 work or the measured transport operations. Keep the fixture off `master`.
 The [staging breakdown](../validation/mounted-successor-ingress/README.md#count-member-barriers-within-staging)
-found two strict member seals. Test one data batch for both manifests
-before widening the route.
+found two strict member seals. The [single-seal experiment](../validation/mounted-successor-ingress/README.md#seal-two-overwrites-together)
+retained exact recovery and improved compressible throughput, but did not
+beat ordinary writes consistently. Keep it experimental and target the
+remaining root publication cost before widening the route.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
