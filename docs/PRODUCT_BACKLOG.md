@@ -28776,6 +28776,11 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
+**Taken — Pool cache delivery: time the verified device tier on a RAM miss.**
+Compare the same reader with disk enabled and disabled, using alternating
+blocks to miss RAM and repeated reads to check the RAM hit path. Keep this
+separate from RBD qualification and from cluster-wide disk credits.
+
 **Experimental — share node disk pages between local packs and peer readers.**
 In the [Linux ublk trial](../validation/clustered-ublk-cut/README.md#share-node-disk-pages-with-a-local-pack),
 a local pack and a clustered reader used separate ext4 filesystems and one
