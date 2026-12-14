@@ -23441,6 +23441,8 @@ chunk decompression from filesystem frame parsing. Check a direct
 chunk's expected identity before decoding its payload. Keep dedup lookup
 and fingerprint checks with the caller. Test decoding Zstd directly into
 the bounded manifest output without a separate streaming history buffer.
+Use the same exact length in allocation receipt checks that already have a
+chunk reference. Leave replacement-key checks without a reference unchanged.
 This does not add a worker or change the wire format.
 
 **The private hosted checkpoint did not select a later unsynced write.**
