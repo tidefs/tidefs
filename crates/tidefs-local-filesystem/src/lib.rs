@@ -3443,7 +3443,9 @@ impl SharedPoolDatasetOwner {
                 *slot = None;
             }
         }
+        let turn = owner.store.offer_mounted_volume_read();
         let result = f(&mut owner.owner);
+        drop(turn);
         if result.is_err() {
             self.open_file_reads.lock().unwrap().fill(None);
         } else if synchronized_file {

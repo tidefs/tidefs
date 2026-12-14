@@ -2505,14 +2505,20 @@ struct MirrorMapRoot {
     digest: [u8; 32],
 }
 
-pub struct ObservedMirrorMapNode([ObservedMemberNode; 2]);
+#[derive(PartialEq, Eq)]
+pub struct ObservedMirrorMapNode {
+    births: [RawReceiptIdentity; 2],
+    digest: [u8; 32],
+    // Both verified payloads are byte-identical.
+    checksum: Option<tidefs_checksum_tree::ObjectDigest>,
+}
 
 impl ObservedMirrorMapNode {
     pub fn is_current(&self, pool: &Pool) -> bool {
-        let key = self.0[0].birth.payload.key;
-        pool.raw_mirror_receipt_identities(IoClass::Data, key) == Some(self.0.each_ref().map(|copy| copy.birth))
-            && self.0.iter().zip(&pool.devices).all(|(copy, member)| {
-                member.store().expected_read_checksum(key).is_none_or(|expected| copy.checksum == Some(expected))
+        let key = self.births[0].payload.key;
+        pool.raw_mirror_receipt_identities(IoClass::Data, key) == Some(self.births)
+            && pool.devices.iter().all(|member| {
+                member.store().expected_read_checksum(key).is_none_or(|expected| self.checksum == Some(expected))
             })
     }
 }
@@ -2553,29 +2559,33 @@ impl MirrorMapWalk<'_> {
             let [a, b] = &self.pair.readers;
             [a.edge_birth(copies[0], key)?, b.edge_birth(copies[1], key)?]
         };
-        self.read_node(births, digest)
+        read_mirror_node(self.pair.readers.each_ref().map(PinnedMemberNodeReader::frames),
+                         self.pair.reserved_generation, births, digest)
     }
+}
 
-    fn read_node(&self, [left, right]: [RawReceiptIdentity; 2], digest: [u8; 32])
-        -> Option<(ObservedMirrorMapNode, Vec<u8>)>
+fn read_mirror_node(
+    [a, b]: [NodeFrames<'_>; 2], reserved_generation: u64,
+    [left, right]: [RawReceiptIdentity; 2], digest: [u8; 32],
+) -> Option<(ObservedMirrorMapNode, Vec<u8>)> {
+    let receipt = a.read_node_receipt(left).ok()??;
+    let other = b.read_node_receipt(right).ok()??;
+    if receipt != other || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
+        || receipt.epoch != left.topology || receipt.epoch != right.topology
+        || receipt.generation > reserved_generation || receipt.payload_digest != digest
+        || ![left, right].into_iter().all(|birth| {
+            receipt.payload_len == birth.payload.payload_len
+                && receipt.targets.iter().any(|target| target.device_guid == birth.member)
+        })
     {
-        let [a, b] = &self.pair.readers;
-        let receipt = a.read_node_receipt(left).ok()??;
-        let other = b.read_node_receipt(right).ok()??;
-        if receipt != other || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
-            || receipt.epoch != left.topology || receipt.epoch != right.topology
-            || receipt.generation > self.pair.reserved_generation || receipt.payload_digest != digest
-            || ![left, right].into_iter().all(|birth| {
-                receipt.payload_len == birth.payload.payload_len
-                    && receipt.targets.iter().any(|target| target.device_guid == birth.member)
-            })
-        {
-            return None;
-        }
-        let (left, bytes) = a.read_node_payload(left, &receipt).ok()??;
-        let (right, peer) = b.read_node_payload(right, &receipt).ok()??;
-        (bytes == peer).then_some((ObservedMirrorMapNode([left, right]), bytes))
+        return None;
     }
+    let (left, bytes) = a.read_node_payload(left, &receipt).ok()??;
+    let (right, peer) = b.read_node_payload(right, &receipt).ok()??;
+    let node = ObservedMirrorMapNode {
+        births: [left.birth, right.birth], digest, checksum: left.checksum.or(right.checksum),
+    };
+    (bytes == peer).then_some((node, bytes))
 }
 
 #[derive(Clone, Copy)]
@@ -2773,19 +2783,13 @@ fn walk_map_descendants<T, const N: usize>(
     }
 }
 
-impl PinnedMemberNodeReader {
-    fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
-        let Some(receipt) = self.read_node_receipt(birth)? else { return Ok(None); };
-        let [target] = receipt.targets.as_slice() else { return Ok(None); };
-        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
-            || receipt.epoch != birth.topology || target.device_guid != birth.member
-            || receipt.payload_len != birth.payload.payload_len || receipt.payload_digest != digest
-        {
-            return Ok(None);
-        }
-        self.read_node_payload(birth, &receipt)
-    }
+struct NodeFrames<'a> {
+    lease: &'a crate::store::RawReadLease,
+    accounting: &'a crate::device::SingleReadAccounting,
+    read_checksum: bool,
+}
 
+impl NodeFrames<'_> {
     fn read_node_receipt(&self, birth: RawReceiptIdentity) -> Result<Option<PlacementReceipt>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
             return Ok(None);
@@ -2806,6 +2810,25 @@ impl PinnedMemberNodeReader {
             &bytes, &tidefs_checksum_tree::DomainTag::ReadVerify.derive_key(),
         ));
         Ok(Some((ObservedMemberNode { birth, checksum }, bytes)))
+    }
+}
+
+impl PinnedMemberNodeReader {
+    fn frames(&self) -> NodeFrames<'_> {
+        NodeFrames { lease: &self.lease, accounting: &self.accounting, read_checksum: self.read_checksum }
+    }
+
+    fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
+        let frames = self.frames();
+        let Some(receipt) = frames.read_node_receipt(birth)? else { return Ok(None); };
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != birth.topology || target.device_guid != birth.member
+            || receipt.payload_len != birth.payload.payload_len || receipt.payload_digest != digest
+        {
+            return Ok(None);
+        }
+        frames.read_node_payload(birth, &receipt)
     }
 
     fn read_edge(&self, root: RawReceiptIdentity, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
@@ -2945,19 +2968,72 @@ impl<const N: usize> PreparedMirrorPayloadRead<N> {
 }
 
 impl PreparedMirrorPayloadRead<1> {
+    /// Recheck the exact plan under its original Pool before offering a
+    /// repeat read. This does not read media or acquire a generation pin.
+    fn is_current(&self, pool: &Pool) -> bool {
+        let births = self.pinned.births[0];
+        let key = births[0].payload.key;
+        !pool.read_only && !pool.mutation_requires_reopen()
+            && self.pinned.reserved_through <= pool.reserved_placement_receipt_generation_through
+            && pool.raw_mirror_receipt_identities(IoClass::Data, key) == Some(births)
+            && self.pinned.members.iter().zip(&pool.devices).all(|(member, device)| {
+                let slot = &member.slots[0];
+                member.lease.belongs_to(device.store())
+                    && slot.payload.checksum_is_current(device.store())
+                    && slot.receipt.checksum_is_current(device.store())
+            })
+    }
+
+    /// Read once and release both pins, retaining only an unpinned plan.
+    pub fn read_and_park(mut self: Box<Self>) -> Option<(Vec<u8>, ParkedMirrorRead)> {
+        let bytes = self.read_selected()?;
+        Some((bytes, ParkedMirrorRead(self)))
+    }
+
+    fn read_selected(&mut self) -> Option<Vec<u8>> {
+        let (target, receipt) = self.select(0)?;
+        self.pinned.members[1 - target].lease.park();
+        let preferred = &mut self.pinned.members[target];
+        let bytes = preferred.read_payload(0, &receipt)?;
+        preferred.lease.park();
+        Some(bytes)
+    }
+
     /// Both copies must agree before reading the preferred payload. No pin
     /// survives a refusal, and the peer pin is not needed for the payload.
-    pub fn read(self) -> Option<Vec<u8>> {
-        let (target, receipt) = self.select(0)?;
-        let [left, right] = self.pinned.members;
-        let member = if target == 0 {
-            drop(right);
-            left
-        } else {
-            drop(left);
-            right
-        };
-        member.read_payload(0, &receipt)
+    pub fn read(mut self) -> Option<Vec<u8>> {
+        self.read_selected()
+    }
+
+    /// A repeat read must authenticate each original edge on both members.
+    /// Use the allocation pins for the entire walk; no new slot lookup.
+    pub fn verifies_map_node(&self, node: &ObservedMirrorMapNode) -> bool {
+        let members = &self.pinned.members;
+        if !node.births.iter().zip(self.pinned.births[0]).all(|(map, data)| {
+            map.member == data.member && map.topology == data.topology
+        }) {
+            return false;
+        }
+        let frames = members.each_ref().map(|member| NodeFrames {
+            lease: &member.lease, accounting: &member.accounting, read_checksum: node.checksum.is_some(),
+        });
+        read_mirror_node(frames, self.pinned.reserved_through, node.births, node.digest)
+            .is_some_and(|(observed, _)| &observed == node)
+    }
+}
+
+/// Owns the same member descriptions but no active pins. Resume only
+/// during the owner interval that rechecked this plan and its map.
+pub struct ParkedMirrorRead(Box<PreparedMirrorPayloadRead>);
+
+impl ParkedMirrorRead {
+    pub fn is_current(&self, pool: &Pool) -> bool {
+        self.0.is_current(pool)
+    }
+
+    pub fn resume(mut self) -> Option<Box<PreparedMirrorPayloadRead>> {
+        // Drop releases the first lease on a partial refusal.
+        self.0.pinned.members.iter_mut().all(|m| m.lease.resume()).then_some(self.0)
     }
 }
 

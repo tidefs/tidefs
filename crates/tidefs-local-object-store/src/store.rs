@@ -973,6 +973,10 @@ pub(crate) struct LeasedRawRecord {
 }
 
 impl LeasedRawRecord {
+    pub(crate) fn checksum_is_current(&self, store: &LocalObjectStore) -> bool {
+        self.checksum == store.expected_read_checksum(self.location.key)
+    }
+
     pub(crate) fn is_at(&self, location: ObjectLocation) -> bool {
         self.location == location
     }
@@ -990,6 +994,10 @@ impl RawReadLease {
     // Low two bits: 0 idle, 1 or 2 detached readers, 3 exclusive.
     const PIN_MASK: u64 = 3;
     const EXCLUSIVE: u64 = 3;
+
+    pub(crate) fn belongs_to(&self, store: &LocalObjectStore) -> bool {
+        Arc::ptr_eq(&self.generation, &store.raw_read_generation)
+    }
 
     pub(crate) fn park(&mut self) {
         if self.held {

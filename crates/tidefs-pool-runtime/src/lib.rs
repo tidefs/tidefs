@@ -45,6 +45,8 @@ use tidefs_local_object_store::{
 mod ingest_startup;
 mod replicated_volume;
 mod volume_ranges;
+mod volume_read_turn;
+pub use volume_read_turn::{MountedFileTurn, MountedVolumeRead};
 #[cfg(target_os = "linux")]
 mod volume_packs;
 mod volume_retirement;
@@ -259,6 +261,7 @@ struct ActiveVolumeExports {
     paths: Mutex<BTreeMap<DatasetId, String>>,
     // Scheduling only. No bytes or authority cross this atomic.
     writeback_generation: AtomicU64,
+    repeat: Mutex<volume_read_turn::Slot>,
 }
 
 impl ActiveVolumeExports {
@@ -308,6 +311,7 @@ struct VolumeExportPin {
 
 impl Drop for VolumeExportPin {
     fn drop(&mut self) {
+        self.owner.discard_repeat(self.dataset_id);
         self.owner
             .paths
             .lock()
@@ -5178,6 +5182,7 @@ pub struct PreparedVolumeMapRead<'a> {
 #[must_use]
 pub struct ResolvedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
+    chunk: u64,
     within: usize,
     len: usize,
     path: ResolvedVolumePath,
@@ -5250,7 +5255,7 @@ impl<'a> PreparedVolumeMapRead<'a> {
                 ResolvedVolumePath::Mirror(Box::new(ResolvedVolumeLeaves::decode(observed?)?))
             }
         };
-        Some(ResolvedVolumeMapRead { volume, within, len, path })
+        Some(ResolvedVolumeMapRead { volume, chunk, within, len, path })
     }
 }
 
@@ -5307,7 +5312,7 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 {
                     return Ok(None);
                 }
-                let [left, right] = path.leaves;
+                let [left, right] = &path.leaves;
                 let left_spans = left.as_ref().map_or(&[][..], |(_, spans)| {
                     overlapping_volume_spans(spans, self.within, self.within + first_len)
                 });
@@ -5326,7 +5331,19 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     }
                     _ => None,
                 };
-                if let Some(read) = read {
+                if let Some(mut read) = read {
+                    if !defer_pair_receipt && self.len == first_len {
+                        if let (VolumeAllocationRead::Mirror(_, repeat), VolumeReadOutput::Range {
+                            second: None, padding: None, ..
+                        }) = (&mut read.plan, &read.output) {
+                            // Reuse the path box, not the decoded rows or any media bytes.
+                            let mut path = path;
+                            if let Some((_, spans)) = &mut path.leaves[0] {
+                                *spans = Vec::new();
+                            }
+                            *repeat = Some((self.chunk, self.within, path));
+                        }
+                    }
                     return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
                         _volume: self.volume, deferred_range_receipt: false, edit: None, read,
                     })));
@@ -5334,10 +5351,10 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 let mut bytes = vec![0; self.len];
                 let (prefix, suffix) = bytes.split_at_mut(first_len);
                 if let Some((_, spans)) = left {
-                    read_volume_spans(pool, &spans, self.within, prefix)?;
+                    read_volume_spans(pool, spans, self.within, prefix)?;
                 }
                 if let Some((_, spans)) = right {
-                    read_volume_spans(pool, &spans, 0, suffix)?;
+                    read_volume_spans(pool, spans, 0, suffix)?;
                 }
                 return Ok(Some(LocalExportBlockRead::Complete(bytes)));
             }
@@ -5464,7 +5481,7 @@ struct VolumeReadPlan {
 
 enum VolumeAllocationRead {
     Member(PreparedMemberReads),
-    Mirror(Box<PreparedMirrorPayloadRead>),
+    Mirror(Box<PreparedMirrorPayloadRead>, Option<volume_read_turn::RepeatPath>),
     MirrorPair(Box<PreparedMirrorPayloadRead<2>>),
 }
 
@@ -5476,7 +5493,7 @@ impl From<PreparedMemberReads> for VolumeAllocationRead {
 
 impl From<PreparedMirrorPayloadRead> for VolumeAllocationRead {
     fn from(read: PreparedMirrorPayloadRead) -> Self {
-        Self::Mirror(Box::new(read))
+        Self::Mirror(Box::new(read), None)
     }
 }
 
@@ -5598,7 +5615,7 @@ impl PreparedLocalVolumeRead<'_> {
     /// Signal the pin release before assembling the verified range.
     pub fn read_with_release(self, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
-        let Some(mut payload) = self.read.read_with_release(released)? else { return Ok(None); };
+        let Some(mut payload) = self.read.read_with_release(Some(self._volume), released)? else { return Ok(None); };
         match self.edit {
             None => Ok(Some(payload)),
             Some(StagedReadEdit::Prefix(block)) => {
@@ -5642,15 +5659,33 @@ impl PreparedCommittedVolumeRead {
     }
 }
 
+fn retain_volume_slice(payload: &mut Vec<u8>, first: &std::ops::Range<usize>) -> Result<()> {
+    if first.end > payload.len() {
+        return Err(PoolRuntimeError::InvalidVolume(
+            "prepared volume read exceeds its authenticated allocation",
+        ));
+    }
+    payload.truncate(first.end);
+    payload.drain(..first.start);
+    Ok(())
+}
+
 impl VolumeReadPlan {
     fn read(self) -> Result<Option<Vec<u8>>> {
-        self.read_with_release(|| {})
+        self.read_with_release(None, || {})
     }
 
-    fn read_with_release(self, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
+    fn read_with_release(self, volume: Option<&PoolVolume>, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
         let rows = match self.plan {
             VolumeAllocationRead::Member(plan) => plan.read(None),
-            VolumeAllocationRead::Mirror(plan) => plan.read().map(|bytes| vec![Ok(bytes)]),
+            VolumeAllocationRead::Mirror(plan, repeat) => {
+                if let (Some(volume), Some(path), VolumeReadOutput::Range { first, .. }) = (volume, repeat, &self.output) {
+                    let result = volume.park_after_read(plan, path, first.clone());
+                    released();
+                    return result;
+                }
+                plan.read().map(|bytes| vec![Ok(bytes)])
+            }
             VolumeAllocationRead::MirrorPair(plan) => plan.read().map(|[a, b]| vec![Ok(a), Ok(b)]),
         };
         released();
@@ -5678,13 +5713,7 @@ impl VolumeReadPlan {
                 return Ok(Some(output));
             }
         };
-        if first.end > payload.len() {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "prepared volume read exceeds its authenticated allocation",
-            ));
-        }
-        payload.truncate(first.end);
-        payload.drain(..first.start);
+        retain_volume_slice(&mut payload, &first)?;
         if let Some((gap, range)) = second {
             let second = rows.next().expect("second prepared volume allocation")?;
             let bytes = second.get(range).ok_or(PoolRuntimeError::InvalidVolume(
