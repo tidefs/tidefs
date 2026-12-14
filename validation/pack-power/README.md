@@ -1434,3 +1434,42 @@ This does not qualify performance or change the on-disk format.
 | Stock write console | `bdfbdc0623daa051e51501412e51e99271dd62811c6eb3e72f8c9701fe8d2072` |
 | Integrated CLI | `bb19276a52c6d8e44e5f89e7ec0dc22d7ea7815704995e5af536b74291828a18` |
 | Fixed write console | `585e8e7685bdeca0516ca4fe27e93c14102f596c7b84992386e65411600d969f` |
+
+### Refuse transient device-mapper snapshot pack backing
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL dm-snapshot-backing`
+with `dmsetup`, an enabled device-mapper driver, and the Linux snapshot
+and buffer I/O modules. The guest uses two distinct virtio disks for the
+snapshot origin and copy-on-write data.
+
+On Linux `7.0.0-44-generic`, stock `tidefs/tidefs@debfa5bb9` approved a
+transient snapshot (`N`), selected a sealed pack, and read it on the
+original ublk descriptor. The host killed the guest while that descriptor
+was open. After recreating the same snapshot with the same two disks,
+the configured directory was empty and cold attach failed on the missing
+pack. This is actual loss of the transient mapping after a guest reboot,
+not a failure of the physical disks.
+
+The fixed Pool refuses the transient snapshot before it selects a pack
+directory or creates a pack entry. It accepts a persistent snapshot (`P`)
+and moves a pack without changing the open ublk attachment. After a
+separate guest kill, an outer transient mapping presents the exact inner
+snapshot's sealed inode. Cold attach refuses it without changing the
+raw member hash or creating a block device. With just the persistent
+snapshot, fresh attachment recovers all 64 MiB of live and 64 MiB of
+snapshot bytes and rejects the old attachment instance.
+
+`VolumeHandleRetirement.admitted_dm_snapshot_reports_persistent_metadata`
+checks the required positive metadata observation. Linux reports the
+exception metadata in active status. TideFS uses the status ioctl, not
+the target configuration. Device-mapper-backed packs require access to
+`/dev/mapper/control` and `CAP_SYS_ADMIN`; failure to read complete active
+status refuses custody. This assumes a stable graph and target tables
+during custody. It does not certify every target, guarantee that a COW
+device cannot fill, or change ordinary Pool members or the on-disk format.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock write console | `f7c9047f44bcdb74907cf762a25f6114d0171386fa9b324b3ab7e707db549257` |
+| Stock cold console | `deeed44c46a04819b760e7f92858170f2f25565c812c887c3009394e75e19c9d` |
+| Integrated CLI, `tidefs/tidefs@f16a8ac04` | `ede6797ca7e0b8f46603c6c275b085e576db2393dddb3e09468d9da9d7d75e20` |

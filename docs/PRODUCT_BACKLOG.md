@@ -5,12 +5,11 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — check transient device-mapper snapshot pack backing (snajpagent).**
-Use an ordinary standalone ublk owner and an independent `dm-snapshot`
-origin and COW device to verify why leaf checks alone do not prove pack
-custody. Test Linux refusal on live admission and cold attach; keep a
-persistent snapshot and ordinary linear stacks as recovery controls.
-Do not change ordinary member admission, barriers, or on-disk format.
+**Local ublk packs refuse transient device-mapper snapshots.** Two
+persistent disks do not make a transient snapshot durable. Configuration
+and live custody checks require persistent snapshot metadata; cold
+attach refuses a transient snapshot even when it can read the existing
+seal. See the [matched Linux cut](../validation/pack-power/README.md#refuse-transient-device-mapper-snapshot-pack-backing).
 
 **Local ublk packs require Btrfs write barriers.** The Pool checks the
 held mount at configuration, before moves, and on cold attach. Disabling
