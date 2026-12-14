@@ -1056,6 +1056,48 @@ fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn foreground_import_checks_mount_directory_before_claiming_the_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-directory");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(&uuid);
+    let runtime_dir = Path::new("/run/tidefs/pools").join(&uuid);
+    let nonempty = work.path().join("nonempty");
+    fs::create_dir(&nonempty).unwrap();
+    let payload = nonempty.join("keep");
+    fs::write(&payload, b"host data").unwrap();
+    let alias = work.path().join("alias");
+    std::os::unix::fs::symlink(&nonempty, &alias).unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    for (directory, mode, reason) in [
+        (&nonempty, None, "mountpoint must be an empty directory"),
+        (&alias, Some("--read-only"), "mount path is not a plain directory"),
+        (&pool.mount, None, "No such file or directory"),
+    ] {
+        let trace_path = work.path().join("mount-claim.trace");
+        let output = Command::new("timeout")
+            .args(["--kill-after=2s", "8s", "strace", "--kill-on-exit", "-f", "-P"])
+            .arg(lock_dir).arg("-P").arg(&claim).args(["-e", "trace=%file", "-o"]).arg(&trace_path)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"]).arg(directory)
+            .args(mode).arg("--devices").arg(&pool.member).env(KEY, "42".repeat(32)).output().unwrap();
+        let trace = fs::read_to_string(trace_path).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}; trace: {trace}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(reason) && diagnostic.contains(directory.to_str().unwrap()), "{output:?}");
+        assert!(!trace.contains("/run/tidefs/import"), "touched import custody: {output:?}; trace: {trace}");
+        assert!(!claim.exists() && !runtime_dir.exists() && !pool.mount.exists(), "{output:?}");
+        assert_eq!(fs::read(&payload).unwrap(), b"host data");
+        assert_eq!(fs::read_link(&alias).unwrap(), nonempty);
+        assert_eq!(digest(), before);
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
