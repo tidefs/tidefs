@@ -1856,6 +1856,7 @@ fn print_live_owner_response(
                 (route.command, route.operation),
                 ("dataset", "rename") | ("snapshot", "create" | "destroy" | "prune" | "rollback")
                     | ("snapshot", "bookmark create" | "bookmark delete")
+                    | ("snapshot", "clone-create" | "clone-promote" | "clone-delete")
             ) {
                 let result = {
                     let mut stdout = io::stdout().lock();
