@@ -721,6 +721,61 @@ fn pool_import_reuse_requires_an_exact_receipt() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_import_failure_cannot_print_a_reuse_receipt() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(256 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", "exact", "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member)
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let receipt = json!({
+        "pool_name": "exact", "pool_uuid": uuid, "state": "Active", "operation": "import",
+        "already_owned": true, "owner_kind": "fuse", "pid": 4800, "read_only": false,
+        "mountpoint": null,
+    }).to_string();
+    let malformed = "failed live Pool import response must carry an error, not a report";
+    let refused = "pool is already imported with a writable owner";
+    for machine in [true, false] {
+        for (response, code, reason) in [
+            (LivePoolAdminResponse::command_report_machine_json(1, &receipt), 2, malformed),
+            (LivePoolAdminResponse::command_report_text(1, "pool already imported: exact"), 2, malformed),
+            (LivePoolAdminResponse::error_machine_json(1, refused, r#"{"kind":"mode_conflict"}"#), 1, refused),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let server = serve_reply(root.path(), "exact", &uuid, LivePoolAdminCommand::PoolImport,
+                LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &[
+                "pool", "import", "exact", "--read-only", "--no-mount", "--devices", member.to_str().unwrap(),
+            ], machine);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            if machine {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["pool_uuid"], uuid, "{report}");
+                assert_eq!(report["error"], reason, "{report}");
+                if code == 1 {
+                    assert_eq!(report["kind"], "mode_conflict", "{report}");
+                }
+                for field in ["already_owned", "state", "pid", "mountpoint"] {
+                    assert!(report.get(field).is_none(), "{report}");
+                }
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_import_reuse_requires_the_requested_modes() {
     for json in [true, false] {
         for (flag, read_only, mountpoint, error) in [
