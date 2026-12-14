@@ -43537,6 +43537,11 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
+**Taken — Pool cache delivery: require local pack custody and disk ceilings together.**
+Use the experimental node custody policy and the installed project/group
+quota path. Check an owner loss while the pack is still charged. Keep
+cluster accounting and authoritative packs out of this slice.
+
 **Experimental — guarded auxiliary node policy initialization and resize.**
 The prototype at `tidefs/tidefs@2dda2454a` adds a local-only
 `pool cache-pack-pages` command. Following attachments and their pack
