@@ -2222,10 +2222,31 @@ fn owner_manifest_path(root: &Path, uuid: &[u8; 16]) -> PathBuf {
     root.join(hex_uuid(uuid)).join("owner.json")
 }
 
+fn read_manifest_file(path: &Path) -> io::Result<String> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    // A FIFO can block on open before we can inspect it. Check the same
+    // descriptor we'll read, so replacing the pathname cannot bypass the check.
+    let mut file = std::fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "manifest must be a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 fn read_manifest_if_exists(
     path: &Path,
 ) -> Result<Option<serde_json::Value>, LiveOwnerRequestError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_manifest_file(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -2241,7 +2262,7 @@ fn read_manifest_if_exists(
 }
 
 fn read_manifest(path: &Path) -> Result<serde_json::Value, LiveOwnerRequestError> {
-    let text = std::fs::read_to_string(path).map_err(|err| {
+    let text = read_manifest_file(path).map_err(|err| {
         LiveOwnerRequestError::Unavailable(format!(
             "read live owner manifest {}: {err}",
             path.display()

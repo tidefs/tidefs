@@ -706,6 +706,24 @@ Qed.
 
 Print Assumptions pool_list_requires_matching_live_identity.
 
+(* Discovery can read only a regular file on the opened descriptor. An
+   absent path and an opened special file do not provide manifest bytes. *)
+Inductive owner_manifest_file := ManifestAbsent | ManifestSpecial | ManifestRegular.
+Inductive owner_manifest_action := SkipManifest | RefuseManifest | ReadManifest.
+
+Definition owner_manifest_action_for opened :=
+  match opened with
+  | ManifestAbsent => SkipManifest
+  | ManifestSpecial => RefuseManifest
+  | ManifestRegular => ReadManifest
+  end.
+
+Theorem owner_manifest_read_requires_regular_file opened :
+  owner_manifest_action_for opened = ReadManifest -> opened = ManifestRegular.
+Proof. now destruct opened. Qed.
+
+Print Assumptions owner_manifest_read_requires_regular_file.
+
 (* A full owner queue is not an absent endpoint or a verified inventory row.
    Keep earlier rows, record the error, and continue the inventory. *)
 Inductive inventory_connection := InventoryAbsent | InventoryBusy | InventoryConnected.
