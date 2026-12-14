@@ -651,6 +651,21 @@ Qed.
 
 Print Assumptions live_pool_status_facts_require_matching_live_identity.
 
+(* Reusing a live owner needs the exact identity and a receipt for reuse,
+   not a status reply for the same Pool. Projection happens afterward. *)
+Definition live_pool_import_reuse success expected reply reuse_receipt :=
+  lists_pool success expected reply && reuse_receipt.
+
+Theorem live_import_reuse_requires_exact_receipt success expected reply reuse_receipt :
+  live_pool_import_reuse success expected reply reuse_receipt = true ->
+  success = true /\ reply = Some expected /\ reuse_receipt = true.
+Proof.
+  unfold live_pool_import_reuse. rewrite andb_true_iff. intros [Matches Receipt].
+  apply pool_list_requires_matching_live_identity in Matches. tauto.
+Qed.
+
+Print Assumptions live_import_reuse_requires_exact_receipt.
+
 (* Startup needs identity on the reply as well as the child PID, carrier
    and mountpoint. Matching process attributes do not identify a Pool. *)
 Definition launched_pool_ready success expected reply pid carrier mountpoint :=

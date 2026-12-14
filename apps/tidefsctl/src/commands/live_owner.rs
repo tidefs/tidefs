@@ -957,13 +957,16 @@ fn parse_identified_status_reply(
         return Err(malformed("expected a machine JSON Pool status reply"));
     };
     let value = parse_live_owner_machine_json(body)?;
-    if route.pool_uuid.is_none()
-        || manifest_pool_name(&value) != Some(route.pool)
-        || manifest_pool_uuid_bytes(&value) != route.pool_uuid
-    {
+    if !reply_confirms_pool(&value, route) {
         return Err(malformed("live status reply did not confirm the requested Pool name and UUID"));
     }
     Ok(value)
+}
+
+fn reply_confirms_pool(value: &serde_json::Value, route: &LivePoolRoute<'_>) -> bool {
+    route.pool_uuid.is_some()
+        && manifest_pool_name(value) == Some(route.pool)
+        && manifest_pool_uuid_bytes(value) == route.pool_uuid
 }
 
 fn append_inventory_json(
@@ -1147,6 +1150,10 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    if exit_code == 0 && (route.command, route.operation) == ("pool", "import") {
+        print_live_import_receipt(&response.body, route)?;
+        return Ok(exit_code);
+    }
     let checked_status = if exit_code == 0
         && matches!((route.command, route.operation), ("pool" | "device", "status"))
     {
@@ -1572,13 +1579,55 @@ fn print_live_owner_status_classification(route: &LivePoolRoute<'_>) {
     }
 }
 
+fn print_live_import_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<(), LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON Pool import receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) {
+        return Err(malformed(
+            "live import receipt did not confirm the requested Pool name and UUID",
+        ));
+    }
+    if value["operation"].as_str() != Some("import")
+        || value["state"].as_str() != Some("Active")
+        || value["already_owned"].as_bool() != Some(true)
+    {
+        return Err(malformed("live import receipt did not confirm reuse of an active Pool owner"));
+    }
+    let (Some(kind), Some(pid), Some(read_only)) = (
+        value["owner_kind"].as_str(),
+        value["pid"].as_u64(),
+        value["read_only"].as_bool(),
+    ) else {
+        return Err(malformed("live import receipt is missing owner details"));
+    };
+    let mountpoint = match value.get("mountpoint") {
+        Some(serde_json::Value::Null) => "not mounted",
+        Some(serde_json::Value::String(path)) => path,
+        _ => return Err(malformed("live import receipt is missing its mountpoint field")),
+    };
+    if route.json {
+        println!("{value:#}");
+    } else {
+        let mode = if read_only { "read-only" } else { "read-write" };
+        println!("pool already imported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}", route.pool);
+    }
+    Ok(())
+}
+
 fn live_owner_request(
     route: &LivePoolRoute<'_>,
 ) -> Result<LivePoolAdminRequest, LiveOwnerRequestError> {
     let command = LivePoolAdminCommand::from_parts(route.command, route.operation)
         .map_err(live_admin_error_to_request_error)?;
     let mut request = LivePoolAdminRequest::new(command, route.pool);
-    request.output = if route.json {
+    // Request the same structured import receipt for both CLI projections.
+    request.output = if route.json || command == LivePoolAdminCommand::PoolImport {
         LivePoolAdminOutput::MachineJson
     } else {
         LivePoolAdminOutput::Human
