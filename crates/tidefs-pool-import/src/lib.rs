@@ -2411,7 +2411,7 @@ struct DeviceHandle {
 impl DeviceHandle {
     /// Open a leaf device for read/write.
     fn open_rw(device_path: &Path, device_index: u32) -> Result<Self, ImportError> {
-        let file = tidefs_pool_scan::open_member_read_write(device_path)
+        let (file, _, _) = tidefs_pool_scan::open_member_read_write(device_path)
             .map_err(|e| ImportError::DeviceOpen {
                 device_path: device_path.to_path_buf(),
                 msg: format!("{e}"),

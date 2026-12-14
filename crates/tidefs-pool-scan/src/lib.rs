@@ -2129,8 +2129,8 @@ pub fn open_member_read_only(path: &Path) -> std::io::Result<(fs::File, fs::Meta
 }
 
 /// Open an existing member read/write with the same descriptor check as a scan.
-pub fn open_member_read_write(path: &Path) -> std::io::Result<fs::File> {
-    open_member(path, true).map(|(file, _, _)| file)
+pub fn open_member_read_write(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {
+    open_member(path, true)
 }
 
 fn open_member(path: &Path, write: bool) -> std::io::Result<(fs::File, fs::Metadata, PoolDeviceBacking)> {

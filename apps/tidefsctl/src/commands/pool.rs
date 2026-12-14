@@ -868,22 +868,11 @@ fn handle_pool_create(
         encryption_key,
     };
 
-    let create = if zero {
-        PoolCreator::create_pool_zeroed
-    } else {
-        PoolCreator::create_pool
-    };
-    let result = if encrypt_pool {
-        PoolCreator::create_pool_with_envelope(
-            &devices,
-            &config,
-            zero,
-            encryption_envelope.as_deref().expect("checked envelope path"),
-            &root_auth_key.expect("checked encryption key before create").as_bytes32(),
-        )
-    } else {
-        create(&devices, &config)
-    };
+    let wrapping_key = encrypt_pool.then(|| {
+        root_auth_key.expect("checked encryption key before create").as_bytes32()
+    });
+    let envelope = encryption_envelope.as_deref().zip(wrapping_key.as_ref());
+    let result = PoolCreator::create_pool_with_media_policy(&devices, &config, file_devices, zero, envelope);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(err) => {

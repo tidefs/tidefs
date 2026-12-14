@@ -9,7 +9,7 @@
 //! a valid starting epoch.
 
 use std::collections::BTreeSet;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
@@ -418,21 +418,12 @@ impl CreationDevice {
     /// Open a pool device for creation. Fails if the path does not exist,
     /// is not a block device or regular file, or cannot be opened read/write.
     fn open(path: &Path, device_index: u32) -> Result<Self, CreateError> {
-        let backing = tidefs_pool_scan::classify_pool_device_backing(path).map_err(|e| {
+        let (mut file, metadata, backing) = tidefs_pool_scan::open_member_read_write(path).map_err(|e| {
             CreateError::DeviceOpen {
                 device_path: path.to_path_buf(),
                 msg: format!("{e}"),
             }
         })?;
-
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|e| CreateError::DeviceOpen {
-                device_path: path.to_path_buf(),
-                msg: format!("{e}"),
-            })?;
 
         flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| match error {
             Errno::WOULDBLOCK => CreateError::DeviceLockBusy {
@@ -449,10 +440,6 @@ impl CreationDevice {
                 device_path: path.to_path_buf(),
                 msg: format!("device capacity: {e}"),
             })?;
-        let metadata = file.metadata().map_err(|e| CreateError::DeviceOpen {
-            device_path: path.to_path_buf(),
-            msg: format!("device identity: {e}"),
-        })?;
         let media_identity = match backing {
             PoolDeviceBacking::BlockDevice => (1, metadata.rdev(), 0),
             PoolDeviceBacking::RegularFileDev => (2, metadata.dev(), metadata.ino()),
@@ -1006,36 +993,28 @@ impl PoolCreator {
         devices: &[PathBuf],
         config: &PoolCreateConfig,
     ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, false, None, filesystem_uuid)
+        Self::create_pool_with_media_policy(devices, config, true, false, None)
     }
 
-    /// Write zeroes to all admitted fresh members before initializing the pool.
-    /// Refuses members that already have TideFS labels or Store identity.
-    pub fn create_pool_zeroed(
+    /// Create an exported Pool, checking the media policy on the retained
+    /// write handles. Zeroing is allowed only on fresh members. If an envelope
+    /// is requested, publish the sealed key before modifying any member.
+    pub fn create_pool_with_media_policy(
         devices: &[PathBuf],
         config: &PoolCreateConfig,
-    ) -> Result<PoolCreateOutcome, CreateError> {
-        Self::create_pool_inner(devices, config, true, None, filesystem_uuid)
-    }
-
-    /// Create an exported encrypted Pool, persisting its sealed key at a new
-    /// envelope name before modifying any member. A later member error leaves
-    /// the envelope available for recovery.
-    pub fn create_pool_with_envelope(
-        devices: &[PathBuf],
-        config: &PoolCreateConfig,
+        allow_regular_files: bool,
         zero_devices: bool,
-        envelope: &Path,
-        wrapping_key: &[u8; 32],
+        envelope: Option<(&Path, &[u8; 32])>,
     ) -> Result<PoolCreateOutcome, CreateError> {
         Self::create_pool_inner(
-            devices, config, zero_devices, Some((envelope, wrapping_key)), filesystem_uuid,
+            devices, config, allow_regular_files, zero_devices, envelope, filesystem_uuid,
         )
     }
 
     fn create_pool_inner(
         devices: &[PathBuf],
         config: &PoolCreateConfig,
+        allow_regular_files: bool,
         zero_devices: bool,
         envelope: Option<(&Path, &[u8; 32])>,
         mut next_device_guid: impl FnMut() -> Result<[u8; 16], std::io::Error>,
@@ -1064,6 +1043,13 @@ impl PoolCreator {
         let mut seen_media = BTreeSet::new();
         for (i, path) in devices.iter().enumerate() {
             let handle = CreationDevice::open(path, i as u32)?;
+            // A pathname preflight cannot authorize writing a different object.
+            if !allow_regular_files && handle.backing == PoolDeviceBacking::RegularFileDev {
+                return Err(CreateError::DeviceOpen {
+                    device_path: path.clone(),
+                    msg: "opened member is a regular file; use --file-devices to allow regular files (development only)".into(),
+                });
+            }
             if !seen_media.insert(handle.media_identity) {
                 return Err(CreateError::AmbiguousMedia {
                     device_path: path.clone(),
@@ -1450,6 +1436,7 @@ fn filesystem_uuid() -> Result<[u8; 16], std::io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use std::io::{Read, Seek, SeekFrom, Write};
     use tempfile::TempDir;
     use tidefs_local_object_store::device_layout::decode_device_layout_v1;
@@ -1516,7 +1503,7 @@ mod tests {
             clustered: false,
         };
         assert!(matches!(
-            PoolCreator::create_pool_zeroed(&devices, &config),
+            PoolCreator::create_pool_with_media_policy(&devices, &config, true, true, None),
             Err(CreateError::NameTooLong { byte_length }) if byte_length == POOL_NAME_MAX + 1
         ));
         assert!(!devices[0].exists());
@@ -1533,7 +1520,7 @@ mod tests {
             encryption_key: None,
             clustered: false,
         };
-        let refused = PoolCreator::create_pool_zeroed(&devices, &config).unwrap_err();
+        let refused = PoolCreator::create_pool_with_media_policy(&devices, &config, true, true, None).unwrap_err();
         assert!(refused.to_string().contains("pool device count exceeds V1 label limit"));
         assert!(!devices[0].exists());
     }
@@ -1575,7 +1562,7 @@ mod tests {
         collision[15] = 2;
         let replacement = [3; 16];
         let mut draws = [first, collision, replacement].into_iter();
-        let created = PoolCreator::create_pool_inner(&devices, &config, false, None, || {
+        let created = PoolCreator::create_pool_inner(&devices, &config, true, false, None, || {
             Ok(draws.next().expect("only three GUID draws needed"))
         })
         .unwrap();
@@ -1737,8 +1724,9 @@ mod tests {
             disk.sync_all().unwrap();
             let before = hash_media();
             let paths = std::slice::from_ref(&path);
-            for create in [PoolCreator::create_pool, PoolCreator::create_pool_zeroed] {
-                let error = create(paths, &config).unwrap_err().to_string();
+            for zero in [false, true] {
+                let error = PoolCreator::create_pool_with_media_policy(paths, &config, true, zero, None)
+                    .unwrap_err().to_string();
                 assert!(error.contains(reason), "expected {reason:?}: {error}");
                 assert_eq!(hash_media(), before);
             }
@@ -1786,7 +1774,7 @@ mod tests {
         let before: Vec<_> = devices.iter().map(device_hash).collect();
         for zero in [false, true] {
             let mut attempts = 0;
-            let result = PoolCreator::create_pool_inner(&devices, &config, zero, None, || {
+            let result = PoolCreator::create_pool_inner(&devices, &config, true, zero, None, || {
                 let mut guid = [1; 16];
                 guid[15] = attempts as u8;
                 attempts += 1;
@@ -2498,7 +2486,7 @@ mod tests {
         collision[15] ^= 1;
         let mut draws = [collision, first.device_guids[0]].into_iter();
         let retried =
-            PoolCreator::create_pool_inner(&[dev0.clone(), dev1.clone()], &config, false, None, || {
+            PoolCreator::create_pool_inner(&[dev0.clone(), dev1.clone()], &config, true, false, None, || {
                 Ok(draws.next().expect("only two GUID draws needed"))
             })
             .unwrap();
