@@ -583,6 +583,29 @@ Theorem optional_source_cannot_bypass_voter_admission strict route source sink :
   source_start strict false route source sink = RefuseVoter.
 Proof. reflexivity. Qed.
 
+Inductive source_state_directory := StatePresent | StateMissing | StateInvalid.
+
+(* Checking the source's local state never edits the applied reservation view. *)
+Definition check_source_state (strict : bool) state admission (view : reservation_view) :=
+  (match state with
+   | StatePresent => admission
+   | StateMissing =>
+       match admission with
+       | RefuseVoter => RefuseVoter
+       | _ => if strict then RefuseVoter else VoterOnly
+       end
+   | StateInvalid => RefuseVoter
+   end, view).
+
+Theorem missing_source_state_reopens_without_releasing_grants view :
+  check_source_state false StateMissing VoterAndSource view = (VoterOnly, view) /\
+  check_source_state true StateMissing VoterAndSource view = (RefuseVoter, view).
+Proof. split; reflexivity. Qed.
+
+Theorem missing_source_state_cannot_rescue_invalid_admission strict view :
+  check_source_state strict StateMissing RefuseVoter view = (RefuseVoter, view).
+Proof. reflexivity. Qed.
+
 (* Required listeners are bound first. An occupied optional port is not a
    source grant operation, and does not relax validation or enrollment. *)
 Definition bind_source (create required_ports occupied : bool) (validated : source_launch) :=

@@ -134,6 +134,17 @@ holder-service ports. With only its configured frame port occupied, the
 same voter must reopen without starting a source. The two voters must serve
 exact ublk reads, a synced write and grant return while the third stays down.
 
+### Missing frame-source state with a committed grant
+
+Run with `--rxe-root RXE_TREE --source-state-missing --blocks 2 --member-mib 192`.
+The runner confirms a live source grant, cuts the voter kernels, and moves
+the source state directory out of the way without deleting it. Preflight
+must reject the missing directory, and reopen must reject a symlink in
+its place. With the path absent, the same voter journal must rejoin quorum
+without recreating source state or starting a frame listener. A new writer
+must fail without opening a device, and quorum must report the original
+source grant unchanged.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the

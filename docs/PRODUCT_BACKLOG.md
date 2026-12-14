@@ -7378,10 +7378,18 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
-**Taken — session nine, missing optional block frame-source state directory.**
-Check Linux voter reopen when the protected source state directory is absent.
-Keep invalid configurations and strict enrollment refused. Do not start a
-source, create new holder state, or return an existing grant to restore quorum.
+**Fixed — a missing optional frame-source directory no longer stops block voter reopen.**
+In the [installed test](../validation/clustered-ublk-cut/README.md#missing-frame-source-state-with-a-committed-grant),
+the old build left no majority. The new build reopened the original journal
+without recreating source state or starting a frame listener. The two-voter
+quorum reported the same committed source grant and refused a fresh writer
+without opening a device. Preflight still refused the missing directory;
+reopen still refused a symlink in its place. The ordinary RXE restart also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `02b08d487179d8926c92c36213a8bb5790da048e2761c7432a815f8c5d3e7cfe` |
+| Missing-state and ordinary consoles and switch traces | `42995097b59553e4b90da7ff2c31942d955a022088adb1c47e77eaace215e57c` |
 
 **Fixed — an occupied optional frame port no longer stops block voter reopen.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#occupied-optional-frame-port-during-voter-reopen),

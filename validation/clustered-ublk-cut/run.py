@@ -350,10 +350,13 @@ def stage(opts, report, tmp):
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
-                              'state_dir': '/state/private', 'sink': READERS[sink-1],
+                              'state_dir': '/state/private/source' if opts.source_state_missing else '/state/private',
+                              'sink': READERS[sink-1],
                               'local_gid': gid(slot), 'sink_gid': gid(target), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                     readers += f'source_target={target}\n'
+                    if opts.source_state_missing:
+                        readers += 'source_state_missing=1\n'
                     if opts.source_pipe_full:
                         readers += f'source_holder={source["source"]}\n'
                 if slot == target:
@@ -2483,6 +2486,37 @@ def geometry_check(lab, votes, leader):
     print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
+def source_state_missing(lab, votes, leader):
+    source = SOURCE_SLOT
+    lab.take_down(source, cut=True)
+    lab.spawn(source, 'source')
+    lab.wait('live source grant', lambda: lab.has(source, 'cluster frame source: grant '), 90)
+    journal, = [line for line in lab.lines[source] if line.startswith(f'cluster voter {source}: journal ID ')]
+    lab.spawn(5, 'probe-source-grant')
+    lab.wait('confirm grant before cutting the source', lambda: 5 not in lab.vm, 90, holders=(5,))
+    before = reissue_grants(lab, 5, 'CUT-CACHE-GRANTS')
+    require(len(before) == 1 and before[0]['holder'] == READERS[0] and before[0]['mode'] == 'read',
+            'expected a committed source grant before the cut')
+
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+    lab.spawn(1, 'reopen')
+    lab.wait('first voter reopens', lambda: lab.has(1, 'holder service on'), 90)
+    lab.spawn(source, 'reopen-source-state-missing')
+    lab.wait('second voter reopens and restores quorum without source state',
+             lambda: lab.has(source, 'CUT-SOURCE-STATE-STILL-MISSING') and leader(), 90, holders=(source,))
+    require(journal in lab.lines[source] and lab.has(source, 'CUT-SOURCE-STATE-STRICT-REFUSED') and
+            lab.has(source, 'optional frame source disabled: missing holder state directory') and
+            not lab.has(source, 'cluster frame source: grant '), 'unexpected source or journal outcome')
+    lab.spawn(6, 'probe-lost-reader')
+    lab.wait('new writer refuses with the source grant still allocated', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, 'CUT-LOST-READER-BLOCKS-WRITER') and reissue_grants(lab, 6, 'CUT-CACHE-GRANTS') == before and
+            set(lab.vm) == {1, source} and len(lab.boot_ids) == 9,
+            'the recovered majority changed the outstanding source grant')
+    print('PASS: missing source state did not stop voter quorum or release the original source grant', flush=True)
+
+
 def source_route_expiry(lab, votes, leader, expiry_window):
     source = SOURCE_SLOT
     lab.spawn(4, 'write')
@@ -2916,6 +2950,9 @@ def run(opts, tmp, expiry_window):
                 'no exact writer readback and committed return')
         if opts.mixed_zero_head or opts.mixed_zero_tail:
             require(lab.has(4, 'CUT-MIXED-BLOCK-WRITTEN'), 'mixed block not written and verified')
+        if opts.source_state_missing:
+            source_state_missing(lab, votes, leader)
+            return
         if opts.write_route_cut:
             require(set(lab.interrupted_write_routes) == set(votes) and
                     len(lab.write_calls) == 2 and len(lab.write_flows) == 2,
@@ -3918,6 +3955,8 @@ def main():
                         help='keep frame-source voter stderr full through the first read and grant return')
     parser.add_argument('--source-port-busy', action='store_true',
                         help='occupy the frame port while reopening the second voter needed for quorum')
+    parser.add_argument('--source-state-missing', action='store_true',
+                        help='hide the source state on reboot while retaining its committed grant')
     parser.add_argument('--source-pre-tls-pair-cut', action='store_true',
                         help='withhold only the frame source’s quorum pair checks before TLS on an armed cold read')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
@@ -4358,7 +4397,7 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
     for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full',
-                     'source_pre_tls_pair_cut', 'source_port_busy'):
+                     'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

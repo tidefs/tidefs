@@ -252,7 +252,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-source-port-busy|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-source-port-busy|reopen-source-state-missing|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = seed-resume ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -453,7 +453,7 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
         set --
     fi
     case "$mode" in
-        source|reopen-expired-source-route|reopen-source-port-busy) set -- "$@" --frame-source-config /source.json;;
+        source|reopen-expired-source-route|reopen-source-port-busy|reopen-source-state-missing) set -- "$@" --frame-source-config /source.json;;
     esac
     case "$mode" in
     learner-*|probe-expired-replacement-service)
@@ -591,6 +591,37 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-source-state-missing)
+        dir=/state/private/source
+        [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || fail 'source incarnation marker missing'
+        mv "$dir" "$dir.saved" || fail 'hide original source state'
+        rc=0
+        check_source >/check.log 2>&1 || rc=$?
+        cat /check.log
+        [ "$rc" = 1 ] && grep -Fq 'No such file or directory' /check.log || fail 'preflight accepted absent source state'
+        ln -s "$dir.saved" "$dir" || fail 'place source state symlink'
+        rc=0
+        (voter "$@") >/check.log 2>&1 || rc=$?
+        cat /check.log
+        [ "$rc" = 1 ] && grep -Fq 'holder state_dir must be an absolute owner-only directory' /check.log &&
+            ! grep -Eq 'listening on|holder service on|frame source: grant' /check.log || fail 'reopen accepted unsafe source state'
+        rm "$dir" || fail 'remove source state symlink'
+        echo CUT-SOURCE-STATE-STRICT-REFUSED
+        voter "$@" >/voter.log 2>&1 &
+        pid=$!
+        i=0
+        until grep -Fq 'holder service on' /voter.log; do
+            kill -0 "$pid" && [ "$i" -lt 100 ] || { cat /voter.log; fail 'missing optional state stopped voter startup'; }
+            i=$((i + 1))
+            sleep 0.1
+        done
+        [ ! -e "$dir" ] && [ ! -L "$dir" ] && [ -d "$dir.saved" ] || fail 'reopen replaced absent source state'
+        ! grep -Eq ':4B03 [^ ]+ 0A' /proc/net/tcp /proc/net/tcp6 || fail 'source started without state'
+        busybox tail -n +1 -f /voter.log &
+        echo CUT-SOURCE-STATE-STILL-MISSING
+        wait "$pid" || fail 'reopened voter stopped'
+        fail 'reopened voter exited unexpectedly'
+        ;;
     reopen-source-port-busy)
         [ "$slot" = 2 ] || fail 'wrong voter for source port contention'
         check_source || fail 'configured source did not pass preflight'
@@ -890,6 +921,9 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
     fi
     [ "$mode" != reordered-roster ] || deployment=/reordered.toml
     if [ "$mode" = source ]; then
+        if [ "${source_state_missing:-0}" = 1 ]; then
+            mkdir -m 700 /state/private/source || fail 'create test source state'
+        fi
         if [ -n "$source_route_expiry" ]; then
             check_source || fail 'current frame route preflight failed'
             echo 'CUT-CURRENT-SOURCE-PREFLIGHT'
@@ -1176,7 +1210,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1400,6 +1434,10 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         consumer hold-cache-slot || fail 'host refusal left the only slot locked'
         exec 4>&-
         echo 'CUT-READER-HOST-REFUSED'
+        poweroff -f
+    fi
+    if [ "$mode" = probe-source-grant ]; then
+        grant_view
         poweroff -f
     fi
     if [ "$mode" = probe-lost-reader ]; then

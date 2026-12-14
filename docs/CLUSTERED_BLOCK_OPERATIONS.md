@@ -393,6 +393,19 @@ retry the bind while running. An occupied consensus or holder-service port
 still prevents startup, and `--create` still requires the configured frame
 port to bind. No grant is returned by skipping the frame listener.
 
+### Reopen a voter without its frame-source state directory
+
+If the optional source's `state_dir` is missing, `volume-voter` reopens
+without the source. It does not create a replacement directory or return
+the source's grant. An invalid path, such as a symlink in place of the
+directory, still prevents startup. Static `--check` and `--create` still
+require the directory.
+
+Use `volume-status` to check the reservation with a live quorum. If the
+source still holds a grant, preserve its original state and recover only
+from an authenticated drain checkpoint. Do not initialize a fresh state
+directory to replace the lost source or treat this restart as a return.
+
 ## Replace one original voter
 
 Follow the [planned replacement procedure](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
