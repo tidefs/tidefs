@@ -2,19 +2,22 @@
 //! Bounded observation of the block graph below a held pack directory.
 
 use super::{linux_btrfs_block_nodes, linux_loop_pack_dependencies, linux_pack_filesystem_backing};
-use rustix::fs::{major, minor, open, Mode, OFlags};
+use rustix::fs::{major, minor, open, statx, AtFlags, Mode, OFlags, StatxFlags};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
 };
+
+const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
 
 #[derive(Debug)]
 pub struct LinuxPackBacking {
     dependencies: HashSet<PathBuf>,
     ext4_mount_options: HashSet<PathBuf>,
+    btrfs_mount_id: Option<u64>,
 }
 
 /// The verified filesystem hosting a directory or a loop image. A loop
@@ -30,10 +33,35 @@ impl LinuxPackBacking {
     /// filesystems and incomplete walks cannot certify independence.
     pub fn inspect(dir: &File) -> io::Result<Self> {
         let mut ext4_mount_options = HashSet::new();
-        let dependencies = block_dependencies(dir, &mut ext4_mount_options)?;
+        let (nodes, btrfs_mount_id) = match linux_btrfs_block_nodes(dir, GRAPH_EDGES)? {
+            Some(nodes) => {
+                let mount = statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?;
+                if mount.stx_mask & StatxFlags::MNT_ID.bits() == 0 || mount.stx_mnt_id == 0 {
+                    return Err(io::Error::other("Btrfs pack backing has no mount identity"));
+                }
+                (nodes, Some(mount.stx_mnt_id))
+            }
+            None => {
+                let filesystem = linux_pack_filesystem_backing(dir)?;
+                ext4_mount_options.extend(filesystem.ext4_options);
+                let data = block_path(dir.metadata()?.dev())
+                    .ok_or_else(|| {
+                        io::Error::other("pack filesystem has no block device identity")
+                    })?
+                    .canonicalize()?;
+                (
+                    std::iter::once(data)
+                        .chain(filesystem.external_log)
+                        .collect(),
+                    None,
+                )
+            }
+        };
+        let dependencies = block_dependencies(nodes, &mut ext4_mount_options)?;
         Ok(Self {
             dependencies,
             ext4_mount_options,
+            btrfs_mount_id,
         })
     }
 
@@ -69,7 +97,7 @@ impl LinuxPackBacking {
         self.verify_write_barriers()
     }
 
-    /// Check the current policy on each ext4 filesystem in the held graph.
+    /// Check the current barrier policy of the filesystems in the held graph.
     /// A remount between maintenance turns need not change its inode or disk.
     pub fn verify_write_barriers(&self) -> io::Result<()> {
         const OPTIONS_LIMIT: u64 = 4096;
@@ -86,28 +114,60 @@ impl LinuxPackBacking {
                 ));
             }
         }
+        if let Some(id) = self.btrfs_mount_id {
+            let mountinfo = File::open("/proc/self/mountinfo")?;
+            verify_btrfs_write_barriers(mountinfo, id)?;
+        }
         Ok(())
     }
 }
 
+// Mountinfo reports Btrfs's effective superblock options. The held
+// directory keeps the mount ID live; it need not have a unique st_dev or path.
+fn verify_btrfs_write_barriers(mountinfo: impl Read, id: u64) -> io::Result<()> {
+    const MOUNTINFO_LIMIT: u64 = 1024 * 1024;
+    let id = id.to_string();
+    let mut rows = BufReader::new(mountinfo.take(MOUNTINFO_LIMIT));
+    let mut row = Vec::new();
+    while rows.read_until(b'\n', &mut row)? != 0 {
+        let Some(row_bytes) = row.strip_suffix(b"\n") else {
+            break;
+        };
+        let mut fields = row_bytes.split(|&byte| byte == b' ');
+        if fields.next() == Some(id.as_bytes()) {
+            let mut fields = fields.skip(5);
+            if fields.find(|field| *field == b"-").is_none() || fields.next() != Some(b"btrfs") {
+                break;
+            }
+            let (Some(_source), Some(options), None) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                break;
+            };
+            if !matches!(
+                options.split(|&byte| byte == b',').next(),
+                Some(b"rw" | b"ro")
+            ) {
+                break;
+            }
+            if !include!("named_pack_btrfs_barriers_on.inc") {
+                return Err(io::Error::other(
+                    "Btrfs pack backing requires write barriers",
+                ));
+            }
+            return Ok(());
+        }
+        row.clear();
+    }
+    Err(io::Error::other(
+        "cannot observe Btrfs pack backing mount options",
+    ))
+}
+
 fn block_dependencies(
-    dir: &File,
+    nodes: Vec<PathBuf>,
     ext4_mount_options: &mut HashSet<PathBuf>,
 ) -> io::Result<HashSet<PathBuf>> {
-    const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
-    let nodes = match linux_btrfs_block_nodes(dir, GRAPH_EDGES)? {
-        Some(nodes) => nodes,
-        None => {
-            let filesystem = linux_pack_filesystem_backing(dir)?;
-            ext4_mount_options.extend(filesystem.ext4_options);
-            let data = block_path(dir.metadata()?.dev())
-                .ok_or_else(|| io::Error::other("pack filesystem has no block device identity"))?
-                .canonicalize()?;
-            std::iter::once(data)
-                .chain(filesystem.external_log)
-                .collect()
-        }
-    };
     let mut remaining = include!("named_pack_graph_charge_roots.inc")
         .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
     let mut pending = nodes;
@@ -172,4 +232,28 @@ fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, FilesystemBacking)> {
         return Err(io::Error::other("loop device identity differs from sysfs"));
     }
     linux_loop_pack_dependencies(&file, node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_btrfs_write_barriers;
+
+    #[test]
+    fn observes_only_the_held_btrfs_mount() {
+        let rows = b"25 1 0:44 /nobarrier /backing rw - btrfs /dev/vdb rw,space_cache=v2\n\
+                     31 1 0:44 / /alias rw shared:4 - btrfs /dev/vdb rw,nobarrier,space_cache=v2\n";
+        assert!(verify_btrfs_write_barriers(&rows[..], 25).is_ok());
+        let error = verify_btrfs_write_barriers(&rows[..], 31).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Btrfs pack backing requires write barriers"
+        );
+        assert!(verify_btrfs_write_barriers(&rows[..], 3).is_err());
+        assert!(verify_btrfs_write_barriers(&rows[..rows.len() - 1], 31).is_err());
+        assert!(verify_btrfs_write_barriers(
+            &b"25 1 0:44 / /backing rw - ext4 /dev/vdb rw\n"[..],
+            25
+        )
+        .is_err());
+    }
 }

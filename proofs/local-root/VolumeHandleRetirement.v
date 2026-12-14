@@ -907,6 +907,30 @@ Redirect "named-pack-ext4-barriers-on" Eval vm_compute in
   "options.split(|&byte| byte == b'\n').any(|line| line == b""barrier"")"%string.
 Print Assumptions admitted_pack_ext4_mount_reports_barrier.
 
+(* The row is complete and belongs to the held mount ID. Linux reports
+   effective Btrfs NOBARRIER as a superblock option on that row. *)
+Definition pack_btrfs_barriers_on (options : list string) : bool :=
+  negb (existsb (String.eqb "nobarrier") options).
+
+Theorem admitted_pack_btrfs_mount_has_no_nobarrier (observed : option (list string)) :
+  (match observed with
+   | Some options => pack_btrfs_barriers_on options
+   | None => false
+   end) = true ->
+  exists options, observed = Some options /\ ~ In "nobarrier"%string options.
+Proof.
+  destruct observed as [options|]; simpl; [|discriminate].
+  unfold pack_btrfs_barriers_on. rewrite Bool.negb_true_iff.
+  intros absent. exists options. split; [reflexivity|].
+  intro present. assert (existsb (String.eqb "nobarrier") options = true) as yes.
+  { apply existsb_exists. exists "nobarrier"%string. split; [exact present|apply String.eqb_refl]. }
+  congruence.
+Qed.
+
+Redirect "named-pack-btrfs-barriers-on" Eval vm_compute in
+  "!options.split(|&byte| byte == b',').any(|option| option == b""nobarrier"")"%string.
+Print Assumptions admitted_pack_btrfs_mount_has_no_nobarrier.
+
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
 
