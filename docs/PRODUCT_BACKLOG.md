@@ -5548,9 +5548,10 @@ connected read and write and rejects late replies. The test confirmed the
 socket closed before the last fragment. Real headless import and export
 still completed.
 
-**Taken — snajpagent deeb, live Pool import reuse receipt constraints.**
-Require successful reuse receipts to confirm explicit `--read-only` and
-`--no-mount` requests before the CLI reports success in text or JSON.
+**Live Pool import reuse receipts confirm the requested modes.**
+The old CLI accepted a writable success receipt for `--read-only`. The CLI
+now rejects receipts that contradict `--read-only` or `--no-mount` in both
+text and JSON. Matching receipts and real headless imports still work.
 
 **Fresh background Pool import reports the owner's effective access.**
 On Linux, the old import receipt reported writable even though a persisted
