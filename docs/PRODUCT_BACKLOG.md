@@ -23516,6 +23516,10 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 keeps every non-dead row and verifies the completion separately. The
 guarded startup path and durable handoff to ordinary admission are open.
 
+**Taken — snajpagent: specify the guarded ingest reclaim digest input.**
+Define the one-pass Store projection and bind its two excluded rows to
+exact authority. No reader, repair path, or allocator changes.
+
 **Model checked — fence startup at the selected ingest reclaim descriptor.**
 The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-the-reclaim-descriptor)
 keeps ordinary userspace and native open out of reclaim and orders guarded
