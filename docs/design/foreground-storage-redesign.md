@@ -2412,9 +2412,8 @@ If no retirement is eligible, the existing hard limit still applies.
 
 The rerun completed all 54 mounted arms and verified exact live and
 retained bytes after reimport. At 256 grains both arena modes ended with
-126 retired rows and 128 free grains. The runtime still needs a bounded
-drain path for imports already at the hard row limit. The fold keeps the
-work progressing on this fixture; it does not reduce publication work.
+126 retired rows and 128 free grains. The fold keeps the work
+progressing on this fixture; it does not reduce publication work.
 At 256 grains and two clients, early-reply arena reached 36.12 MiB/s at
 9.30 ms p95 against OpenZFS `sync=standard` at 46.04 MiB/s and 6.53 ms.
 The two reported headroom measures were about 31.5 and 39 MiB. Keep the
@@ -2427,6 +2426,36 @@ runtime on its experimental branch; this does not establish parity.
 | Rerun, all 54 completed | `2dd579165945a8b41f06bea4ced33d4f1b9dd81b8c192b23e9347364490f59a3` |
 | Focused Linux tests, 211 passed and two ignored | `b0d2168745e027845424f279f8d21e772b74f9e8ffcbab585e46759dbab8d3da` |
 | Rocq compile and kernel check, 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+
+#### Drain an already full retirement index on reopen
+
+The prior row-fold candidate still returned `EAGAIN` after opening an
+arena with 128 retired rows and 126 free grains. The mounted owner now
+uses the writer's admission result to distinguish retirement pressure
+from page pressure. It keeps the original request in the same bounded
+queue and uses the existing publisher to select an eligible retirement.
+The request can use that space only after the owner collects the
+publication. Metadata pressure alone cannot trigger a retirement.
+
+Four mounted cases populated the full index with the earlier build. A
+held retirement did not acknowledge the waiting WRITE. A disjoint read
+on the same mount and a read and write on a second Pool completed. An
+injected witness error returned `EIO` and recovery kept all 128 rows.
+At a witness-only process cut, the old row survived. At the first normal
+selector cut, recovery selected the retirement but not the waiting
+write. Every reopen returned the exact live and retained bytes.
+
+All 54 equal-content benchmark arms still completed. On the largest
+two-client row the early-reply arena reached 39.33 MiB/s at 8.51 ms p95,
+against OpenZFS standard at 57.93 MiB/s and 5.13 ms. This qualifies the
+bounded drain in the experimental mounted carrier, not parity, power
+loss, or a wider workload.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted candidate and tests on `experiment/arena-live-write` | `c9615d1abb1945362b51f0631687ad143c4e5b2a` |
+| Four full-row mounted cases on Linux `7.0.0-44-generic` | `b49e5d01fd1af43d5c85ef6ad08728f787bfe18f64760acdc17bf3f7f5d87f88` |
+| Equal-content 54-arm rerun | `9944ac8109d97c1e0fee69221736adbe980f7435159560590b4b0db43b7361e1` |
 
 #### Check a split write on every required target
 
