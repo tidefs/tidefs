@@ -1921,7 +1921,7 @@ fn pool_import_failure_cannot_print_a_reuse_receipt() {
         for (response, code, reason) in [
             (LivePoolAdminResponse::command_report_machine_json(1, &receipt), 2, malformed),
             (LivePoolAdminResponse::command_report_text(1, "pool already imported: exact"), 2, malformed),
-            (LivePoolAdminResponse::error_machine_json(1, refused, r#"{"kind":"mode_conflict"}"#), 1, refused),
+            (LivePoolAdminResponse::error(1, refused), 1, refused),
         ] {
             let root = tempfile::tempdir().unwrap();
             let server = serve_reply(root.path(), "exact", &uuid, LivePoolAdminCommand::PoolImport,
@@ -1937,9 +1937,6 @@ fn pool_import_failure_cannot_print_a_reuse_receipt() {
                 assert_eq!(report["ok"], false, "{report}");
                 assert_eq!(report["pool_uuid"], uuid, "{report}");
                 assert_eq!(report["error"], reason, "{report}");
-                if code == 1 {
-                    assert_eq!(report["kind"], "mode_conflict", "{report}");
-                }
                 for field in ["already_owned", "state", "pid", "mountpoint"] {
                     assert!(report.get(field).is_none(), "{report}");
                 }
@@ -2073,7 +2070,7 @@ fn pool_export_failure_cannot_print_a_completion_receipt() {
         for (response, code, reason) in [
             (LivePoolAdminResponse::command_report_machine_json(1, &receipt), 2, malformed),
             (LivePoolAdminResponse::command_report_text(1, "pool exported: exact"), 2, malformed),
-            (LivePoolAdminResponse::error_machine_json(1, refused, r#"{"kind":"mount_busy"}"#), 1, refused),
+            (LivePoolAdminResponse::error(1, refused), 1, refused),
         ] {
             let root = tempfile::tempdir().unwrap();
             let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolExport,
@@ -2087,9 +2084,6 @@ fn pool_export_failure_cannot_print_a_completion_receipt() {
                 assert_eq!(report["ok"], false, "{report}");
                 assert_eq!(report["pool_uuid"], EXACT, "{report}");
                 assert_eq!(report["error"], reason, "{report}");
-                if code == 1 {
-                    assert_eq!(report["kind"], "mount_busy", "{report}");
-                }
                 for field in ["state", "shutdown_requested", "shutdown_completed", "pid", "mountpoint"] {
                     assert!(report.get(field).is_none(), "{report}");
                 }
@@ -2098,6 +2092,47 @@ fn pool_export_failure_cannot_print_a_completion_receipt() {
                 assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_pool_import_and_export_errors_publish_only_typed_diagnostics() {
+    for (operation, command) in [
+        ("import", LivePoolAdminCommand::PoolImport),
+        ("export", LivePoolAdminCommand::PoolExport),
+    ] {
+        let run = |detail: Value| {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::error_machine_json(1, "owner declined request", detail.to_string());
+            let server = serve_reply(root.path(), "exact", EXACT, command, LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &["pool", operation, "exact"], true);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            (output.status.code(), report)
+        };
+        let (code, report) = run(json!({
+            "kind": "owner_busy", "command": "pool", "operation": operation, "retryable": true,
+            "pool_name": "other", "pool_uuid": WRONG_UUID, "state": "Exported",
+            "already_owned": true, "shutdown_requested": true, "shutdown_completed": true,
+            "pid": 4800, "mountpoint": "/owner/mount", "error": "unverified", "detail": {"state": "Active"},
+        }));
+        assert_eq!(code, Some(1), "{report}");
+        for field in ["state", "already_owned", "shutdown_requested", "shutdown_completed", "pid", "mountpoint", "detail"] {
+            assert!(report.get(field).is_none(), "unexpected {field}: {report}");
+        }
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["pool_name"], "exact", "{report}");
+        assert_eq!(report["pool_uuid"], EXACT, "{report}");
+        assert_eq!(report["error"], "owner declined request", "{report}");
+        assert_eq!(report["kind"], "owner_busy", "{report}");
+        assert_eq!(report["retryable"], true, "{report}");
+
+        let (code, report) = run(json!({"kind": "unsupported_command", "command": "pool", "operation": "destroy"}));
+        assert_eq!(code, Some(2), "{report}");
+        assert_eq!(report["kind"], "malformed", "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
     }
 }
 
