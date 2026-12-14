@@ -15287,10 +15287,10 @@ mod tests {
         assert_eq!(owner.pending_payload.total(), cost);
         drop(successor.into_payload(&owner).unwrap());
         assert_eq!(owner.pending_payload.total(), 0);
-        owner = reopen(owner);
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");
-        assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(&[0x31; 8192][..]));
 
+        // An import discards unused receipt-generation credit. Keep this
+        // cut on the live owner before testing reopen below.
         let mut claim = owner.payload_claim();
         claim.replace_filesystem(&owner, ROOT_DATASET_ID, 0, std::iter::empty(), cost).unwrap();
         staged = Some(claim.into_staged_checkpoint());
@@ -15303,6 +15303,7 @@ mod tests {
         assert!(staged.is_none());
         let owner = reopen(owner);
         assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");
+        assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(&[0x31; 8192][..]));
         assert_eq!(owner.pending_payload.total(), 0);
     }
 
