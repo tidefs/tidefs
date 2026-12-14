@@ -3232,3 +3232,43 @@ cluster credit, or performance.
 | Previous removal run | `61b9673b10868565642209e5a35845e5db5175799d2f14398590e887431b94cf` |
 | Candidate removal run | `1a2a782adf9b872d40f20e70622bc78830c92bada44b7ad829331f957ac9e1a7` |
 | Candidate healthy control | `6de27cd1d5cfb5ecdcd287861644433ebc108f2dc397d0c4ee34aca0868c7f50` |
+
+### Retain two conflicting blocks in one disk extent
+
+Compare full CLIs from `tidefs/tidefs@10d5d6a25` and
+`experiment/cluster-disk-two-way` at `tidefs/tidefs@1acfe8f89`. Use the
+experiment's runner on Linux `7.0.0-44-generic` with `--blocks 9
+--member-mib 192 --off-node-disk-credit 1 --disk-stride direct` for the
+previous CLI and `--disk-stride two-way` for the candidate. Use `--rxe-root`
+and the matching quota modules. The reader uses a virtio-blk ext4 tier
+with quotas and no RAM retention.
+
+The fixture alternates exact 4 KiB reads of two seeded blocks eight blocks
+apart. Their canonical fragment ordinals differ by 16, so direct mapping
+uses the same two slots for both blocks. The candidate uses eight sets
+with two ways per set and evicts the least recently used way. Ordinal tags
+only select which sector to read: a hit still verifies the complete sector
+against the exact reference from a fresh read witness.
+
+Both builds held the same 64 KiB extent, with node pages 0 through 15
+reserved and the same ext4 quota charges. The direct-mapped build needed
+RXE payload for all ten block reads, including 18 rejected frame reads
+caused by conflicts. The candidate filled four frames over RXE on the
+first two reads. The remaining eight reads used 16 sectors each, with no
+RXE payload. Both returned exact bytes and returned their grants. The
+healthy-disk control still denied a contender while the allowance was
+held and admitted a fresh contender after return, across a voter loss.
+
+The Rocq bounds and authentication checks passed. This is a fixed-stride
+routing result, not a latency or throughput qualification. The runtime
+remains experimental.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Direct-mapped CLI | `b9d3f8e9a85806c607272a1b989978cb478124b829596fa977c8bced58d02949` |
+| Candidate CLI | `d77320ee5e690ba1debb86f60e77e27e81c7107ae3647aaba5c23acdc5340be7` |
+| Shared runner | `ba0c13b4a091c4edd25e2118b8e0374a36fa3d791a66f24ae8f43e0b298b2a96` |
+| Guest script | `d4c0f3ad411b4770dd34ac9b74d6099acca22f29558d87d14ecbed104b413e8f` |
+| Direct-mapped stride log | `eaf9085041d05b1d9a721c345ae2fa67e941dbd9bd9fd6a7a30509b3c679293a` |
+| Two-way stride log | `d4c42175c627e11e21f7ce2a6407a77726e6ce4ba1c4c76965e7fe03ccbdeb91` |
+| Candidate healthy control | `9abb0877be3108eba785845256a312f2f6eb6363fb72b34e7356b1ad64c512cd` |
