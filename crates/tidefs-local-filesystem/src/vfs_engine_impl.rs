@@ -1364,7 +1364,8 @@ impl VfsLocalFileSystem {
         request: &LivePoolAdminRequest,
     ) -> std::result::Result<LivePoolAdminResponse, Errno> {
         if request.command == LivePoolAdminCommand::SnapshotPrune && self.read_only {
-            return Ok(live_admin_error(1, "snapshot prune: mounted Pool root is read-only"));
+            let path = self.fs.borrow().mounted_dataset_path().to_owned();
+            return Ok(live_admin_error(1, format!("snapshot prune: mounted filesystem '{path}' is read-only")));
         }
         if request.command == LivePoolAdminCommand::SnapshotExtract {
             return self.fs.handle_live_snapshot_extract_request(request);
@@ -2936,8 +2937,18 @@ impl VfsLocalFileSystem {
             Err(error) => return live_admin_typed_error(error),
         };
         let mut fs = self.fs.borrow_mut();
-        if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
-            return live_admin_error(1, "snapshot prune requires a mounted Pool root");
+        let selected = match args.0.get("filesystem") {
+            None => tidefs_pool_runtime::ROOT_DATASET_ID,
+            Some(LivePoolAdminArg::String(path)) => match fs.dataset_catalog().lookup(path) {
+                Ok(id) => id,
+                Err(_) => return live_admin_error(1, format!("snapshot prune: filesystem '{path}' is not mounted")),
+            },
+            Some(_) => return live_admin_typed_error(LivePoolAdminError::malformed(
+                "live-owner request argument 'filesystem' must be a string",
+            )),
+        };
+        if fs.mounted_dataset_id() != *selected.as_bytes() {
+            return live_admin_error(1, "snapshot prune requires the selected mounted filesystem");
         }
         match fs.prune_snapshots(policy) {
             Ok(report) => live_admin_ok_text(report.to_string()),
@@ -6054,7 +6065,7 @@ fn live_performance_admission_snapshot_args(
 fn live_snapshot_prune_policy(
     args: &LivePoolAdminArgs,
 ) -> Result<crate::SnapshotRetentionPolicy, LivePoolAdminError> {
-    const ALLOWED: &[&str] = &["keep_latest", "max_age_generations"];
+    const ALLOWED: &[&str] = &["filesystem", "keep_latest", "max_age_generations"];
     if let Some(name) = args.0.keys().find(|name| !ALLOWED.contains(&name.as_str())) {
         return Err(LivePoolAdminError::malformed(format!(
             "live-owner request has unsupported argument '{name}'"

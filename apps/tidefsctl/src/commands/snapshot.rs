@@ -490,7 +490,7 @@ pub struct SnapshotHoldsArgs {
     pub devices: Option<Vec<PathBuf>>,
 }
 
-/// `snapshot prune <pool> [--keep-latest <n>] [--max-age-generations <n>]`
+/// `snapshot prune <pool>[/<filesystem>] [--keep-latest <n>] [--max-age-generations <n>]`
 #[derive(Args, Debug)]
 pub struct SnapshotPruneArgs {
     /// Retired directory object-store backing mode.
@@ -504,9 +504,9 @@ pub struct SnapshotPruneArgs {
     )]
     pub backing_dir: Option<PathBuf>,
 
-    /// Pool name for imported-pool pruning routed through the live owner
+    /// POOL for the root filesystem, or POOL/FILESYSTEM for a named filesystem
     #[arg(
-        value_name = "POOL",
+        value_name = "POOL[/FILESYSTEM]",
         conflicts_with = "backing_dir",
         required_unless_present = "backing_dir"
     )]
@@ -3109,7 +3109,11 @@ fn handle_prune(args: SnapshotPruneArgs) {
             process::exit(1);
         }
     };
-    let live_args = super::live_owner::live_admin_args([
+    let target = args.pool.as_deref().map(|operand| {
+        crate::parser::parse_filesystem_target(operand)
+            .unwrap_or_else(|error| volume_snapshot_exit("prune", error, false))
+    });
+    let mut live_args = super::live_owner::live_admin_args([
         (
             "keep_latest",
             super::live_owner::live_admin_optional_u64(args.keep_latest.map(|value| value as u64)),
@@ -3119,15 +3123,21 @@ fn handle_prune(args: SnapshotPruneArgs) {
             super::live_owner::live_admin_optional_u64(args.max_age_generations),
         ),
     ]);
+    if let Some(target) = target.as_ref() {
+        if target.dataset != "root" {
+            // Older owners reject unknown retention arguments before pruning root.
+            live_args.0.insert("filesystem".to_owned(), LivePoolAdminArg::String(target.dataset.clone()));
+        }
+    }
     let prune = |fs: &mut LocalFileSystem| {
         fs.prune_snapshots(policy.clone())
             .map_err(|error| format!("failed to prune snapshots: {error}"))
     };
     let report = if let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) {
-        let pool = args.pool.as_deref().expect("explicit devices require a Pool name");
+        let target = target.as_ref().expect("explicit devices require a Pool name");
         change_exported_filesystem_snapshot(
-            pool,
-            "root",
+            &target.pool,
+            &target.dataset,
             devices,
             "prune",
             live_args,
@@ -3136,9 +3146,9 @@ fn handle_prune(args: SnapshotPruneArgs) {
             |fs, admission| fs.prune_admitted_snapshots(admission)
                 .map_err(|error| format!("failed to prune snapshots: {error}")),
         )
-    } else if let Some(pool) = args.pool.as_deref() {
+    } else if let Some(target) = target.as_ref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
-            "snapshot", "prune", pool, false, live_args,
+            "snapshot", "prune", &target.pool, false, live_args,
         );
     } else {
         let mut fs = open_filesystem_with_live_args(

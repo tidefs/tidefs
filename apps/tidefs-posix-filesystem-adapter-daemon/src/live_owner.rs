@@ -2478,10 +2478,16 @@ fn snapshot_mutation(
         LivePoolAdminCommand::SnapshotBookmarkCreate
             | LivePoolAdminCommand::SnapshotBookmarkDelete
     );
-    let requires_mounted_filesystem = bookmark_edit || request.command == LivePoolAdminCommand::SnapshotPrune;
-    let root_only = request.command == LivePoolAdminCommand::SnapshotPrune
-        || (bookmark_edit && !request.args.0.contains_key("target"));
-    let source = if root_only {
+    let prune = request.command == LivePoolAdminCommand::SnapshotPrune;
+    let requires_mounted_filesystem = bookmark_edit || prune;
+    let qualified_prune = prune && request.args.0.contains_key("filesystem");
+    let root_only = (prune && !qualified_prune) || (bookmark_edit && !request.args.0.contains_key("target"));
+    let source = if qualified_prune {
+        match required_request_arg_str(&request.args, "filesystem") {
+            Ok(source) => source,
+            Err(error) => return live_admin_typed_error(error),
+        }
+    } else if root_only {
         if !matches!(admin, LiveOwnerAdmin::Fuse { .. }) {
             return filesystem_snapshot_unmounted("root");
         }

@@ -325,4 +325,36 @@ Section OfflinePruneAdmission.
     unfold admit_prune.
     destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
   Qed.
+  (* A live prune must use the visible mounted engine. An offline prune
+     compares the read-only selection with the recovered plan. *)
+  Definition prune_selected_filesystem (selected acting : nat) (visible_or_admitted writable : bool)
+      (offline_plan : option (list target)) (current : list target) :=
+    if Nat.eqb selected acting && visible_or_admitted && writable then
+      match offline_plan with
+      | None => Some current
+      | Some admitted => admit_prune admitted current
+      end
+    else None.
+
+  Theorem named_prune_requires_selected_writable_filesystem
+      selected acting visible_or_admitted writable offline_plan current deletions :
+    prune_selected_filesystem selected acting visible_or_admitted writable offline_plan current = Some deletions ->
+    selected = acting /\ visible_or_admitted = true /\ writable = true /\
+    match offline_plan with
+    | None => deletions = current
+    | Some admitted => deletions = admitted
+    end.
+  Proof.
+    unfold prune_selected_filesystem.
+    destruct (_ && _ && _) eqn:Gate; [|discriminate].
+    apply andb_true_iff in Gate as [Gate Writable].
+    apply andb_true_iff in Gate as [Same Visible].
+    apply Nat.eqb_eq in Same.
+    repeat split; try assumption.
+    destruct offline_plan as [admitted|].
+    - now apply (admitted_prune_deletes_only_selected_targets admitted current deletions).
+    - congruence.
+  Qed.
+
+  Print Assumptions named_prune_requires_selected_writable_filesystem.
 End OfflinePruneAdmission.
