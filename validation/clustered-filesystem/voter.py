@@ -158,12 +158,17 @@ def member_reads(label, count, traces, start, end):
 
 def observe_payload_pair(lab, fd, siblings, traces):
     ordered = [DATA, *siblings.values()]
+    guards = []
     for slot in SLOTS:
         member, _ = lab.member(slot)
         image = member.read_bytes()
-        locations = [image.find(payload) for payload in ordered]
-        require(all(at >= 64 and at % BLOCK == 64 and image.find(payload, at + 1) == -1
-                    for at, payload in zip(locations, ordered)), 'unexpected canonical payload placement')
+        locations = []
+        for payload in ordered:
+            matches = [at + 64 for at in range(0, len(image) - BLOCK + 1, BLOCK)
+                       if image[at + 64:at + 64 + len(payload)] == payload]
+            require(len(matches) == 1, 'expected a unique frame-aligned payload')
+            locations.append(matches[0])
+        guards.append((member, locations[-1]))
         adjacent = sum(abs(a - b) == BLOCK for a, b in zip(locations, locations[1:]))
         print(f'voter {slot}: {adjacent} touching payloads among {len(locations) - 1} neighboring inode pairs', flush=True)
     measure_observation('partial reads', lambda: os.pread(fd, 17, 7), DATA[7:24], traces)
@@ -174,10 +179,9 @@ def observe_payload_pair(lab, fd, siblings, traces):
     guard = ordered[-1]
     locations = []
     try:
-        for slot in SLOTS:
-            member, _ = lab.member(slot)
+        for member, at in guards:
             with member.open('r+b', buffering=0) as backing:
-                at = member.read_bytes().find(guard)
+                require(os.pread(backing.fileno(), len(guard), at) == guard, 'test sibling changed before probe')
                 require(os.pwrite(backing.fileno(), bytes([guard[0] ^ 1]), at) == 1, 'cannot damage test sibling')
                 locations.append((member, at))
                 os.fsync(backing.fileno())
