@@ -5719,6 +5719,11 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
+**Taken — snajpagent bb61, report offline dataset destroy metadata setup failures.**
+When `filesystem destroy` or `volume destroy` cannot prepare its offline
+metadata directory, report the error in the requested format without taking
+the import claim or deleting the target. Verify both operations on retry.
+
 **Offline volume destroy validates reclaim candidates before activation.**
 On Linux, the old command wrote to a member before refusing a damaged volume
 payload. The same refusal now leaves the member untouched and the selected
