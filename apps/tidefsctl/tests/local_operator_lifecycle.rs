@@ -2702,7 +2702,22 @@ fn live_snapshot_hold_inventory_includes_visible_secondary_filesystems() {
     json(ctl().args(["filesystem", "mount", &first]).arg(pool.mount.join("first")));
     check(&["first@saved", "saved"]);
     pool.export();
-    assert_eq!(list(true), "snapshot hold 'saved' kind=snapshot holds=1\n");
+    check_exported_holds(&pool, b"snapshot hold 'first@saved' kind=snapshot holds=1\nsnapshot hold 'saved' kind=snapshot holds=1\n");
+}
+
+fn check_exported_holds(pool: &Pool<'_>, expected: &[u8]) {
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let read = |key| {
+        ctl().args(["snapshot", "holds", &pool.name, "--devices"]).arg(&pool.member)
+            .env(KEY, key).output().unwrap()
+    };
+    let rows = success(read("42".repeat(32)));
+    assert_eq!(String::from_utf8_lossy(&rows), String::from_utf8_lossy(expected));
+    let refused = read("43".repeat(32));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(digest(), before);
 }
 
 #[test]
@@ -2813,6 +2828,7 @@ fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
                 .output()
                 .unwrap(),
         );
+        success(ctl().args(["snapshot", "hold", &format!("{target}@saved")]).output().unwrap());
         for explicit in [false, true] {
             let mut list = ctl();
             list.args(["snapshot", "list", &pool.name]);
@@ -2852,6 +2868,7 @@ fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(digest(), before);
+    check_exported_holds(&pool, b"snapshot hold 'first@saved' kind=snapshot holds=1\nsnapshot hold 'second@saved' kind=snapshot holds=1\n");
 }
 
 #[test]
@@ -4047,16 +4064,20 @@ fn offline_snapshot_holds_require_a_readable_captured_root() {
     raw.sync_all().unwrap();
     let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
     let before = digest();
-    let refused = [holds(None), holds(Some("saved")), holds(Some("other"))];
+    let refused = [
+        (holds(None), "read-only Pool open failed"),
+        (holds(Some("saved")), "read-only filesystem open failed"),
+        (holds(Some("other")), "read-only filesystem open failed"),
+    ];
     let after = digest();
     raw.write_all_at(&bytes[..1], offset).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(before, after, "offline hold inspection changed the damaged member");
-    for output in refused {
+    for (output, phase) in refused {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("read-only filesystem open failed"), "{output:?}");
+        assert!(error.contains(phase), "{output:?}");
         assert!(error.contains("referenced immutable object is missing"), "{output:?}");
     }
     assert_eq!(success(holds(None)), saved);
