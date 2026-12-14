@@ -26722,6 +26722,14 @@ uses the remaining visit budget and the existing small batch. It cannot
 jump ahead of a due checkpoint, and does not guarantee initial admission
 or bound member I/O. Foreground pressure and mirrors are unchanged.
 
+**Taken — snajpagent, retain one verified singleton idle envelope across a busy owner.**
+After a detached read finishes, hold one verified result without keeping
+its member pin. Check the original cursor, generation, both births and
+mount access on the next owner turn. On mounted FUSE, hold an unchanged
+root sync across the return, then require exact child retirement without
+reading that envelope again. Do not queue for the lock or retain a failed
+read, and leave all strict edge checks and publication unchanged.
+
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
 512 MiB preallocated file members, a 64 MiB guard, and a 32 MiB file
