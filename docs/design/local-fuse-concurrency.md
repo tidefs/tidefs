@@ -542,6 +542,62 @@ into kernel queues or buy the same bound at an unmeasured foreground cost.
 | Compact submitter, broker and private fixture | `e023d4a7d71e51ecf2cc056247944dfb01deb4cd` |
 | Prepaid offer state machine | `HostExecutorPrepaidOffer.v`; eleven closed results checked by Rocq 9.3 |
 
+#### Reserve trusted WRITE offer slots at owner admission
+
+Try a fixed set of grants before each compact owner starts processing
+writes. This tests whether the existing sealed-file path can avoid a new
+round trip per write. Fund the two-inode leader for two offers and three
+payload grains, and the peer for one offer and two grains. The node funds
+the entire roster, including idle grants; no Pool lends its reserve. These
+numbers cover the trusted fixture body files, not total process or kernel
+memory. Budget descriptors, kernel queues, scratch and publication
+separately. Do not claim a bound on arbitrary files a privileged process
+could send before the broker authenticates it.
+
+Bind the grant to the exact live import record, owner incarnation, Pool
+and lane. Before hashing, reserving a destination or allocating a body,
+the mount must check out one slot and charge its width. Send only one
+packet and one sealed body per use. Validate width and the current grant
+at the broker before starting a provider. The broker grants capacity;
+the Pool alone grants destinations and selects roots. Keep READ on its
+own pool. The trial does not change write acknowledgement, barriers,
+or the ordered publisher.
+
+A socket can hold import custody even if no provider has started. In the
+local queue probe, the receiver had not read the packet when the sender
+died. The queued file reference still blocked a conflicting lock. Closing
+the queue released it; receiving first kept the lock until the received
+reference was closed. A second probe saw the lock held when `Busy` was
+sent before dropping the received files. The private broker patch closes
+this offer's received files and service custody before sending `Busy`.
+That reply cannot certify drain for a different packet or queue. Neither
+probe exercised the mounted Linux broker.
+
+Keep the reservation charged through staging, the queued offer and the
+provider. A definitely unsent offer may release its slot after it drops
+its local body. A completed offer may reuse the slot after the mount
+collects the exact terminal result and knows its transport references
+have drained. Keep separate owner credit for placement and publication.
+A lost or uncertain terminal reply fences the owner; do not make a
+second offer using that slot. On broker restart or owner turnover, do
+not grant a fresh set until the old connection, providers and offer
+custody have drained. A timeout alone does not establish that fact.
+
+Compare this path with the earlier broker and the metadata-first grant
+on the same mounted workload. Block receive before admission, then kill
+the submitting owner; test exact refusal and recovery across broker
+restart as well as clean queue discard. Count retained references and
+bytes at each cut. Confirm that a refused request either allocates no
+body or has dropped the rejected body by its exact refund boundary.
+Measure tail latency and throughput at the same durable endpoint. This
+trial assumes trusted, cooperating owners and does not qualify generic
+peer admission or change the default runtime.
+
+| Evidence | Pin |
+| --- | --- |
+| Private broker Busy ordering | `95967ea170cb61fe309a7f72e22bfe756da9a432` |
+| Local queue probes and pending Linux transport arm | `11b12cd9c18d2ec0d9ba65835bafe1e016ced881` |
+
 ### Linux backend drain probe
 
 Three diagnostic runs on Linux `7.0.0-44-generic` used one `io_uring`
