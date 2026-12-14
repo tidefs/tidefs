@@ -736,6 +736,81 @@ fn offline_extract_preserves_failures_and_withholds_output_until_claim_release()
 }
 
 #[test]
+#[cfg(feature = "replication-io")]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let name = "send-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let saved = b"payload retained in the exported source";
+    let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("fixture-root"), std::slice::from_ref(&member), name,
+        PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    filesystem.create_file("/file", 0o644).unwrap();
+    filesystem.write_file("/file", 0, saved).unwrap();
+    filesystem.sync_all().unwrap();
+    filesystem.close_mounted().unwrap();
+
+    let library = import_claim_unlink_fault(work.path());
+    let output_dir = work.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let destination = output_dir.join("send.vfs");
+    let absent_base = "00".repeat(24);
+    let before = digest(&member);
+    let send = |format, invalid_base, fail_release| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command.args(["snapshot", "send", name, "--format", format, "--devices"]).arg(&member)
+            .arg("--output").arg(&destination);
+        if invalid_base {
+            command.args(["--incremental", "--from-root", &absent_base]);
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        command.output().unwrap()
+    };
+    for (format, magic) in [("vfssend1", b"VFSSEND1"), ("vfssend2", b"VFSSEND2")] {
+        for (invalid_base, fail_release) in [(true, false), (true, true), (false, true)] {
+            let output = send(format, invalid_base, fail_release);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            if fail_release {
+                assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+                fs::remove_file(&claim).unwrap();
+            } else {
+                assert!(!claim.exists());
+            }
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(error.contains("resolve --from-root"), invalid_base, "{error}");
+            assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+        }
+        let output = send(format, false, false);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!claim.exists());
+        let bytes = fs::read(&destination).unwrap();
+        assert!(bytes.starts_with(magic));
+        assert!(bytes.windows(saved.len()).any(|part| part == saved));
+        fs::remove_file(&destination).unwrap();
+    }
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
 fn offline_pool_property_setup_refusals_use_the_requested_format() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);
