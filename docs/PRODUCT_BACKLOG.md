@@ -30678,9 +30678,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, retain a full page and its buffered EOF tail.**
-Use one inode entry and charge both byte ranges. Do not join across
-uncached space or change the ticket or EOF rules.
+**The mounted Pool retains a full page with its buffered EOF tail.**
+One inode entry holds both charged ranges. The cache joins them only
+when they are adjacent. In the [mounted comparison](../validation/mounted-ram-admission/README.md#check-a-buffered-page-and-tail-together),
+both ranges hit after warmup.
 
 **The mounted Pool retains repeated buffered EOF tails.**
 The engine read must prove EOF for the same bytes. Inode edits revoke

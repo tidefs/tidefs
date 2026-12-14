@@ -102,6 +102,22 @@ The median of batch p95s fell from 188 to 95 µs. This measures repeated
 buffered tail reads on that Pool, not sequential throughput or a
 comparison with another filesystem.
 
+## Check a buffered page and tail together
+
+Run `eof-tail.py BEFORE AFTER SCRATCH --paired` in the same private
+Linux FUSE guest. The fixture alternates a full page and the adjacent
+733-byte tail, dropping each kernel page before reading. It checks both
+fill orders, the Pool and dataset charges, and exact replies after
+sparse extension, truncate, and reimport.
+
+Two runs on Linux 6.8.0-147 each alternated the baseline
+`tidefs/tidefs@972edd145` and the candidate on the same Pool. There were
+4,096 measured reads per build after warmup. The baseline hit for
+all 2,048 full pages and missed for all 2,048 tails. The candidate hit
+for all 4,096 reads. Across batches, the median tail read fell from
+235 to 111 µs and the median tail p95 from 374 to 179 µs. Full-page
+latency varied by run. These figures apply to this paired workload.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
