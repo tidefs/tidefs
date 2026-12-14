@@ -20060,6 +20060,10 @@ Runtime keeps the exact receipt and payload births from the read that
 supplied the typed root. A newer unselected append does not replace them.
 No durable hold descriptor or serving capability is installed.
 
+**Taken — snajpagent: separate durable ingest identity from local placement.**
+Specify how a selected hold binds its parent and exact dependencies
+without putting its own root digest or transient offsets on disk.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
