@@ -16037,15 +16037,13 @@ file bytes survived clean reopen. A ctime supplied by the kernel still wins;
 direct inode updates and guest FUSE retain their previous behavior. This
 check does not cover clustered mounts or physical power loss.
 
-**Taken — snajpagent a013, local adapter SETATTR must reject a released file handle.**
-Keep supplied descriptor identity for resize requests. Verify the existing
-released-handle failure and preserve valid descriptor and path truncation.
-
-**Open — local adapter SETATTR can fall back after an invalid file handle.**
-The existing `vfs_adapter_dispatch_setattr_released_file_handle_ebadf` test
-returned success and changed the size instead of returning `EBADF`, both
-before and after the timestamp fix. Keep this failure separate; verify any
-fix against valid descriptor and path-based truncation.
+**Local FUSE resize rejects released and foreign file handles.**
+The adapter returns `EBADF` for a supplied handle that is no longer live or
+belongs to another inode instead of reopening the requested inode. The
+adapter regression checked exact bytes on both files after refusal. Mounted
+Linux checks preserved valid descriptor and pathname truncation, directory
+timestamp updates, and exact file bytes after an owner kill and reopen.
+Metadata-only handle resolution was not changed.
 
 **Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
 On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor
