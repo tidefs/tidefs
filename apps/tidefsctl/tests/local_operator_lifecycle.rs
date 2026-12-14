@@ -1304,7 +1304,7 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     fs::create_dir(&other).unwrap();
     let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
         .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
-    let status = || json(ctl().args(["pool", "status", &pool.name]));
+    let status = || ready_pool_status(&pool.name);
     let headless = |explicit: bool| {
         let mut command = ctl();
         command.args(["pool", "import", &pool.name, "--no-mount", "--json"]);
@@ -1361,7 +1361,8 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
         assert_eq!(reply["pid"], imported["pid"]);
         assert!(reply["mountpoint"].is_null());
     }
-    json(ctl().args(["fs", "mount", &pool.name]).arg(&other));
+    let mounted = json(ctl().args(["fs", "mount", &pool.name]).arg(&other));
+    assert_eq!(mounted["read_only"], false, "{mounted}");
     assert_eq!(status()["pid"], imported["pid"]);
     assert_eq!(root_inventory(), other.to_string_lossy().as_ref());
     assert_eq!(status()["mountpoint"], other.to_string_lossy().as_ref());
@@ -1375,6 +1376,64 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     json(ctl().args(["fs", "mount", &pool.name]).arg(&pool.mount));
     assert_eq!(status()["pid"], imported["pid"]);
     assert_eq!(fs::read(payload).unwrap(), b"root carrier lifetime is independent");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn explicit_mount_reports_effective_access() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "mount-access");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let import = |args: &[&str]| {
+        json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+            .arg(&pool.member).args(args))
+    };
+    let mount = |target: &str, args: &[&str]| {
+        let mut command = ctl();
+        command.args(["filesystem", "mount", target]).arg(&pool.mount).args(args);
+        command
+    };
+    let check = |target: &str, args: &[&str], read_only: bool| {
+        let report = json(&mut mount(target, args));
+        assert_eq!(report["mountpoint"], pool.mount.to_str().unwrap(), "{report}");
+        assert_eq!(report["read_only"], read_only, "mount did not report effective access: {report}");
+    };
+    let unmount = |target: &str| {
+        json(ctl().args(["filesystem", "umount", target]));
+    };
+    let refuse_write = || {
+        let result = fs::write(pool.mount.join("must-not-exist"), b"not allowed");
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EROFS));
+    };
+
+    import(&[]);
+    let read_only = format!("{}/read-only", pool.name);
+    let writable = format!("{}/writable", pool.name);
+    json(ctl().args(["filesystem", "create", &read_only, "--no-mount", "--property", "access.readonly=on"]));
+    json(ctl().args(["filesystem", "create", &writable, "--no-mount"]));
+
+    check(&read_only, &[], true);
+    refuse_write();
+    unmount(&read_only);
+    check(&writable, &["--read-only"], true);
+    refuse_write();
+    unmount(&writable);
+    check(&writable, &[], false);
+    let data = pool.mount.join("data");
+    fs::write(&data, b"writable mount data").unwrap();
+    File::open(&data).unwrap().sync_all().unwrap();
+    unmount(&writable);
+    pool.export();
+
+    import(&["--read-only"]);
+    check(&writable, &[], true);
+    assert_eq!(fs::read(&data).unwrap(), b"writable mount data");
+    refuse_write();
+    unmount(&writable);
+    let text = String::from_utf8(success(mount(&writable, &[]).output().unwrap())).unwrap();
+    assert!(text.contains("(read-only)"), "{text}");
     pool.export();
 }
 
