@@ -13765,6 +13765,107 @@ fn two_member_pressure_preserves_acknowledged_files() {
 }
 
 #[test]
+fn offline_filesystem_snapshot_destroy_refuses_an_unreadable_manifest_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_filesystem::{
+        transaction_manifest_object_key, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-snapshot-manifest");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let open = |policy| {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &metadata,
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::replicated(1),
+            StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            policy,
+        )
+        .unwrap()
+    };
+    let (manifest_key, manifest, saved_id, saved_root) = {
+        let mut root = open(RecoveryPolicy::default());
+        root.create_file("/payload", 0o644).unwrap();
+        root.write_file("/payload", 0, b"retained").unwrap();
+        let saved = root.create_snapshot("saved").unwrap();
+        root.replace_file("/payload", b"current").unwrap();
+        root.sync_all().unwrap();
+        let manifest_key = transaction_manifest_object_key(saved.source_transaction_id);
+        let runtime = root.pool_runtime();
+        let manifest = runtime
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Metadata, manifest_key)
+            .unwrap()
+            .unwrap()
+            .0;
+        let id = runtime
+            .dataset_catalog()
+            .snapshot_lookup("root@saved")
+            .unwrap();
+        let saved_root = *runtime.dataset_root(id).unwrap();
+        root.close_mounted().unwrap();
+        (manifest_key, manifest, id, saved_root)
+    };
+    let at = record_payload_offset(&pool.member, &manifest_key.as_bytes32(), &manifest);
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[manifest[0] ^ 1], at).unwrap();
+    raw.sync_all().unwrap();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let target = format!("{}@saved", pool.name);
+    let destroy = || {
+        ctl()
+            .args(["snapshot", "destroy", &target, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let refused = destroy();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    raw.write_all_at(&manifest[..1], at).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("strict read"),
+        "{refused:?}"
+    );
+    assert!(
+        no_write,
+        "refused snapshot destroy wrote to the Pool member: {refused:?}"
+    );
+    {
+        let root = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(
+            root.pool_runtime().dataset_root(saved_id),
+            Some(&saved_root)
+        );
+        assert_eq!(root.read_file("/payload").unwrap(), b"current");
+    }
+    success(destroy());
+    let root = open(RecoveryPolicy::ReadOnly);
+    assert!(root.pool_runtime().dataset_root(saved_id).is_none());
+    assert_eq!(root.read_file("/payload").unwrap(), b"current");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_snapshot_destroy_selects_one_retained_root() {
     let work = tempfile::tempdir().unwrap();
