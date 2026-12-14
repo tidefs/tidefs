@@ -449,6 +449,18 @@ pass in all three rounds. If an arm fails, keep the individual round
 records for diagnosis. The runner reports the missing rounds and exits
 nonzero.
 
+The `group-matched` baseline requests `O_DIRECT` on TideFS. It uses
+ordinary application opens on OpenZFS. Run
+`--compare-compact group-direct` separately to request `O_DIRECT` on all
+three arms. Use an OpenZFS Linux module that reports `direct_write_bytes`
+and `arc_write_bytes` in its per-pool `iostats`. The runner reads those
+counters after warmup and again before draining the pool. It rejects the
+OpenZFS arm unless the direct byte count advances by exactly the timed
+application payload. The separate ARC byte count can include other pool
+activity. This checks application WRITE routing, not equal member-device
+caching or physical durability behavior. Keep the two modes' results
+separate.
+
 The private media command `census <member> <pool> <dev> <dataset>` reads
 its key from standard input. At a quiescent cut it verifies selector
 convergence and replays the selected metadata, including a partial delta
