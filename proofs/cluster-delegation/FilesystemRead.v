@@ -251,3 +251,34 @@ Proof.
   intros S B [[[K U] Y] R].
   apply observation_stream_discards_incomplete_or_recalled in K. intuition lia.
 Qed.
+
+(* The adapter compares the exact operation key in its attached view. A
+   match only selects a payload: a fresh barrier and the final writer gate
+   still have to permit publication. Model the logical digest as an exact
+   identity; the runtime relies on the existing authenticated digest. *)
+Definition publish_cached_range majority writer selected attached verified
+    open root_matches range_matches (cached : list nat) :=
+  match observe majority writer selected attached verified Missing with
+  | Some Missing =>
+      if open && root_matches && range_matches then Some cached else None
+  | _ => None
+  end.
+
+Theorem cached_range_needs_fresh_barrier_and_exact_key majority writer selected attached
+    verified open root_matches range_matches cached output :
+  publish_cached_range majority writer selected attached verified open root_matches range_matches cached =
+    Some output ->
+  majority = true /\ writer = true /\ selected = attached /\ verified = true /\
+  open = true /\ root_matches = true /\ range_matches = true /\ output = cached.
+Proof.
+  unfold publish_cached_range.
+  destruct (observe majority writer selected attached verified Missing) as [[|inode size]|] eqn:H;
+    try discriminate.
+  pose proof (filesystem_observation_requires_majority_and_exact_selected_root
+    majority writer selected attached verified Missing Missing H) as (A & B & C & D & _).
+  destruct (open && root_matches && range_matches) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. destruct E as [[F G] I].
+  intros J. inversion J. auto 10.
+Qed.
+
+Print Assumptions cached_range_needs_fresh_barrier_and_exact_key.
