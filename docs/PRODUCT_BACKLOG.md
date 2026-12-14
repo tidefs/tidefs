@@ -4045,6 +4045,12 @@ damage to one retained root blocked the complete inventory and both named
 queries before any hold row was printed. Inspection left the damaged member
 unchanged, and restoring the original byte made the reports work again.
 
+**Taken — snajpagent 326b, captured-root admission for live hold reports.**
+Before a mounted `snapshot holds` response names a retained snapshot or
+clone, verify the mounted record against the committed catalog and its
+captured root. Refuse damaged rows before printing any; preserve unrelated
+named reports and do not change hold or release mutations.
+
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the
 exported filesystem before writable recovery and keep the admitted members
