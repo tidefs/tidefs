@@ -21079,8 +21079,11 @@ OpenZFS. Whole-request host admission prevents a refused pair from
 writing either body. The phase trace found little body overlap in the
 split path and more time in publication than in host placement. Keep
 the runtime off `master` and preserve admission with one free worker.
-Test reductions in durable work at the existing guarantees before
-changing the worker allocation.
+With a third placement grant, the [readiness probe](design/foreground-storage-redesign.md#count-complete-writes-at-an-idle-publisher)
+found only 22 opportunities across 2,304 overwrite publications.
+Leave mixed grouping unimplemented for this workload. Compare a
+different durable representation with the two-barrier control and the
+same cold recovery contract.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

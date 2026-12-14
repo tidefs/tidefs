@@ -2607,12 +2607,37 @@ and retained bytes after reimport.
 
 Do not make an accepted wide request depend on a second free worker in
 this fixture. The whole job's write calls consumed little of the
-measured interval. Retain the one-worker saturation advantage and
-compare how much publication work can be shared across complete writes
-that are already ready. Any sharing must preserve both barriers and
-must not delay a complete write to gather a partner. If that path does
-not save meaningful work at comparable guarantees, evaluate a different
-durable representation instead of tuning the placement threads.
+measured interval. Retain the one-worker saturation advantage.
+
+#### Count complete writes at an idle publisher
+
+The two-grant owner cannot hold a complete wide and narrow write at
+once. An opt-in probe funded a third data birth only for their
+combination. It kept the host limits, waiting-byte budget, and both
+barriers. The probe counted a pair only after both terminal receipts
+were collected and before the idle publisher selected either request.
+It neither gathered nor grouped requests. Each write still published
+separately. The three-grant budget also raised the threshold for
+folding retirement so that placement did not exhaust its row credit.
+
+With separate clients writing 256 KiB and 128 KiB to distinct inodes
+and syncing each write, the probe found 22 opportunities out of 2,304
+overwrite publications across the 64- and 256-grain capacities. The
+control found none. All 12 final arms recovered exact live and retained
+bytes on reimport. Combining every observed pair would have removed
+0.95% of the recorded overwrite publications before pricing the group
+edits. This is a count for these schedules, not a bound for other loads
+or a grouped scheduler. Any throughput change in this probe reflects
+placement and scheduling, not batching.
+
+Do not add this grouping path for the measured workload. Move the next
+experiment to the durable representation. Keep the two-barrier carrier
+as a control. Price the bytes, metadata reads, and eventual replay for
+an alternative before changing the mount. The [cold redo floor](#keep-an-acknowledged-redo-generation-from-rolling-back)
+still applies: any faster acknowledgement must have an exact recovery
+witness that survives the same corruption and ordering cases. A
+selector-only sync and an unordered, unauthenticated retry do not
+supply that witness.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2632,6 +2657,8 @@ durable representation instead of tuning the placement threads.
 | 36 whole-request comparison runs | `06708c2b4faacd64cb2418ae6a4ac2700ce9a76be87fec28e39140c7e33cd32d` |
 | Correlated host phase diagnostic | `038c56f23cbab2bab80d21f166dea88c6b4e4a7e` |
 | 24 run summaries with trace digests | `8329997911354567b3eb35af1fe940a92b0f32dd5495ac963beb31b3ae5726a8` |
+| Mixed readiness probe | `9f88d59420ad6722220fad4c4c88f45ff6988e31` |
+| 12 corrected mixed readiness run summaries | `b9f81d0808edf2025978488b42265e14ce994b9e23ce0c26f994586af659a6eb` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
