@@ -301,6 +301,13 @@ slots. Keep the existing path by default. A replacement needs to
 reduce admission and transfer overhead while keeping verification
 with the owner.
 
+The [shared write-body trial](../../validation/mounted-successor-ingress/README.md#prepare-a-mounted-write-in-the-shared-service)
+used one service for codec work from two Pool processes. The owner
+verified the decoded bytes, ran ordinary buffered write admission,
+and selected the root. The test only covers one full-chunk overwrite.
+It does not qualify errors after live write admission, general mutation
+concurrency, or a performance improvement.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

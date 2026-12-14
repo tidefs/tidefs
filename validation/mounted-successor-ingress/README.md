@@ -757,3 +757,44 @@ transport or concurrent workload can make the shared path worthwhile.
 | Linux adapter executable | `e4ff086fbbdc2da6d8cffb0924196de75b8d65ea00aa2c1968d4deebf61b703c` |
 | Three capacity tests, six paired timings, and 15 focused read checks | `fd517c71415583dc07eb48fd362ae312fd16287dc4c5871f55cfba20a915f08b` |
 | Nine combined read/sync regression runs and 89 focused adapter checks | `30b11d33d04b21be5da2c3b184f3dac1ed0ccb4377a2d576fa7e5b5d273c52be` |
+
+## Prepare a mounted write in the shared service
+
+Two independent Pool processes sent ordinary mounted `pwrite` bodies
+to the same two-worker codec service. The fixture overwrites the first
+128 KiB chunk of a clean two-chunk file. The service receives sealed
+bytes and codec parameters. It receives no member descriptor, storage
+key, or root authority. The Pool checks the returned body against the
+original bytes before admitting the write through the existing VFS path.
+It binds the result to the live inode version and materializes the chunk.
+
+While the first worker was held, reads on its mount returned the old
+chunk and the bytes of a separate file. A separate reservation occupied
+the last slot. The second mount's write returned `EAGAIN` at capacity.
+On retry after the reservation cleared, the second mount could finish
+while the first worker was still held. In three pairs the second write
+succeeded. In the other three pairs a damaged codec body returned `EIO`
+before admission and left the selected bytes unchanged.
+
+Read-only imports saw the predecessor even after successful `pwrite`,
+and saw the new chunk after `fsync`. Each import preserved the untouched
+second chunk. The worker used two valid Zstandard frames in place of
+the local encoder's single frame. For all nine successful writes, the
+importer followed the selected manifest and receipt and found the exact
+worker body. This check distinguishes remote preparation from a local
+fallback. The [Rocq model](../../proofs/local-root/SharedWriteBody.v)
+separates a candidate, live admission, and durable selection. It does
+not model errors between live admission and materialization.
+
+The fixture excludes other mutations while preparing the write. It
+leaves member writes, allocation, and root publication with the owner.
+Failure after live admission needs an explicit rollback or fencing
+contract before this route can ship. Provider loss, real cancellation,
+and matched write performance also remain unqualified for this route.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `a45182064d34e32f30aee654f8e7eb44fddf6324` |
+| Linux adapter executable with `data-policy` | `2ab63b762568562399dc4de23a746a5cb40f1b497029a663fc8d7b85c7544ab2` |
+| Six paired mounted writes and 74 focused checks | `a2f2e935b0aaaa4032e3587c4c51afa9461ed8fa17dab3978e2a47d545c57301` |
+| Nine paired read/sync regressions and 89 focused checks | `f9674337dbcf0466f4beb67ff13798498cbb073b71e32156328762ecc2df278c` |
