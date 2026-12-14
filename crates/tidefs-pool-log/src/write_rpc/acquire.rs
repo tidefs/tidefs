@@ -324,7 +324,7 @@ impl Server {
             return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
         }
         let seq = nz(&b, 32)?;
-        let filesystem_status = b[40] == wait_status::FILESYSTEM_BUSY_QUERY;
+        let filesystem_status = b[40] == wait_status::FILESYSTEM_QUERY;
         let volume_status = b[40] == wait_status::VOLUME_QUERY;
         let retire = b[40] == RETIRE;
         if volume_status || retire {
@@ -366,13 +366,15 @@ impl Server {
                     .await?.encode(hash)
             } else {
                 let e = e.ok_or_else(denied)?;
-                if e.maximum != Access::Write || (filesystem_status && !self.domain.filesystem) {
+                if e.maximum != Access::Write
+                    || (filesystem_status && (!self.domain.filesystem || seq != Nz::MIN))
+                {
                     return Err(denied());
                 }
                 v.barrier().await?;
                 let snapshot = v.inspect(|t| {
                     if filesystem_status {
-                        t.busy_writer_reservations(&e.holder, seq)
+                        t.reservation_snapshot()
                     } else {
                         t.writer_wait(&e.holder, seq)
                     }

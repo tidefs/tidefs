@@ -87,6 +87,7 @@ set -- "$@" saved_route_requires_exact_final_identity saved_route_does_not_autho
   saved_route_retry_requires_exact_durable_file
 set -- "$@" expired_endpoint_stops_block_exchange block_exchange_ends_at_first_leaf
 set -- "$@" service_expiry_stops_both_listeners stopped_service_does_not_restart_on_clock_change
+set -- "$@" filesystem_status_in_minority_is_unknown
 set -- "$@" filesystem_replay_requires_synced_exact_drain filesystem_saved_drain_requires_committed_receipt
 set -- "$@" reissued_return_cannot_start_recall reissued_release_still_needs_saved_drain_exact_round_and_commit \
   reissue_does_not_authorize_acquisition frame_source_return_profile_is_client_only \

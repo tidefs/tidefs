@@ -119,6 +119,10 @@ pub enum ClusterCommand {
     #[cfg(target_os = "linux")]
     FilesystemMount(filesystem_mount::Args),
 
+    /// Report quorum-confirmed filesystem reservations without taking a grant
+    #[cfg(target_os = "linux")]
+    FilesystemStatus(filesystem_mount::StatusArgs),
+
     /// Replay one checkpointed filesystem writer return without reopening the holder
     #[cfg(target_os = "linux")]
     FilesystemRecoverReturn(filesystem_mount::RecoverReturnArgs),
@@ -396,6 +400,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemStatus(args) => match filesystem_mount::status(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                cluster_message(format_args!("cluster filesystem-status: {e}"));
+                process::exit(1);
+            }
+        },
         #[cfg(target_os = "linux")]
         ClusterCommand::FilesystemRecoverReturn(args) => match filesystem_mount::recover_return(args) {
             Ok(true) => (),

@@ -6,10 +6,11 @@ use tidefs_delegation_rpc::{
     Scope,
 };
 pub(super) const QUERY: u8 = 6;
-pub(super) const FILESYSTEM_BUSY_QUERY: u8 = 7;
 pub(super) const VOLUME_QUERY: u8 = 8;
+// The previous Busy-only query used 7. A passive probe never uses that request.
+pub(super) const FILESYSTEM_QUERY: u8 = 17;
 pub(super) fn query(opcode: u8) -> bool {
-    matches!(opcode, QUERY | FILESYSTEM_BUSY_QUERY | VOLUME_QUERY)
+    matches!(opcode, QUERY | FILESYSTEM_QUERY | VOLUME_QUERY)
 }
 pub(super) const REPLY: u16 = 0x0312;
 const PREFIX: usize = 40; // request digest and applied index; zero index means no authorized snapshot
@@ -137,22 +138,14 @@ impl Client {
         )
     }
 
-    /// Inspect committed reservations after a denied filesystem write attempt.
-    /// A failed call is unknown; a successful snapshot grants no access.
-    pub async fn filesystem_busy_reservations(
-        &self,
-        id: u64,
-        h: &Holder,
-        attempt: Nz,
-    ) -> io::Result<Option<WriterWait>> {
-        if !self.domain.filesystem {
+    /// Inspect committed reservations as an enrolled filesystem writer.
+    /// A failed call is unknown. This does not start a holder or an attempt.
+    pub async fn filesystem_reservations(&self, id: u64, scope: Scope) -> io::Result<Option<WriterWait>> {
+        if !self.domain.filesystem || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset) {
             return Err(bad());
         }
-        let scope = self.holder_scope(h)?;
         decode(
-            &self
-                .acquire_exchange(id, scope, FILESYSTEM_BUSY_QUERY, attempt.get(), None)
-                .await?,
+            &self.acquire_exchange(id, scope, FILESYSTEM_QUERY, Nz::MIN.get(), None).await?,
             Nz::MIN,
         )
     }

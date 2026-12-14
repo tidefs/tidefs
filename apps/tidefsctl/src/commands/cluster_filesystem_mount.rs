@@ -8,14 +8,15 @@ use rustls::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    io,
+    io::{self, Write},
     net::SocketAddr,
     num::NonZeroU64 as Nz,
     os::unix::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
-use tidefs_delegation_rpc::{Access, GrantOffer, Holder, ReturnPermit, Scope};
+use tidefs_delegation_rpc::{authority::WriterWait, Access, GrantOffer, Holder, ReturnPermit, Scope};
 use tidefs_pool_log::{
     transport::Peer,
     write_rpc::{Client, TryGrant},
@@ -43,7 +44,24 @@ pub struct RecoverReturnArgs {
 }
 
 #[derive(clap::Args, Debug)]
+pub struct StatusArgs {
+    #[command(flatten)]
+    service: FilesystemService,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
 pub(super) struct ClusterFilesystem {
+    #[command(flatten)]
+    service: FilesystemService,
+    /// Private, existing holder state directory. Reusing an incarnation is refused.
+    #[arg(long)]
+    state_dir: PathBuf,
+}
+
+#[derive(clap::Args, Debug)]
+struct FilesystemService {
     #[arg(long, value_parser = identity)]
     pool_id: [u8; 16],
     #[arg(long, value_parser = identity)]
@@ -55,9 +73,6 @@ pub(super) struct ClusterFilesystem {
     holder_id: [u8; 16],
     #[arg(long)]
     holder_incarnation: Nz,
-    /// Private, existing holder state directory. Reusing an incarnation is refused.
-    #[arg(long)]
-    state_dir: PathBuf,
     #[arg(long)]
     ca: PathBuf,
     #[arg(long)]
@@ -134,16 +149,15 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     )
 }
 
-struct FilesystemHolder {
+struct FilesystemClient {
     client: Client,
     scope: Scope,
-    dir: PathBuf,
     roots: RootCertStore,
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 }
 
-fn load_holder(cfg: ClusterFilesystem) -> io::Result<FilesystemHolder> {
+fn load_client(cfg: FilesystemService) -> io::Result<FilesystemClient> {
     if [
         cfg.service_address.len(),
         cfg.service_name.len(),
@@ -154,11 +168,6 @@ fn load_holder(cfg: ClusterFilesystem) -> io::Result<FilesystemHolder> {
         return Err(invalid(
             "need exactly three service endpoints in voter slot order",
         ));
-    }
-    let dir = std::fs::symlink_metadata(&cfg.state_dir)?;
-    if !dir.is_dir() || dir.mode() & 0o077 != 0 || dir.uid() != rustix::process::geteuid().as_raw()
-    {
-        return Err(invalid("holder state must be an owner-only directory"));
     }
     let mut roots = RootCertStore::empty();
     roots
@@ -201,7 +210,7 @@ fn load_holder(cfg: ClusterFilesystem) -> io::Result<FilesystemHolder> {
         chain.clone(),
         key.clone_key(),
     )?;
-    Ok(FilesystemHolder {
+    Ok(FilesystemClient {
         client,
         scope: Scope {
             pool: cfg.pool_id,
@@ -209,11 +218,75 @@ fn load_holder(cfg: ClusterFilesystem) -> io::Result<FilesystemHolder> {
             holder: cfg.holder_id,
             incarnation: cfg.holder_incarnation,
         },
-        dir: cfg.state_dir,
         roots,
         chain,
         key,
     })
+}
+
+fn check_state_dir(path: &Path) -> io::Result<()> {
+    let md = std::fs::symlink_metadata(path)?;
+    if !md.is_dir() || md.mode() & 0o077 != 0 || md.uid() != rustix::process::geteuid().as_raw() {
+        return Err(invalid("holder state must be an owner-only directory"));
+    }
+    Ok(())
+}
+
+pub(super) fn status(args: StatusArgs) -> io::Result<bool> {
+    use crate::commands::pool::canonical_hex;
+    let FilesystemClient { client, scope, .. } = load_client(args.service)?;
+    let client = Arc::new(client);
+    let observed = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut probes = tokio::task::JoinSet::new();
+            for id in 1..=3 {
+                let client = client.clone();
+                probes.spawn(async move {
+                    client.filesystem_reservations(id, scope).await.map(|view| (id, view))
+                });
+            }
+            while let Some(result) = probes.join_next().await {
+                if let Ok(Ok((id, Some(view)))) = result {
+                    return Some((id, view));
+                }
+            }
+            None
+        });
+    let pool = canonical_hex(scope.pool);
+    let dataset = canonical_hex(scope.dataset);
+    let confirmed = observed.is_some();
+    let mut out = io::stdout().lock();
+    let write = || -> io::Result<()> {
+        match (observed, args.json) {
+            (Some((id, view)), true) => {
+                let grants: Vec<_> = view.blockers.iter().map(|g| serde_json::json!({
+                    "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
+                    "mode": access_name(g.mode), "recall_requested": g.recall_requested,
+                })).collect();
+                writeln!(out, "{}", serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+                    "status": "confirmed", "source": "quorum", "voter_slot": id,
+                    "applied_index": view.applied_index, "grants": grants}))?;
+            }
+            (Some((id, view)), false) => {
+                writeln!(out, "Filesystem {pool}/{dataset}: quorum confirmed by voter {id} at applied index {}", view.applied_index)?;
+                if view.blockers.is_empty() {
+                    writeln!(out, "No committed grants.")?;
+                }
+                for g in view.blockers {
+                    writeln!(out, "{} grant {}: holder {} incarnation {}, recall-requested={}",
+                        access_name(g.mode), g.serial, canonical_hex(g.holder), g.incarnation, g.recall_requested)?;
+                }
+            }
+            (None, true) => writeln!(out, "{}", serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+                "status": "unknown", "reason": "no quorum-confirmed reservation view"}))?,
+            (None, false) => writeln!(out, "Filesystem {pool}/{dataset}: unknown; no quorum-confirmed reservation view")?,
+        }
+        out.flush()
+    };
+    write().map_err(|e| io::Error::other(format!("could not deliver filesystem reservation status to stdout: {e}")))?;
+    Ok(confirmed)
 }
 
 pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
@@ -222,7 +295,9 @@ pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
     if !args.cluster.state_dir.is_absolute() {
         return Err(invalid("holder state must be an absolute owner-only directory"));
     }
-    let FilesystemHolder { client, scope, dir, roots, chain, key } = load_holder(args.cluster)?;
+    let dir = args.cluster.state_dir;
+    check_state_dir(&dir)?;
+    let FilesystemClient { client, scope, roots, chain, key } = load_client(args.cluster.service)?;
     let permit = ReturnPermit::recover(&dir, scope, g, roots, chain, key)
         .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {g}: {e}")))?;
     let result = tokio::runtime::Builder::new_current_thread()
@@ -237,8 +312,9 @@ pub(super) fn with_writer<T>(
     handoff_timeout: Option<u64>,
     serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
 ) -> io::Result<T> {
-    let FilesystemHolder { client: c, scope, dir, roots, chain, key } = load_holder(cfg)?;
-    let h = Holder::start(&dir, scope, roots, chain, key)?;
+    check_state_dir(&cfg.state_dir)?;
+    let FilesystemClient { client: c, scope, roots, chain, key } = load_client(cfg.service)?;
+    let h = Holder::start(&cfg.state_dir, scope, roots, chain, key)?;
     // Block the signals before starting the handoff reactor. No FUSE
     // kernel session or blocking runtime task has been started at this point.
     let signals = handoff_timeout
@@ -288,7 +364,7 @@ pub(super) fn with_writer<T>(
                     match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
                         Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
                         Ok(TryGrant::Busy) => {
-                            let snapshot = c.filesystem_busy_reservations(id, &h, Nz::MIN).await;
+                            let snapshot = c.filesystem_reservations(id, scope).await;
                             let message = blocked_message(snapshot);
                             return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
                         }
@@ -314,9 +390,14 @@ pub(super) fn with_writer<T>(
     serve(&c, &h, &rt, slot, grant)
 }
 
-fn blocked_message(
-    snapshot: io::Result<Option<tidefs_delegation_rpc::authority::WriterWait>>,
-) -> String {
+fn access_name(mode: Access) -> &'static str {
+    match mode {
+        Access::Read => "read",
+        Access::Write => "write",
+    }
+}
+
+fn blocked_message(snapshot: io::Result<Option<WriterWait>>) -> String {
     use crate::commands::pool::canonical_hex;
     use std::fmt::Write;
     let snapshot = match snapshot {
@@ -339,11 +420,7 @@ fn blocked_message(
         snapshot.applied_index
     );
     for row in snapshot.blockers {
-        let mode = if row.mode == Access::Write {
-            "write"
-        } else {
-            "read"
-        };
+        let mode = access_name(row.mode);
         let _ = write!(
             message,
             " holder={} incarnation={} grant={} mode={} recall-requested={};",
