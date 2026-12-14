@@ -892,6 +892,27 @@ pub fn pool_import_owned_for_fixed_roster(
     )
 }
 
+/// Hold ordinary fixed-roster custody only for the requested Pool UUID and
+/// name. Both discovery and the retained labels must match before the caller
+/// can open the Pool or activate its labels.
+pub fn pool_import_owned_for_named_fixed_roster(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    expected_name: &str,
+) -> Result<PoolImportOwner, ImportError> {
+    pool_import_owned_inner(
+        device_paths,
+        lock_dir,
+        false,
+        None,
+        false,
+        true,
+        ImportClaim::Ordinary,
+        Some(ExpectedPool { uuid: expected_pool, name: Some(expected_name) }),
+    )
+}
+
 /// Claim the exact Pool for a carrier that can outlive its userspace owner.
 /// A fresh carrier can claim a free Pool or replace a dead ordinary owner
 /// once no provider pins its import record. To recover a dead carrier, the
@@ -952,6 +973,7 @@ fn pool_import_owned_inner(
 
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    let require_pool_name = expected_pool.as_ref().is_some_and(|expected| expected.name.is_some());
     if let Some(ExpectedPool { uuid, name }) = expected_pool {
         require_pool_identity(&config, uuid)?;
         if let Some(expected_name) = name.filter(|name| config.pool_name != *name) {
@@ -964,7 +986,7 @@ fn pool_import_owned_inner(
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
     let persistent_carrier = !matches!(&claim, ImportClaim::Ordinary);
     let (stats, import_record) =
-        admission.admit_owned(read_only, claim, defer_label_activation)?;
+        admission.admit_owned(read_only, claim, defer_label_activation, require_pool_name)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -3177,6 +3199,7 @@ impl PoolImport {
         read_only: bool,
         claim: ImportClaim,
         defer_label_activation: bool,
+        require_pool_name: bool,
     ) -> Result<(PoolImportStats, File), ImportError> {
         let start = Instant::now();
         self.read_only = read_only;
@@ -3190,10 +3213,9 @@ impl PoolImport {
         } else {
             SuperblockAdmission::ImmediateWriter
         };
-        let carrier = !matches!(&claim, ImportClaim::Ordinary);
         let release_on_refusal = !matches!(&claim, ImportClaim::RecoverCarrier(_));
         let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        if let Err(error) = self.verify_superblock_for_admission(admission, carrier) {
+        if let Err(error) = self.verify_superblock_for_admission(admission, require_pool_name) {
             // No labels changed. A takeover claim still protects Linux
             // carrier custody, even if the successor cannot open the Pool.
             if release_on_refusal {
@@ -4621,7 +4643,7 @@ mod tests {
             let guid = config.pool_uuid;
             let mut stale = PoolImport::new(config, &lock_dir, None, None)
                 .with_label_offsets(selected.offsets);
-            let error = stale.admit_owned(false, ImportClaim::Ordinary, true).unwrap_err();
+            let error = stale.admit_owned(false, ImportClaim::Ordinary, true, false).unwrap_err();
             let reason = if backup_only { "selection changed" } else { "state changed" };
             assert!(matches!(error, ImportError::Assembly { msg } if msg.contains(reason)));
             assert!(!stale.lock_path.exists());
@@ -4667,7 +4689,8 @@ mod tests {
             // claim. The internally supplied roster predates the open.
             for claim in [ImportClaim::Ordinary, ImportClaim::NewCarrier] {
                 let mut import = PoolImport::new(config.clone(), &lock_dir, None, None);
-                let error = import.admit_owned(false, claim, true).unwrap_err();
+                let require_pool_name = matches!(claim, ImportClaim::NewCarrier);
+                let error = import.admit_owned(false, claim, true, require_pool_name).unwrap_err();
                 assert!(matches!(
                     error,
                     ImportError::Assembly { msg }
@@ -4686,6 +4709,7 @@ mod tests {
                 .admit_owned(
                     false,
                     ImportClaim::RecoverCarrier(CarrierImportPredecessor { pool_uuid, process }),
+                    true,
                     true,
                 )
                 .unwrap_err();
@@ -4724,7 +4748,7 @@ mod tests {
 
         let mut fresh = PoolImport::new(config.clone(), &lock_dir, None, None)
             .with_label_offsets(selected.offsets.clone());
-        let refused = fresh.admit_owned(false, ImportClaim::NewCarrier, true).unwrap_err();
+        let refused = fresh.admit_owned(false, ImportClaim::NewCarrier, true, true).unwrap_err();
         assert!(matches!(refused, ImportError::Assembly { msg } if msg.contains("belongs to Pool \"other\", not \"expected\"")));
         assert!(!fresh.lock_path.exists());
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -4737,6 +4761,7 @@ mod tests {
         let refused = successor.admit_owned(
             false,
             ImportClaim::RecoverCarrier(CarrierImportPredecessor { pool_uuid: uuid, process }),
+            true,
             true,
         ).unwrap_err();
         assert!(matches!(refused, ImportError::Assembly { msg } if msg.contains("belongs to Pool \"other\", not \"expected\"")));

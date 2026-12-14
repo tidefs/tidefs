@@ -79,10 +79,11 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     // The local backend owns all I/O in this process and lends no reusable
     // kernel block device or provider FD to its peer. Never recover a stale
     // ublk carrier claim as an ordinary guest owner.
-    let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(
+    let mut owner = tidefs_pool_import::pool_import_owned_for_named_fixed_roster(
         devices,
         Path::new("/run/tidefs/import"),
         config.pool_uuid,
+        &target.pool,
     )
     .map_err(|e| format!("import Pool: {e}"))?;
     let meta = super::super::offline_pool::metadata_dir("block", "guest", &config.pool_uuid);
