@@ -1391,6 +1391,74 @@ fn pool_import_refuses_ambiguous_mounted_roster_before_writing() {
 }
 
 #[test]
+#[ignore = "requires Linux FUSE and writable TideFS runtime directories"]
+fn background_import_reports_ambiguous_replay_keys_before_launch() {
+    let work = tempfile::tempdir().unwrap();
+    let collision_dir = work.path().join("collision");
+    fs::create_dir(&collision_dir).unwrap();
+    let (members, _) = fixture(&collision_dir, true);
+    let claim = Path::new("/run/tidefs/import").join("4d".repeat(16));
+    assert!(!claim.exists(), "fixture Pool already claimed");
+    let fingerprint = || members.each_ref().map(|member| {
+        (digest(member), fs::metadata(member).unwrap().modified().unwrap())
+    });
+    let before = fingerprint();
+    let import = |paths: &[PathBuf]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args(["pool", "import", NAME, "--devices"]).args(paths);
+        command
+    };
+    let export = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "export", NAME]).output().unwrap();
+    for (json, paths) in [(true, members.clone()), (false, [members[1].clone(), members[0].clone()])] {
+        let mount = work.path().join(if json { "json-mount" } else { "text-mount" });
+        let output = import(&paths).arg("--mountpoint").arg(&mount)
+            .args(json.then_some("--json")).output().unwrap();
+        if output.status.success() {
+            let cleanup = export();
+            panic!("a colliding roster started an owner: {output:?}; export: {cleanup:?}");
+        }
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(diagnostic.contains(AMBIGUOUS) && !diagnostic.contains("; log: "), "{diagnostic}");
+        assert!(!mount.exists() && !claim.exists(), "{diagnostic}");
+        assert_eq!(fingerprint(), before);
+    }
+
+    // The empty collision fixture has no filesystem root to reopen. Verify
+    // that read-only import passes this gate and reaches key preflight.
+    let read_only = import(&members).args(["--no-mount", "--read-only", "--json"])
+        .env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX").output().unwrap();
+    assert_eq!(read_only.status.code(), Some(1), "{read_only:?}");
+    let report: serde_json::Value = serde_json::from_slice(&read_only.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("missing root authentication key"), "{report}");
+    assert!(!claim.exists());
+    assert_eq!(fingerprint(), before);
+
+    let control_dir = work.path().join("distinct");
+    fs::create_dir(&control_dir).unwrap();
+    let (distinct, _) = fixture(&control_dir, false);
+    let output = import(&distinct).args(["--no-mount", "--json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let cleanup = export();
+    assert!(cleanup.status.success(), "{cleanup:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "Active", "{report}");
+    assert_eq!(report["read_only"], false, "{report}");
+    assert!(!claim.exists());
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_volume_create_refuses_before_writing_any_member() {
     for colliding in [true, false] {
