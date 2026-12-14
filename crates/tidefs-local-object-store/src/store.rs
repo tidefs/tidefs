@@ -2113,13 +2113,7 @@ impl LocalObjectStore {
         next_header: &mut Option<[u8; RECORD_HEADER_LEN]>,
         read: impl FnMut(&mut [u8], u64) -> io::Result<()>,
     ) -> Result<()> {
-        if record.format_version != RECORD_FORMAT_VERSION {
-            return Err(StoreError::CorruptHeader {
-                segment_id: 0,
-                offset,
-                reason: "raw Pool put is not in the current record format",
-            });
-        }
+        require_current_raw_format(record, 0, offset)?;
         let (footer, paired_header) = read_raw_put_framing(
             read,
             range,
@@ -9227,7 +9221,7 @@ impl LocalObjectStore {
                     let Some(data_end) = read_ahead else {
                         return Some((key, self.read_location(location)));
                     };
-                    Self::read_raw_record(
+                    Self::read_current_raw_record(
                         &self.current_file,
                         &self.root,
                         data_end,
@@ -12830,7 +12824,7 @@ impl LocalObjectStore {
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
         Self::try_read_small_raw_record(file, path, location, data_end)
-            .unwrap_or_else(|| Self::read_raw_record(file, path, data_end, location))
+            .unwrap_or_else(|| Self::read_current_raw_record(file, path, data_end, location))
     }
 
     fn try_read_small_raw_record(
@@ -12853,8 +12847,8 @@ impl LocalObjectStore {
         let len = Self::small_raw_frame_len(location, data_end)?;
         let mut bytes = [0_u8; Self::SMALL_RAW_FRAME_BYTES];
         let bytes = &mut bytes[..len];
-        // Recovery can retry an older, shorter frame. Once a bounded read
-        // has issued, a failed transfer is terminal for that observation.
+        // Recovery may fall back to split positioned reads. In single-attempt
+        // mode a failed transfer is terminal for that observation.
         if let Err(error) = read.read_at(file, bytes, location.record_offset) {
             return match read {
                 RawPositionedIo::Recovery => None,
@@ -12865,6 +12859,7 @@ impl LocalObjectStore {
         header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
         Some((|| {
             let record = decode_header(&header, location.segment_id, location.record_offset)?;
+            require_current_raw_format(record, location.segment_id, location.record_offset)?;
             // Bound the decoder allocation by the indexed size, not the
             // potentially damaged length in the just-read header.
             if record.payload_len != location.payload_len {
@@ -12895,7 +12890,7 @@ impl LocalObjectStore {
     }
 
     /// Upper bound for the positioned requests and framed bytes of one
-    /// admitted single-attempt read. A split older frame may use less.
+    /// admitted single-attempt read.
     pub(crate) fn raw_frame_read_bound(&self, location: ObjectLocation) -> (u64, u64) {
         Self::indexed_frame_read_bound(location, self.capacity_bytes())
     }
@@ -13121,7 +13116,21 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        let decoded = Self::read_raw_record_with_header(file, path, data_end, location)?;
+        let decoded = Self::read_raw_record_tail(
+            file, path, data_end, location, RawPositionedIo::Recovery, RawFrameFormat::Unbound,
+        )?.into_verified_record(path, location)?;
+        Ok((decoded.payload, decoded.header.compression_algorithm))
+    }
+
+    fn read_current_raw_record(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<(Vec<u8>, u8)> {
+        let decoded = Self::read_raw_record_tail(
+            file, path, data_end, location, RawPositionedIo::Recovery, RawFrameFormat::PoolCurrent,
+        )?.into_verified_record(path, location)?;
         Ok((decoded.payload, decoded.header.compression_algorithm))
     }
 
@@ -13153,6 +13162,17 @@ impl LocalObjectStore {
         location: ObjectLocation,
         read: RawPositionedIo,
     ) -> Result<RawRecordTail> {
+        Self::read_raw_record_tail(file, path, data_end, location, read, RawFrameFormat::PoolCurrent)
+    }
+
+    fn read_raw_record_tail(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+        read: RawPositionedIo,
+        format: RawFrameFormat,
+    ) -> Result<RawRecordTail> {
         if location.record_offset.checked_add(RECORD_HEADER_LEN_U64)
             .is_none_or(|end| end > data_end)
         {
@@ -13167,6 +13187,9 @@ impl LocalObjectStore {
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
         let record = decode_header(&header, location.segment_id, location.record_offset)?;
+        if matches!(format, RawFrameFormat::PoolCurrent) {
+            require_current_raw_format(record, location.segment_id, location.record_offset)?;
+        }
         if record.payload_len != location.payload_len {
             return Err(StoreError::CorruptHeader {
                 segment_id: location.segment_id,
@@ -14328,6 +14351,23 @@ fn validate_location_record(
 ) -> Result<(Vec<u8>, u8)> {
     validate_location_header(location, decoded.header)?;
     Ok((decoded.payload, decoded.header.compression_algorithm))
+}
+
+#[derive(Clone, Copy)]
+enum RawFrameFormat {
+    Unbound,
+    PoolCurrent,
+}
+
+fn require_current_raw_format(record: RecordHeader, segment_id: u64, offset: u64) -> Result<()> {
+    if record.format_version != RECORD_FORMAT_VERSION {
+        return Err(StoreError::CorruptHeader {
+            segment_id,
+            offset,
+            reason: "raw Pool put is not in the current record format",
+        });
+    }
+    Ok(())
 }
 
 fn validate_location_header(location: ObjectLocation, record: RecordHeader) -> Result<()> {

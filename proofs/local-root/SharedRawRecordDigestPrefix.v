@@ -75,3 +75,26 @@ Proof. unfold ordinary_frame, padding_zero. now rewrite forallb_app. Qed.
 Print Assumptions ordinary_frame_accepts_only_zero_padding.
 Print Assumptions ordinary_frame_preserves_checks_on_zero_padding.
 Print Assumptions whole_suffix_matches_native_acceptance.
+
+(* The framing picked by an observed indexed Pool PUT must still require
+   production integrity. A matching historical location tuple is not enough.
+   Decoding, digest correctness and the read of the held location are trusted
+   boundaries here, not properties of this Boolean model. *)
+Definition bound_raw_frame (current exact_location production_integrity : bool) :=
+  current && exact_location && production_integrity.
+
+Theorem indexed_pool_read_requires_current_integrity current exact checks :
+  bound_raw_frame current exact checks = true -> current = true /\ checks = true.
+Proof. unfold bound_raw_frame; intros H; repeat rewrite andb_true_iff in H; tauto. Qed.
+
+Theorem historical_frame_at_exact_pool_location_refuses checks :
+  bound_raw_frame false true checks = false.
+Proof. reflexivity. Qed.
+
+Theorem indexed_pool_read_preserves_current_checks exact checks :
+  bound_raw_frame true exact checks = (exact && checks)%bool.
+Proof. reflexivity. Qed.
+
+Print Assumptions indexed_pool_read_requires_current_integrity.
+Print Assumptions historical_frame_at_exact_pool_location_refuses.
+Print Assumptions indexed_pool_read_preserves_current_checks.
