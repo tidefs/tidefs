@@ -17792,6 +17792,13 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — session eight, separate the cold and warm archive read costs.**
+Use the unchanged two-pass source-tree oracle after the owner cut. Check
+whether the default writable mount retains any of the first pass, and split
+FUSE name, attribute, open, data and close work from carrier reads. Measure
+before changing page retention or cache credit. Leave buffered EOF-tail
+admission and the wide-directory cursor with their existing owners.
+
 **Taken — session eight, measure the serial close budget on the archive carrier.**
 Attribute completed member barriers to the default FUSE close and explicit sync
 windows on the same raw QEMU geometry as the full archive comparison. Separate
