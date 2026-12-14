@@ -1950,6 +1950,55 @@ fn pool_get_json_requires_the_exact_pool_and_property() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_pool_get_only_prints_complete_properties_on_success() {
+    let run = |selector, response| {
+        let root = tempfile::tempdir().unwrap();
+        let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolGet,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["pool", "get", "exact", selector], true);
+        server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    let property = "compression.bytes_in";
+    let single = json!({
+        "ok": true, "operation": "get", "type": "pool", "pool": "exact", "name": "exact",
+        "pool_name": "exact", "pool_uuid": EXACT, "property": property, "value": null,
+    });
+    let mut missing = single.clone();
+    missing.as_object_mut().unwrap().remove("value");
+    let mut all = missing.clone();
+    all.as_object_mut().unwrap().remove("property");
+    all["items"] = json!([{"property": property, "value": null}, {"property": "perf.write-workers", "value": 2}]);
+    let mut incomplete = all.clone();
+    incomplete["items"][0].as_object_mut().unwrap().remove("value");
+    let mut mixed = all.clone();
+    mixed["value"] = json!(2);
+    for (selector, reply) in [
+        (property, LivePoolAdminResponse::ok_machine_json(missing.to_string())),
+        ("all", LivePoolAdminResponse::ok_machine_json(incomplete.to_string())),
+        ("all", LivePoolAdminResponse::ok_machine_json(mixed.to_string())),
+        (property, LivePoolAdminResponse::command_report_machine_json(1, single.to_string())),
+        ("all", LivePoolAdminResponse::error_machine_json(1, "get failed", all.to_string())),
+    ] {
+        let (output, report) = run(selector, reply);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("value").is_none() && report.get("items").is_none(), "{report}");
+    }
+    for (selector, value) in [(property, single), ("all", all)] {
+        let (output, report) = run(selector, LivePoolAdminResponse::ok_machine_json(value.to_string()));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(report, value);
+    }
+    let (output, report) = run("unknown", LivePoolAdminResponse::error(1, "unknown property"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "unknown property", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_scrub_json_attributes_clean_and_failed_reports_to_the_exact_pool() {
     for exit in [0, 1] {
         for (name, uuid, legacy, exact) in [

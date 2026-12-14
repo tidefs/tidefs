@@ -17522,6 +17522,18 @@ fn live_pool_properties_refuse_unused_supplied_devices() {
         assert!(String::from_utf8_lossy(&refused.stderr).contains(reason), "{refused:?}");
     }
     assert_eq!(json(&mut get(&[]))["value"], 2);
+    let all = json(ctl().args(["pool", "get", &pool.name, "all"]));
+    assert_eq!(all["pool_uuid"], imported["pool_uuid"], "{all}");
+    let rows = all["items"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["property"] == "perf.write-workers" && row["value"] == 2), "{all}");
+    assert!(rows.iter().all(|row| row.get("value").is_some()), "{all}");
+    let refused = ctl().args(["pool", "get", &pool.name, "unknown.property", "--json"])
+        .output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("unknown property"), "{report}");
+    assert!(report.get("value").is_none() && report.get("items").is_none(), "{report}");
     let listed = success(ctl().args(["pool", "list-props", &pool.name, "--devices"])
         .arg(&pool.member).output().unwrap());
     assert!(String::from_utf8_lossy(&listed).contains("perf.write-workers"));
