@@ -1244,6 +1244,7 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
 #[cfg(feature = "block-volume")]
 pub(in crate::commands::cluster) fn cancel_writer_ticket(args: CancelWriterTicketArgs) -> io::Result<i32> {
     use crate::commands::quorum_holder::route;
+    use std::io::Write;
 
     let _local = crate::commands::authz::require_local_only("cluster volume-cancel-writer-ticket");
     let deploy = validate(&args.identity.deployment)?;
@@ -1267,7 +1268,13 @@ pub(in crate::commands::cluster) fn cancel_writer_ticket(args: CancelWriterTicke
     let inc = scope.incarnation;
     Ok(match result {
         Ok((slot, true)) => {
-            println!("writer ticket {ticket} cancellation confirmed: holder {holder} incarnation {inc} (voter {slot}); no grant returned");
+            let receipt = format!("writer ticket {ticket} cancellation confirmed: holder {holder} incarnation {inc} (voter {slot}); no grant returned");
+            let mut out = io::stdout().lock();
+            writeln!(out, "{receipt}")
+                .and_then(|()| out.flush())
+                .map_err(|error| io::Error::other(format!(
+                    "{receipt}; could not deliver cancellation receipt to stdout: {error}; retry with the same ticket and enrolled identity"
+                )))?;
             0
         }
         Ok((_, false)) => {

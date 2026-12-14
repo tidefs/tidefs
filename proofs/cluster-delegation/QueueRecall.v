@@ -47,6 +47,26 @@ Theorem ticket_recovery_without_pending_is_inert q w t enrolled majority :
  waiter q = None -> recover_ticket q w t enrolled majority = q.
 Proof. intro H. unfold recover_ticket, cancel. now rewrite H; destruct (_ && _). Qed.
 
+(* A rejected stdout receipt is a delivery failure, not an undo. With
+   no intervening enqueue, retrying the exact cancelled ticket is inert. *)
+Definition cancellation_output (ticket : nat) (delivered : bool) :=
+  (if delivered then 0 else 1, ticket).
+
+Theorem failed_ticket_output_preserves_cancellation q w t :
+  waiter q = Some (w,t) ->
+  let after := recover_ticket q w t true true in
+  cancellation_output t false = (1,t) /\ waiter after = None /\
+  reservations after = reservations q /\ recover_ticket after w t true true = after.
+Proof.
+  intro W.
+  assert (E: waiter (recover_ticket q w t true true) = None).
+  { unfold recover_ticket, cancel. rewrite W. simpl. now rewrite !Nat.eqb_refl. }
+  repeat split; auto using ticket_recovery_preserves_grants,
+                           ticket_recovery_without_pending_is_inert.
+Qed.
+
+Print Assumptions failed_ticket_output_preserves_cancellation.
+
 (* The scope abstracts the exact enrolled leaf and holder incarnation.
    No read quorum is unknown; a confirmed view may lack an own ticket. *)
 Definition inspect_ticket (q : queue) (scope : option nat) (majority : bool) : option (option nat) :=

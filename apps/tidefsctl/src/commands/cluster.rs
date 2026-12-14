@@ -323,7 +323,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 Ok(0) => (),
                 Ok(code) => process::exit(code),
                 Err(e) => {
-                    eprintln!("cluster volume-cancel-writer-ticket: {e}");
+                    cluster_message(format_args!("cluster volume-cancel-writer-ticket: {e}"));
                     process::exit(1);
                 }
             }
