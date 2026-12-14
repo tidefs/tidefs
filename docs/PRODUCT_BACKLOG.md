@@ -44856,7 +44856,7 @@ Do not resize the two fixed banks again. Preserve exact durable release,
 keep body and publication funding separate, and bound the authority change
 per selected publication rather than paying for another full inventory.
 
-**Open — mounted `generic/077` space reuse:** finish both
+**Taken — session three, mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
 files through the rewrite and owner-loss recovery. At `6cc3fcf7` both FUSE
@@ -44869,9 +44869,11 @@ credit. Keep admission on real credit and coordinate the release/geometry
 boundary with session three; this claim does not replace raw selector or
 protection ownership, or session two's retained partial-chunk work.
 
-The mounted admission owner must budget
-publication before acknowledging new work; a clean refusal must preserve
-previously accepted changes. This excludes session six's Pool catalog rename
+Session three owns the ordinary singleton mounted admission and raw
+placement seam for this gate. Price the complete replacement before accepting
+work; a clean refusal must preserve previously accepted changes. Preserve
+the stock first-copy floor and the recovery reserve, and verify exact
+second-copy bytes on fresh Strict and Writeback imports. This excludes session six's Pool catalog rename
 and dataset creation, and leaves raw free-space inventory, protected locations,
 and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
