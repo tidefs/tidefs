@@ -9040,6 +9040,88 @@ fn offline_volume_properties_need_no_filesystem_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn ordinary_volume_snapshot_create_respects_readonly_source() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "readonly-volume-snapshot");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let volume = format!("{}/data", pool.name);
+    let snapshot = format!("{volume}@saved");
+    let offline = |args: &[&str], member: &Path| {
+        ctl()
+            .args(args)
+            .arg("--devices")
+            .arg(member)
+            .output()
+            .unwrap()
+    };
+    success(offline(
+        &["volume", "create", &volume, "--size", "8MiB"],
+        &pool.member,
+    ));
+    // Seed a mounted owner for the live half without attaching the volume.
+    success(offline(
+        &["filesystem", "create", &pool.name, "--no-mount"],
+        &pool.member,
+    ));
+    success(offline(
+        &["volume", "set", &volume, "access.readonly=on"],
+        &pool.member,
+    ));
+
+    let fingerprint = |member: &Path| {
+        (
+            fs::metadata(member).unwrap().modified().unwrap(),
+            blake3::Hasher::new()
+                .update_reader(File::open(member).unwrap())
+                .unwrap()
+                .finalize(),
+        )
+    };
+    let refuse = |output: Output, carrier| {
+        assert_eq!(output.status.code(), Some(1), "{carrier}: {output:?}");
+        assert!(output.stdout.is_empty(), "{carrier}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("volume is read-only"),
+            "{carrier}: {output:?}"
+        );
+    };
+    let before = fingerprint(&pool.member);
+    refuse(
+        offline(&["snapshot", "create", &snapshot], &pool.member),
+        "offline snapshot",
+    );
+    assert_eq!(fingerprint(&pool.member), before);
+
+    pool.mount_again(&[]);
+    refuse(
+        ctl()
+            .args(["snapshot", "create", &snapshot])
+            .output()
+            .unwrap(),
+        "live snapshot",
+    );
+    let missing = ctl()
+        .args(["snapshot", "get", &snapshot, "all", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    pool.export();
+
+    success(offline(
+        &["volume", "set", &volume, "access.readonly=off"],
+        &pool.member,
+    ));
+    success(offline(&["snapshot", "create", &snapshot], &pool.member));
+    let report = offline(
+        &["snapshot", "get", &snapshot, "space.capacity", "--json"],
+        &pool.member,
+    );
+    let created: Value = serde_json::from_slice(&success(report)).unwrap();
+    assert_eq!(created["value"], 8 << 20);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn ordinary_volume_resize_respects_readonly_source() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "readonly-volume-resize");
