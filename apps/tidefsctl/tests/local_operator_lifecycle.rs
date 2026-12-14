@@ -8820,6 +8820,25 @@ fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
     assert!(!claim.exists());
     let listed = String::from_utf8(success(list().output().unwrap())).unwrap();
     assert!(!listed.contains("snapshot entry 'anchor'"), "{listed}");
+    let delivery = [("create", true, "created from 'source'"), ("delete", false, "deleted")]
+        .map(|(operation, present, change)| {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let output = bookmark(operation).stdout(Stdio::from(full)).output().unwrap();
+            assert!(!claim.exists(), "{operation} left the Pool claim behind");
+            let listed = String::from_utf8(success(list().output().unwrap())).unwrap();
+            assert_eq!(listed.contains("snapshot entry 'anchor' kind=bookmark"), present, "{listed}");
+            if present {
+                assert!(listed.contains("origin='source'"), "{listed}");
+            }
+            (operation, change, output)
+        });
+    for (operation, change, output) in &delivery {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+        assert!(stderr.contains(&format!("snapshot bookmark {operation}: failed to write receipt to stdout:")), "{stderr}");
+        assert!(stderr.contains(&format!("Pool '{}': bookmark 'anchor' {change} (source tx=", pool.name)), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
     assert_eq!(
         json(
             ctl()
