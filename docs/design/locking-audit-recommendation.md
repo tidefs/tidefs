@@ -369,10 +369,12 @@ boundary or a zero range extending past EOF stays guarded. Clean sparse
 seeks can use the same strict mirror manifest verifier. The query still
 checks the selected inode and manifest births under the owner and derives
 the offsets from the live size and data ranges. Dirty inodes stay guarded.
-Warm clean shrink to a nonzero stored chunk boundary can verify the peer
-manifest outside the owner. Reuse requires current authenticated allocation
-rows and both live manifest births. No retained chunk changes length;
-cold, partial, growth, and zero-truncate paths are unchanged.
+Warm clean shrink to a nonzero EOF can verify the mirror manifest outside
+the owner. Reuse requires current authenticated allocation rows and both
+live manifest births. For a partial shrink into a plain materialized
+chunk, also verify both copies of that chunk off-lock and recheck both
+births before using the shortened prefix. Cold, buffered, growth and
+zero-truncate paths remain guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.

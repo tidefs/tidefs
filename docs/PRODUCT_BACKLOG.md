@@ -15279,19 +15279,18 @@ and warm partial controls waited. The mirror cases checked exact EOF and
 bytes after reopen, then zero-filled regrowth. The live receipt check and
 publication ordering are unchanged.
 
-**Taken — snajpagent, detach one retained chunk in warm mirrored FUSE shrink.**
-Use an exact current mirror manifest and one retained materialized EOF
-chunk in a clean, partially aligned shrink. Hold the peer manifest and
-retained chunk in separate mounted cuts; an unrelated writer must sync
-through each hold. Check exact retained bytes, EOF and zero regrowth.
-Leave cold, buffered, growth, zero-truncate and unsupported shapes guarded.
-
 **Warm FUSE resize verifies the boundary chunk and manifest together:**
 an unrelated writer synced during the held second manifest read for
 attached-mount shrink and primary-mount short-tail growth. Both baselines
 waited. Reopen verified exact bytes, lengths, and zero regrowth or extension.
 The writer checks the live parent and tail receipts before reusing either;
 the larger cold file still takes the guarded path.
+
+On an attached raw mirror, warm partial shrink also let an unrelated
+writer sync during separate holds of the peer manifest and the retained
+data chunk. The aligned-only baseline waited in both cases; cold and
+buffered partial shrink still waited on the candidate. Reopen checked
+exact bytes and EOF, and regrowth returned zeros.
 
 **Bounded cold shrink reuses the allocation batch's manifest:** on primary
 and attached FUSE mounts, old-manifest reads fell from three to two. An
