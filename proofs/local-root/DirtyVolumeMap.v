@@ -1561,6 +1561,18 @@ Proof.
   destruct H as [bytes [Hslice [Hresult _]]]. now exists bytes.
 Qed.
 
+(* Mounted and standalone single-span selection use the same checked
+   hole coverage. Neither an unverified neighbor nor an unverified
+   allocation can supply any part of the output. *)
+Corollary one_mirror_span_beside_hole_requires_both_observations
+    coverage before after (slice result : list nat) :
+  padding_from_verified_hole 0 coverage before after (Some slice) = Some result ->
+  coverage = Some [] /\ result = repeat 0 before ++ slice ++ repeat 0 after.
+Proof.
+  intros H. apply padding_from_verified_hole_requires_empty_coverage in H.
+  destruct H as [C [bytes [S R]]]. now inversion S.
+Qed.
+
 (* One verified allocation can supply two slices. An equal key alone
    does not establish that the spans bind the same bytes and length. *)
 Definition shared_allocation_pair {Block : Type} (zero : Block) (same_binding : bool)
