@@ -1000,6 +1000,19 @@ Theorem completed_hole_requires_current_absence owner root births hole len bytes
   owner = true /\ root = true /\ births = true /\ hole = true /\ bytes = repeat 0 len.
 Proof. now destruct owner, root, births, hole; simpl; intros E; inversion E. Qed.
 
+(* The owner decides reentry. A snapshot of the turn before obtaining
+   the owner cannot rule out a terminal hole or authorize new media I/O. *)
+Definition map_reentry (closed : bool) (hole : option (list nat)) :=
+  if closed then match hole with
+                  | Some bytes => (Some bytes, false)
+                  | None => (None, false)
+                  end
+  else (None, true).
+
+Theorem closed_map_reentry_returns_only_terminal_bytes hole :
+  map_reentry true hole = (hole, false).
+Proof. now destruct hole. Qed.
+
 (* A crossing hole requires proof of absence on each side, including
    any parent that proves a child is absent. *)
 Definition completed_crossing_hole owner root left_birth right_birth left_hole right_hole len :=

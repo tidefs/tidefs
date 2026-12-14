@@ -1082,17 +1082,21 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     {
                         drop(guard);
                         let map = map.read_with_release(|| admission.read_stage_finished());
-                        if admission.closed() {
-                            if let Some(map) = &map {
-                                let owner = lock_pool_runtime(runtime)?;
-                                let hole_len = map.current_hole_len(&owner);
-                                drop(owner);
-                                if let Some(len) = hole_len {
-                                    break 'local vec![0; len];
-                                }
+                        // Decide under the same owner that closes admission.
+                        // A terminal hole needs no new pin even if the turn
+                        // closed after the map read finished.
+                        guard = loop {
+                            let owner = lock_pool_runtime(runtime)?;
+                            if !admission.closed() {
+                                break owner;
                             }
-                        }
-                        guard = lock_standalone_media(runtime)?;
+                            let hole_len = map.as_ref().and_then(|map| map.current_hole_len(&owner));
+                            drop(owner);
+                            if let Some(len) = hole_len {
+                                break 'local vec![0; len];
+                            }
+                            admission.wait_open();
+                        };
                         if let Some(map) = map {
                             if let Ok(Some(read)) = map.finish(&guard, true) {
                                 match read {
