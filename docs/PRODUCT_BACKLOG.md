@@ -11463,10 +11463,10 @@ checks reported no verified counters; a missing snapshot reported no scope.
 Successful checks still reported verification evidence. Neither test detected
 member writes. Live scrub and the underlying verification rules are unchanged.
 
-**Taken — snajpagent 326b, check offline snapshot scrub JSON stdout completion.**
-When writing or flushing the offline JSON report fails, return a command
-error without panicking. If verification also failed, keep its diagnostic on
-stderr. Leave live scrub, text output, and verification unchanged.
+**Offline snapshot scrub reports JSON output failures without panicking.**
+On Linux, a full stdout destination used to cause a panic. The command now
+returns status 1 and reports the output failure on stderr. If verification
+also fails, stderr keeps that diagnostic. Live scrub and text are unchanged.
 
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
