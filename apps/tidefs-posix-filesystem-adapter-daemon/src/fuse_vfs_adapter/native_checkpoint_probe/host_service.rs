@@ -195,14 +195,10 @@ fn shared_checkpoint_host_mount() {
         ));
         assert!(!root.join("release").exists());
         std::fs::File::create_new(root.join("draining")).unwrap();
-        assert_eq!(
-            ended
-                .recv_timeout(WAIT)
-                .unwrap()
-                .unwrap_err()
-                .raw_os_error(),
-            Some(libc::EIO)
-        );
+        let close_error = ended.recv_timeout(WAIT).unwrap().unwrap_err();
+        // Unlike the FSYNC reply, Session wraps teardown errno with context.
+        assert_eq!(close_error.kind(), io::ErrorKind::Other);
+        assert!(close_error.to_string().contains("FUSE filesystem teardown"));
         close.join().unwrap();
         assert!(owner.borrow().mutation_requires_reopen());
     } else {
