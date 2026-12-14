@@ -7587,10 +7587,11 @@ stdout fails. Discovery continues after the first failed write, so later
 owner diagnostics still reach stderr. Normal text, JSON, and identity checks
 are unchanged.
 
-**Taken — snajpagent 326b, check aggregate `pool status` text delivery.**
-When `pool status` has no Pool operand, distinguish failed stdout delivery
-from an owner refusal and keep later owner diagnostics. Keep direct status,
-aggregate dataset inventory, and JSON unchanged.
+**Aggregate `pool status` checks text delivery.** On Linux, `pool status`
+without a Pool operand now exits 1 if stdout fails. The old command could
+exit 0 after a failed report or panic before reporting later owner errors.
+The fixed command keeps those diagnostics on stderr. Normal text, direct
+status, dataset inventory, and JSON are unchanged.
 
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
