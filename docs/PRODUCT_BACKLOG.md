@@ -52928,6 +52928,10 @@ three first calls failed. With the bounded inode check, all three first
 opens recovered the right file. A minority still returns `EIO`; the
 separate `O_TRUNC` path and edit history are unchanged.
 
+**Taken — session 6952, locate clustered FUSE reopen failure after a minority cut.**
+Correlate the first reopen with FUSE request and reply headers and the
+recovered voters' journal state. Keep retries and file contents unchanged.
+
 **Clustered FUSE inode observation diagnostics.** The
 [stopped holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-file-inode-check)
 distinguishes a failed file `GETATTR` from an ordinary `OPEN`. Mounted
