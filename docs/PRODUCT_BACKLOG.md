@@ -4204,6 +4204,11 @@ daemon still rechecks the directory before mounting. Linux tests verify
 that rejected requests leave host files and member bytes unchanged, and
 that supervised mounts, headless imports, and scoped mirror rebuild still work.
 
+**Taken — snajpagent bb61, require selected members before foreground Pool import setup.**
+Refuse unused explicit paths before creating the runtime directory. On the
+importer's rescan, require selected label offsets for every supplied path
+instead of falling back to the primary label for an unselected path.
+
 **Userspace Pool import reports the owner's configured mode.** Fresh and
 reused owners report `read_only` in JSON and the import mode in text. On
 Linux, a repeat import without `--read-only` reused the same read-only owner,
