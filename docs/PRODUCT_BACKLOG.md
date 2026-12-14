@@ -42499,6 +42499,11 @@ placed 4.302 of 5.781 seconds in the append helper and 0.305 seconds in
 placement planning. Receipt lookup and readback were not isolated. Exact
 reopen passed, and the live path and acknowledgment rules did not change.
 
+**Taken — snajpagent: price whole-batch staging on the mounted mirror.**
+Check whether it removes a member write that the current path still makes,
+and bound what it can save without changing receipt or barrier authority.
+No changes to standalone FLUSH, mounted reclaim, or overwrite-log work.
+
 **Not shipped — same-commit reuse of the selected reclaim queue.**
 The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)
 kept the ordering sync and skipped duplicate queue preparation only when
