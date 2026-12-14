@@ -182,10 +182,12 @@ fn shared_read_mount() {
     adapter.foreground_read_probe = Some(Probe {
         owner,
         inode: target_inode,
-        reservation: Some(reserved),
+        admission: Admission::Reserved(Some(reserved)),
         mode,
         checkpoint_inode: writer_inode,
-        pending: None,
+        waiting: None,
+        running: None,
+        timings: None,
     });
     let mount = own.join("mount");
     std::fs::create_dir(&mount).unwrap();
@@ -317,4 +319,151 @@ fn shared_read_mount() {
         "Pool PID {} {role} remote read exact; damage={damage} loss={lose}",
         std::process::id()
     );
+}
+
+const READ_BYTES: usize = 128 << 10;
+const WARM: usize = 32;
+const SAMPLES: usize = 512;
+const SLOTS: usize = 8;
+
+#[test]
+#[ignore = "exec entry point for the repeated-read benchmark service"]
+fn repeated_read_provider() {
+    let root = sandbox();
+    let clients = if root.join("capacity").exists() {
+        2 + 1 + 8
+    } else {
+        WARM + SAMPLES
+    };
+    serve_reads(
+        &root.join("reader"),
+        clients,
+        || {
+            Err(io::Error::other(
+                "repeated reads must not use a worker hold mode",
+            ))
+        },
+        || Err(io::Error::other("unexpected early source loss")),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "exec entry point holding the read service at capacity"]
+fn repeated_read_reserve_both_slots() {
+    let root = sandbox();
+    let grants = (0..2)
+        .map(|_| Reservation::reserve(&root.join("reader")).unwrap().unwrap())
+        .collect::<Vec<_>>();
+    std::fs::File::create_new(root.join("at-capacity")).unwrap();
+    await_marker(&root.join("free-slots")).unwrap();
+    drop(grants);
+}
+
+#[test]
+#[ignore = "exec entry point for matched mounted read latency samples"]
+fn repeated_read_mount() {
+    let root = sandbox();
+    let mode = std::env::var("TIDEFS_TEST_REPEATED_READ_MODE").unwrap();
+    let remote = match mode.as_str() {
+        "local" => false,
+        "service" | "capacity" => true,
+        _ => panic!("unknown read mode"),
+    };
+    let member = root.join("device.img");
+    std::fs::File::create_new(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        &root,
+        &[member],
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .unwrap();
+    fs.prepare_native_checkpoint_probe();
+    let inode = fs.create_file("/read", 0o640).unwrap().inode_id;
+    let mut expected = Vec::with_capacity(SLOTS * READ_BYTES);
+    for i in 0..SLOTS {
+        expected.resize((i + 1) * READ_BYTES, 0x31 + i as u8);
+    }
+    fs.write_file("/read", 0, &expected).unwrap();
+    fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    let mut engine = VfsLocalFileSystem::new(fs);
+    engine
+        .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
+        .unwrap();
+    let owner = engine.shared_pool_owner();
+    let mut adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
+        .with_writeback_cache_disabled()
+        .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
+        .with_timestamp_policy(TimestampPolicy::NoAtime);
+    if remote {
+        adapter.foreground_read_probe = Some(Probe {
+            owner,
+            inode,
+            admission: Admission::OnDemand(root.join("reader")),
+            mode: ReadProbe::Fetch,
+            checkpoint_inode: None,
+            waiting: None,
+            running: None,
+            timings: Some(Timings::default()),
+        });
+    }
+    let mount = root.join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let session = fuser::spawn_mount2(
+        adapter,
+        &mount,
+        &[fuser::MountOption::FSName(format!(
+            "tidefs-repeated-read-{mode}"
+        ))],
+    )
+    .unwrap();
+    assert!(session.wait_until_initialized(WAIT).unwrap());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(mount.join("read"))
+        .unwrap();
+    let mut actual = vec![0xd3; READ_BYTES];
+    if mode == "capacity" {
+        await_marker(&root.join("at-capacity")).unwrap();
+        assert_eq!(
+            file.read_at(&mut actual, 0).unwrap_err().raw_os_error(),
+            Some(libc::EAGAIN)
+        );
+        assert!(actual.iter().all(|&b| b == 0xd3));
+        // Gate on a separate check that the service has accepted another
+        // connection (the runner frees both held reservation processes).
+        std::fs::File::create_new(root.join("read-refused")).unwrap();
+        await_marker(&root.join("retry")).unwrap();
+    }
+    let mut samples = Vec::with_capacity(SAMPLES);
+    let (warm, count) = if mode == "capacity" {
+        (0, 8)
+    } else {
+        (WARM, SAMPLES)
+    };
+    for i in 0..warm + count {
+        let offset = (i % SLOTS) * READ_BYTES;
+        let began = Instant::now();
+        let n = file.read_at(&mut actual, offset as u64).unwrap();
+        let elapsed = began.elapsed();
+        assert_eq!(n, READ_BYTES);
+        assert_eq!(actual, expected[offset..offset + READ_BYTES]);
+        if i >= warm {
+            samples.push(elapsed.as_nanos());
+        }
+    }
+    drop(file);
+    session.join().unwrap();
+    let sum: u128 = samples.iter().sum();
+    samples.sort_unstable();
+    let percentile = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+    eprintln!("read sample mode={mode} n={} bytes={READ_BYTES} p50_ns={} p95_ns={} p99_ns={} total_ns={sum}",
+        samples.len(), percentile(50), percentile(95), percentile(99));
 }

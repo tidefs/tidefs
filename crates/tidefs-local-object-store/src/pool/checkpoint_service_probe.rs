@@ -36,7 +36,11 @@ fn socket() -> io::Result<OwnedFd> {
     )?)
 }
 
-pub(super) fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::Result<()> {
+pub(super) fn send(
+    peer: BorrowedFd<'_>,
+    packet: &[u8],
+    rights: &[BorrowedFd<'_>],
+) -> io::Result<()> {
     let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut aux = SendAncillaryBuffer::new(&mut control);
     if !rights.is_empty() && !aux.push(SendAncillaryMessage::ScmRights(rights)) {
@@ -110,6 +114,31 @@ pub enum ProbeBarrier {
     HoldAfterReplyLoss = 2,
 }
 
+/// A request for capacity, not a reservation. The receiver can poll it
+/// without blocking or pinning a Pool generation before the grant arrives.
+pub struct PendingReservation(OwnedFd);
+
+impl PendingReservation {
+    pub fn connect(path: &Path) -> io::Result<Self> {
+        let peer = socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
+        connect(&peer, &SocketAddrUnix::new(path)?)?;
+        Ok(Self(peer))
+    }
+
+    pub fn completion_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+
+    pub fn collect(self) -> io::Result<Option<Reservation>> {
+        Reservation::collect(self.0, RecvFlags::DONTWAIT)
+    }
+}
+
 /// One reserved service slot. The experiment reserves it off dispatch so
 /// a saturated service cannot first stage a Pool checkpoint.
 pub struct Reservation(pub(super) OwnedFd);
@@ -118,7 +147,11 @@ impl Reservation {
     pub fn reserve(path: &Path) -> io::Result<Option<Self>> {
         let peer = socket()?;
         connect(&peer, &SocketAddrUnix::new(path)?)?;
-        match receive::<1>(peer.as_fd(), 0, RecvFlags::empty())?.0[0] {
+        Self::collect(peer, RecvFlags::empty())
+    }
+
+    fn collect(peer: OwnedFd, flags: RecvFlags) -> io::Result<Option<Self>> {
+        match receive::<1>(peer.as_fd(), 0, flags)?.0[0] {
             GRANT => Ok(Some(Self(peer))),
             BUSY => Ok(None),
             _ => Err(invalid("unexpected service admission")),

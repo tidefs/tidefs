@@ -9936,7 +9936,10 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     fn collect_completion(&mut self, slot: usize) -> std::io::Result<()> {
         if slot == 0 {
-            return self.foreground_read_probe.as_mut().expect("read completion slot").collect();
+            let mut probe = self.foreground_read_probe.take().expect("read completion slot");
+            let result = probe.collect(self);
+            self.foreground_read_probe = Some(probe);
+            return result;
         }
         let native_ready = self.native_checkpoint_probe.as_ref().is_some_and(|probe| probe.completion_fd().is_some());
         if native_ready {
