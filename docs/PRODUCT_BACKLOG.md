@@ -17625,6 +17625,13 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — session eight, measure the serial close budget on the archive carrier.**
+Attribute completed member barriers to the default FUSE close and explicit sync
+windows on the same raw QEMU geometry as the full archive comparison. Separate
+actual wait coverage from the guest's aggregate flush counters. Keep the
+owner-cut and exact reopen checks; do not change reply policy, receipt layout,
+intent head selection, or the backing device to improve the result.
+
 **Done: sync open directories by their retained inode.**
 `fsyncdir` uses the validated directory handle, even when rename displaces
 its inode. It keeps `ENOENT` when `rmdir` destroys the inode and preserves
