@@ -5762,11 +5762,11 @@ fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
         )
         .unwrap()
     };
-    let (reference, bytes) = {
+    let (victim_id, reference, bytes) = {
         let runtime = inspect(&pool.member, &pool.name);
         let id = runtime.dataset_catalog().lookup("victim").unwrap();
         let reference = *runtime.dataset_root(id).unwrap();
-        (reference, runtime.load_root_reference(reference).unwrap())
+        (id, reference, runtime.load_root_reference(reference).unwrap())
     };
     let offset = record_payload_offset(&pool.member, &reference.object_key.as_bytes32(), &bytes);
 
@@ -5798,7 +5798,13 @@ fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
         "{refused:?}"
     );
     assert_eq!(fs::read(&payload).unwrap(), b"surviving live data");
-    success(destroy());
+    let receipt = json(ctl().args(["filesystem", "destroy", &victim, "--force"]));
+    assert_eq!(receipt["pool_uuid"], ready_pool_status(&pool.name)["pool_uuid"], "{receipt}");
+    assert_eq!(receipt["pool_name"], pool.name, "{receipt}");
+    assert_eq!(receipt["name"], "victim", "{receipt}");
+    assert_eq!(receipt["id"], victim_id.to_string(), "{receipt}");
+    assert_eq!(receipt["destroyed_entries"], 1, "{receipt}");
+    assert_eq!(receipt["live_mount"], false, "{receipt}");
     pool.export();
     let runtime = inspect(&pool.member, &pool.name);
     assert!(!runtime.dataset_catalog().contains("victim"));
