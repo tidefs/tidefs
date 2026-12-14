@@ -617,6 +617,42 @@ or cold import loses any file, source or clone bytes. Keep the larger
 and many-writer cases open until they can drain without relying on an
 explicit FLUSH or the timing of a quiet poll.
 
+**Publish between requests before losing the drain.** Five adjacent
+256 KiB direct writes on `d4ab43031` left the dirty image too large for
+one guarded turn. [The file stopped with 1,064,960 bytes reserved](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery).
+Waiting for history pressure is too late: the block client can go silent
+after the fifth write.
+
+On a complete local mirror with a selected file grant, check the next
+bounded request before acquiring fresh leaf pins. Under the existing
+owner, Runtime projects edits on at most eight dirty leaves from the
+private plan. Charge all touched blocks on up to two new leaves until
+authenticated. Count payload objects as above. Reserve the full path
+for each new leaf on deep maps. Keep an overlapping overwrite buffered
+when it fits. If the combined work would no longer fit, publish only
+the previous, bounded requests. Never increase the limits to make the
+next request fit. Use the existing guarded flush, including withdrawal,
+fencing and per-member funding. Do not retry a latched background error.
+
+A refused prefix fails the incoming request before copying any of it.
+The previous image and claim survive; uncertain selection fences the
+owner. On success discard the speculative plan. A zero that cancelled
+an uncommitted write to a hole must now remove a committed mapping.
+Run the normal checkpoint check, authenticate against the new predecessor
+and admit the new request afresh. Its refusal cannot undo the prefix.
+A later FLUSH still has to sync. No kernel queue chooses the cut.
+
+[GuardedWriteback](../../proofs/local-root/DirtyVolumeMap.v) checks the
+conservative count, the isolated request bound and the zero transition.
+It assumes the map and claim checks hold. This costs a bounded metadata
+walk without copying payload on the common path. A crossing write can
+wait for one extra root and barrier, even if a fresh leaf turns out empty.
+Check same-range overwrites for needless drains. Reject on partial request
+visibility, stale mappings, loss of a prior error or a short grant spend.
+This does not cover an oversized first request, an already oversized
+image when the file grant arrives, or a request whose own map paths
+exceed the descendant budget.
+
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of
 independent rows instead. The owner controls the order, prices cannot

@@ -142,7 +142,44 @@ Theorem coupled_preserves_peers free dependencies selector pending this files :
   this <= pending /\ dependencies + selector <= free /\
   pending - this + files <= free - (dependencies + selector).
 Proof. unfold fits_member. rewrite andb_true_iff, !Nat.leb_le. lia. Qed.
+
+(* Project known dirty leaves with their actual post-edit counts and
+   charge every touched block of a fresh leaf. Zero entries can vanish;
+   counting them once is conservative. No permission to spend follows. *)
+Definition bounded counts :=
+  length counts <= 8 /\ total counts <= 256 /\
+  objects counts + length counts + 10 <= 32.
+
+Theorem projected_guard_covers_fresh_holes actual quoted :
+  Forall2 le actual quoted -> bounded quoted -> bounded actual.
+Proof.
+  intro H. pose proof (holes_only_lower_cost _ _ H). unfold bounded. lia.
+Qed.
+
+(* Work is split between requests, never within one. A retired prefix
+   leaves only the new request. An isolated request spans at most two
+   leaves. Map depth and member funding are separate checks. *)
+Theorem fresh_request_fits edits :
+  length edits <= 2 -> total edits <= 256 -> bounded edits.
+Proof. unfold bounded. pose proof (leaf_rounding edits). lia. Qed.
+
+(* After selecting an older write, the private overlay is empty. A zero
+   on newly selected data now needs a tombstone, even if the request
+   could previously have cancelled the private edit. *)
+Definition visible (base : bool) (pending : option bool) :=
+  match pending with None => base | Some mapped => mapped end.
+Definition change base next := if base || next then Some next else None.
+Theorem replan_after_prefix base pending next :
+  let selected := visible base pending in
+  visible selected (change selected next) = visible base (change base next).
+Proof. destruct base, pending as [[]|], next; reflexivity. Qed.
+Example stale_cancel_would_resurrect :
+  visible true (change false false) <> visible true (change true false).
+Proof. discriminate. Qed.
 End GuardedWriteback.
+Print Assumptions GuardedWriteback.projected_guard_covers_fresh_holes.
+Print Assumptions GuardedWriteback.fresh_request_fits.
+Print Assumptions GuardedWriteback.replan_after_prefix.
 Print Assumptions GuardedWriteback.one_chunk_fits_guarded_plan.
 Print Assumptions GuardedWriteback.coupled_preserves_peers.
 
