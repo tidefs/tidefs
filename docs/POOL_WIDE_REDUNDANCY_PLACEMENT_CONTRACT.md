@@ -1172,6 +1172,82 @@ must skip empty branches and use cached child counts to get the stated work
 bound. The proof does not check physical aliases, the merge implementation,
 role symmetry, pricing, real failure independence or reservation races.
 
+### Rank targets by the waits a sync must finish
+
+Suppose three eligible sites quote `(prepare, select)` times of A `(1,4)`,
+B `(4,1)` and C `(2,4)` ms. Each stage runs in parallel across a chosen
+pair and waits for both. Selection follows verified prepare. Adding each
+site's times picks A and B. That pair takes **8 ms**. A and C take **6 ms**.
+The slowest participant can change between stages.
+
+**First check whether placement can change either wait.** At `6406d3ea7`
+[Pool::plan_pool_wide_placement_with_credit](../crates/tidefs-local-object-store/src/pool/mod.rs)
+uses the ring for mirrors. The shared raw mirror checkpoint fixes members
+0 and 1. `select_shared_checkpoint` checks the prepare before selecting
+the receipt. [Member syncs in the two stages](../validation/sustained-mirror-zvol/README.md#member-sync-during-receipt-selection)
+occupied 36.794 s of a 62.152 s mounted volume tail. Ranking cannot save
+either wait on that pair. The [first mixed layout](design/mixed-dataset-recovery.md#discover-the-common-decision-without-choosing-a-data-layout)
+also fixes the common roster. Moving a payload does not move its selector.
+
+For new allocations only, try this preference in the [common planner](../crates/tidefs-placement-planner/src/lib.rs)
+under the [nested limits](#exact-case-nested-limits-and-interchangeable-targets).
+Freeze a positive size, width, eligibility and two nonnegative costs per
+member for one request class. Include dispatch, service and verification
+up to each join. Use the same time units throughout. For a legal set `X`
+minimize the following estimate:
+
+```text
+max(P0, max(prepare[i] for i in X)) + max(S0, max(select[i] for i in X))
+```
+
+`P0` and `S0` cover work independent of the choice running in parallel in
+each stage. For example, include an already funded sibling's fixed waits
+in a shared file and volume decision. Put serial work outside both maxima.
+If only prepare varies, minimize that maximum alone. If both floors hide
+all variation, keep the ordinary weighted preference. A fixed quorum, a
+previously granted target or a required receipt cannot drop out of a wait
+because a cheaper disk exists.
+
+**Search without enumerating sets.** Sort prepare costs and `P0` ascending,
+selection costs and `S0` descending. Begin at the first pair `(p,s)`.
+
+1. Count slots for members with `prepare <= p` and `select <= s`. Apply
+   every cap. Require the width and both floors to fit.
+2. On failure increase `p` to the next value. Lowering `s` cannot help.
+   On success remember the least `p+s` seen and its pair, then lower `s`.
+   Increasing `p` at this `s` cannot improve the sum. Stop at either end.
+3. Rebuild the eligible tree once for the winning pair and use the same
+   clamped picker. Break equal sums by smaller `p`, then use the committed
+   weights for the split. Recheck the [remaining grants](#which-targets-keep-the-remaining-grants-payable)
+   and physical plan before reservation. If they conflict, discard the
+   preference and run normal admission. A missed time budget is not `ENOSPC`.
+
+For `n` members and tree height `h`, each member enters at most once as
+`p` rises and leaves at most once as `s` falls. Process all ties before
+testing a pair. With parent pointers update scalar counts along each
+changed path. This costs `O(n log n + n h)` time and `O(n)` scratch for a
+binary tree. Do not copy the tree for each pair. Skip the search on a
+singleton or fixed roster. For small groups compare direct enumeration.
+At fleet scale use a bounded candidate group from the capacity index,
+not a per-write poll. The optimum then applies only to that group. Return
+to the complete capacity search if it cannot supply a valid assignment.
+
+[TwoStage.exact](../proofs/local-root/TargetSearch.v) proves that the
+search finds a pair within any given budget exactly when a legal set fits
+that budget. The model recomputes counts. An incremental walk agreed with
+exhaustive pair search on 60,000 cases: two racks of two disks, cap one
+or two per rack, each disk absent or priced in `{1,2,4}` per stage, floors
+`(0,0)`, `(2,0)` or `(0,4)`. Of 59,292 feasible cases, 3,242 had **no**
+optimal pair among those minimizing summed individual costs.
+
+This estimates one decision, not throughput or p95. Do not add percentiles.
+Use joint samples from comparable operations. Shared queues, interacting
+grants, serial fallback and changes in load can invalidate the estimate.
+Use one owner's bounded, expiring observations, never independent replica
+rankings. Record the exact assignment for replay. Retain the weighted
+choice if estimates are missing or stale, if predicted savings do not pay
+for planning, or if concentration hurts other writers, wear or recovery.
+
 ### Refresh only the paths a debit changes
 
 Two disks in a rack can each take eight units. The rack cap is one.

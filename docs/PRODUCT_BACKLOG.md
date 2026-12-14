@@ -1592,9 +1592,16 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
-   - **Taken — session six:** specify how to rank legal placements for
-     two ordered durability stages in the common planner. Check joint
-     file and volume sync cost without weakening either barrier.
+   - **Pool and planner:** [rank by the two waits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#rank-targets-by-the-waits-a-sync-must-finish)
+     only where the assignment changes them. Compare direct search and
+     incremental counts on the 60,000 small cases. Keep the fixed mirror
+     as a no-choice control. On a wider roster alternate slow prepare
+     and slow selection, then reverse loads and expire samples. Compare
+     weighted placement with the proposed preference on [both writers](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
+     Check actual targets, domain separation and replay after a cut with
+     the rankings reversed. Include planner cost, concentration, sync p95,
+     export and cold recovery. Reject wins that depend on dropping a wait
+     or starving the other dataset.
    - **Membership and planner:** [bind failure domains](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
      from the admitted topology. Put two racks at one site, then move one
      to a different site. Exercise a strict two-site mirror with missing
