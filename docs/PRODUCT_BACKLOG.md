@@ -53387,6 +53387,10 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, verify a lost direct grant on the cold FUSE followers.**
+Lose the acquisition reply, then reopen only the two followers. Check
+that the new majority still refuses another writer and names the grant.
+
 **Unconfirmed clustered filesystem writer at startup.** A direct writer
 that times out now warns that a reservation may remain. In the
 [lost-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant),
