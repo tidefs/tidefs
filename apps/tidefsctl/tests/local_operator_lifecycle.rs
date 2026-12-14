@@ -4679,6 +4679,49 @@ fn live_strategy_refusal_does_not_leave_a_partial_flag_change() {
 }
 
 #[test]
+fn live_strategy_preserves_reports_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-strategy-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let pool_name = pool.name.clone();
+    let strategy = |options: &[&str]| {
+        let mut command = ctl();
+        command.args(["filesystem", "set-strategy", &pool_name]).args(options);
+        command
+    };
+    let full_stdout = |options: &[&str]| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = strategy(options).stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live set-strategy receipt to stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        stderr
+    };
+    let feature = "org.tidefs:xattr_support";
+    let before = String::from_utf8(success(strategy(&["--list"]).output().unwrap())).unwrap();
+    assert!(!before.contains(feature), "{before}");
+    let edit = full_stdout(&["--enable", feature]);
+    assert!(edit.contains(&format!("enabled feature '{feature}'")), "{edit}");
+    assert!(edit.contains("feature flags persisted for filesystem 'root'"), "{edit}");
+    let normal = strategy(&["--list"]).output().unwrap();
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    let live = String::from_utf8(success(normal)).unwrap();
+    assert!(live.contains(feature), "{live}");
+    let listing = full_stdout(&["--list"]);
+    assert!(listing.ends_with(&live), "{listing}");
+    assert!(!listing.contains("feature flags persisted"), "{listing}");
+    pool.export();
+    let cold = success(strategy(&["--list", "--devices"]).arg(&pool.member).output().unwrap());
+    assert_eq!(cold, live.as_bytes());
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(success(strategy(&["--list"]).output().unwrap()), cold);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_strategy_without_an_edit_never_opens_writable() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-strategy-no-op");
