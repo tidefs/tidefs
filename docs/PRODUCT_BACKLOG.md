@@ -4745,10 +4745,11 @@ and reported the Pool UUID, owner PID, and effective access on stderr. The
 headless read-only owner and the writable FUSE mount stayed available. Both
 exported normally. Live reuse, kernel import, and refusals are unchanged.
 
-**Taken — snajpagent ba0690, keep foreground Pool import progress from interrupting startup.**
-Treat the startup messages in `mount.rs` as best-effort progress, not an
-admission or readiness result. Exercise stdout failure before and after the
-ordinary foreground import claim. Leave background import receipts unchanged.
+**Foreground Pool import keeps running when progress output fails.**
+On Linux, a failed post-claim write did not hide the authentication refusal or
+prevent claim release. With stdout redirected to `/dev/full`, a valid headless
+import became ready and exported cleanly. The readable progress messages and
+background import receipts are unchanged. Clustered startup was not exercised.
 
 **Fresh userspace Pool import retains the text receipt when stdout fails.**
 On Linux, plain-text `pool import` directed to `/dev/full` exited with status

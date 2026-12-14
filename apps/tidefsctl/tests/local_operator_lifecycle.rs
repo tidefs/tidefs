@@ -1331,6 +1331,81 @@ fn foreground_import_checks_key_before_claiming_the_pool() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, strace syscall injection, and writable TideFS runtime directories"]
+fn foreground_import_progress_failure_does_not_interrupt_ownership() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "foreground-progress");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    json(ctl().args(["filesystem", "create", &pool.name, "--devices"]).arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let manifest = Path::new("/run/tidefs/pools").join(&uuid).join("owner.json");
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let import = ["pool", "import", &pool.name, "--foreground", "--no-mount", "--read-only", "--devices"];
+
+    // Let pre-claim progress through, fail the first post-claim write, and
+    // check that the real startup refusal still runs and releases custody.
+    let stdout = work.path().join("progress.log");
+    let trace = work.path().join("progress.trace");
+    let output = Command::new("timeout")
+        .args(["--kill-after=2s", "8s", "strace", "--kill-on-exit", "-y", "-s", "256", "-e", "trace=write",
+            "-e", "inject=write:error=ENOSPC:when=3+", "-P"])
+        .arg(&stdout).arg("-o").arg(&trace)
+        .arg(env!("CARGO_BIN_EXE_tidefsctl")).args(import).arg(&pool.member)
+        .env(KEY, "43".repeat(32)).stdout(File::create(&stdout).unwrap()).output().unwrap();
+    let calls = fs::read_to_string(trace).unwrap();
+    assert!(calls.lines().any(|line| line.contains("import claim acquired; starting owner")
+        && line.contains("ENOSPC") && line.contains("(INJECTED)")), "{calls}");
+    let progress = fs::read_to_string(stdout).unwrap();
+    assert_eq!(progress, "preparing Pool owner without mounting a filesystem\n  options: read-only\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}\n{calls}");
+    assert!(stderr.contains("root authentication code does not validate root commit"), "{stderr}");
+    assert!(stderr.contains("failed to write startup progress to stdout:") && !stderr.contains("panicked"), "{stderr}");
+    assert!(!claim.exists() && !manifest.exists());
+    assert_eq!(digest(), before);
+
+    // Now fail progress before taking the claim. With the correct key the
+    // same foreground process must become the ready owner and export cleanly.
+    let log_path = work.path().join("foreground.log");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let child = ctl().args(import).arg(&pool.member).stdout(full)
+        .stderr(File::create(&log_path).unwrap()).spawn().unwrap();
+    let pid = child.id();
+    pool.child = Some(child);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let owner = loop {
+        let output = ctl().args(["pool", "status", &pool.name, "--json"]).output().unwrap();
+        if output.status.success() {
+            break serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        }
+        assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none()
+            && Instant::now() < deadline, "{}; {output:?}", fs::read_to_string(&log_path).unwrap());
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(owner["pool_uuid"], uuid);
+    assert_eq!(owner["pid"], pid);
+    assert_eq!(owner["access"], "ReadOnly");
+    assert!(owner["mountpoint"].is_null() && claim.exists());
+    pool.export();
+    let child = pool.child.as_mut().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "foreground owner did not exit after export");
+        thread::sleep(Duration::from_millis(25));
+    };
+    let log = fs::read_to_string(log_path).unwrap();
+    assert!(status.success(), "{status}; {log}");
+    assert_eq!(log.matches("failed to write startup progress to stdout:").count(), 1, "{log}");
+    assert!(!claim.exists() && !manifest.exists());
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
