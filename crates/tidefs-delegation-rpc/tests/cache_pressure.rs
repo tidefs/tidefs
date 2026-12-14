@@ -44,6 +44,10 @@ fn reader(dir: &Path, pool: u8, id: u8, root: u8) -> (Holder, GrantOffer) {
 }
 
 fn witness(root: u8, block: &[u8; VOLUME_BLOCK_BYTES]) -> [FrameRef; 2] {
+    witness_at(root, 17, block)
+}
+
+fn witness_at(root: u8, at: u64, block: &[u8; VOLUME_BLOCK_BYTES]) -> [FrameRef; 2] {
     std::array::from_fn(|part| {
         encode_into(
             FrameKey {
@@ -51,7 +55,7 @@ fn witness(root: u8, block: &[u8; VOLUME_BLOCK_BYTES]) -> [FrameRef; 2] {
                 object: ObjectId([root; 16]),
                 dataset: DatasetId([4; 16]),
                 version: 1,
-                ordinal: 34 + part as u64,
+                ordinal: 2 * at + part as u64,
             },
             block.chunks(MAX_PAYLOAD).nth(part).unwrap(),
             &mut [0; FRAME_BYTES],
@@ -140,4 +144,50 @@ fn recalled_owned_read_returns_no_bytes_and_warms_no_cache() {
     assert_eq!(recovered, block);
     assert_eq!(fetched, refs);
     assert_eq!(warm.prepare_witnessed_block(&b, ob, refs, unexpected).unwrap().publish_owned().unwrap(), block);
+}
+
+#[test]
+fn range_refuses_a_late_bad_fragment_or_recall_without_retaining_a_prefix() {
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let (a, oa) = reader(one.path(), 3, 1, 21);
+    let (b, ob) = reader(two.path(), 3, 2, 21);
+    let blocks = [[0x93; VOLUME_BLOCK_BYTES], [0x24; VOLUME_BLOCK_BYTES]];
+    let refs = vec![witness_at(21, 17, &blocks[0]), witness_at(21, 18, &blocks[1])];
+    let cache = VolumeCache::default();
+    let fill = |r: FrameRef, dst: &mut [u8]| {
+        copy_fragment(r, &blocks[(r.key.ordinal / 2 - 17) as usize], dst);
+        Ok::<(), CacheReadError>(())
+    };
+    let mut reversed = refs.clone();
+    reversed.reverse();
+    assert!(matches!(cache.prepare_witnessed_range(&a, oa, 17, reversed, |_, _| {
+        panic!("a misordered witness reached the fetch path")
+    }), Err::<_, CacheReadError>(CacheReadError::WrongView)));
+    let mut fetched = 0;
+    assert!(matches!(cache.prepare_witnessed_range(&a, oa, 17, refs.clone(), |r, dst| {
+        fetched += 1;
+        fill(r, dst)?;
+        if r.key.ordinal == 37 { dst[0] ^= 1; }
+        Ok::<(), CacheReadError>(())
+    }), Err(CacheReadError::InvalidFrame)));
+    assert_eq!(fetched, 4);
+    fetched = 0;
+    let prepared = cache.prepare_witnessed_range(&a, oa, 17, refs.clone(), |r, dst| {
+        fetched += 1;
+        fill(r, dst)
+    }).unwrap();
+    assert_eq!(fetched, 4);
+    let recall = Recall { scope: oa.scope, grant: oa.serial,
+        correlation: Nz::new(9).unwrap(), term: Nz::MIN, config: Nz::MIN };
+    assert!(a.recall(&recall).unwrap().is_none());
+    let mut dst = vec![0x55; 2 * VOLUME_BLOCK_BYTES];
+    assert!(matches!(prepared.publish(&mut dst), Err(CacheReadError::Gate(GateError::Retired))));
+    assert!(dst.iter().all(|&b| b == 0x55));
+    fetched = 0;
+    assert_eq!(cache.prepare_witnessed_range(&b, ob, 17, refs, |r, dst| {
+        fetched += 1;
+        fill(r, dst)
+    }).unwrap().publish_owned().unwrap(), blocks.concat());
+    assert_eq!(fetched, 4);
 }

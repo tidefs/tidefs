@@ -3126,9 +3126,10 @@ def run(opts, tmp, expiry_window):
                     commands.flush()
                     lab.wait('complete range read on the original device',
                              lambda: lab.has(6, 'CUT-RANGE-RECOVERED'), 90, holders=(6,))
-                    require(len(lab.fragment_demands) == 2,
-                            f'failed range cached its prefix, or recovery did extra fetches: {lab.fragment_demands}')
-                    print('CUT-RANGE-RECOVERED: restored both peer fragments; refused range retained neither', flush=True)
+                    # The two populated blocks have nonzero head and tail fragments.
+                    require(len(lab.fragment_demands) == 4,
+                            f'recovery did not fetch all four uncached fragments: {lab.fragment_demands}')
+                    print('CUT-RANGE-RECOVERED: fetched all four fragments; refused range kept none', flush=True)
                 lab.wait('warm read window armed', lambda: lab.has(6, 'CUT-WINDOW-ARM '), 90)
                 [limit] = [line.split()[1] for line in lab.lines[6] if line.startswith('CUT-WINDOW-ARM ')]
                 order = ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide')
