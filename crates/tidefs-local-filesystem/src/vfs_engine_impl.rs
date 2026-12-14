@@ -8611,14 +8611,22 @@ impl VfsEngine for VfsLocalFileSystem {
         inode: InodeId,
         _ctx: &RequestCtx,
     ) -> std::result::Result<EngineDirHandle, Errno> {
-        let path = self.inode_path(inode)?;
-        let record = self.fs.borrow().stat(&path).map_err(|e| map_errno(&e))?;
-        if !record.is_directory() {
-            return Err(Errno::ENOTDIR);
-        }
-        // Use the real pool inode for the dir handle so readdir can
-        // call list_dir_by_inode with the authoritative pool inode.
-        let real_inode = record.inode_id;
+        // Only the synthetic root needs path resolution. An open directory
+        // can still be addressed by inode after its last name is gone.
+        let real_inode = {
+            let fs = self.fs.borrow();
+            let id = self.parent_id_for_path(
+                &fs,
+                inode,
+                self.dataset_root_path.as_deref().unwrap_or("/"),
+            )?;
+            let is_directory = fuse_getattr::project_inode(&fs, id.get(), InodeRecord::is_directory)
+                .map_err(|error| error.to_errno())?;
+            if !is_directory {
+                return Err(Errno::ENOTDIR);
+            }
+            id
+        };
         let dh_id = self.allocate_dir_handle_id()?;
         let dh = EngineDirHandle {
             inode_id: real_inode,

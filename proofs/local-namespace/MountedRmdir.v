@@ -36,3 +36,22 @@ Proof. repeat split. Qed.
 Print Assumptions rmdir_retains_exact_open_inode.
 Print Assumptions refused_or_nonempty_rmdir_preserves_namespace.
 Print Assumptions no_handles_retire_detached_inode.
+
+(* Open reads the live directory table by ID, not the namespace binding.
+   A non-directory or retired inode has no entry in this projection. *)
+Definition reopen_directory (live : nat -> option directory) inode :=
+  option_map identity (live inode).
+
+Lemma reopen_after_name_reuse old replacement live :
+  identity old <> identity replacement ->
+  live (identity old) = Some (Directory (identity old) 0 nil) ->
+  live (identity replacement) = Some replacement ->
+  reopen_directory live (identity old) = Some (identity old).
+Proof. intros _ Held _. unfold reopen_directory. now rewrite Held. Qed.
+
+Lemma reopen_retired_directory_refuses live inode :
+  live inode = None -> reopen_directory live inode = None.
+Proof. intro Retired. unfold reopen_directory. now rewrite Retired. Qed.
+
+Print Assumptions reopen_after_name_reuse.
+Print Assumptions reopen_retired_directory_refuses.
