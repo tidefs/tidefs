@@ -11,9 +11,10 @@ case ${1:-} in
     --provision) boot=check_provision.py; shift ;;
     --replace) boot=check_provision.py; mode=--replace; shift ;;
     --mirrors) boot=check_provision.py; mode=--mirrors; shift ;;
+    --rebuild-mirrors) boot=check_provision.py; mode=--rebuild-mirrors; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--replace|--mirrors] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--replace|--mirrors|--rebuild-mirrors] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 wide=

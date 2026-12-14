@@ -11,10 +11,12 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import time
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
+from boot import stop
 from manager import REPORT, ROOT, binding, enroll, receive, resume
 from recovery import approve, launch_config, run_guest
 from storage import manager, member_state, provision, refused, require
@@ -130,47 +132,135 @@ def refuse_launch(peer, board_map, approvals, members):
         require(state() == before, 'refused launcher changed a history or Pool member')
 
 
-def refuse_degraded(peer, attachments):
-    for selection, root, history, _ in attachments:
-        primary, replica = map(Path, selection['devices'])
-        saved = replica.with_suffix('.offline')
-        before = history.read_bytes(), member_state(primary), member_state(replica)
-        replica.rename(saved)
+def refuse_degraded(peer, selection, root, history, primary, absent):
+    before = history.read_bytes(), member_state(primary), member_state(absent)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as wire:
+        # Pass only the survivor. An ENOENT on the old path would not test
+        # the admission check against the durable roster.
+        reduced = dict(selection, devices=[str(primary)])
+        reason = (b'durable member roster' if 'Filesystem' in selection['export'] else
+                  b'standalone volume probe requires the complete labelled topology')
+        refused(peer, history, reduced, root, reason, wire)
+    require(before == (history.read_bytes(), member_state(primary), member_state(absent)),
+            'degraded admission changed a member or attachment history')
+
+
+def mounted_pool(cli, selection, key, devices, action):
+    pool = selection['pool_name']
+    directory = devices[0].parent
+    env = dict(os.environ, TMPDIR=str(directory), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=key.hex())
+    with tempfile.TemporaryDirectory(dir=directory) as mount:
+        options = ['--read-only', '--rebuild-only'] if len(devices) == 1 else []
+        owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mount,
+                          *options, '--devices', *devices], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                         env=env, start_new_session=True)
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as wire:
-                # The remaining member has the same Pool and dataset. Do not
-                # let an ENOENT on a stale path stand in for roster admission.
-                reduced = dict(selection, devices=[str(primary)])
-                reason = (b'durable member roster' if 'Filesystem' in selection['export'] else
-                          b'standalone volume probe requires the complete labelled topology')
-                refused(peer, history, reduced, root, reason, wire)
-            require(before == (history.read_bytes(), member_state(primary), member_state(saved)),
-                    'degraded admission changed a member or attachment history')
+            def admin(*args):
+                return sp.check_output([cli, *args], env=env, stdin=sp.DEVNULL, timeout=120)
+
+            deadline = time.monotonic() + 120
+            while not os.path.ismount(mount):
+                require(owner.poll() is None and time.monotonic() < deadline,
+                        'host Pool owner did not mount')
+                time.sleep(0.05)
+            status = json.loads(admin('device', 'status', pool, '--json'))
+            require(status['members_present'] == len(devices), 'host Pool owner opened the wrong roster')
+            result = action(admin, status) if action is not None else None
+            admin('pool', 'export', pool)
+            require(owner.wait(timeout=120) == 0 and not os.path.ismount(mount),
+                    'host Pool owner did not export')
+            return result
         finally:
-            saved.rename(replica)
+            try:
+                if os.path.ismount(mount):
+                    sp.run(['fusermount3', '-u', mount], timeout=10)
+            finally:
+                stop(owner)
+
+
+def rebuild(cli, selection, key, primary):
+    replacement = primary.with_name('replacement')
+    with replacement.open('xb') as disk:
+        disk.truncate(primary.stat().st_size)
+
+    def replace_member(admin, status):
+        require(status['access'] == 'ReadOnly' and status['health'] == 'Degraded'
+                and status['members_missing'] == 1, 'rebuild owner is not a read-only survivor')
+        missing, = [member for member in status['members'] if not member['present']]
+        report = json.loads(admin('device', 'rebuild', selection['pool_name'], missing['device_guid'],
+                                  replacement, '--json'))
+        require(report['status'] == 'completed' and report['topology_committed']
+                and report['namespace_read_only'] and report['recovery_mode'] == 'device-rebuild-only'
+                and report['pool_uuid'] == bytes(selection['pool']).hex()
+                and report['missing_device_guid'] == missing['device_guid']
+                and report['new_device_guid'] != missing['device_guid']
+                and report['new_device_path'] == str(replacement)
+                and report['durable_device_index'] == missing['device_index']
+                and report['objects_failed'] == 0 and report['objects_total'] > 0 and report['bytes_rebuilt'] > 0
+                and report['objects_rebuilt'] == report['verified_receipt_count'] == report['objects_total'],
+                'missing exact committed member rebuild and data receipts')
+        return report['new_device_guid']
+
+    guid = mounted_pool(cli, selection, key, (primary,), replace_member)
+
+    def verify_roster(_, status):
+        require(status['access'] == 'ReadWrite' and status['health'] == 'Online'
+                and status['members_missing'] == 0
+                and any(member['present'] and member['device_guid'] == guid
+                        and member['runtime_locator'] == str(replacement) for member in status['members']),
+                'cold Pool opened without the rebuilt member')
+
+    mounted_pool(cli, selection, key, (primary, replacement), verify_roster)
+    return replacement
+
+
+def reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, rebuild_members):
+    keys = [root or os.urandom(32) for _, root, _, _ in live]
+    if rebuild_members:
+        # Rebuild-only mounts need an existing Pool root, even for the Pool
+        # whose guest attachment is a volume rather than a filesystem.
+        for (selection, _, _, _), key in zip(live, keys, strict=True):
+            mounted_pool(cli, selection, key, tuple(map(Path, selection['devices'])), None)
+    run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
+              b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True)
+    reopened = []
+    for (selection, root, history, token), key in zip(live, keys, strict=True):
+        primary, replica = map(Path, selection['devices'])
+        absent = replica.with_suffix('.offline')
+        replica.rename(absent)
+        refuse_degraded(peer, selection, root, history, primary, absent)
+        if rebuild_members:
+            before = history.read_bytes(), member_state(absent)
+            replacement = rebuild(cli, selection, key, primary)
+            require(before == (history.read_bytes(), member_state(absent)) and not replica.exists(),
+                    'rebuild changed the old member or admitted a guest attachment')
+        else:
+            absent.rename(replica)
+            replacement = replica
+        reopened.append((dict(selection, devices=[str(primary), str(replacement)]), root, history, token))
+    print('PASSED both mirrored owners refused the reduced roster without a grant', flush=True)
+    run_guest(kernel, initrd, card, peer, reopened, 'mirror-read', 2,
+              b'PASSED Linux read both restored mirror Pools', board_map=raw, configured=True)
+    result = 'rebuilding onto new members' if rebuild_members else 'restoring the full roster'
+    print(f'PASSED Linux verified both mirrored Pools after {result}')
 
 
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
+        mirrors = mode in ('--mirrors', '--rebuild-mirrors')
         for kind in ('block', 'file'):
             directory = Path(work) / kind
             directory.mkdir(mode=0o700)
-            selection, root, member = provision(cli, directory, kind == 'file', mirror=mode == '--mirrors')
+            selection, root, member = provision(cli, directory, kind == 'file', mirror=mirrors)
             history = directory / 'history'
             enroll(history, selection, 0)
             live.append((selection, root, history, None))
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
-        if mode == '--mirrors':
-            run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
-                      b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True)
-            refuse_degraded(peer, live)
-            print('PASSED both mirrored owners refused the reduced roster without a grant', flush=True)
-            run_guest(kernel, initrd, card, peer, live, 'mirror-read', 2,
-                      b'PASSED Linux read both restored mirror Pools', board_map=raw, configured=True)
-            print('PASSED Linux verified both mirrored Pools after restoring the full roster')
+        if mirrors:
+            reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, mode == '--rebuild-mirrors')
             return
         if mode == '--replace':
             # Use a real volume with the same MAC/attachment and session, but

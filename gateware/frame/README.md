@@ -615,6 +615,14 @@ then verifies the synced data after both original members return to
 each Pool. This checks offline roster loss and return, not live drive
 failure, intentional degraded serving, or replacement with a new member.
 
+`linux/check.sh --rebuild-mirrors --wide-ddr` instead leaves the original
+member out of each Pool and uses `tidefsctl device rebuild` from a
+read-only recovery mount to install a blank member. Run this variant
+where the unprivileged test user can mount FUSE. It checks the rebuild
+receipts, reopens each new roster, and verifies the synced guest data and
+clean handback through the configured launcher. Rebuild is a separate
+host operation; it never grants guest access by itself.
+
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an
