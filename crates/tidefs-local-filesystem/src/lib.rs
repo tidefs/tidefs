@@ -10743,9 +10743,12 @@ impl PoolDatasetOwner {
         Ok(summary)
     }
 
-    /// Authenticate a data-retaining rollback target without modifying the filesystem.
+    /// Authenticate a rollback target and reject impossible reservation totals without writing.
     pub fn check_snapshot_rollback(&self, name: &str) -> Result<()> {
-        self.snapshot_rollback_state(name).map(drop)
+        let (_, restored) = self.snapshot_rollback_state(name)?;
+        self.store.check_restored_file_reservations_fit(
+            self.object_keyspace().dataset_id(), restored.space_accounting.counters().reserved_bytes,
+        ).map_err(|error| self.map_physical_capacity_error(error))
     }
 
     fn snapshot_rollback_state(&self, name: &str) -> Result<(SnapshotRecord, FileSystemState)> {

@@ -1243,6 +1243,22 @@ impl PoolRuntime {
         })
     }
 
+    /// Reject a restored grant that cannot coexist with the other selected
+    /// grants even if all of the Pool's data capacity were usable. This is
+    /// a read-only ceiling, not a writable placement or free-space check.
+    pub fn check_restored_file_reservations_fit(&self, id: DatasetId, restored: u64) -> Result<()> {
+        let other = self.root.file_reservations.total - self.filesystem_reserved_bytes(id);
+        let (capacity, _) = self.pool.space_geometry();
+        let available = capacity.saturating_sub(other);
+        if restored > available {
+            return Err(PoolRuntimeError::PhysicalNoSpace {
+                requested_bytes: restored,
+                available_bytes: available,
+            });
+        }
+        Ok(())
+    }
+
     /// Admit new UNWRITTEN bytes before the filesystem mutates its extents.
     /// Replace this dataset's selected subtotal with its live projection. An
     /// independently published sibling must cover its selected root *and* any
