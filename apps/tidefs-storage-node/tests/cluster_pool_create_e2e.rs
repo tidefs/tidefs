@@ -64,6 +64,14 @@ struct TestServer {
 
 impl TestServer {
     fn spawn(node_id: u64, store_paths: Vec<PathBuf>) -> Self {
+        Self::spawn_with_import_dir(node_id, store_paths, None)
+    }
+
+    fn spawn_with_import_dir(
+        node_id: u64,
+        store_paths: Vec<PathBuf>,
+        pool_lock_dir: Option<PathBuf>,
+    ) -> Self {
         let store_paths_clone = store_paths.clone();
         let port = pick_port();
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -79,7 +87,7 @@ impl TestServer {
             membership_peers: vec![],
             replica_peers: vec![],
             pool_device_paths: Vec::new(),
-            pool_lock_dir: None,
+            pool_lock_dir,
             node_identity: None,
             authority: None,
             ready_file: None,
@@ -529,7 +537,6 @@ fn cluster_pool_create_partial_success_one_node_rejects() {
 // ---------------------------------------------------------------------------
 
 /// Helper: send a cluster pool import request and wait for the response.
-#[allow(dead_code)]
 fn send_import_request(
     client: &mut Transport,
     sid: tidefs_transport::SessionId,
@@ -559,6 +566,82 @@ fn send_import_request(
     }
     panic!("timeout waiting for import response");
 }
+
+#[test]
+fn cluster_pool_import_binds_request_guid_to_members() {
+    use std::fs;
+    use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+    use tidefs_types_pool_label_core::PoolState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let device = make_test_device(dir.path(), "member", 2 * TEST_DEVICE_BYTES);
+    let actual = [0xC1; 16];
+    let other = [0xC2; 16];
+    let locks = dir.path().join("locks");
+    PoolCreator::create_pool(
+        std::slice::from_ref(&device),
+        &PoolCreateConfig {
+            pool_name: "rpc-import-guid".into(),
+            pool_guid: Some(actual),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: true,
+        },
+    )
+    .unwrap();
+    let before = fs::read(&device).unwrap();
+    let node_id = 1;
+    let server = TestServer::spawn_with_import_dir(
+        node_id,
+        vec![dir.path().join("store")],
+        Some(locks.clone()),
+    );
+    // The existing CP01 route expects the peer to name its own node ID.
+    let mut client = Transport::new(node_id);
+    let session = connect_client(&mut client, node_id, server.addr());
+    let request = |request_id, pool_guid, read_only| ClusterPoolImportRequest {
+        request_id,
+        pool_guid,
+        target_node_id: node_id,
+        device_paths: vec![device.to_str().unwrap().to_owned()],
+        read_only,
+    };
+    for (request_id, read_only) in [(1, false), (2, true)] {
+        let refused =
+            send_import_request(&mut client, session, &request(request_id, other, read_only));
+        assert!(!refused.success, "wrong Pool was imported: {refused:?}");
+        assert_eq!(refused.request_id, request_id);
+        assert_eq!(refused.pool_guid, other);
+        assert!(refused.committed_root_epoch.is_none());
+        assert!(refused.intent_log_replayed.is_none());
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not requested Pool"),
+            "{refused:?}"
+        );
+        assert!(!locks.exists() || fs::read_dir(&locks).unwrap().next().is_none());
+        assert_eq!(fs::read(&device).unwrap(), before);
+    }
+
+    let admitted = send_import_request(&mut client, session, &request(3, actual, false));
+    assert!(admitted.success, "{admitted:?}");
+    assert_eq!(admitted.request_id, 3);
+    assert_eq!(admitted.pool_guid, actual);
+    assert!(admitted.committed_root_epoch.is_some());
+    let records = fs::read_dir(locks)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].file_name(), "c1".repeat(16).as_str());
+    let labels = tidefs_pool_scan::scan_labels(&[device]).unwrap();
+    assert_eq!(labels[0].pool_guid, Some(actual));
+    assert_eq!(labels[0].pool_state, Some(PoolState::Active));
+}
+
 
 #[test]
 fn cluster_pool_create_import_and_restart_reimport() {
