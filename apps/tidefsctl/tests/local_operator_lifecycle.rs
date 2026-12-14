@@ -3000,7 +3000,7 @@ fn live_vfssend2_writes_without_collecting_encoded_bytes() {
     assert_eq!(&magic, b"VFSSEND2");
     let growth_kib = after.saturating_sub(before);
     eprintln!("live VFSSEND2: {bytes} bytes, peak RSS {before} -> {after} KiB");
-    assert!(growth_kib < 288 * 1024, "live owner buffered the encoded VFSSEND2 stream");
+    assert!(growth_kib < 184 * 1024, "live owner retained duplicate VFSSEND2 payloads");
 
     let output_dir = work.path().join("small-output");
     fs::create_dir(&output_dir).unwrap();
@@ -3311,7 +3311,7 @@ fn offline_snapshot_send_stages_below_the_payload_memory_limit() {
     };
     for (format, memory_mib, incremental) in [
         ("vfssend1", 96, false), ("vfssend1", 96, true),
-        ("vfssend2", 160, false), ("vfssend2", 160, true),
+        ("vfssend2", 120, false), ("vfssend2", 120, true),
     ] {
         let output = send(format, memory_mib, incremental, false);
         assert!(output.status.success(), "{format} incremental={incremental} under {memory_mib} MiB: {output:?}");
