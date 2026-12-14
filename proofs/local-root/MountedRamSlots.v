@@ -393,3 +393,27 @@ Theorem denied_snapshot_has_no_budget cell legacy : snapshot_budget true false c
 Proof. reflexivity. Qed.
 Print Assumptions snapshot_bound.
 Print Assumptions denied_snapshot_has_no_budget.
+
+(* Delivery happens after the policy operation. A failed sink leaves the
+   admitted count and roster in place and retains the successful receipt. *)
+Definition deliver_policy_receipt (policy : nat * list nat)
+    (receipt : option (option nat * nat)) (written flushed : bool) :=
+  (policy, match receipt with
+  | None => (1, None)
+  | Some counts => if written && flushed then (0, None) else (1, Some counts)
+  end).
+
+Theorem failed_initialize_policy_receipt_keeps_count count slots written flushed :
+  written = false \/ flushed = false ->
+  deliver_policy_receipt (count, slots) (Some (None, count)) written flushed =
+  ((count, slots), (1, Some (None, count))).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Theorem failed_update_count_receipt_keeps_roster old next slots written flushed :
+  written = false \/ flushed = false ->
+  deliver_policy_receipt (update_count false true old next slots)
+    (Some (Some old, next)) written flushed = ((next, slots), (1, Some (Some old, next))).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_initialize_policy_receipt_keeps_count.
+Print Assumptions failed_update_count_receipt_keeps_roster.

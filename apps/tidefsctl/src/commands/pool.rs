@@ -449,13 +449,19 @@ pub fn handle_pool(cmd: PoolCommand) {
             let change: std::io::Result<Option<u8>> = Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported, "host RAM cache policy requires Linux",
             ));
-            match change {
-                Ok(Some(old)) => println!("Configured host RAM cache slots: {old} -> {count}"),
-                Ok(None) => println!("Initialized host RAM cache slots: {count}"),
+            let receipt = match change {
+                Ok(Some(old)) => format!("Configured host RAM cache slots: {old} -> {count}"),
+                Ok(None) => format!("Initialized host RAM cache slots: {count}"),
                 Err(error) => {
                     eprintln!("pool cache-ram-slots: {error}");
                     process::exit(1);
                 }
+            };
+            if let Err(error) = try_write_pool_stdout(|out| writeln!(out, "{receipt}")) {
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "{receipt}");
+                let _ = writeln!(stderr, "tidefsctl pool cache-ram-slots: failed to write stdout: {error}");
+                process::exit(1);
             }
         }
         PoolCommand::Create {
