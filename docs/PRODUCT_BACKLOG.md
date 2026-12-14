@@ -3831,10 +3831,11 @@ including any per-feature failures. Linux QA verified that the selected
 filesystem kept the new flags, its sibling was unchanged, and an
 already-enabled repeat made no writes. Live upgrade is unchanged.
 
-**Taken — snajpagent deeb, preserve offline clone receipts when claim removal fails.**
-After verification of exported labels, report confirmed creation, promotion,
-or deletion and any reclaim findings on stderr when the claim remains.
-Keep exit 1, empty stdout, and unchanged live routing and refusals.
+**Offline volume clone edits report the result when claim removal fails.**
+Once exported labels are verified, the CLI exits 1 with empty stdout and
+reports the committed edit and any reclaim findings on stderr. Linux
+verified all three edits, including the promoted clone's identity and data
+after destroying its former source snapshot. Refused edits remain distinct.
 
 **Offline volume clone commands report committed changes when stdout fails.**
 If stdout fails after export, create, promote, and delete exit with an error
