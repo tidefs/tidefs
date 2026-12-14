@@ -3619,10 +3619,12 @@ mod tests {
 
 fn exit_canonical_create_error(error: &str, status: i32, json: bool) -> ! {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"ok": false, "command": "pool create", "error": error})
-        );
+        let report = serde_json::json!({"ok": false, "command": "pool create", "error": error});
+        if let Err(output_error) = try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")) {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "tidefsctl pool create: {error}");
+            let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON create report to stdout: {output_error}");
+        }
     } else {
         eprintln!("tidefsctl pool create: {error}");
     }
@@ -3667,14 +3669,22 @@ fn create_canonical_member(
     .map_err(|e| e.to_string())?;
     let stamp = owner.genesis_stamp().map_err(|e| e.to_string())?;
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "format":owner.format().name(), "pool_id": pool.to_ascii_lowercase(),
-                "member_id": member.to_ascii_lowercase(), "member_bytes": size,
-                "generation": stamp.generation.get(), "root_digest": blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
-            })
-        );
+        let pool_id = canonical_hex(id.pool);
+        let member_id = canonical_hex(id.member);
+        let generation = stamp.generation.get();
+        let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+        let receipt = serde_json::json!({
+            "format": owner.format().name(), "pool_id": pool_id,
+            "member_id": member_id, "member_bytes": size,
+            "generation": generation, "root_digest": digest.as_str(),
+        });
+        if let Err(error) = try_write_pool_stdout(|stdout| writeln!(stdout, "{receipt}")) {
+            drop(owner);
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "Created canonical Pool {pool_id} on member {member_id} (generation {generation}, root digest {digest})");
+            let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON create report to stdout: {error}");
+            process::exit(1);
+        }
     } else {
         println!(
             "Created canonical pool {pool} on member {member} ({}), generation {}",
