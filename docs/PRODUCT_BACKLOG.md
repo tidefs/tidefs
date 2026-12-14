@@ -29653,6 +29653,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
+**Taken — Pool cache delivery: reuse exact shared metadata in one voter walk.**
+Try reusing the catalog bytes and namespace verified earlier in the
+same observation when the predecessor and tip name identical placements.
+Check the measured read reduction and fresh damage refusal through FUSE.
+
 **Rejected experimentally — pair adjacent catalog and allocator reads.**
 The [matched clustered FUSE trial](../validation/clustered-filesystem/README.md#pair-adjacent-root-metadata)
 saved one member read per request but transferred the same number of
