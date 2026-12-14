@@ -73,3 +73,13 @@ Proof.
 Qed.
 
 Print Assumptions diagnostic_generation_requires_checked_current.
+
+(* Discovery can describe missing members without opening the Store. An
+   inspection claim is attempted only for a complete exported roster. *)
+Definition may_inspect_composition exported complete := andb exported complete.
+
+Theorem incomplete_roster_does_not_attempt_inspection exported :
+  may_inspect_composition exported false = false.
+Proof. now destruct exported. Qed.
+
+Print Assumptions incomplete_roster_does_not_attempt_inspection.

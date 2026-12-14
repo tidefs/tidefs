@@ -229,14 +229,25 @@ fn pool_summary_from_label_group(
         selected_composition_generation: None,
     };
 
+    if states_agree && state == Some(PoolState::Exported) {
+        // Discovery can rule out a complete Store roster before custody.
+        // Successful discovery still needs the checks on the retained members.
+        let refusal = match PoolAssembler::assemble(entries, Some(pool_guid)) {
+            Err(_) => Some("exported-label-only-roster-rejected"),
+            Ok(config) if has_store_layout && !config.is_complete() => {
+                Some("exported-label-only-roster-incomplete")
+            }
+            Ok(_) => None,
+        };
+        if let Some(fact_set) = refusal {
+            summary.fact_set = fact_set.into();
+            return (summary, EvidenceAvailability::Limited);
+        }
+    }
+
     let fact_set = match state {
         _ if !states_agree => "conflicting-label-state",
         Some(PoolState::Active) => "imported-active-label-only",
-        Some(PoolState::Exported) if PoolAssembler::assemble(entries, Some(pool_guid)).is_err() => {
-            // Keep the label facts, but don't treat a rejected roster as
-            // committed-root evidence or expose raw paths in the bundle.
-            "exported-label-only-roster-rejected"
-        }
         Some(PoolState::Exported) if has_store_layout => {
             let paths: Vec<_> = entries
                 .iter()
