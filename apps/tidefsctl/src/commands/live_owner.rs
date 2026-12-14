@@ -1412,7 +1412,9 @@ fn print_live_owner_response(
             )));
         }
     }
-    if route.json && matches!((route.command, route.operation), ("filesystem", "mount" | "unmount")) {
+    let filesystem_carrier_json = route.json
+        && matches!((route.command, route.operation), ("filesystem", "mount" | "unmount"));
+    if filesystem_carrier_json {
         if exit_code == 0 {
             let value = parse_live_filesystem_carrier_receipt(&response.body, route)?;
             println!("{value:#}");
@@ -1729,6 +1731,10 @@ fn print_live_owner_response(
             } else if pool_scrub_json {
                 detail.map(|detail| live_typed_error_detail(detail, route,
                     "live Pool scrub error did not contain a valid diagnostic for the requested command",
+                )).transpose()?
+            } else if filesystem_carrier_json {
+                detail.map(|detail| live_typed_error_detail(detail, route,
+                    "live filesystem mount or unmount error did not contain a valid diagnostic for the requested command",
                 )).transpose()?
             } else {
                 detail

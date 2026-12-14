@@ -1471,6 +1471,25 @@ Qed.
 
 Print Assumptions live_filesystem_carrier_receipt_requires_exact_subject.
 
+(* On failure the carrier exposes only the typed diagnostic projection. *)
+Definition live_filesystem_carrier_error_fields diagnostic expected_operation reported_operation fields :=
+  if Nat.eqb expected_operation reported_operation
+  then live_error_diagnostics diagnostic fields else nil.
+
+Theorem live_filesystem_carrier_errors_require_matching_operation_and_diagnostic_fields
+    diagnostic expected_operation reported_operation fields field :
+  In field (live_filesystem_carrier_error_fields diagnostic expected_operation reported_operation fields) ->
+  expected_operation = reported_operation /\ diagnostic field = true.
+Proof.
+  unfold live_filesystem_carrier_error_fields.
+  intros Field.
+  destruct (Nat.eqb expected_operation reported_operation) eqn:Operation; [|contradiction].
+  apply Nat.eqb_eq in Operation. split; [exact Operation |].
+  now apply live_error_diagnostics_do_not_publish_result_fields in Field.
+Qed.
+
+Print Assumptions live_filesystem_carrier_errors_require_matching_operation_and_diagnostic_fields.
+
 (* The requested path identifies the operation's subject. A failed
    evacuation can report progress but not a committed detach. *)
 Definition live_device_removal_report success expected reply path reported_path committed shape :=
