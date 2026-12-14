@@ -399,16 +399,23 @@ impl SegmentTableReader {
         device_path: &std::path::Path,
         label: &PoolLabelV1,
     ) -> Result<SegmentTable, SegmentScanError> {
+        let mut file = std::fs::File::open(device_path).map_err(|e| SegmentScanError::Io {
+            device_path: device_path.to_path_buf(),
+            msg: format!("open: {e}"),
+        })?;
+        Self::read_from_open_member(device_path, &mut file, label)
+    }
+
+    pub(crate) fn read_from_open_member(
+        device_path: &std::path::Path,
+        file: &mut std::fs::File,
+        label: &PoolLabelV1,
+    ) -> Result<SegmentTable, SegmentScanError> {
         if label.system_area_pointer == 0 || label.system_area_size == 0 {
             return Err(SegmentScanError::NoSystemArea {
                 device_path: device_path.to_path_buf(),
             });
         }
-
-        let mut file = std::fs::File::open(device_path).map_err(|e| SegmentScanError::Io {
-            device_path: device_path.to_path_buf(),
-            msg: format!("open: {e}"),
-        })?;
 
         let invalid_extent = || SegmentScanError::InvalidSystemAreaExtent {
             device_path: device_path.to_path_buf(),

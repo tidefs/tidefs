@@ -1405,11 +1405,47 @@ enum ScanBackingIdentity {
 /// topology and lifecycle selection. Callers must still validate opened
 /// members before writing; this path scan does not grant custody.
 pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabels, ScanError> {
-    select_scanned_labels(read_member_labels(device_paths)?)
+    select_scanned_labels(read_member_labels(device_paths, |_, _| {})?)
 }
 
 /// Per-Pool label selection outcomes after validating the whole input set.
-pub type DiagnosticPoolSelections = BTreeMap<[u8; 16], Result<SelectedLabels, ScanError>>;
+pub type DiagnosticPoolSelections = BTreeMap<[u8; 16], Result<DiagnosticPoolSelection, ScanError>>;
+
+/// Selected labels and the exact read-only members they were read from.
+pub struct DiagnosticPoolSelection {
+    labels: SelectedLabels,
+    members: Vec<(PathBuf, fs::File, PoolLabelV1)>,
+}
+
+impl DiagnosticPoolSelection {
+    /// Label facts from the selected roster; excluded inputs are not entries.
+    pub fn labels(&self) -> &SelectedLabels {
+        &self.labels
+    }
+
+    /// Locate segment-format root evidence on the retained selected members.
+    /// This does not open a Store or grant import custody.
+    pub fn segment_root(&mut self) -> Result<Option<CommittedRoot>, RootLocatorError> {
+        let mut latest = committed_root::LatestRoot::default();
+        for (path, file, label) in &mut self.members {
+            // A damaged member does not suppress independently checked evidence.
+            if let Ok(roots) = CommittedRootLocator::read_from_system_area(path, file, label) {
+                for root in roots {
+                    latest.observe(root);
+                }
+            }
+            let Ok(table) = SegmentTableReader::read_from_open_member(path, file, label) else {
+                continue;
+            };
+            if let Ok(roots) = CommittedRootLocator::read_open_footers(path, file, &table) {
+                for root in roots {
+                    latest.observe(root);
+                }
+            }
+        }
+        latest.finish()
+    }
+}
 
 /// Diagnostic selections and the count of inputs without a verified label.
 pub struct DiagnosticLabelScan {
@@ -1427,8 +1463,11 @@ pub fn scan_diagnostic_pools(
     device_paths: &[PathBuf],
 ) -> Result<DiagnosticLabelScan, ScanError> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut files = BTreeMap::new();
     let mut devices_without_valid_labels = 0;
-    for (info, copies) in read_member_labels(device_paths)? {
+    for (info, copies) in read_member_labels(device_paths, |path, file| {
+        files.insert(path.to_path_buf(), file);
+    })? {
         let Some(first) = copies.verified.first() else {
             devices_without_valid_labels += 1;
             continue;
@@ -1449,7 +1488,17 @@ pub fn scan_diagnostic_pools(
     Ok(DiagnosticLabelScan {
         pools: groups
             .into_iter()
-            .map(|(pool_guid, members)| (pool_guid, select_scanned_labels(members)))
+            .map(|(pool_guid, scanned)| {
+                let mut members = Vec::new();
+                let selected = select_scanned_labels_with(scanned, |path, label| {
+                    let file = files.remove(path).expect("selected member was retained");
+                    members.push((path.to_path_buf(), file, label.clone()));
+                });
+                (pool_guid, selected.map(|mut labels| {
+                    labels.entries.retain(|entry| entry.label_valid);
+                    DiagnosticPoolSelection { labels, members }
+                }))
+            })
             .collect(),
         devices_without_valid_labels,
     })
@@ -1457,6 +1506,7 @@ pub fn scan_diagnostic_pools(
 
 fn read_member_labels(
     device_paths: &[PathBuf],
+    mut retain: impl FnMut(&Path, fs::File),
 ) -> Result<Vec<(DeviceInfo, ScannedMemberLabels)>, ScanError> {
     let mut scanned = Vec::with_capacity(device_paths.len());
     let mut seen = BTreeMap::new();
@@ -1483,6 +1533,9 @@ fn read_member_labels(
         info.device_backing = Some(backing);
         info.discard_capability = discard_capability_for_backing(p, backing);
         let copies = PoolLabelReader::read_open_label_copies(&mut file, p)?;
+        if !copies.verified.is_empty() {
+            retain(p, file);
+        }
         scanned.push((info, copies));
     }
 
@@ -1504,6 +1557,13 @@ pub fn scan_open_labels_with_offsets<'a>(
 
 fn select_scanned_labels(
     scanned: Vec<(DeviceInfo, ScannedMemberLabels)>,
+) -> Result<SelectedLabels, ScanError> {
+    select_scanned_labels_with(scanned, |_, _| {})
+}
+
+fn select_scanned_labels_with(
+    scanned: Vec<(DeviceInfo, ScannedMemberLabels)>,
+    mut selected_member: impl FnMut(&Path, &PoolLabelV1),
 ) -> Result<SelectedLabels, ScanError> {
     let selected = select_highest_complete_topology(&scanned)?;
     if selected.is_none() {
@@ -1545,6 +1605,7 @@ fn select_scanned_labels(
             }
             .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
             if let Some(copy) = &mut copy {
+                selected_member(&info.device_path, &copy.label);
                 offsets.insert(info.device_path.clone(), copy.label_offset);
                 let words = SelectedLabelFeatures {
                     incompat: copy.label.features_incompat,

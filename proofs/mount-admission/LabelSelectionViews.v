@@ -100,6 +100,26 @@ End DiagnosticPoolScope.
 
 Print Assumptions unrelated_members_do_not_change_diagnostic_selection.
 
+(* A selected label and its open member are one observation. The path is
+   only a display name once the member has been opened. *)
+Section RetainedSegmentEvidence.
+  Context {member label root : Type}.
+  Variable read_root : member -> label -> option root.
+
+  Definition inspect_selected (selected : member * label) :=
+    read_root (fst selected) (snd selected).
+
+  Theorem retained_segment_read_uses_selected_member_and_label
+      initial chosen other_label replacement reported :
+    read_root replacement other_label <> Some reported ->
+    inspect_selected (initial, chosen) = Some reported ->
+    read_root initial chosen = Some reported /\
+    inspect_selected (replacement, other_label) <> Some reported.
+  Proof. unfold inspect_selected. simpl. auto. Qed.
+End RetainedSegmentEvidence.
+
+Print Assumptions retained_segment_read_uses_selected_member_and_label.
+
 (* A failed selection contributes no evidence and leaves the other Pool
    results in place. Input identity must already be unambiguous. *)
 Section DiagnosticPoolFailures.

@@ -198,10 +198,12 @@ impl CommittedRootLocator {
                 continue;
             }
 
-            for root in Self::read_from_system_area(device_path, label)? {
-                if Self::verify_root(&root) {
-                    latest.observe(root);
-                }
+            let mut file = std::fs::File::open(device_path).map_err(|e| RootLocatorError::Io {
+                device_path: device_path.clone(),
+                msg: format!("open: {e}"),
+            })?;
+            for root in Self::read_from_system_area(device_path, &mut file, label)? {
+                latest.observe(root);
             }
         }
 
@@ -219,13 +221,19 @@ impl CommittedRootLocator {
         device_path: &std::path::Path,
         table: &SegmentTable,
     ) -> Result<Vec<CommittedRoot>, RootLocatorError> {
-        let mut roots = Vec::new();
-
         let mut file = std::fs::File::open(device_path).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
         })?;
+        Self::read_open_footers(device_path, &mut file, table)
+    }
 
+    pub(crate) fn read_open_footers(
+        device_path: &std::path::Path,
+        file: &mut std::fs::File,
+        table: &SegmentTable,
+    ) -> Result<Vec<CommittedRoot>, RootLocatorError> {
+        let mut roots = Vec::new();
         for desc in table.iter() {
             // Only sealed segments carry committed roots.
             if desc.state != SegmentState::Sealed {
@@ -270,8 +278,9 @@ impl CommittedRootLocator {
     // ------------------------------------------------------------------
 
     /// Read committed-root entries from a device's system area.
-    fn read_from_system_area(
+    pub(crate) fn read_from_system_area(
         device_path: &std::path::Path,
+        file: &mut std::fs::File,
         label: &PoolLabelV1,
     ) -> Result<Vec<CommittedRoot>, RootLocatorError> {
         use crate::segment::{
@@ -279,16 +288,12 @@ impl CommittedRootLocator {
         };
 
         let scan_size = label.system_area_size.min(16 * 1024 * 1024);
-        if scan_size < SYSTEM_AREA_HEADER_SIZE as u64 {
+        if label.system_area_pointer == 0 || scan_size < SYSTEM_AREA_HEADER_SIZE as u64 {
             return Ok(Vec::new());
         }
         let Some(area_end) = label.system_area_pointer.checked_add(label.system_area_size) else {
             return Ok(Vec::new());
         };
-        let mut file = std::fs::File::open(device_path).map_err(|e| RootLocatorError::Io {
-            device_path: device_path.to_path_buf(),
-            msg: format!("open: {e}"),
-        })?;
         let device_end = file.seek(SeekFrom::End(0)).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("measure device: {e}"),
@@ -336,7 +341,7 @@ impl CommittedRootLocator {
 
         let mut roots = Vec::new();
         for entry in buf.chunks_exact(COMMITTED_ROOT_ENTRY_SIZE) {
-            if let Some(mut root) = Self::parse_entry(entry) {
+            if let Some(mut root) = Self::parse_entry(entry).filter(Self::verify_root) {
                 root.device_path = device_path.to_path_buf();
                 roots.push(root);
             }

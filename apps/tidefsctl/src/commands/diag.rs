@@ -186,19 +186,17 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
 
 fn pool_summary_from_label_group(
     pool_guid: [u8; 16],
-    selected: tidefs_pool_scan::SelectedLabels,
+    mut selected: tidefs_pool_scan::DiagnosticPoolSelection,
 ) -> (PoolSummary, EvidenceAvailability) {
-    use tidefs_pool_scan::{PoolAssembler, PoolScanConfig, PoolScanner};
+    use tidefs_pool_scan::{PoolAssembler, RootLocatorError};
     use tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT;
 
-    let has_store_layout = !selected.device_layouts().is_empty();
-    let encrypted = selected.conflicting_features().is_none()
-        && selected.features.incompat & ENCRYPTION_INCOMPAT != 0;
-    let entries: Vec<_> = selected
-        .entries
-        .into_iter()
-        .filter(|entry| entry.label_valid)
-        .collect();
+    let labels = selected.labels();
+    let has_store_layout = !labels.device_layouts().is_empty();
+    let encrypted = labels.conflicting_features().is_none()
+        && labels.features.incompat & ENCRYPTION_INCOMPAT != 0;
+    let entries = &labels.entries;
+    let selected_count = entries.len();
 
     let name = entries.first().and_then(|entry| entry.pool_name.as_deref());
     let state = entries.first().and_then(|entry| entry.pool_state);
@@ -234,7 +232,7 @@ fn pool_summary_from_label_group(
     if states_agree && state == Some(PoolState::Exported) {
         // Discovery can rule out keyless Store inspection before custody.
         // Successful discovery still needs the checks on the retained members.
-        let refusal = match PoolAssembler::assemble(&entries, Some(pool_guid)) {
+        let refusal = match PoolAssembler::assemble(entries, Some(pool_guid)) {
             Err(_) => Some("exported-label-only-roster-rejected"),
             Ok(config) if has_store_layout && !config.is_complete() => {
                 Some("exported-label-only-roster-incomplete")
@@ -258,6 +256,8 @@ fn pool_summary_from_label_group(
                 .iter()
                 .map(|entry| entry.device_path.clone())
                 .collect();
+            // Store inspection acquires its own claim and re-admits the roster.
+            drop(selected);
             match inspect_selected_composition(&paths, pool_guid, &summary.name) {
                 #[cfg(target_os = "linux")]
                 CompositionEvidence::Selected(generation) => {
@@ -278,36 +278,18 @@ fn pool_summary_from_label_group(
                 CompositionEvidence::Unavailable => "exported-label-only-composition-unavailable",
             }
         }
-        Some(PoolState::Exported) => {
-            let config = PoolScanConfig::new(
-                entries
-                    .iter()
-                    .map(|entry| entry.device_path.clone())
-                    .collect(),
-            );
-            match PoolScanner::scan(&config) {
-                Ok(result)
-                    if result.pool_guid != pool_guid
-                        || result.pool_state != PoolState::Exported =>
-                {
-                    summary.state = "UNKNOWN".to_string();
-                    summary.live_owner_required = result.pool_state == PoolState::Active;
-                    "label-state-changed-during-scan"
-                }
-                Ok(result) if result.conflicting_roots => "exported-label-only-conflicting-roots",
-                Ok(result) => match result.committed_txg() {
-                    Some(txg) => {
-                        summary.fact_set = "exported-offline-device-scan".to_string();
-                        summary.device_count = result.devices.len();
-                        summary.committed_root_count = 1;
-                        summary.latest_txg = Some(txg);
-                        return (summary, EvidenceAvailability::Available);
-                    }
-                    None => "exported-label-only-no-committed-root",
-                },
-                Err(_) => "exported-label-only-scan-unavailable",
+        Some(PoolState::Exported) => match selected.segment_root() {
+            Ok(Some(root)) => {
+                summary.fact_set = "exported-offline-device-scan".to_string();
+                summary.device_count = selected_count;
+                summary.committed_root_count = 1;
+                summary.latest_txg = Some(root.commit_group);
+                return (summary, EvidenceAvailability::Available);
             }
-        }
+            Ok(None) => "exported-label-only-no-committed-root",
+            Err(RootLocatorError::ConflictingRoots { .. }) => "exported-label-only-conflicting-roots",
+            Err(_) => "exported-label-only-scan-unavailable",
+        },
         _ => "non-exported-label-only",
     };
     summary.fact_set = fact_set.to_string();
