@@ -26460,6 +26460,11 @@ refuse before contacting either owner. The two inventories and live files stay
 unchanged. With only one owner left, rollback restores that Pool's saved bytes
 and destroy removes only its snapshot.
 
+**Taken — session e384, rebuild live rollback paths after a publication error.**
+Exercise a rollback whose root publication returns an error after the namespace
+may have changed. The mounted filesystem must resolve inode paths from the
+state it actually serves, not cached paths from before the rollback.
+
 **Manual snapshot prune works on a writable mounted FUSE root.** The live
 route previously rejected the command as unsupported. Linux verified the
 retention report, deletion of an eligible snapshot, and preservation of a
