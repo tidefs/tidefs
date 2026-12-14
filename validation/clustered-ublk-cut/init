@@ -2030,6 +2030,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
+        elif [ "${read_window_range:-0}" = 1 ]; then
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer range-refuse /dev/ublkb0 "$count" || fail 'one 32 KiB range did not return Linux EIO'
+            busybox dmesg -n 4 || fail 'restore console log level'
+            echo CUT-RANGE-MINORITY-EIO
         elif [ -n "${long_fragments:-}${read_window_order:-}" ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'

@@ -360,6 +360,8 @@ def stage(opts, report, tmp):
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
+                    if opts.read_window_queue == 'range':
+                        reader['range_reads'] = True
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -471,6 +473,8 @@ def stage(opts, report, tmp):
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
                 role_env.write(f"read_window_order='{order}'\n")
+                if opts.read_window_queue == 'range':
+                    role_env.write('read_window_range=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -3114,6 +3118,9 @@ def run(opts, tmp, expiry_window):
                     ios, sectors = map(int, done.split()[2:])
                     tx = sum(lab.traffic[6, s] - control[6, s] for s in votes)
                     replies = sum(lab.traffic[s, 6] - control[s, 6] for s in votes)
+                    cap = 32 if opts.read_window_queue == 'range' else 4
+                    expected_ios = 4 if cap == 32 and kind == 'wide' else 32
+                    require(int(limit) == cap and ios == expected_ios, (limit, ios, expected_ios))
                     require(sectors == 256 and ios > 0 and tx > 0 and replies > 0 and lab.roce == rx,
                             f'{kind}: expected exact warm direct read and voter traffic without peer payload')
                     print(f'READ-WINDOW {kind} max_kib={limit} ios={ios} sectors={sectors} '
@@ -3390,6 +3397,8 @@ def run(opts, tmp, expiry_window):
             commands.flush()
             lab.wait('exact block refused with one voter',
                      lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
+            if opts.read_window_queue == 'range':
+                require(lab.has(6, 'CUT-RANGE-MINORITY-EIO'), 'expected one complete range refusal')
             if bound_fuse:
                 require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
                         'missing original FUSE reservation and release checks')
@@ -3702,6 +3711,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--read-window-queue', choices=['single', 'range'], default='single',
+                        help='opt into the 32 KiB request witness under the window probe')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
@@ -3963,6 +3974,8 @@ def main():
     require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
             opts.mixed_zero_head == 'local' and opts.switch_trace),
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
+    require(opts.read_window_queue == 'single' or opts.read_window_order,
+            '--read-window-queue range requires --read-window-order')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and

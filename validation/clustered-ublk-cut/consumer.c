@@ -563,6 +563,19 @@ int main(int argc, char **argv) {
         if (*end || blocks != 2) return 2;
         return read_window(argv[2], blocks, !strcmp(argv[1], "window-wide"));
     }
+    if (argc == 4 && !strcmp(argv[1], "range-refuse")) {
+        _Alignas(BLOCK) unsigned char page[8 * BLOCK];
+        int fd = open(argv[2], O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (fd < 0) fail("open range reader", FIRST);
+        memset(page, 0x55, sizeof(page));
+        if (pread(fd, page, sizeof(page), (off_t)(FIRST - 1) * BLOCK) != -1 || errno != EIO)
+            fail("expected range EIO", FIRST);
+        for (size_t i = 0; i < sizeof(page); ++i) {
+            if (page[i] != 0x55) { errno = EILSEQ; fail("partial range published", FIRST); }
+        }
+        if (close(fd)) fail("close range reader", FIRST);
+        return 0;
+    }
     if (argc != 4) return 2;
     require_eio = !strcmp(argv[1], "refuse-eio");
     fault_read = require_eio || !strcmp(argv[1], "refuse");
