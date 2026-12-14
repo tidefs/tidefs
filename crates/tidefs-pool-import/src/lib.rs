@@ -169,6 +169,15 @@ pub enum ImportError {
         /// Failure that prevented confirmation of the terminal state.
         source: Box<ImportError>,
     },
+    /// Offline destroy verified the terminal labels, but did not release its claim.
+    DestroyedLabelsClaimRelease {
+        /// Identity admitted under the offline Pool claim.
+        pool_uuid: [u8; 16],
+        /// Whether both redundant label areas were verified zeroed.
+        zeroed: bool,
+        /// The failure releasing the exact local claim.
+        release: Box<ImportError>,
+    },
     /// Another importer has already claimed this pool (import mutex).
     AlreadyImported {
         /// Pool UUID.
@@ -282,6 +291,10 @@ impl std::fmt::Display for ImportError {
             }
             Self::DestroyLabelPublicationUnconfirmed { source, .. } => {
                 write!(f, "{source}; Pool destroy label publication is unconfirmed")
+            }
+            Self::DestroyedLabelsClaimRelease { zeroed, release, .. } => {
+                let labels = if *zeroed { "zeroed" } else { "Destroyed" };
+                write!(f, "Pool labels verified as {labels}; release import claim: {release}")
             }
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
@@ -1519,12 +1532,15 @@ fn admit_exported_members(
     Ok((config, members))
 }
 
-fn with_offline_pool_claim<T>(
+fn with_offline_label_admin_claim<T>(
     lock_dir: &Path,
     pool_uuid: [u8; 16],
     operation: impl FnOnce() -> Result<T, ImportError>,
+    after_publication: impl FnOnce(ImportError) -> ImportError,
 ) -> Result<T, ImportError> {
-    with_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Ordinary, operation)
+    let (result, release) = run_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Ordinary, operation)?;
+    // A failed operation, including unconfirmed publication, remains primary.
+    result.and_then(|value| release.map(|()| value).map_err(after_publication))
 }
 
 fn with_scoped_import_claim<T>(
@@ -1533,14 +1549,22 @@ fn with_scoped_import_claim<T>(
     claim: ImportClaim,
     operation: impl FnOnce() -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    let record = acquire_import_lock(
-        &lock_dir.join(hex_uuid(&pool_uuid)),
-        pool_uuid,
-        claim,
-    )?;
+    let (result, release) = run_scoped_import_claim(lock_dir, pool_uuid, claim, operation)?;
+    result.and_then(|value| release.map(|()| value))
+}
+
+type ScopedImportResult<T> = (Result<T, ImportError>, Result<(), ImportError>);
+
+fn run_scoped_import_claim<T>(
+    lock_dir: &Path,
+    pool_uuid: [u8; 16],
+    claim: ImportClaim,
+    operation: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<ScopedImportResult<T>, ImportError> {
+    let record = acquire_import_lock(&lock_dir.join(hex_uuid(&pool_uuid)), pool_uuid, claim)?;
     let result = operation();
     let release = release_import_lock(lock_dir, &pool_uuid, &record);
-    result.and_then(|value| release.map(|()| value))
+    Ok((result, release))
 }
 
 fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), ImportError> {
@@ -1682,12 +1706,7 @@ pub fn pool_export(
     expected_name: &str,
     force: bool,
 ) -> Result<(), ImportError> {
-    let record = acquire_import_lock(
-        &lock_dir.join(hex_uuid(&expected_pool)),
-        expected_pool,
-        ImportClaim::Ordinary,
-    )?;
-    let exported = (|| {
+    with_offline_label_admin_claim(lock_dir, expected_pool, || {
         let mut admitted = open_label_admin_devices(device_paths, expected_pool, false)?;
         if admitted.len() != device_paths.len() {
             return Err(ImportError::Assembly {
@@ -1719,10 +1738,7 @@ pub fn pool_export(
             verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
         export_admitted_labels(admitted, force)
-    })();
-    let release = release_import_lock(lock_dir, &expected_pool, &record);
-    exported?;
-    release.map_err(|release| ImportError::ExportedLabelsClaimRelease {
+    }, |release| ImportError::ExportedLabelsClaimRelease {
         release: Box::new(release),
     })
 }
@@ -1847,9 +1863,16 @@ pub fn pool_destroy(
     pool_name: &str,
     zero_superblock: bool,
 ) -> Result<(), ImportError> {
-    with_offline_pool_claim(lock_dir, confirmed_pool_uuid, || {
-        destroy_pool_labels(device_paths, confirmed_pool_uuid, pool_name, zero_superblock)
-    })
+    with_offline_label_admin_claim(
+        lock_dir,
+        confirmed_pool_uuid,
+        || destroy_pool_labels(device_paths, confirmed_pool_uuid, pool_name, zero_superblock),
+        |release| ImportError::DestroyedLabelsClaimRelease {
+            pool_uuid: confirmed_pool_uuid,
+            zeroed: zero_superblock,
+            release: Box::new(release),
+        },
+    )
 }
 
 mod destroy_zeroing;
@@ -6617,7 +6640,7 @@ mod tests {
         let devices = std::slice::from_ref(&path);
         let locks = dir.path().join("locks");
         let expected = [0xAA; 16];
-        let result = with_offline_pool_claim::<()>(&locks, expected, || {
+        let result = with_offline_label_admin_claim::<()>(&locks, expected, || {
             assert!(matches!(
                 pool_import_owned(devices, &locks, true, None),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == expected
@@ -6625,7 +6648,7 @@ mod tests {
             Err(ImportError::BadPoolState {
                 state: "injected error".into(),
             })
-        });
+        }, |release| panic!("unexpected claim release error: {release}"));
         assert!(matches!(result, Err(ImportError::BadPoolState { .. })));
         pool_import_owned(devices, &locks, true, None)
             .unwrap()

@@ -2392,6 +2392,33 @@ fn handle_pool_destroy(
             }
             process::exit(1);
         }
+        Err(tidefs_pool_import::ImportError::DestroyedLabelsClaimRelease {
+            pool_uuid,
+            zeroed,
+            release,
+        }) => {
+            let pool_uuid = hex_guid(&pool_uuid);
+            let label_state = if zeroed { "Zeroed" } else { "Destroyed" };
+            let recovery = "inspect the local import claim before treating the destroy as complete";
+            if json {
+                println!("{}", serde_json::json!({
+                    "ok": false,
+                    "operation": "destroy",
+                    "pool_name": pool_name,
+                    "pool_uuid": pool_uuid,
+                    "kind": "destroyed_labels_claim_release_failed",
+                    "label_state": label_state,
+                    "claim_released": false,
+                    "zero_superblock": zero_superblock,
+                    "redundant_label_areas_zeroed": zeroed,
+                    "error": release.to_string(),
+                    "recovery": recovery,
+                }));
+            } else {
+                eprintln!("Pool '{pool_name}' ({pool_uuid}) labels verified as {label_state}, but the import claim was not released: {release}; {recovery}");
+            }
+            process::exit(1);
+        }
         Err(err) => {
             if json {
                 let out = serde_json::json!({
