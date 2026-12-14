@@ -23044,11 +23044,11 @@ three arms pass in all three rounds for that workload and member size.
 Local runner tests cover a missing OpenZFS round and missing grouped
 rounds. The mounted comparison remains unrun.
 
-**Taken — Pavel Snajdr, compact group direct-I/O comparison.** Keep the
-standard OpenZFS control. Add a separate comparison with explicit direct
-writes on all arms and require native OpenZFS byte counters before
-reporting the direct comparison. This covers the experimental runner,
-not mounted TideFS or the OpenZFS installation.
+The experimental runner keeps the standard OpenZFS control and adds a
+separate `group-direct` mode. It asks for direct writes in all three
+arms. The OpenZFS arm must account for the full timed payload in its
+native direct-write byte counter. Local tests reject a simulated cache
+fallback; neither mode has run on the mounted candidate.
 
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
