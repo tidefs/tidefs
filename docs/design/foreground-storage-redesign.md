@@ -2309,6 +2309,29 @@ and deferred work before claiming a throughput improvement.
 | Single-grain visibility and exact reply model, `ArenaWriteCut.v` | `ece22542afd55d384e9298933351747033b0cd53` |
 | Rocq compile and kernel check; seven closed results | `2cbb95c3e952fcc971a96d85434f711f4b8ebb4d7ba890d136cd2c7be37262f3` |
 
+The opt-in arena now exercises this boundary on disposable Linux. With
+publication held before the witness write, an ordinary WRITE returned
+and a second open handle read the exact replacement. An owner kill at
+that point recovered the predecessor. An owner kill after sync and dirty
+close recovered the replacement and its timestamp. An injected witness
+write failure returned `EIO` through both `fsync` and duplicate-handle
+close. The owner refused further live access until recovery. Synchronous
+WRITE stayed blocked while the publisher was held.
+
+This scope still permits one outstanding write per inode. Publication
+starts as work becomes ready, so an earlier application reply may not
+reduce publication work. The experiment has not qualified host-wide
+bounds for parked placements, opt-in progress under cross-Pool
+saturation, or matched OpenZFS performance. Keep the candidate off
+`master`; benchmark the complete loop through sync and close before
+widening it.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Candidate and evidence on `experiment/arena-live-write` | `d4635d64dc2853525400559004c38656b7c857c7` |
+| Five opt-in mounted cases on Linux `7.0.0-44-generic` | `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
+| Default mounted regression; focused library suite | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `2932f8e4e716eba0edf0d902dcf492d00579164ae30c44a2c8a9a8f0c1568f2d` |
+
 #### Check a split write on every required target
 
 An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A
