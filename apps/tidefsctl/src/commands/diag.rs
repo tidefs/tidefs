@@ -31,12 +31,8 @@ pub fn handle_diag(output_dir: Option<PathBuf>, device_paths: &[PathBuf], json: 
     }
 
     let output_dir = output_dir.unwrap_or_else(|| PathBuf::from("."));
-    let timestamp = &bundle.collected_at;
-    let filename = format!("tidefs-diag-{timestamp}.json").replace(':', "-");
-    let output_path = output_dir.join(&filename);
-
-    match support_bundle::write_bundle_json(&bundle, &output_path) {
-        Ok(()) => {
+    match support_bundle::write_bundle_json(&bundle, &output_dir) {
+        Ok(output_path) => {
             eprintln!("{}", command_registry_status_line(&bundle.command_surface));
             eprintln!(
                 "tidefsctl diag: source={} maturity={} redacted={}",

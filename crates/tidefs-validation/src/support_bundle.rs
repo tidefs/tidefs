@@ -540,10 +540,49 @@ pub fn new_support_bundle() -> SupportBundle {
 // Serialization helpers
 // ---------------------------------------------------------------------------
 
-/// Serialize the bundle as pretty-printed JSON and write to `path`.
-pub fn write_bundle_json(bundle: &SupportBundle, path: &std::path::Path) -> std::io::Result<()> {
-    let json = serde_json::to_string_pretty(bundle).map_err(std::io::Error::other)?;
-    std::fs::write(path, json)
+/// Stage a complete JSON bundle, then publish to an unused name in `directory`.
+/// Return the actual filename; concurrent writers never replace earlier bundles.
+pub fn write_bundle_json(
+    bundle: &SupportBundle,
+    directory: &std::path::Path,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{self, Write};
+
+    if bundle.collected_at.is_empty()
+        || !bundle.collected_at.bytes().all(|byte| {
+            byte.is_ascii_digit() || matches!(byte, b'-' | b':' | b'T' | b'Z')
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid bundle timestamp",
+        ));
+    }
+    let stem = format!("tidefs-diag-{}", bundle.collected_at.replace(':', "-"));
+    let json = serde_json::to_string_pretty(bundle).map_err(io::Error::other)?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    staged.write_all(json.as_bytes())?;
+    staged.as_file().sync_all()?;
+
+    for suffix in 0..=u64::MAX {
+        let filename = if suffix == 0 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem}-{suffix}.json")
+        };
+        let path = directory.join(filename);
+        match staged.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                staged = error.file;
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no unused support bundle filename",
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -688,8 +727,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bundle.json");
-        write_bundle_json(&bundle, &path).unwrap();
+        let path = write_bundle_json(&bundle, dir.path()).unwrap();
 
         let raw = std::fs::read_to_string(&path).unwrap();
         let round: SupportBundle = serde_json::from_str(&raw).unwrap();

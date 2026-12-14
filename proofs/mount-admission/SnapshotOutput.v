@@ -27,6 +27,31 @@ Theorem new_output_requires_complete_synced_body written synced :
   publish written synced Vacant = Complete -> written = true /\ synced = true.
 Proof. destruct written, synced; cbn; intuition discriminate. Qed.
 
+(* Bundle filenames form an ordered list of candidates. A collision leaves
+   the existing entry alone and retries only the next candidate. *)
+Fixpoint publish_bundle written synced candidates : list destination :=
+  match candidates with
+  | nil => nil
+  | Vacant :: rest => publish written synced Vacant :: rest
+  | occupied :: rest => occupied :: publish_bundle written synced rest
+  end.
+
+Theorem bundle_collision_preserves_earlier_output written synced rest :
+  publish_bundle written synced (Previous :: rest) =
+  Previous :: publish_bundle written synced rest.
+Proof. reflexivity. Qed.
+
+Theorem incomplete_bundle_preserves_all_candidates written synced candidates :
+  written && synced = false -> publish_bundle written synced candidates = candidates.
+Proof.
+  intros Incomplete. induction candidates as [|[| |] rest IH]; simpl;
+    try rewrite IH; try reflexivity.
+  unfold publish. now rewrite Incomplete.
+Qed.
+
+Print Assumptions bundle_collision_preserves_earlier_output.
+Print Assumptions incomplete_bundle_preserves_all_candidates.
+
 (* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
    publishing them needs neither that borrow nor the FUSE engine lock. *)
 Definition may_write_on_mount captured pool_borrowed engine_locked :=
