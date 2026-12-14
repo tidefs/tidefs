@@ -14139,6 +14139,12 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Taken — snajpagent (archive), sync open directories by their retained inode.**
+Use the validated directory handle in the local filesystem engine for
+`fsyncdir`, including after removal or replacement. Keep the existing sync
+and error boundary, and verify identity and cold recovery through Linux FUSE.
+This does not change rename, orphan lifetime, adapter dispatch or Pool policy.
+
 **Not shipped — parallel initial receipt reads during singleton recovery.**
 Reading the first content receipts in bounded waves did not give a repeatable
 reopen improvement. Keep the existing serial content checks. This trial did
