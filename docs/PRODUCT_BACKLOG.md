@@ -6082,10 +6082,12 @@ stderr, exited nonzero, and emitted no success receipt. Reopen confirmed
 the deletion and the retained snapshot and live bytes. Selector and label
 export failures still follow the existing recovery path.
 
-**Taken — snajpagent deeb, preserve committed offline prune findings when claim removal fails.**
-After the exported labels are verified, report the exact prune result and
-retained-claim error without a success exit or stdout receipt. Leave no-op,
-refused, and live prune behavior unchanged.
+**Offline prune preserves the committed report when claim removal fails.**
+After verifying exported labels, the CLI exits 1 and reports the published
+generation, the deleted and retained snapshot names, and the claim error
+on stderr. It emits no success receipt. Linux verified the named deletion
+and retained bytes on read-only reopen. No-op, refused, and live prune
+behavior is unchanged.
 
 **Offline prune preserves a no-op finding when claim release fails.**
 On Linux, an injected claim-removal error left the claim in place and the
