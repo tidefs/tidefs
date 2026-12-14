@@ -10869,6 +10869,53 @@ fn live_device_removal_requires_an_uncovered_writable_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_topology_edits_refuse_a_covered_direct_primary() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "covered-direct-topology");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("direct");
+    json(pool.create().arg("--no-mount"));
+    let named = format!("{}/named", pool.name);
+    json(ctl().args(["filesystem", "create", &named, "--devices"]).arg(&pool.member));
+    pool.mount_dataset_again(Some("named"), &[], &[]);
+    let payload = pool.mount.join("file");
+    fs::write(&payload, b"direct mounted filesystem").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let owner = ready_pool_status(&pool.name);
+    let absent = work.path().join("not-a-member.img");
+    let candidate = work.path().join("candidate.img");
+    let remove = || ctl().args(["device", "remove", &pool.name]).arg(&absent).output().unwrap();
+    let replace = || ctl().args(["device", "replace", &pool.name]).arg(&absent).arg(&candidate).output().unwrap();
+    let repair = || ctl().args(["pool", "repair", &pool.name]).output().unwrap();
+    let refusal = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{reason}: {output:?}");
+    };
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!payload.exists(), "parent cover did not hide the direct mount");
+    refusal(remove(), "device removal requires a visible direct filesystem mount");
+    refusal(replace(), "device replacement requires a visible direct filesystem mount");
+    refusal(repair(), "repair requires a visible direct filesystem mount");
+    let covered = ready_pool_status(&pool.name);
+    assert_eq!(covered["pid"], owner["pid"], "{covered}");
+    assert_eq!(covered["members"], owner["members"], "{covered}");
+    assert!(!candidate.exists());
+
+    drop(cover);
+    assert_eq!(fs::read(payload).unwrap(), b"direct mounted filesystem");
+    refusal(remove(), "mounted pool owner could not remove");
+    refusal(replace(), "the old device path is not an exact current Pool member");
+    let output = ctl().args(["pool", "repair", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["refusal"]["code"], "no-repair-needed", "{report}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_the_direct_primary_is_detached() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-detached-primary");
