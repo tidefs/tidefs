@@ -45347,6 +45347,11 @@ waited. Neither primary FLUSH replied or published early. Both volumes
 reopened byte-for-byte, including after a short peer read forced guarded
 fallback. The existing preparation permit and selecting checks remain.
 
+**Taken — keep a ready standalone FLUSH pair across cold receipt reservation (snajpagent).**
+Use the existing funded receipt-ceiling extension before staging either
+successor. Compare the first dirty FLUSHes on a reopened raw mirror;
+require one joint selection on success and a fence on an uncertain marker.
+
 **Deep two-path mirror FLUSHes can publish as one ready pair.**
 At the sparse 1 EiB split the Linux baseline selected two generations
 per member; the candidate selected one. A third export synced during
