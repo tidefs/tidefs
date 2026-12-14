@@ -156,6 +156,75 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_creation_requires_exact_pool_object_and_shape() {
+    let run = |args: &[&str], response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetCreate,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), args, true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    let fs = ["filesystem", "create", "exact/root/child"];
+    let mounted = json!({
+        "ok": true, "operation": "create", "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "type": "filesystem", "name": "root/child", "parent": "root",
+        "id": "11111111-2222-3333-4444-555555555555", "mountpoint": "/mnt/pool/root/child",
+        "size": null, "block_size": null,
+    });
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("name", json!("child"), "requested object"),
+        ("type", json!("volume"), "requested object"),
+        ("parent", json!("elsewhere"), "requested object"),
+        ("id", json!("not-an-id"), "requested object"),
+        ("mountpoint", json!("/mnt/pool/other"), "requested mount or volume geometry"),
+        ("mountpoint", json!(null), "requested mount or volume geometry"),
+    ] {
+        let mut reply = mounted.clone();
+        reply[field] = wrong;
+        let (output, report) = run(&fs, LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("id").is_none() && report.get("mountpoint").is_none(), "{report}");
+    }
+    let (output, report) = run(&fs, LivePoolAdminResponse::ok_machine_json(mounted.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, mounted);
+    let (output, report) = run(&["filesystem", "create", "exact/root/child", "--no-mount"],
+        LivePoolAdminResponse::ok_machine_json(mounted.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.get("mountpoint").is_none(), "{report}");
+
+    let vol = ["volume", "create", "exact/root/child", "--size", "8KiB"];
+    let mut created = mounted.clone();
+    created["type"] = json!("volume");
+    created["size"] = json!(8192);
+    created["block_size"] = json!(4096);
+    created.as_object_mut().unwrap().remove("mountpoint");
+    let (output, report) = run(&vol, LivePoolAdminResponse::ok_machine_json(created.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, created);
+    let mut wrong_size = created.clone();
+    wrong_size["size"] = json!(4096);
+    for reply in [
+        LivePoolAdminResponse::ok_machine_json(wrong_size.to_string()),
+        LivePoolAdminResponse::command_report_machine_json(1, created.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "create failed", created.to_string()),
+    ] {
+        let (output, report) = run(&vol, reply);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("id").is_none(), "{report}");
+    }
+    let (output, report) = run(&fs, LivePoolAdminResponse::error(1, "created but could not be mounted"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "created but could not be mounted", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_volume_scrub_checks_pool_target_scope_and_verdict() {
     let run = |response| {
         let root = tempfile::tempdir().unwrap();

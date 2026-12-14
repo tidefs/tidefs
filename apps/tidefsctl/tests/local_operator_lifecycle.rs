@@ -10000,18 +10000,13 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         std::io::Write::write_all(&mut &file, b"persisted").unwrap();
         file.sync_all().unwrap();
         drop(file);
-        success(
-            ctl()
-                .args([
-                    "volume",
-                    "create",
-                    &format!("{}/vol", a.name),
-                    "--size",
-                    "1048576",
-                ])
-                .output()
-                .unwrap(),
-        );
+        let volume_created = json(ctl().args([
+            "volume", "create", &format!("{}/vol", a.name), "--size", "1048576",
+        ]));
+        assert_eq!(volume_created["pool_name"], a.name, "{volume_created}");
+        assert_eq!(volume_created["pool_uuid"], ready_pool_status(&a.name)["pool_uuid"], "{volume_created}");
+        assert_eq!(volume_created["size"], 1048576, "{volume_created}");
+        assert_eq!(volume_created["block_size"], 4096, "{volume_created}");
         let listed = json(ctl().args(["pool", "list"]));
         let status = json(ctl().args(["pool", "status"]));
         let dataset = json(ctl().args(["ds", "ls"]));
@@ -10043,7 +10038,7 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["name"] == format!("{}/vol", a.name)));
+            .any(|row| row["name"] == format!("{}/vol", a.name) && row["id"] == volume_created["id"]));
         assert!(!listed["pools"]
             .as_array()
             .unwrap()
@@ -10556,8 +10551,12 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "names");
     json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let uuid = ready_pool_status(&pool.name)["pool_uuid"].clone();
     let child = format!("{}/root/abc", pool.name);
     let created = json(ctl().args(["filesystem", "create", &child]));
+    assert_eq!(created["pool_name"], pool.name, "{created}");
+    assert_eq!(created["pool_uuid"], uuid, "{created}");
+    assert_eq!(created["name"], "root/abc", "{created}");
     let mount = PathBuf::from(created["mountpoint"].as_str().expect("mounted on create"));
     assert_eq!(mount, pool.mount.join("root/abc"));
     let nested = format!("{}/root/abc/nested", pool.name);
@@ -10584,9 +10583,10 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     for path in ["abc", "root/abc/grandchild"] {
         let target = format!("{}/{path}", pool.name);
         let unmounted = json(ctl().args(["filesystem", "create", &target, "--no-mount"]));
+        assert_eq!(unmounted["pool_uuid"], uuid, "{unmounted}");
+        assert_eq!(unmounted["name"], path, "{unmounted}");
         assert!(unmounted["mountpoint"].is_null());
     }
-    let uuid = ready_pool_status(&pool.name)["pool_uuid"].clone();
     let root = json(ctl().args(["filesystem", "get", &pool.name, "access.readonly"]));
     assert_eq!(root["pool_uuid"], uuid, "{root}");
     assert_eq!(root["pool_name"], pool.name, "{root}");
