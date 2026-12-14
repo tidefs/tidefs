@@ -77,8 +77,9 @@ static unsigned request(const char *path, unsigned op, uint64_t block) {
     if (close(fd)) fail("close", block);
     return code;
 }
+static uint64_t pattern_salt = UINT64_C(0xefba9eb2872acd30);
 static void pattern(uint64_t block) {
-    uint64_t s = block ^ UINT64_C(0xefba9eb2872acd30);
+    uint64_t s = block ^ pattern_salt;
     for (unsigned i = 0; i < BLOCK; ++i) {
         s ^= s << 13; s ^= s >> 7; s ^= s << 17;
         expected[i] = (unsigned char)s;
@@ -507,6 +508,7 @@ static int check_last_peer_cell(const char *path, short expected) {
 
 int main(int argc, char **argv) {
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
+    if (getenv("TIDEFS_FIXTURE_PATTERN_B")) pattern_salt = UINT64_C(0xa6ecb803946bce57);
     if (argc == 3 && (!strcmp(argv[1], "local-pack-write") || !strcmp(argv[1], "local-pack-read"))) {
         int write_local = !strcmp(argv[1], "local-pack-write");
         int fd = open(argv[2], (write_local ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);

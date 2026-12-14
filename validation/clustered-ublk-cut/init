@@ -140,6 +140,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
     if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
+    if [ "$mode" = read-distinct-disk ]; then remote='2 3'; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
@@ -225,8 +226,10 @@ credential-check|credential-check-expired|credential-check-local-expired)
 create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
-        [ -b /dev/vdc ] || fail offline-seed-disk
-        install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+        seed_a=/dev/vdc
+        [ -z "${distinct_disk_pages:-}" ] || seed_a=/dev/vdd
+        [ -b "$seed_a" ] || fail offline-seed-disk
+        install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source "$seed_a" \
             --seed-report "$1" --target-device /dev/vdb; }
         if [ "$mode" = seed-interrupt ]; then
             # The first fsync makes the zero labels stable; the second
@@ -274,6 +277,61 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         set -- --create
     else
         set --
+    fi
+    if [ -n "${distinct_disk_pages:-}" ]; then
+        if [ "$mode" = create ]; then
+            [ -b /dev/vdc ] && [ -b /dev/vde ] || fail 'missing second member or seed'
+            tidefsctl cluster volume-install-seed tidecutseedb/test --source /dev/vde \
+                --seed-report /seed-report-b.json --target-device /dev/vdc >/seed-b.log || { cat /seed-b.log; fail 'install second seed'; }
+        fi
+        mkdir -p -m 700 /state/source-b
+        flags_a= flags_b=
+        if [ "$mode" = source ]; then
+            case "$slot" in
+                2) flags_a='--frame-source-config /source.json';;
+                3) flags_b='--frame-source-config /source.json';;
+            esac
+        fi
+        tidefsctl cluster volume-voter "$@" --slot "$slot" --deployment /deployment.toml \
+            --state-dir /state/private/voter --devices /dev/vdb --private-key /cert/peer.key \
+            --holder-service-key /cert/service.key $flags_a >/voter-a.log 2>&1 &
+        voter_a=$!
+        tidefsctl cluster volume-voter "$@" --slot "$slot" --deployment /second/deployment.toml \
+            --state-dir /state/private/voter-b --devices /dev/vdc --private-key /cert/peer.key \
+            --holder-service-key /cert/service.key $flags_b >/voter-b.log 2>&1 &
+        voter_b=$!
+        ready_voter() {
+            attempt=0
+            until grep -Fq "$3" "$2"; do
+                if ! kill -0 "$1" || [ "$attempt" = 500 ]; then cat "$2"; fail 'distinct dataset voter not ready'; fi
+                attempt=$((attempt+1))
+                sleep .1
+            done
+        }
+        ready_voter "$voter_a" /voter-a.log "holder service on 192.0.2.$slot:19202"
+        ready_voter "$voter_b" /voter-b.log "holder service on 192.0.2.$slot:19212"
+        if [ "$mode" = source ]; then
+            case "$slot" in
+                2) ready_voter "$voter_a" /voter-a.log 'cluster frame source: grant '; echo CUT-DISTINCT-SOURCE-A;;
+                3) ready_voter "$voter_b" /voter-b.log 'cluster frame source: grant '; echo CUT-DISTINCT-SOURCE-B;;
+            esac
+        fi
+        echo CUT-DISTINCT-VOTERS
+        if [ "$mode" = source ]; then
+            IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-SOURCE ] || fail 'missing dual voter stop command'
+            case "$slot" in
+                2) source_pid=$voter_a; source_log=/voter-a.log;;
+                3) source_pid=$voter_b; source_log=/voter-b.log;;
+                *) fail 'unexpected dual voter source slot';;
+            esac
+            # Only the voter with a frame worker handles a graceful source stop.
+            kill -TERM "$source_pid" && wait "$source_pid" || { cat "$source_log"; fail 'source voter did not drain'; }
+            cat "$source_log"
+            echo 'CUT-SOURCE-DONE'
+            poweroff -f
+        fi
+        wait "$voter_a" || fail 'first voter stopped'
+        fail 'first voter exited unexpectedly'
     fi
     case "$mode" in
         source|reopen-expired-source-route) set -- "$@" --frame-source-config /source.json;;
@@ -908,7 +966,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-off-node-disk|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-distinct-b|read-distinct-disk|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-off-node-disk|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -934,7 +992,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         [ "$peer_disk" != project-full ] || neighbor_project=21
         if [ "$mode:$slot:$source" != read-off-node-disk:7:1 ]; then
             tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
-            tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
+            tier-directory /tier/neighbor "$neighbor_project" "${pool_b:-$other_pool}" "${dataset_b:-$other_dataset}" || fail 'enroll neighbor directory'
         fi
         hard_group=144
         [ "$peer_disk" != group-full ] || hard_group=80
@@ -956,7 +1014,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ "$peer_disk" != node-absent ]; then
             busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'shared host policy tmpfs'
             mkdir -p /run/tidefs/import
-            pool_pages=32
+            pool_pages=${distinct_disk_pages:-32}
             [ "$peer_disk" != node-full ] || pool_pages=16
             tidefsctl pool cache-pack-pages "$pool_pages" --initialize || fail 'initialize node pages'
         fi
@@ -1026,9 +1084,99 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         printf '%s' "$saved" | busybox base64 -d >/deployment.toml.successor || fail 'invalid saved successor route'
         chmod 0600 /deployment.toml.successor
     fi
-    writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
+    writer_deployment=/deployment.toml
+    if [ "$mode" = write-distinct-b ]; then
+        writer_deployment=/second/deployment.toml
+        export TIDEFS_FIXTURE_PATTERN_B=1
+        mode=write
+    fi
+    writer() { exec tidefsctl block attach-writer --deployment "$writer_deployment" \
         --holder "$writer_holder" --private-key /cert/writer.key \
         --state-dir "${writer_state:-/state/private}" --socket "$socket" "$@"; }
+    if [ "$mode" = read-distinct-disk ]; then
+        policy=/run/tidefs/cache-pack-pages
+        inode=$(stat -c %i "$policy") || fail 'missing shared node budget'
+        [ "$(stat -c %s "$policy")" = "$distinct_disk_pages" ] || fail 'wrong node cap'
+        mkdir -m 700 /state/reader-b || fail 'second reader state'
+        wait_disk() {
+            attempt=0
+            until grep -Fq 'managed block endpoint serving' "$2"; do
+                if ! kill -0 "$1" || [ "$attempt" = 500 ]; then cat "$2"; fail 'reader not ready'; fi
+                attempt=$((attempt+1))
+                sleep .1
+            done
+            grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' "$2" || fail 'RAM must be disabled'
+            grep -Fxq "$3" "$2" || { cat "$2"; fail 'wrong disk decision'; }
+            [ "$(cat "/sys/class/block/$4/ro")" = 1 ] || fail 'reader is not read-only'
+        }
+        stop_disk() {
+            kill -TERM "$1" && wait "$1" || { cat "$2"; fail 'reader did not drain'; }
+            cat "$2"
+            check_reader_return "$2"
+            [ ! -e "/sys/class/block/$3" ] && [ ! -S "$4" ] || fail 'reader endpoint remains'
+        }
+        check_disk_cells() {
+            a=$1 b=$2
+            set -- $(tier-quota /dev/vdb 21) $(tier-quota /dev/vdb 22) $(tier-quota --group /dev/vdb 24601)
+            [ "$1 $2 $3 $4 $5 $6" = "72 $((8192+a*65536)) 72 $((8192+b*65536)) 144 $((16384+(a+b)*65536))" ] ||
+                fail "wrong live disk charges: $*"
+            ranges=$(busybox awk -v inode="$inode" '$2 == "OFDLCK" && $4 == "WRITE" && $6 ~ (":" inode "$") {print $7 ":" $8}' /proc/locks | busybox sort)
+            case "$a$b" in
+                11) expected=$(printf '0:15\n16:31');;
+                10) expected=0:15;;
+                00) expected=;;
+                *) fail 'invalid charge expectation';;
+            esac
+            [ "$ranges" = "$expected" ] || fail "wrong shared node ranges: $ranges"
+            echo "CUT-DISTINCT-CHARGES $a$b $*"
+        }
+        reader "$reader_2_holder" 2 /state/private 2 >/reader-a.log 2>&1 &
+        pid_a=$!
+        wait_disk "$pid_a" /reader-a.log 'cluster frame disk: admitted' ublkb0
+        tidefsctl block attach-reader --deployment /second/deployment.toml --holder "$reader_4_holder" \
+            --private-key /cert/r4.key --state-dir /state/reader-b --socket /state/reader-b/block.sock \
+            --rdma-route /reader-3.json >/reader-b.log 2>&1 &
+        pid_b=$!
+        two=1
+        decision='cluster frame disk: admitted'
+        if [ "$distinct_disk_pages" = 16 ]; then
+            two=0
+            decision='cluster frame disk: bypassed: no available range in the node pack custody budget'
+        fi
+        wait_disk "$pid_b" /reader-b.log "$decision" ublkb1
+        check_disk_cells 1 "$two"
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                READ-A|READ-B)
+                    before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    if [ "$action" = READ-A ]; then
+                        consumer direct-one /dev/ublkb0 "$count" || fail 'exact A block'
+                    else
+                        TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-one /dev/ublkb1 "$count" || fail 'exact B block'
+                    fi
+                    after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    echo "CUT-DISTINCT-READ $action $((after-before))";;
+                SCAN-B)
+                    TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-sweep /dev/ublkb1 "$count" >/scan.log 2>&1 &
+                    scan=$!;;
+                JOIN-B)
+                    wait "$scan" || { cat /scan.log /reader-b.log; fail 'exact B scan'; }
+                    cat /scan.log
+                    check_disk_cells 1 "$two";;
+                STOP-B)
+                    stop_disk "$pid_b" /reader-b.log ublkb1 /state/reader-b/block.sock
+                    check_disk_cells 1 0;;
+                STOP-A)
+                    stop_disk "$pid_a" /reader-a.log ublkb0 /state/private/block.sock
+                    check_disk_cells 0 0
+                    echo CUT-DISTINCT-DONE
+                    poweroff -f;;
+                *) fail 'unexpected distinct dataset command';;
+            esac
+            echo "CUT-DISTINCT-EXACT $action"
+        done
+        fail 'missing distinct dataset stop command'
+    fi
     grant_view() {
         tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
             --private-key /cert/writer.key --json >/cache-grants.log 2>&1 ||

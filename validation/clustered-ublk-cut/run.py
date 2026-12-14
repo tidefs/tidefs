@@ -104,7 +104,7 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
     return hosts
 
 
-def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, *, disk_slots=None, ram_slots=None):
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, *, disk_slots=None, ram_slots=None, first_reader=1):
     report_path = out.with_suffix('.seed.json')
     report_path.write_text(json.dumps(report))
     args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
@@ -118,7 +118,7 @@ def volume_deployment(cli, out, report, certs, consensus, services, writers, rea
         args += ['--voter', str(i), peer, f'v{i}', certs / f'v{i}.der',
                  service, f's{i}', certs / f's{i}.der']
     for role, prefix, ids in (('writer', 'w', writers), ('reader', 'r', readers)):
-        for i, ident in enumerate(ids, 1):
+        for i, ident in enumerate(ids, first_reader if role == 'reader' else 1):
             args += [f'--{role}', ident, certs / f'{prefix}{i}.der']
     quiet(*args)
     return out / 'deployment.toml'
@@ -136,7 +136,7 @@ def tier_guest(opts, slot):
     return opts.peer_disk and (slot == DISK_OWNER or (opts.off_node_disk_credit and slot == DISK_CONTENDER))
 
 
-def stage(opts, report, tmp):
+def stage(opts, report, tmp, second_report=None):
     pool, dataset = (report[k] for k in ('pool_id', 'dataset_id'))
     base, certs = tmp / 'base', tmp / 'certs'
     base.mkdir(); certs.mkdir()
@@ -220,9 +220,9 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 2
+    reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 4 if second_report else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
+    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner or second_report is not None
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
                      'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
@@ -350,9 +350,13 @@ def stage(opts, report, tmp):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
-        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
+        WRITERS, READERS[:(2 if second_report else reader_count)] if opts.rxe_root else (), operator=operator,
         disk_slots=opts.off_node_disk_credit or (1 if opts.peer_disk else None),
-        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit else None)
+        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit or second_report else None)
+    if second_report:
+        second = volume_deployment(opts.cli, tmp / 'deployment-b', second_report, certs,
+            [f'192.0.2.{i}:19211' for i in range(1, 4)], [f'192.0.2.{i}:19212' for i in range(1, 4)],
+            WRITERS, READERS[2:4], operator=True, disk_slots=1, ram_slots=0, first_reader=3)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -366,11 +370,14 @@ def stage(opts, report, tmp):
                 paired_target = DISK_CONTENDER if opts.off_node_disk_credit else target
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, paired_target),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, paired_target)))
+            if second_report:
+                routes.append((3, '192.0.2.3', 3, 4, target))
             for src, addr, sender, sink, target in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
-                              'state_dir': '/state/private', 'sink': READERS[sink-1],
+                              'state_dir': '/state/source-b' if second_report and sender == 3 else '/state/private',
+                              'sink': READERS[sink-1],
                               'local_gid': gid(slot), 'sink_gid': gid(target), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                     readers += f'source_target={target}\n'
@@ -385,13 +392,18 @@ def stage(opts, report, tmp):
                         reader['cache_frames'] = 2 if opts.peer_disk in ('disk', 'control') else 0
                         if opts.peer_disk != 'control':
                             reader['experimental_frame_disk'] = {
-                                'directory': '/tier/private', 'project': 21, 'group': 24601,
+                                'directory': '/tier/neighbor' if second_report and sink == 4 else '/tier/private',
+                                'project': 22 if second_report and sink == 4 else 21, 'group': 24601,
                                 'project_max_kib': 136 if opts.cluster_disk_credit else 72,
                                 'group_max_kib': 80 if opts.peer_disk == 'group-full' else 144,
                             }
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
+        if second_report:
+            shutil.copytree(second.parent, role / 'second')
+            if slot <= 3:
+                (role / 'seed-report-b.json').write_text(json.dumps(second_report))
         if slot <= 3:
             (role / 'seed-report.json').write_text(json.dumps(report))
             for k, dest in [(f'v{slot}', 'peer.key'), (f's{slot}', 'service.key')]:
@@ -435,7 +447,7 @@ def stage(opts, report, tmp):
         if opts.source_return_reissue and slot == SOURCE_SLOT:
             for name in ('return-current', 'return-other-key', 'return-other-role', 'return-other-name'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
-        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket) and slot == 6)):
+        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket or second_report) and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
             if opts.operator_expiry and slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
@@ -497,6 +509,9 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
+            if second_report:
+                role_env.write(f'distinct_disk_pages={opts.distinct_disk_pages}\n'
+                               f'pool_b={second_report["pool_id"]}\ndataset_b={second_report["dataset_id"]}\n')
             if tier_guest(opts, slot):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
@@ -664,6 +679,8 @@ class Lab:
             disks = [self.opts.out / f'state-{slot}.raw']
             if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6):
                 disks.append(self.opts.out / f'pool-{slot}.raw')
+            if self.opts.distinct_disk_pages and slot <= 3:
+                disks.append(self.opts.out / f'pool-b-{slot}.raw')
             if tier_guest(self.opts, slot):
                 disks.append(self.opts.out / f'tier-{slot}.raw')
                 if self.opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
@@ -675,7 +692,10 @@ class Lab:
             if mode in ('create', 'seed-interrupt', 'rebuild-cut', 'learner-wrong', 'learner-create'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
-            serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
+            if self.opts.distinct_disk_pages and mode == 'create':
+                args += ['-drive', f'if=none,id=seedb,file={self.tmp / "seed-b.img"},format=raw,readonly=on',
+                         '-device', 'virtio-blk-pci,drive=seedb,serial=cut-seed-b']
+            serial_input = mode in ('read-distinct-disk', 'source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
@@ -935,7 +955,8 @@ class Lab:
                     roce, segment = roce_packet(frame), tcp_segment(frame)
                     if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes or self.opts.peer_disk) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
-                    tcp = segment if segment and 19202 in segment[:2] else None
+                    tcp = segment if segment and (19202 in segment[:2] or
+                          (self.opts.distinct_disk_pages and 19212 in segment[:2])) else None
                     trace = (self.switch_trace and segment and
                              any(port in segment[:2] for port in (19201, 19202, 19203)))
                     for dest, wire in self.wire.items():
@@ -2201,6 +2222,70 @@ def return_recovery(lab, original_leader, expiry_window):
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
+def distinct_dataset_disk(lab):
+    voters = (1, 2, 3)
+    reader = 6
+    two = lab.opts.distinct_disk_pages == 32
+
+    def command(slot, text):
+        stream = lab.vm[slot].stdin
+        stream.write(f'{text}\n'.encode())
+        stream.flush()
+
+    for slot in voters:
+        lab.spawn(slot, 'create')
+    lab.wait('two voter groups started', lambda: all(lab.has(s, 'CUT-DISTINCT-VOTERS') for s in voters), 120)
+    for writer, mode in ((4, 'write'), (5, 'write-distinct-b')):
+        lab.spawn(writer, mode)
+        lab.wait(f'exact writer {writer} and clean return', lambda: writer not in lab.vm, 120, holders=(writer,))
+        require(lab.has(writer, 'CUT-EXACT write 3 ') and lab.has(writer, 'CUT-EXACT read 3 ') and
+                lab.has(writer, 'writer grant returned at committed index'), 'missing exact writer or return')
+    for slot, label in ((2, 'A'), (3, 'B')):
+        lab.take_down(slot, cut=True)
+        lab.spawn(slot, 'source')
+        lab.wait(f'source {label} granted', lambda: lab.has(slot, f'CUT-DISTINCT-SOURCE-{label}'), 90)
+    lab.spawn(reader, 'read-distinct-disk', 2)
+    lab.wait('both readers held node claims or bypassed', lambda: lab.has(reader, 'CUT-DISTINCT-CHARGES'), 90)
+
+    def read(label, source, hit):
+        start = len(lab.lines[reader])
+        control, rx = lab.traffic.copy(), lab.roce.copy()
+        marker = f'CUT-DISTINCT-READ READ-{label} '
+        command(reader, f'READ-{label}')
+        lab.wait(marker, lambda: any(line.startswith(marker) for line in lab.lines[reader][start:]), 90)
+        [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[reader][start:] if line.startswith(marker)]
+        forward = lab.roce[source, reader] - rx[source, reader]
+        reverse = lab.roce[reader, source] - rx[reader, source]
+        require((sectors, forward, reverse) == (16, 0, 0) if hit else (sectors == 0 and forward > 0 and reverse > 0),
+                f'{label}: wrong route sectors={sectors} RXE={forward}/{reverse}')
+        require(any(lab.traffic[s, reader] > control[s, reader] for s in voters), f'{label}: no fresh voter response')
+        print(f'{label}: tier sectors={sectors}, RXE={forward}/{reverse}', flush=True)
+
+    read('A', 2, False)
+    command(reader, 'SCAN-B')
+    command(reader, 'JOIN-B')
+    lab.wait('exact B scan and unchanged charges', lambda: lab.has(reader, 'CUT-DISTINCT-EXACT JOIN-B'), 90)
+    require(lab.has(reader, 'CUT-EXACT direct-sweep 3'), 'B did not verify all blocks')
+    read('B', 3, two)
+    read('A', 2, True)
+    command(reader, 'STOP-B')
+    lab.wait('B reader returned independently', lambda: lab.has(reader, 'CUT-DISTINCT-EXACT STOP-B'), 90)
+    read('A', 2, True)
+    command(reader, 'STOP-A')
+    lab.wait('both readers returned', lambda: reader not in lab.vm, 90, holders=(reader,))
+    require(lab.has(reader, 'CUT-DISTINCT-DONE'), 'no clean returns or leaked node pages or quota charge')
+    # Each source shares a VM with the other deployment's voter. Restart
+    # that slot as an ordinary voter before returning the other source.
+    for src in (2, 3):
+        command(src, 'STOP-SOURCE')
+        lab.wait(f'source {src} returned', lambda: src not in lab.vm, 90, holders=(src,))
+        require(lab.has(src, 'cluster frame source: grant returned at committed index'), 'missing source return')
+        if src == 2:
+            lab.spawn(src, 'reopen-minority')
+            lab.wait('both voting services reopened', lambda: lab.has(src, 'CUT-DISTINCT-VOTERS'), 90)
+    print(f'PASS: exact distinct-dataset ublk cache isolation at {lab.opts.distinct_disk_pages} shared node pages', flush=True)
+
+
 def off_node_disk_credit(lab, votes):
     def command(slot, text):
         serial = lab.vm[slot].stdin
@@ -2877,6 +2962,9 @@ def run(opts, tmp, expiry_window):
             require(lab.has(1, 'CUT-SEED-INTERRUPTED') and len(lab.boot_ids) == 1,
                     'no verified interruption and refusal through the installed CLI')
             print('PASS: killed seed installer before payload sync; no discoverable Pool and retry refused', flush=True)
+            return
+        if opts.distinct_disk_pages:
+            distinct_dataset_disk(lab)
             return
         votes = (1, 2, 3)
         leader = lambda: next((s for s in votes if s in lab.vm and lab.has(s, 'confirmed a fresh majority')), None)
@@ -4136,6 +4224,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--distinct-disk-pages', type=int, choices=[16, 32],
+                        help='compare one or two local extents across separate authenticated datasets')
     parser.add_argument('--off-node-disk-credit', type=int, choices=[1, 2],
                         help='compare one or two cluster extents on two separate reader kernels')
     parser.add_argument('--cluster-disk-credit', choices=['return', 'loss'],
@@ -4433,10 +4523,16 @@ def main():
                 '--off-node-disk-credit requires an isolated RXE run with --blocks 3')
         opts.peer_disk = 'disk-only'
         opts.guests = DISK_CONTENDER
+    if opts.distinct_disk_pages:
+        require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk
+                and opts.reader_host_ram == 'none' and opts.reader_cache_frames is None
+                and not any(value is True for value in vars(opts).values()),
+                '--distinct-disk-pages requires an isolated RXE run with --blocks 3')
+        opts.peer_disk = 'disk-only'
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
-    member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
+    member_images = (3 + 3 * bool(opts.distinct_disk_pages) + 2 * int(opts.block_learner or opts.block_replace) +
                      int(opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry))
     estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128 + (128 if opts.peer_disk else 0)) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
@@ -4481,6 +4577,19 @@ def main():
         require(all(re.fullmatch(r'[0-9a-f]{32}', v) for v in (pool, dataset)) and
                 re.fullmatch(r'[0-9a-f]{64}', genesis) and report['volume_bytes'] == 64 << 20,
                 'malformed seed domain or unexpected capacity')
+        second_report = None
+        if opts.distinct_disk_pages:
+            second_seed = tmp / 'seed-b.img'
+            with second_seed.open('xb') as f:
+                f.truncate(opts.member_mib << 20)
+            quiet(opts.cli, 'pool', 'create', 'tidecutseedb', '--no-mount', '--file-devices', '--devices', second_seed)
+            target_b = 'tidecutseedb/test'
+            quiet(opts.cli, 'volume', 'create', target_b, '--size', str(64 << 20), '--devices', second_seed)
+            second_report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target_b, '--devices', second_seed]))
+            require(pool != second_report['pool_id'] and dataset != second_report['dataset_id'] and
+                    second_report['volume_bytes'] == report['volume_bytes'], 'expected different pools and dataset IDs at equal capacity')
+            (opts.out / 'domain-b').write_text(
+                f"{second_report['pool_id']}/{second_report['dataset_id']} {second_report['root']}\n")
         for slot in range(1, opts.guests + 1):
             state = opts.out / f'state-{slot}.raw'
             with state.open('xb') as f:
@@ -4489,6 +4598,9 @@ def main():
             if slot <= 3 or ((opts.block_learner or opts.block_replace) and slot == 6):
                 pool_disk = opts.out / f'pool-{slot}.raw'
                 with pool_disk.open('xb') as f:
+                    f.truncate(opts.member_mib << 20)
+            if second_report and slot <= 3:
+                with (opts.out / f'pool-b-{slot}.raw').open('xb') as f:
                     f.truncate(opts.member_mib << 20)
         if opts.peer_disk:
             images = [f'tier-{slot}.raw' for slot in range(1, opts.guests + 1) if tier_guest(opts, slot)]
@@ -4501,11 +4613,11 @@ def main():
                 quiet('mkfs.ext4', '-q', '-F', '-b', '4096', '-O', 'quota,project',
                       '-E', 'quotatype=prjquota:grpquota', tier)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
-        expiry_window = stage(opts, report, tmp)
+        expiry_window = stage(opts, report, tmp, second_report)
         with (opts.out / 'sha256.txt').open('x') as out:
             if opts.rxe_root:
                 print(f'rxe: {opts.rxe_driver}', file=out)
-            for p in (opts.cli, opts.kernel, opts.ublk, seed):
+            for p in (opts.cli, opts.kernel, opts.ublk, seed, *((second_seed,) if second_report else ())):
                 if p == 'builtin':
                     print('ublk: builtin (included in the kernel hash)', file=out)
                     continue
