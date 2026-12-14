@@ -5321,6 +5321,10 @@ writes. The read-only check now refuses without writes and keeps the snapshot
 selected. After repair, deletion survived cold reopen and preserved the live
 file. Mounted prune is unchanged.
 
+**Taken — session e384, preserve a mounted mirror snapshot when its retained manifest is unreadable.**
+Exercise explicit live `snapshot destroy`, checking whether a reclaim failure
+can select deletion before returning an error. Scheduled and manual prune are separate.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
